@@ -1,0 +1,74 @@
+{
+  "navigation": {
+    "greeting": "Greeting",
+    "settings": "Settings",
+    "toggleSidebar": "Toggle sidebar",
+    "sidebar": "Sidebar",
+    "sidebarDescription": "Displays the mobile sidebar."
+  },
+  "common": {
+    "close": "Close"
+  },
+  "greeting": {
+    "title": "Welcome to Tauri + React",
+    "viteLogoAlt": "Vite logo",
+    "tauriLogoAlt": "Tauri logo",
+    "reactLogoAlt": "React logo",
+    "description": "Click on the Tauri, Vite, and React logos to learn more.",
+    "errorHint": "Enter \"error\" as the name to see the Rust error-handling example.",
+    "emptyNameHint": "Submit with the name left blank to see the front-end error-handling example.",
+    "namePlaceholder": "Enter a name...",
+    "submit": "Greet",
+    "message": "Hello, {{name}}! Rust trimmed your input and counted {{characterCount}} characters.",
+    "errorTitle": "Error",
+    "errorEmptyName": "Enter a name before continuing.",
+    "errorName": "This is a Rust error-handling sample. The name \"error\" cannot be used.",
+    "errorGeneric": "The greeting request failed. Please try again."
+  },
+  "settings": {
+    "title": "Settings",
+    "general": {
+      "title": "General",
+      "appInformation": "App information",
+      "version": "Version",
+      "language": {
+        "title": "Language",
+        "description": "Choose the language used in the app.",
+        "system": "System default",
+        "english": "English",
+        "japanese": "Japanese"
+      }
+    },
+    "appearance": {
+      "title": "Appearance",
+      "mainColor": {
+        "title": "Main color",
+        "description": "Choose the color theme for the app.",
+        "groupLabel": "Color theme",
+        "auto": "Auto",
+        "autoDescription": "Follow your system preference",
+        "light": "Light",
+        "lightDescription": "Always use light mode",
+        "dark": "Dark",
+        "darkDescription": "Always use dark mode"
+      },
+      "subColor": {
+        "title": "Sub color",
+        "description": "Choose the accent color used for highlights.",
+        "recommended": "Recommended colors",
+        "chooseOwn": "Choose your own color",
+        "hex": "HEX",
+        "chooseColor": "Choose sub color",
+        "colorLabel": "{{color}} sub color",
+        "colors": {
+          "purple": "Purple",
+          "blue": "Blue",
+          "teal": "Teal",
+          "green": "Green",
+          "amber": "Amber",
+          "rose": "Rose"
+        }
+      }
+    }
+  }
+}

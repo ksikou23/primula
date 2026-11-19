@@ -1,0 +1,74 @@
+{
+  "navigation": {
+    "greeting": "あいさつ",
+    "settings": "設定",
+    "toggleSidebar": "サイドバーを切り替え",
+    "sidebar": "サイドバー",
+    "sidebarDescription": "モバイル用サイドバーを表示します。"
+  },
+  "common": {
+    "close": "閉じる"
+  },
+  "greeting": {
+    "title": "Tauri + Reactへようこそ",
+    "viteLogoAlt": "Viteのロゴ",
+    "tauriLogoAlt": "Tauriのロゴ",
+    "reactLogoAlt": "Reactのロゴ",
+    "description": "Tauri、Vite、Reactのロゴをクリックして詳細を確認できます。",
+    "errorHint": "名前に「error」と入力すると、Rustのエラー処理サンプルを確認できます。",
+    "emptyNameHint": "名前を未入力のまま送信すると、フロント側のエラー処理サンプルを確認できます。",
+    "namePlaceholder": "名前を入力...",
+    "submit": "あいさつする",
+    "message": "こんにちは、{{name}}さん！入力の前後の空白をRust側で除き、{{characterCount}}文字と数えました。",
+    "errorTitle": "エラー",
+    "errorEmptyName": "名前を入力してください。",
+    "errorName": "Rustのエラー処理のサンプルです。「error」は名前に使用できません",
+    "errorGeneric": "あいさつに失敗しました。もう一度お試しください。"
+  },
+  "settings": {
+    "title": "設定",
+    "general": {
+      "title": "一般",
+      "appInformation": "アプリ情報",
+      "version": "バージョン",
+      "language": {
+        "title": "言語",
+        "description": "アプリで使用する言語を選択します。",
+        "system": "システム設定に従う",
+        "english": "英語",
+        "japanese": "日本語"
+      }
+    },
+    "appearance": {
+      "title": "外観",
+      "mainColor": {
+        "title": "メインカラー",
+        "description": "アプリのテーマを選択します。",
+        "groupLabel": "カラーテーマ",
+        "auto": "自動",
+        "autoDescription": "システム設定に従う",
+        "light": "ライト",
+        "lightDescription": "常にライトモードを使用します",
+        "dark": "ダーク",
+        "darkDescription": "常にダークモードを使用します"
+      },
+      "subColor": {
+        "title": "サブカラー",
+        "description": "アクセントとして使用する色を選択します。",
+        "recommended": "おすすめの色",
+        "chooseOwn": "好きな色を選ぶ",
+        "hex": "HEX",
+        "chooseColor": "サブカラーを選択",
+        "colorLabel": "{{color}}のサブカラー",
+        "colors": {
+          "purple": "紫",
+          "blue": "青",
+          "teal": "青緑",
+          "green": "緑",
+          "amber": "琥珀色",
+          "rose": "ローズ"
+        }
+      }
+    }
+  }
+}

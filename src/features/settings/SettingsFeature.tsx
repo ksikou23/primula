@@ -8,12 +8,17 @@ import {
   TabsTrigger,
 } from "@/components/ui/tabs";
 import { Separator } from "@/components/ui/separator";
+import { useTranslation } from "react-i18next";
 
 export function SettingsFeature() {
+  const { t } = useTranslation();
+
   return (
     <section className="mx-auto w-full max-w-3xl space-y-8">
       <header>
-        <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">
+          {t("settings.title")}
+        </h1>
       </header>
       <Tabs
         defaultValue="general"
@@ -22,10 +27,10 @@ export function SettingsFeature() {
         <div className="space-y-2">
           <TabsList variant="line" className="relative w-fit">
             <TabsTrigger value="general" className="flex-none px-3">
-              General
+              {t("settings.general.title")}
             </TabsTrigger>
             <TabsTrigger value="appearance" className="flex-none px-3">
-              Appearance
+              {t("settings.appearance.title")}
             </TabsTrigger>
             <TabsIndicator />
           </TabsList>

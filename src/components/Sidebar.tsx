@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import {
   Sidebar as ShadcnSidebar,
   SidebarContent,
@@ -20,6 +21,8 @@ export function Sidebar({
   activeFeature,
   onFeatureSelect,
 }: SidebarProps) {
+  const { t } = useTranslation();
+
   return (
     <ShadcnSidebar collapsible="icon">
       <SidebarHeader className="p-3">
@@ -38,12 +41,13 @@ export function Sidebar({
           <SidebarMenu className="gap-1">
             {featureRegistry.map((feature) => {
               const Icon = feature.icon;
+              const label = t(feature.labelKey);
 
               return (
                 <SidebarMenuItem key={feature.id}>
                   <SidebarMenuButton
                     isActive={activeFeature === feature.id}
-                    tooltip={feature.label}
+                    tooltip={label}
                     className="h-10 group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:mx-auto"
                     aria-current={
                       activeFeature === feature.id ? "page" : undefined
@@ -51,9 +55,7 @@ export function Sidebar({
                     onClick={() => onFeatureSelect(feature.id)}
                   >
                     <Icon />
-                    <span className="group-data-[collapsible=icon]:hidden">
-                      {feature.label}
-                    </span>
+                    <span className="group-data-[collapsible=icon]:hidden">{label}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               );
@@ -64,8 +66,8 @@ export function Sidebar({
 
       <SidebarFooter className="p-2">
         <SidebarTrigger
-          aria-label="Toggle sidebar"
-          title="Toggle sidebar"
+          aria-label={t("navigation.toggleSidebar")}
+          title={t("navigation.toggleSidebar")}
           className="w-full justify-center"
         />
       </SidebarFooter>

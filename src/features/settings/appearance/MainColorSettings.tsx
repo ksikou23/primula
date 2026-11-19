@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Monitor, Moon, Sun } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import {
@@ -10,20 +11,20 @@ import { getThemeMode, setThemeMode, type ThemeMode } from "@/theme";
 const themeOptions = [
   {
     value: "auto",
-    label: "Auto",
-    description: "Follow your system preference",
+    labelKey: "settings.appearance.mainColor.auto",
+    descriptionKey: "settings.appearance.mainColor.autoDescription",
     icon: Monitor,
   },
   {
     value: "light",
-    label: "Light",
-    description: "Always use light mode",
+    labelKey: "settings.appearance.mainColor.light",
+    descriptionKey: "settings.appearance.mainColor.lightDescription",
     icon: Sun,
   },
   {
     value: "dark",
-    label: "Dark",
-    description: "Always use dark mode",
+    labelKey: "settings.appearance.mainColor.dark",
+    descriptionKey: "settings.appearance.mainColor.darkDescription",
     icon: Moon,
   },
 ] as const;
@@ -33,6 +34,7 @@ function isThemeMode(value: string | null): value is ThemeMode {
 }
 
 export function MainColorSettings() {
+  const { t } = useTranslation();
   const [theme, setTheme] = useState(getThemeMode);
 
   function handleThemeChange(value: string | null) {
@@ -47,14 +49,16 @@ export function MainColorSettings() {
   return (
     <section className="space-y-5 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm">
       <div className="space-y-1">
-        <h2 className="text-base font-semibold">Main color</h2>
+        <h2 className="text-base font-semibold">
+          {t("settings.appearance.mainColor.title")}
+        </h2>
         <p className="text-sm text-muted-foreground">
-          Choose the color theme for the app.
+          {t("settings.appearance.mainColor.description")}
         </p>
       </div>
 
       <RadioGroup
-        aria-label="Color theme"
+        aria-label={t("settings.appearance.mainColor.groupLabel")}
         value={theme}
         onValueChange={handleThemeChange}
         className="grid gap-3 sm:grid-cols-3"
@@ -82,10 +86,10 @@ export function MainColorSettings() {
                   className="cursor-pointer"
                 >
                   <Icon className="size-4 text-muted-foreground" />
-                  {option.label}
+                  {t(option.labelKey)}
                 </Label>
                 <p className="text-xs text-muted-foreground">
-                  {option.description}
+                  {t(option.descriptionKey)}
                 </p>
               </div>
             </div>

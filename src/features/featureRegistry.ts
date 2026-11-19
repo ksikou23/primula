@@ -5,13 +5,13 @@ import { SettingsFeature } from "./settings/SettingsFeature";
 export const featureRegistry = [
   {
     id: "greeting",
-    label: "Greeting",
+    labelKey: "navigation.greeting",
     icon: MessageCircle,
     component: GreetingFeature,
   },
   {
     id: "settings",
-    label: "Settings",
+    labelKey: "navigation.settings",
     icon: Settings2,
     component: SettingsFeature,
   },
