@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog } from "@base-ui/react/dialog";
 import { Switch } from "@base-ui/react/switch";
-import { Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,24 @@ type WindowInfo = {
   title: string;
   exeName: string | null;
   exePath: string | null;
+  exePathError: "access_denied" | "process_unavailable" | "unknown" | null;
 };
+
+type RegistrationCheck = {
+  windows: WindowInfo[];
+  revision: number;
+  paths: Set<string> | null;
+};
+
+type RegistrationMessage =
+  | "registered"
+  | "duplicateGame"
+  | "pathAccessDenied"
+  | "pathProcessUnavailable"
+  | "pathUnknown"
+  | "invalidGameTitle"
+  | "invalidGamePath"
+  | "registerGameError";
 
 type HiddenExecutableSettings = {
   names: string[];
@@ -111,6 +128,16 @@ function readAutoRefreshSettings() {
   }
 }
 
+async function getRegisteredPaths(windows: WindowInfo[]) {
+  const paths = windows.flatMap((windowInfo) =>
+    windowInfo.exePath ? [windowInfo.exePath] : []
+  );
+  const registeredPaths = paths.length
+    ? await invoke<string[]>("registered_window_paths", { paths })
+    : [];
+  return new Set(registeredPaths);
+}
+
 export function WindowFeature() {
   const { t } = useTranslation();
   const showHiddenExecutablesId = useId();
@@ -123,6 +150,10 @@ export function WindowFeature() {
     hiddenSettings.loadFailed ? "load" : null
   );
   const [windows, setWindows] = useState<WindowInfo[] | null>(null);
+  const [registrationRevision, setRegistrationRevision] = useState(0);
+  const registrationRevisionRef = useRef(0);
+  const [registrationCheck, setRegistrationCheck] =
+    useState<RegistrationCheck | null>(null);
   const isLoadingRef = useRef(false);
   const [autoRefresh, setAutoRefresh] = useState(readAutoRefreshSettings);
   const [autoRefreshError, setAutoRefreshError] = useState<SettingsError>(
@@ -134,8 +165,28 @@ export function WindowFeature() {
     useState<NewExecutableError>(null);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [registrationMessage, setRegistrationMessage] =
+    useState<RegistrationMessage | null>(null);
+  const [registering, setRegistering] = useState(false);
+  const registeringRef = useRef(false);
+  const currentCheck =
+    registrationCheck?.windows === windows &&
+    registrationCheck.revision === registrationRevision
+      ? registrationCheck
+      : null;
+  const registeredPaths = currentCheck?.paths;
+  const registrationCheckFailed = currentCheck?.paths === null;
+  const unregisteredWindows =
+    windows !== null && currentCheck !== null
+      ? registeredPaths
+        ? windows.filter(
+            (windowInfo) =>
+              !windowInfo.exePath || !registeredPaths.has(windowInfo.exePath)
+          )
+        : windows
+      : null;
   const displayedWindows =
-    windows
+    unregisteredWindows
       ?.filter(
         (windowInfo) =>
           showHiddenExecutables ||
@@ -156,6 +207,36 @@ export function WindowFeature() {
       windowInfo.exeName !== null &&
       isExecutableHidden(windowInfo.exeName, hiddenSettings.names)
   );
+
+  useEffect(() => {
+    if (windows === null || currentCheck !== null) {
+      return;
+    }
+    let cancelled = false;
+    getRegisteredPaths(windows)
+      .then((registeredPaths) => {
+        if (!cancelled) {
+          setRegistrationCheck({
+            windows,
+            revision: registrationRevision,
+            paths: registeredPaths,
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          console.error("Failed to check registered window paths:", error);
+          setRegistrationCheck({
+            windows,
+            revision: registrationRevision,
+            paths: null,
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [windows, registrationRevision, currentCheck]);
 
   function saveHiddenExecutables(names: string[]) {
     try {
@@ -226,7 +307,17 @@ export function WindowFeature() {
     isLoadingRef.current = true;
 
     try {
-      setWindows(await invoke<WindowInfo[]>("list_windows"));
+      const result = await invoke<WindowInfo[]>("list_windows");
+      const revision = registrationRevisionRef.current;
+      let paths: Set<string> | null;
+      try {
+        paths = await getRegisteredPaths(result);
+      } catch (error) {
+        console.error("Failed to check registered window paths:", error);
+        paths = null;
+      }
+      setWindows(result);
+      setRegistrationCheck({ windows: result, revision, paths });
       setError(null);
     } catch (error) {
       setWindows(null);
@@ -240,6 +331,53 @@ export function WindowFeature() {
       isLoadingRef.current = false;
     }
   }, [t]);
+
+  function invalidateRegistrationCheck() {
+    registrationRevisionRef.current += 1;
+    setRegistrationRevision(registrationRevisionRef.current);
+  }
+
+  async function registerGame(windowInfo: WindowInfo) {
+    if (registeringRef.current) {
+      return;
+    }
+    if (!windowInfo.exePath) {
+      setRegistrationMessage(
+        windowInfo.exePathError === "access_denied"
+          ? "pathAccessDenied"
+          : windowInfo.exePathError === "process_unavailable"
+            ? "pathProcessUnavailable"
+            : "pathUnknown"
+      );
+      return;
+    }
+    registeringRef.current = true;
+    setRegistering(true);
+    setRegistrationMessage(null);
+    try {
+      await invoke("register_game", {
+        exePath: windowInfo.exePath,
+        title: windowInfo.title,
+      });
+      setRegistrationMessage("registered");
+      invalidateRegistrationCheck();
+    } catch (error) {
+      if (error === "duplicate") {
+        setRegistrationMessage("duplicateGame");
+        invalidateRegistrationCheck();
+      } else if (error === "invalid_title") {
+        setRegistrationMessage("invalidGameTitle");
+      } else if (error === "invalid_path") {
+        setRegistrationMessage("invalidGamePath");
+      } else {
+        console.error("Failed to register game:", error);
+        setRegistrationMessage("registerGameError");
+      }
+    } finally {
+      registeringRef.current = false;
+      setRegistering(false);
+    }
+  }
 
   useEffect(() => {
     if (!autoRefresh.enabled) {
@@ -459,6 +597,27 @@ export function WindowFeature() {
           {error}
         </p>
       )}
+      {windows !== null && registrationCheckFailed && (
+        <p role="alert" className="text-sm text-destructive">
+          {t("home.registeredWindowsCheckError")}
+        </p>
+      )}
+      {windows !== null && currentCheck === null && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t("home.checkingRegisteredWindows")}
+        </p>
+      )}
+      {registrationMessage !== null && (
+        <p
+          role={registrationMessage === "registered" ? "status" : "alert"}
+          className={cn(
+            "text-sm",
+            registrationMessage === "registered" ? "text-foreground" : "text-destructive"
+          )}
+        >
+          {t(`home.${registrationMessage}`)}
+        </p>
+      )}
       {autoRefreshError !== null && (
         <p role="alert" className="text-sm text-destructive">
           {t(
@@ -479,12 +638,15 @@ export function WindowFeature() {
         </p>
       )}
       {windows !== null &&
+        unregisteredWindows !== null &&
         displayedWindows !== null &&
         (displayedWindows.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             {windows.length === 0
               ? t("home.noWindows")
-              : t("home.allWindowsHidden")}
+              : unregisteredWindows.length === 0
+                ? t("home.noUnregisteredWindows")
+                : t("home.allWindowsHidden")}
           </p>
         ) : (
           <ul className="space-y-2">
@@ -527,6 +689,17 @@ export function WindowFeature() {
                       </p>
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-1">
+                      <Button
+                        size="sm"
+                        disabled={registering || registrationCheckFailed}
+                        onClick={() => void registerGame(windowInfo)}
+                        aria-label={t("home.registerWindow", {
+                          title: windowInfo.title,
+                        })}
+                      >
+                        <Plus aria-hidden="true" />
+                        {t("home.registerGame")}
+                      </Button>
                       <Button
                         variant="outline"
                         size="sm"

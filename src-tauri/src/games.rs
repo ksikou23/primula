@@ -1,0 +1,561 @@
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Game {
+    game_id: String,
+    title: String,
+    executable_path: String,
+    registered_at: String,
+}
+
+#[cfg(target_os = "windows")]
+mod storage {
+    use std::cmp::Ordering;
+    use std::error::Error;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+    use std::time::Duration;
+
+    use rusqlite::{Connection, TransactionBehavior, params};
+    use tauri::Manager;
+    use windows_sys::Win32::Globalization::{
+        CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringOrdinal,
+    };
+
+    use super::Game;
+
+    type StorageResult<T> = Result<T, Box<dyn Error>>;
+    const DATABASE_NAME: &str = "primula.sqlite3";
+    const SCHEMA_VERSION: i64 = 2;
+
+    fn database_path(app: &tauri::AppHandle) -> StorageResult<PathBuf> {
+        Ok(app.path().app_data_dir()?.join(DATABASE_NAME))
+    }
+
+    fn compare_paths(left: &str, right: &str, failed: &AtomicBool) -> Ordering {
+        if left.is_empty() || right.is_empty() {
+            return left.cmp(right);
+        }
+        let left_wide: Vec<u16> = left.encode_utf16().collect();
+        let right_wide: Vec<u16> = right.encode_utf16().collect();
+        let result = unsafe {
+            CompareStringOrdinal(
+                left_wide.as_ptr(),
+                left_wide.len() as i32,
+                right_wide.as_ptr(),
+                right_wide.len() as i32,
+                1,
+            )
+        };
+        match result {
+            CSTR_LESS_THAN => Ordering::Less,
+            CSTR_EQUAL => Ordering::Equal,
+            CSTR_GREATER_THAN => Ordering::Greater,
+            _ => {
+                // SQLite collations cannot return an error; roll back the transaction afterwards.
+                failed.store(true, AtomicOrdering::Relaxed);
+                left.cmp(right)
+            }
+        }
+    }
+
+    fn prepare_connection(
+        mut connection: Connection,
+    ) -> StorageResult<(Connection, Arc<AtomicBool>)> {
+        connection.busy_timeout(Duration::from_secs(5))?;
+        let comparison_failed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&comparison_failed);
+        connection.create_collation("WINDOWS_PATH", move |left, right| {
+            compare_paths(left, right, &flag)
+        })?;
+
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 =
+            transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        match version {
+            0 => transaction.execute_batch(
+                "CREATE TABLE games (
+                    game_id TEXT PRIMARY KEY NOT NULL,
+                    executable_path TEXT NOT NULL COLLATE WINDOWS_PATH UNIQUE,
+                    user_title TEXT,
+                    registered_window_title TEXT NOT NULL,
+                    latest_window_title TEXT,
+                    registered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                PRAGMA user_version = 2;",
+            )?,
+            SCHEMA_VERSION => {}
+            _ => return Err(format!("Unsupported game database schema version: {version}").into()),
+        }
+        transaction.commit()?;
+        Ok((connection, comparison_failed))
+    }
+
+    fn open_database(path: &Path) -> StorageResult<(Connection, Arc<AtomicBool>)> {
+        prepare_connection(Connection::open(path)?)
+    }
+
+    fn normalize_path(path: &str) -> StorageResult<String> {
+        if path.contains('\0') {
+            return Err("Executable path contains a null character".into());
+        }
+        let path = if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{unc}")
+        } else if let Some(dos) = path.strip_prefix(r"\\?\") {
+            dos.to_owned()
+        } else {
+            path.to_owned()
+        };
+        if !Path::new(&path).is_absolute() {
+            return Err("Executable path must be absolute".into());
+        }
+        let normalized = std::path::absolute(path)?;
+        Ok(normalized
+            .to_str()
+            .ok_or("Executable path is not valid Unicode")?
+            .to_owned())
+    }
+
+    fn check_comparison(flag: &AtomicBool) -> StorageResult<()> {
+        if flag.load(AtomicOrdering::Relaxed) {
+            return Err("Windows path comparison failed".into());
+        }
+        Ok(())
+    }
+
+    fn insert_game(
+        connection: &mut Connection,
+        comparison_failed: &AtomicBool,
+        path: &str,
+        title: &str,
+    ) -> StorageResult<bool> {
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let duplicate: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM games WHERE executable_path = ?1)",
+            [path],
+            |row| row.get(0),
+        )?;
+        check_comparison(comparison_failed)?;
+        if duplicate {
+            return Ok(false);
+        }
+        transaction.execute(
+            "INSERT INTO games (game_id, executable_path, registered_window_title, latest_window_title)
+             VALUES (?1, ?2, ?3, ?3)",
+            params![uuid::Uuid::new_v4().to_string(), path, title],
+        )?;
+        check_comparison(comparison_failed)?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    pub(super) fn register(app: &tauri::AppHandle, path: &str, title: &str) -> Result<(), String> {
+        if title.trim().is_empty() {
+            return Err("invalid_title".to_owned());
+        }
+        let path = normalize_path(path).map_err(|error| {
+            eprintln!("Invalid executable path: {error}");
+            "invalid_path".to_owned()
+        })?;
+        let result = (|| -> StorageResult<bool> {
+            let database = database_path(app)?;
+            std::fs::create_dir_all(database.parent().ok_or("Missing database directory")?)?;
+            let (mut connection, comparison_failed) = open_database(&database)?;
+            insert_game(&mut connection, &comparison_failed, &path, title)
+        })();
+        match result {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("duplicate".to_owned()),
+            Err(error) => {
+                eprintln!("Failed to register game: {error}");
+                Err("database_error".to_owned())
+            }
+        }
+    }
+
+    fn read_games(connection: &Connection) -> StorageResult<Vec<Game>> {
+        let mut statement = connection.prepare(
+            "SELECT game_id, user_title, registered_window_title, latest_window_title,
+                    executable_path, registered_at
+             FROM games ORDER BY registered_at DESC, rowid DESC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?;
+        let mut games = Vec::new();
+        for row in rows {
+            let (
+                game_id,
+                user_title,
+                registered_title,
+                latest_title,
+                executable_path,
+                registered_at,
+            ) = row?;
+            let title = [
+                user_title.as_deref(),
+                Some(&registered_title),
+                latest_title.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|title| !title.trim().is_empty())
+            .ok_or("Game has no title")?
+            .to_owned();
+            games.push(Game {
+                game_id,
+                title,
+                executable_path,
+                registered_at,
+            });
+        }
+        Ok(games)
+    }
+
+    pub(super) fn list(app: &tauri::AppHandle) -> StorageResult<Vec<Game>> {
+        let path = database_path(app)?;
+        if !path.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let (connection, comparison_failed) = open_database(&path)?;
+        let games = read_games(&connection)?;
+        check_comparison(&comparison_failed)?;
+        Ok(games)
+    }
+
+    fn remove_game(
+        connection: &mut Connection,
+        comparison_failed: &AtomicBool,
+        game_id: &str,
+    ) -> StorageResult<bool> {
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed = transaction.execute("DELETE FROM games WHERE game_id = ?1", [game_id])? > 0;
+        check_comparison(comparison_failed)?;
+        transaction.commit()?;
+        Ok(removed)
+    }
+
+    pub(super) fn remove(app: &tauri::AppHandle, game_id: &str) -> StorageResult<bool> {
+        let path = database_path(app)?;
+        if !path.try_exists()? {
+            return Ok(false);
+        }
+        let (mut connection, comparison_failed) = open_database(&path)?;
+        remove_game(&mut connection, &comparison_failed, game_id)
+    }
+
+    fn find_registered_paths(
+        connection: &Connection,
+        comparison_failed: &AtomicBool,
+        paths: &[String],
+    ) -> StorageResult<Vec<String>> {
+        let mut statement =
+            connection.prepare("SELECT EXISTS(SELECT 1 FROM games WHERE executable_path = ?1)")?;
+        let mut registered = Vec::new();
+        for path in paths {
+            let normalized = normalize_path(path)?;
+            let exists: bool = statement.query_row([normalized], |row| row.get(0))?;
+            check_comparison(comparison_failed)?;
+            if exists {
+                registered.push(path.clone());
+            }
+        }
+        Ok(registered)
+    }
+
+    pub(super) fn registered_paths(
+        app: &tauri::AppHandle,
+        paths: &[String],
+    ) -> StorageResult<Vec<String>> {
+        let path = database_path(app)?;
+        if !path.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let (connection, comparison_failed) = open_database(&path)?;
+        find_registered_paths(&connection, &comparison_failed, paths)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn registration_records_utc_timestamp() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let before: String = db
+                .query_row("SELECT CURRENT_TIMESTAMP", [], |row| row.get(0))
+                .unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            let after: String = db
+                .query_row("SELECT CURRENT_TIMESTAMP", [], |row| row.get(0))
+                .unwrap();
+            let registered_at: String = db
+                .query_row("SELECT registered_at FROM games", [], |row| row.get(0))
+                .unwrap();
+            assert!(before <= registered_at && registered_at <= after);
+            let titles: (String, String) = db
+                .query_row(
+                    "SELECT registered_window_title, latest_window_title FROM games",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(titles, ("Game".into(), "Game".into()));
+        }
+
+        #[test]
+        fn rejects_older_schema() {
+            let db = Connection::open_in_memory().unwrap();
+            db.pragma_update(None, "user_version", 1).unwrap();
+            let error = prepare_connection(db).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("Unsupported game database schema version: 1")
+            );
+        }
+
+        #[test]
+        fn serializes_game_identifier_as_game_id() {
+            let game = Game {
+                game_id: "game-id".to_owned(),
+                title: "Game".to_owned(),
+                executable_path: r"C:\Games\game.exe".to_owned(),
+                registered_at: "2026-01-01 00:00:00".to_owned(),
+            };
+            let value = serde_json::to_value(game).unwrap();
+            assert_eq!(value["gameId"], "game-id");
+            assert!(value.get("id").is_none());
+        }
+
+        #[test]
+        fn lists_registered_games_with_title_priority() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            assert!(read_games(&db).unwrap().is_empty());
+            insert_game(&mut db, &flag, r"C:\Games\one.exe", "Original").unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\two.exe", "Second").unwrap();
+            db.execute(
+                "UPDATE games SET user_title = 'Preferred', latest_window_title = 'Latest'
+                 WHERE executable_path = ?1",
+                [r"C:\Games\one.exe"],
+            )
+            .unwrap();
+            let games = read_games(&db).unwrap();
+            assert_eq!(games.len(), 2);
+            assert_eq!(games[0].title, "Second");
+            assert_eq!(games[1].title, "Preferred");
+            assert_eq!(games[1].executable_path, r"C:\Games\one.exe");
+            assert!(!games[1].game_id.is_empty());
+            assert!(!games[1].registered_at.is_empty());
+            db.execute(
+                "UPDATE games SET user_title = '  ' WHERE executable_path = ?1",
+                [r"C:\Games\one.exe"],
+            )
+            .unwrap();
+            assert_eq!(read_games(&db).unwrap()[1].title, "Original");
+        }
+
+        #[test]
+        fn finds_registered_window_paths_using_registration_comparison() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\Å\game.exe", "Game").unwrap();
+            let paths = vec![
+                r"c:/games/å/other/../GAME.exe".to_owned(),
+                r"C:\Other\game.exe".to_owned(),
+                r"C:\Games\Å\game.exe".to_owned(),
+            ];
+            assert_eq!(
+                find_registered_paths(&db, &flag, &paths).unwrap(),
+                vec![paths[0].clone(), paths[2].clone()]
+            );
+        }
+
+        #[test]
+        fn deletes_only_selected_game_and_allows_reregistration() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let path = r"C:\Games\one.exe";
+            insert_game(&mut db, &flag, path, "One").unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\two.exe", "Two").unwrap();
+            let games = read_games(&db).unwrap();
+            let first = games.iter().find(|game| game.title == "One").unwrap();
+            assert!(remove_game(&mut db, &flag, &first.game_id).unwrap());
+            assert!(!remove_game(&mut db, &flag, &first.game_id).unwrap());
+            assert_eq!(read_games(&db).unwrap().len(), 1);
+            assert!(
+                find_registered_paths(&db, &flag, &[path.to_owned()])
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(insert_game(&mut db, &flag, path, "One").unwrap());
+        }
+
+        #[test]
+        fn deletion_persists_without_removing_executable() {
+            let name = format!("primula-test-{}", uuid::Uuid::new_v4());
+            let database = std::env::temp_dir().join(format!("{name}.sqlite3"));
+            let executable = std::env::temp_dir().join(format!("{name}.exe"));
+            std::fs::write(&executable, b"test").unwrap();
+            let (mut db, flag) = open_database(&database).unwrap();
+            insert_game(&mut db, &flag, executable.to_str().unwrap(), "Game").unwrap();
+            let game_id = read_games(&db).unwrap().remove(0).game_id;
+            assert!(remove_game(&mut db, &flag, &game_id).unwrap());
+            drop(db);
+
+            let (db, _) = open_database(&database).unwrap();
+            assert!(read_games(&db).unwrap().is_empty());
+            assert!(executable.exists());
+            drop(db);
+            std::fs::remove_file(database).unwrap();
+            std::fs::remove_file(executable).unwrap();
+        }
+
+        #[test]
+        fn registration_is_unique_using_windows_path_rules() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let path = normalize_path(r"C:\Games\Å\game.exe").unwrap();
+            let equivalent = normalize_path(r"c:/games/å/other/../GAME.exe").unwrap();
+            assert!(insert_game(&mut db, &flag, &path, "Original").unwrap());
+            assert!(!insert_game(&mut db, &flag, &equivalent, "Duplicate").unwrap());
+            assert!(db.execute(
+                "INSERT INTO games (game_id, executable_path, registered_window_title) VALUES ('other', ?1, 'Other')",
+                [&equivalent]
+            ).is_err());
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM games", [], |row| row.get::<_, i32>(0))
+                    .unwrap(),
+                1
+            );
+            assert!(normalize_path(r"C:relative\game.exe").is_err());
+            assert_eq!(
+                normalize_path(r"\\?\C:\Games\game.exe").unwrap(),
+                normalize_path(r"C:\Games\game.exe").unwrap()
+            );
+        }
+
+        #[test]
+        fn concurrent_registrations_persist_only_one_game() {
+            let path =
+                std::env::temp_dir().join(format!("primula-test-{}.sqlite3", uuid::Uuid::new_v4()));
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let connections: Vec<_> = (0..2).map(|_| open_database(&path).unwrap()).collect();
+            let results = std::thread::scope(|scope| {
+                let workers: Vec<_> = connections
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (mut db, flag))| {
+                        let barrier = Arc::clone(&barrier);
+                        scope.spawn(move || {
+                            barrier.wait();
+                            let executable = if index == 0 {
+                                r"C:\Games\game.exe"
+                            } else {
+                                r"c:\games\GAME.exe"
+                            };
+                            insert_game(&mut db, &flag, executable, "Game").unwrap()
+                        })
+                    })
+                    .collect();
+                workers
+                    .into_iter()
+                    .map(|worker| worker.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(results.iter().filter(|&&inserted| inserted).count(), 1);
+            let (db, _) = open_database(&path).unwrap();
+            let (game_id, count): (String, i64) = db
+                .query_row("SELECT game_id, COUNT(*) FROM games", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .unwrap();
+            assert_eq!(count, 1);
+            assert!(uuid::Uuid::parse_str(&game_id).is_ok());
+            let games = read_games(&db).unwrap();
+            assert_eq!(games.len(), 1);
+            assert_eq!(games[0].game_id, game_id);
+            assert_eq!(games[0].title, "Game");
+            drop(db);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn register_game(
+    app: tauri::AppHandle,
+    exe_path: String,
+    title: String,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        storage::register(&app, &exe_path, &title)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, exe_path, title);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn list_games(app: tauri::AppHandle) -> Result<Vec<Game>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        storage::list(&app).map_err(|error| {
+            eprintln!("Failed to retrieve games: {error}");
+            "database_error".to_owned()
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn registered_window_paths(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+) -> Result<Vec<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        storage::registered_paths(&app, &paths).map_err(|error| {
+            eprintln!("Failed to check registered window paths: {error}");
+            "database_error".to_owned()
+        })
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, paths);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn delete_game(app: tauri::AppHandle, game_id: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        match storage::remove(&app, &game_id) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("not_found".to_owned()),
+            Err(error) => {
+                eprintln!("Failed to delete game: {error}");
+                Err("database_error".to_owned())
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, game_id);
+        Err("unsupported_platform".to_owned())
+    }
+}

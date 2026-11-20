@@ -1,5 +1,6 @@
-import { Home, Settings2 } from "lucide-react";
+import { Gamepad2, Home, Settings2 } from "lucide-react";
 import { HomeFeature } from "./home/HomeFeature";
+import { GamesFeature } from "./games/GamesFeature";
 import { SettingsFeature } from "./settings/SettingsFeature";
 
 export const featureRegistry = [
@@ -8,6 +9,12 @@ export const featureRegistry = [
     labelKey: "navigation.home",
     icon: Home,
     component: HomeFeature,
+  },
+  {
+    id: "games",
+    labelKey: "navigation.games",
+    icon: Gamepad2,
+    component: GamesFeature,
   },
   {
     id: "settings",

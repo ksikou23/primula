@@ -1,5 +1,7 @@
-use super::WindowInfo;
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use super::{ExecutablePathError, WindowInfo};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, GetLastError, HWND, LPARAM,
+};
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
@@ -46,22 +48,26 @@ unsafe extern "system" fn collect_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return 1;
     }
 
-    let exe_path = executable_path(process_id);
+    let (exe_path, exe_path_error) = match executable_path(process_id) {
+        Ok(path) => (Some(path), None),
+        Err(error) => (None, Some(error)),
+    };
     let exe_name = exe_path.as_deref().and_then(executable_name);
     let windows = unsafe { &mut *(lparam as *mut Vec<WindowInfo>) };
     windows.push(WindowInfo {
         title: String::from_utf16_lossy(&title_buffer[..copied_length as usize]),
         exe_name,
         exe_path,
+        exe_path_error,
     });
 
     1
 }
 
-fn executable_path(process_id: u32) -> Option<String> {
+fn executable_path(process_id: u32) -> Result<String, ExecutablePathError> {
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
     if process.is_null() {
-        return None;
+        return Err(path_error(unsafe { GetLastError() }));
     }
 
     let mut path_buffer = vec![0_u16; 32_768];
@@ -69,17 +75,33 @@ fn executable_path(process_id: u32) -> Option<String> {
     let query_succeeded = unsafe {
         QueryFullProcessImageNameW(process, 0, path_buffer.as_mut_ptr(), &mut path_length)
     };
+    let query_error = if query_succeeded == 0 {
+        Some(unsafe { GetLastError() })
+    } else {
+        None
+    };
     unsafe {
         CloseHandle(process);
     }
 
-    if query_succeeded == 0 || path_length == 0 {
-        return None;
+    if let Some(error) = query_error {
+        return Err(path_error(error));
+    }
+    if path_length == 0 {
+        return Err(ExecutablePathError::Unknown);
     }
 
-    Some(String::from_utf16_lossy(
+    Ok(String::from_utf16_lossy(
         &path_buffer[..path_length as usize],
     ))
+}
+
+fn path_error(error: u32) -> ExecutablePathError {
+    match error {
+        ERROR_ACCESS_DENIED => ExecutablePathError::AccessDenied,
+        ERROR_INVALID_PARAMETER => ExecutablePathError::ProcessUnavailable,
+        _ => ExecutablePathError::Unknown,
+    }
 }
 
 fn executable_name(path: &str) -> Option<String> {
