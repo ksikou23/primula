@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useTranslation } from "react-i18next";
 import {
   SidebarInset,
   SidebarProvider,
@@ -10,6 +12,16 @@ import "./App.css";
 
 function App() {
   const [activeFeature, setActiveFeature] = useState<FeatureId>("home");
+  const { t } = useTranslation();
+
+  useEffect(() => {
+    invoke("set_tray_menu_text", {
+      show: t("settings.general.tray.show"),
+      quit: t("settings.general.tray.quit"),
+    }).catch((error: unknown) => {
+      console.error("Failed to update tray menu language:", error);
+    });
+  }, [t]);
 
   return (
     <TooltipProvider>

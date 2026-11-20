@@ -86,6 +86,14 @@
       "title": "General",
       "appInformation": "App information",
       "version": "Version",
+      "tray": {
+        "title": "Keep in system tray",
+        "description": "Keep Primula running in the system tray when the window is closed.\nWe recommend keeping this on for future play tracking.",
+        "loadError": "Could not load the system tray setting.",
+        "saveError": "Could not save the system tray setting. Please try again.",
+        "show": "Show Primula",
+        "quit": "Quit Primula"
+      },
       "language": {
         "title": "Language",
         "description": "Choose the language used in the app.",

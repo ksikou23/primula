@@ -86,6 +86,14 @@
       "title": "一般",
       "appInformation": "アプリ情報",
       "version": "バージョン",
+      "tray": {
+        "title": "トレイに常駐する",
+        "description": "ウィンドウを閉じても、トレイに常駐してアプリを実行し続けます。\n今後プレイ記録を取るために、オンにしておくことをおすすめします。",
+        "loadError": "トレイ常駐の設定を読み込めませんでした。",
+        "saveError": "トレイ常駐の設定を保存できませんでした。再試行してください。",
+        "show": "Primulaを表示",
+        "quit": "Primulaを終了"
+      },
       "language": {
         "title": "言語",
         "description": "アプリで使用する言語を選択します。",
