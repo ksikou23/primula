@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { gameRegistrationEvents } from "../games/gameRegistrationEvents";
 import { HiddenExecutablesDialog } from "./HiddenExecutablesDialog";
 import { WindowListItem } from "./WindowListItem";
+import { useHiddenExecutables } from "./useHiddenExecutables";
 
 type WindowInfo = {
   title: string;
@@ -31,84 +32,10 @@ type RegistrationMessage =
   | "invalidGamePath"
   | "registerGameError";
 
-type HiddenExecutableSettings = {
-  names: string[];
-  loadFailed: boolean;
-};
-
 type SettingsError = "load" | "save" | null;
 
-const hiddenExecutableStorageKey = "primula-hidden-executables";
 const autoRefreshStorageKey = "primula-window-auto-refresh";
 const autoRefreshInterval = 5000;
-const defaultHiddenExecutables = [
-  "primula.exe",
-  "explorer.exe",
-  "taskmgr.exe",
-  "systemsettings.exe",
-  "windowsterminal.exe",
-  "notepad.exe",
-  "msedge.exe",
-  "chrome.exe",
-  "brave.exe",
-  "firefox.exe",
-  "winword.exe",
-  "excel.exe",
-  "powerpnt.exe",
-  "outlook.exe",
-  "onenote.exe",
-  "msaccess.exe",
-  "mspub.exe",
-];
-
-function normalizeExecutableName(exeName: string) {
-  return exeName.trim().toLowerCase();
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === "string");
-}
-
-function readHiddenExecutableSettings(): HiddenExecutableSettings {
-  try {
-    const storedSettings = window.localStorage.getItem(
-      hiddenExecutableStorageKey
-    );
-    if (storedSettings === null) {
-      return { names: [...defaultHiddenExecutables], loadFailed: false };
-    }
-
-    const parsedSettings: unknown = JSON.parse(storedSettings);
-    if (!isStringArray(parsedSettings)) {
-      throw new Error("Stored hidden executable settings are invalid.");
-    }
-
-    const uniqueNames = new Map<string, string>();
-    for (const exeName of parsedSettings) {
-      const trimmedName = exeName.trim();
-      const normalizedName = normalizeExecutableName(trimmedName);
-      if (normalizedName && !uniqueNames.has(normalizedName)) {
-        uniqueNames.set(normalizedName, trimmedName);
-      }
-    }
-
-    return { names: [...uniqueNames.values()], loadFailed: false };
-  } catch (error) {
-    console.error("Failed to load hidden executable settings:", error);
-    return { names: [], loadFailed: true };
-  }
-}
-
-function getHiddenExecutableIndex(exeName: string, hiddenNames: string[]) {
-  const normalizedName = normalizeExecutableName(exeName);
-  return hiddenNames.findIndex(
-    (hiddenName) => normalizeExecutableName(hiddenName) === normalizedName
-  );
-}
-
-function isExecutableHidden(exeName: string, hiddenNames: string[]) {
-  return getHiddenExecutableIndex(exeName, hiddenNames) !== -1;
-}
 
 function readAutoRefreshSettings() {
   try {
@@ -140,12 +67,15 @@ export function WindowFeature() {
   const { t } = useTranslation();
   const showHiddenExecutablesId = useId();
   const autoRefreshId = useId();
-  const [hiddenSettings, setHiddenSettings] = useState(
-    readHiddenExecutableSettings
-  );
-  const [settingsError, setSettingsError] = useState<SettingsError>(
-    hiddenSettings.loadFailed ? "load" : null
-  );
+  const {
+    hiddenSettings,
+    settingsError,
+    getHiddenExecutableIndex,
+    isExecutableHidden,
+    hideExecutable,
+    showExecutable,
+    resetHiddenExecutables,
+  } = useHiddenExecutables();
   const [windows, setWindows] = useState<WindowInfo[] | null>(null);
   const [registrationRevision, setRegistrationRevision] = useState(0);
   const registrationRevisionRef = useRef(0);
@@ -184,21 +114,21 @@ export function WindowFeature() {
         (windowInfo) =>
           showHiddenExecutables ||
           !windowInfo.exeName ||
-          !isExecutableHidden(windowInfo.exeName, hiddenSettings.names)
+          !isExecutableHidden(windowInfo.exeName)
       )
       .sort((a, b) => {
         const indexA = a.exeName
-          ? getHiddenExecutableIndex(a.exeName, hiddenSettings.names)
+          ? getHiddenExecutableIndex(a.exeName)
           : -1;
         const indexB = b.exeName
-          ? getHiddenExecutableIndex(b.exeName, hiddenSettings.names)
+          ? getHiddenExecutableIndex(b.exeName)
           : -1;
         return indexA - indexB;
       }) ?? null;
   const firstHiddenWindowIndex = displayedWindows?.findIndex(
     (windowInfo) =>
       windowInfo.exeName !== null &&
-      isExecutableHidden(windowInfo.exeName, hiddenSettings.names)
+      isExecutableHidden(windowInfo.exeName)
   );
 
   useEffect(() => {
@@ -242,48 +172,6 @@ export function WindowFeature() {
       cancelled = true;
     };
   }, [windows, registrationRevision, currentCheck]);
-
-  function saveHiddenExecutables(names: string[]) {
-    try {
-      window.localStorage.setItem(
-        hiddenExecutableStorageKey,
-        JSON.stringify(names)
-      );
-    } catch (error) {
-      console.error("Failed to save hidden executable settings:", error);
-      setSettingsError("save");
-      return false;
-    }
-
-    setHiddenSettings({ names, loadFailed: false });
-    setSettingsError(null);
-    return true;
-  }
-
-  function hideExecutable(exeName: string) {
-    if (hiddenSettings.loadFailed) {
-      setSettingsError("load");
-      return false;
-    }
-    if (isExecutableHidden(exeName, hiddenSettings.names)) {
-      return false;
-    }
-
-    return saveHiddenExecutables([
-      ...hiddenSettings.names,
-      exeName.trim(),
-    ]);
-  }
-
-  function showExecutable(exeName: string) {
-    saveHiddenExecutables(
-      hiddenSettings.names.filter(
-        (hiddenName) =>
-          normalizeExecutableName(hiddenName) !==
-          normalizeExecutableName(exeName)
-      )
-    );
-  }
 
   const loadWindows = useCallback(async () => {
     if (isLoadingRef.current) {
@@ -409,10 +297,10 @@ export function WindowFeature() {
             names={hiddenSettings.names}
             loadFailed={hiddenSettings.loadFailed}
             saveFailed={settingsError === "save"}
-            isHidden={(exeName) => isExecutableHidden(exeName, hiddenSettings.names)}
+            isHidden={isExecutableHidden}
             onAdd={hideExecutable}
             onShow={showExecutable}
-            onReset={() => saveHiddenExecutables([...defaultHiddenExecutables])}
+            onReset={resetHiddenExecutables}
           />
           {hiddenSettings.names.length > 0 && (
             <div className="flex items-center gap-2">
@@ -501,10 +389,7 @@ export function WindowFeature() {
             {displayedWindows.map((windowInfo, index) => {
               const isHidden =
                 windowInfo.exeName !== null &&
-                isExecutableHidden(
-                  windowInfo.exeName,
-                  hiddenSettings.names
-                );
+                isExecutableHidden(windowInfo.exeName);
 
               return (
                 <Fragment key={`${windowInfo.title}-${index}`}>
