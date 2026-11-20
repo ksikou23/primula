@@ -4,6 +4,7 @@ import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { gameRegistrationEvents } from "./gameRegistrationEvents";
 
 type Game = {
   gameId: string;
@@ -24,26 +25,38 @@ export function GamesFeature() {
   const [deleteError, setDeleteError] = useState<"notFound" | "failed" | null>(null);
   const [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false);
+  const deletedGameIdsRef = useRef(new Set<string>());
   const [deleted, setDeleted] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    invoke<Game[]>("list_games")
-      .then((games) => {
-        if (!cancelled) {
-          setState({ status: "loaded", games });
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          if (error !== "unsupported_platform") {
-            console.error("Failed to retrieve games:", error);
+    let requestId = 0;
+    function loadGames() {
+      const currentRequest = ++requestId;
+      invoke<Game[]>("list_games")
+        .then((games) => {
+          if (!cancelled && currentRequest === requestId) {
+            setState({
+              status: "loaded",
+              games: games.filter((game) => !deletedGameIdsRef.current.has(game.gameId)),
+            });
           }
-          setState({ status: "error", unsupported: error === "unsupported_platform" });
-        }
-      });
+        })
+        .catch((error: unknown) => {
+          if (!cancelled && currentRequest === requestId) {
+            if (error !== "unsupported_platform") {
+              console.error("Failed to retrieve games:", error);
+            }
+            setState({ status: "error", unsupported: error === "unsupported_platform" });
+          }
+        });
+    }
+
+    gameRegistrationEvents.addEventListener("change", loadGames);
+    loadGames();
     return () => {
       cancelled = true;
+      gameRegistrationEvents.removeEventListener("change", loadGames);
     };
   }, []);
 
@@ -56,6 +69,7 @@ export function GamesFeature() {
     setDeleteError(null);
     try {
       await invoke("delete_game", { gameId: selectedGame.gameId });
+      deletedGameIdsRef.current.add(selectedGame.gameId);
       setState((current) =>
         current.status === "loaded"
           ? {

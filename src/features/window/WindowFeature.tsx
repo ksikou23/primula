@@ -8,6 +8,7 @@ import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { gameRegistrationEvents } from "../games/gameRegistrationEvents";
 
 type WindowInfo = {
   title: string;
@@ -209,6 +210,18 @@ export function WindowFeature() {
   );
 
   useEffect(() => {
+    function invalidateRegistrationCheck() {
+      registrationRevisionRef.current += 1;
+      setRegistrationRevision(registrationRevisionRef.current);
+    }
+
+    gameRegistrationEvents.addEventListener("change", invalidateRegistrationCheck);
+    return () => {
+      gameRegistrationEvents.removeEventListener("change", invalidateRegistrationCheck);
+    };
+  }, []);
+
+  useEffect(() => {
     if (windows === null || currentCheck !== null) {
       return;
     }
@@ -332,11 +345,6 @@ export function WindowFeature() {
     }
   }, [t]);
 
-  function invalidateRegistrationCheck() {
-    registrationRevisionRef.current += 1;
-    setRegistrationRevision(registrationRevisionRef.current);
-  }
-
   async function registerGame(windowInfo: WindowInfo) {
     if (registeringRef.current) {
       return;
@@ -360,11 +368,11 @@ export function WindowFeature() {
         title: windowInfo.title,
       });
       setRegistrationMessage("registered");
-      invalidateRegistrationCheck();
+      gameRegistrationEvents.dispatchEvent(new Event("change"));
     } catch (error) {
       if (error === "duplicate") {
         setRegistrationMessage("duplicateGame");
-        invalidateRegistrationCheck();
+        gameRegistrationEvents.dispatchEvent(new Event("change"));
       } else if (error === "invalid_title") {
         setRegistrationMessage("invalidGameTitle");
       } else if (error === "invalid_path") {
