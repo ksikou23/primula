@@ -6,14 +6,18 @@ pub(crate) mod processes;
 mod win32;
 #[cfg(target_os = "windows")]
 pub(crate) use win32::executable_path;
+#[cfg(target_os = "windows")]
+pub(crate) use win32::list_windows as enumerate_windows;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WindowInfo {
-    title: String,
-    exe_name: Option<String>,
-    exe_path: Option<String>,
-    exe_path_error: Option<ExecutablePathError>,
+    pub(crate) title: String,
+    pub(crate) exe_name: Option<String>,
+    pub(crate) exe_path: Option<String>,
+    pub(crate) exe_path_error: Option<ExecutablePathError>,
+    #[serde(skip_serializing)]
+    pub(crate) process_id: u32,
 }
 
 #[derive(Debug, serde::Serialize)]

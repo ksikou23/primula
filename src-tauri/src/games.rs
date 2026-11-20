@@ -12,6 +12,7 @@ pub(crate) struct Game {
 pub(crate) struct RunningGames {
     games: Vec<Game>,
     incomplete: bool,
+    title_update_failed: bool,
 }
 
 #[cfg(target_os = "windows")]
@@ -30,7 +31,9 @@ mod storage {
     };
 
     use super::{Game, RunningGames};
-    use crate::windows::{ExecutablePathError, executable_path, processes};
+    use crate::windows::{
+        ExecutablePathError, WindowInfo, enumerate_windows, executable_path, processes,
+    };
 
     type StorageResult<T> = Result<T, Box<dyn Error>>;
     const DATABASE_NAME: &str = "primula.sqlite3";
@@ -301,7 +304,77 @@ mod storage {
                 .filter_map(|(game, running)| running.then_some(game))
                 .collect(),
             incomplete,
+            title_update_failed: false,
         })
+    }
+
+    fn update_latest_titles(
+        connection: &mut Connection,
+        comparison_failed: &AtomicBool,
+        games: &[Game],
+        windows: &[WindowInfo],
+        processes: &[processes::ProcessInfo],
+    ) -> StorageResult<bool> {
+        let paths = windows
+            .iter()
+            .filter_map(|window| window.exe_path.as_ref().map(|path| (path, &window.title)))
+            .map(|(path, title)| Ok((normalize_path(path)?, title)))
+            .collect::<StorageResult<Vec<_>>>()?;
+        let mut updates = Vec::new();
+        let mut incomplete = false;
+        for game in games {
+            let name = Path::new(&game.executable_path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("Registered executable path has no valid file name")?;
+            let uncertain = windows.iter().any(|window| {
+                if window.exe_path.is_some()
+                    || matches!(
+                        window.exe_path_error,
+                        Some(ExecutablePathError::ProcessUnavailable)
+                    )
+                {
+                    return false;
+                }
+                match processes
+                    .iter()
+                    .find(|process| process.id == window.process_id)
+                {
+                    Some(process) => {
+                        compare_paths(name, &process.name, comparison_failed) == Ordering::Equal
+                    }
+                    None => true,
+                }
+            });
+            if uncertain {
+                incomplete = true;
+                continue;
+            }
+            let mut matching = paths.iter().filter(|(path, _)| {
+                compare_paths(path, &game.executable_path, comparison_failed) == Ordering::Equal
+            });
+            if let Some((_, title)) = matching.next() {
+                if matching.next().is_none() && !title.trim().is_empty() {
+                    updates.push((game, title));
+                }
+            }
+        }
+        check_comparison(comparison_failed)?;
+        if updates.is_empty() {
+            return Ok(incomplete);
+        }
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (game, title) in updates {
+            transaction.execute(
+                "UPDATE games SET latest_window_title = ?1
+                 WHERE game_id = ?2 AND executable_path = ?3
+                 AND (latest_window_title IS NULL OR latest_window_title != ?1)",
+                params![title, game.game_id, game.executable_path],
+            )?;
+        }
+        check_comparison(comparison_failed)?;
+        transaction.commit()?;
+        Ok(incomplete)
     }
 
     pub(super) fn list_running(app: &tauri::AppHandle) -> StorageResult<RunningGames> {
@@ -310,10 +383,36 @@ mod storage {
             return Ok(RunningGames {
                 games,
                 incomplete: false,
+                title_update_failed: false,
             });
         }
         let processes = processes::list_processes()?;
-        find_running_games(games, &processes, executable_path)
+        let mut running = find_running_games(games, &processes, executable_path)?;
+        if !running.games.is_empty() {
+            let result = (|| -> StorageResult<bool> {
+                let windows = enumerate_windows().map_err(std::io::Error::other)?;
+                let (mut connection, comparison_failed) = open_database(&database_path(app)?)?;
+                update_latest_titles(
+                    &mut connection,
+                    &comparison_failed,
+                    &running.games,
+                    &windows,
+                    &processes,
+                )
+            })();
+            match result {
+                Ok(true) => {
+                    eprintln!("Could not inspect some windows for running games");
+                    running.title_update_failed = true;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!("Failed to update latest window titles: {error}");
+                    running.title_update_failed = true;
+                }
+            }
+        }
+        Ok(running)
     }
 
     fn remove_game(
@@ -371,6 +470,146 @@ mod storage {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        fn window(title: &str, path: Option<&str>) -> WindowInfo {
+            WindowInfo {
+                title: title.to_owned(),
+                exe_name: None,
+                exe_path: path.map(str::to_owned),
+                exe_path_error: None,
+                process_id: 1,
+            }
+        }
+
+        #[test]
+        fn updates_latest_title_only_for_a_single_running_window() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\Å\game.exe", "Original").unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\other.exe", "Other").unwrap();
+            let processes = [
+                processes::ProcessInfo {
+                    id: 1,
+                    name: "game.exe".into(),
+                },
+                processes::ProcessInfo {
+                    id: 2,
+                    name: "unrelated.exe".into(),
+                },
+            ];
+            let running = find_running_games(read_games(&db).unwrap(), &processes, |_| {
+                Ok(r"c:/games/å/game.exe".into())
+            })
+            .unwrap();
+            let titles = |db: &Connection, path: &str| {
+                db.query_row(
+                    "SELECT registered_window_title, latest_window_title FROM games
+                     WHERE executable_path = ?1",
+                    [path],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .unwrap()
+            };
+            let path = r"C:\Games\Å\game.exe";
+            update_latest_titles(
+                &mut db,
+                &flag,
+                &running.games,
+                &[
+                    window("Latest", Some(r"c:/games/å/other/../GAME.exe")),
+                    window("Not running", Some(r"C:\Games\other.exe")),
+                    WindowInfo {
+                        process_id: 2,
+                        ..window("Unknown", None)
+                    },
+                ],
+                &processes,
+            )
+            .unwrap();
+            assert_eq!(titles(&db, path), ("Original".into(), "Latest".into()));
+            assert_eq!(
+                titles(&db, r"C:\Games\other.exe"),
+                ("Other".into(), "Other".into())
+            );
+            for windows in [
+                vec![],
+                vec![window("  ", Some(path))],
+                vec![window("One", Some(path)), window("Two", Some(path))],
+                vec![window("One", Some(path)), window("  ", Some(path))],
+            ] {
+                update_latest_titles(&mut db, &flag, &running.games, &windows, &processes).unwrap();
+                assert_eq!(titles(&db, path).1, "Latest");
+            }
+            assert_eq!(read_games(&db).unwrap()[1].title, "Original");
+        }
+
+        #[test]
+        fn invalid_window_path_does_not_save_partial_title_updates() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Original").unwrap();
+            let games = read_games(&db).unwrap();
+            let result = update_latest_titles(
+                &mut db,
+                &flag,
+                &games,
+                &[
+                    window("Latest", Some(r"C:\Games\game.exe")),
+                    window("Invalid", Some("relative.exe")),
+                ],
+                &[],
+            );
+            assert!(result.is_err());
+            let latest: String = db
+                .query_row("SELECT latest_window_title FROM games", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(latest, "Original");
+        }
+
+        #[test]
+        fn inaccessible_possible_window_preserves_only_the_affected_title() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Original").unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\other.exe", "Other").unwrap();
+            let games = read_games(&db).unwrap();
+            let processes = [
+                processes::ProcessInfo {
+                    id: 1,
+                    name: "game.exe".into(),
+                },
+                processes::ProcessInfo {
+                    id: 2,
+                    name: "other.exe".into(),
+                },
+                processes::ProcessInfo {
+                    id: 3,
+                    name: "GAME.exe".into(),
+                },
+            ];
+            let mut windows = [
+                window("Latest", Some(r"C:\Games\game.exe")),
+                window("Other latest", Some(r"C:\Games\other.exe")),
+                WindowInfo {
+                    process_id: 3,
+                    exe_path_error: Some(ExecutablePathError::AccessDenied),
+                    ..window("Unknown", None)
+                },
+            ];
+            assert!(update_latest_titles(&mut db, &flag, &games, &windows, &processes).unwrap());
+            let latest = |db: &Connection, path: &str| {
+                db.query_row(
+                    "SELECT latest_window_title FROM games WHERE executable_path = ?1",
+                    [path],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap()
+            };
+            assert_eq!(latest(&db, r"C:\Games\game.exe"), "Original");
+            assert_eq!(latest(&db, r"C:\Games\other.exe"), "Other latest");
+            windows[2].exe_path_error = Some(ExecutablePathError::ProcessUnavailable);
+            assert!(!update_latest_titles(&mut db, &flag, &games, &windows, &processes).unwrap());
+            assert_eq!(latest(&db, r"C:\Games\game.exe"), "Latest");
+        }
 
         #[test]
         fn running_games_use_full_normalized_paths_and_report_inaccessible_candidates() {

@@ -11,6 +11,7 @@ type RunningGame = {
 type RunningGamesResult = {
   games: RunningGame[];
   incomplete: boolean;
+  titleUpdateFailed: boolean;
 };
 
 type RunningGamesState =
@@ -89,6 +90,11 @@ export function RunningGames() {
           {state.result.incomplete && (
             <p role="alert" className="text-sm text-destructive">
               {t("home.runningGamesIncomplete")}
+            </p>
+          )}
+          {state.result.titleUpdateFailed && (
+            <p role="alert" className="text-sm text-destructive">
+              {t("home.latestWindowTitleUpdateError")}
             </p>
           )}
           {state.result.games.length > 0 ? (

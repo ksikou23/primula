@@ -18,6 +18,7 @@
     "runningGamesError": "Could not retrieve running games. The app will retry automatically.",
     "runningGamesUnsupported": "Checking running games is only available on Windows.",
     "runningGamesIncomplete": "Some processes could not be inspected, so not all running games may be shown.",
+    "latestWindowTitleUpdateError": "Could not update the latest window titles. The app will retry automatically.",
     "noRunningGames": "No registered games are running.",
     "windowListTitle": "Open windows",
     "loadWindows": "Refresh",

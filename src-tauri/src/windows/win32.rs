@@ -10,7 +10,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::core::BOOL;
 
-pub(super) fn list_windows() -> Result<Vec<WindowInfo>, String> {
+pub(crate) fn list_windows() -> Result<Vec<WindowInfo>, String> {
     let mut windows = Vec::new();
     let enumeration_succeeded = unsafe {
         EnumWindows(
@@ -59,6 +59,7 @@ unsafe extern "system" fn collect_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
         exe_name,
         exe_path,
         exe_path_error,
+        process_id,
     });
 
     1
