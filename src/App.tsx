@@ -9,7 +9,7 @@ import { featureRegistry, type FeatureId } from "./features/featureRegistry";
 import "./App.css";
 
 function App() {
-  const [activeFeature, setActiveFeature] = useState<FeatureId>("greeting");
+  const [activeFeature, setActiveFeature] = useState<FeatureId>("home");
 
   return (
     <TooltipProvider>

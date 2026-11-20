@@ -1,13 +1,13 @@
-import { MessageCircle, Settings2 } from "lucide-react";
-import { GreetingFeature } from "./greeting/GreetingFeature";
+import { Home, Settings2 } from "lucide-react";
+import { HomeFeature } from "./home/HomeFeature";
 import { SettingsFeature } from "./settings/SettingsFeature";
 
 export const featureRegistry = [
   {
-    id: "greeting",
-    labelKey: "navigation.greeting",
-    icon: MessageCircle,
-    component: GreetingFeature,
+    id: "home",
+    labelKey: "navigation.home",
+    icon: Home,
+    component: HomeFeature,
   },
   {
     id: "settings",
