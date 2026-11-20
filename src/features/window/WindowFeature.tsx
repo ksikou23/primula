@@ -1,14 +1,12 @@
 import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AlertDialog } from "@base-ui/react/alert-dialog";
-import { Dialog } from "@base-ui/react/dialog";
 import { Switch } from "@base-ui/react/switch";
-import { Eye, EyeOff, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { gameRegistrationEvents } from "../games/gameRegistrationEvents";
+import { HiddenExecutablesDialog } from "./HiddenExecutablesDialog";
+import { WindowListItem } from "./WindowListItem";
 
 type WindowInfo = {
   title: string;
@@ -39,7 +37,6 @@ type HiddenExecutableSettings = {
 };
 
 type SettingsError = "load" | "save" | null;
-type NewExecutableError = "empty" | "invalid" | "duplicate" | null;
 
 const hiddenExecutableStorageKey = "primula-hidden-executables";
 const autoRefreshStorageKey = "primula-window-auto-refresh";
@@ -143,7 +140,6 @@ export function WindowFeature() {
   const { t } = useTranslation();
   const showHiddenExecutablesId = useId();
   const autoRefreshId = useId();
-  const newExecutableErrorId = useId();
   const [hiddenSettings, setHiddenSettings] = useState(
     readHiddenExecutableSettings
   );
@@ -161,10 +157,6 @@ export function WindowFeature() {
     autoRefresh.loadFailed ? "load" : null
   );
   const [showHiddenExecutables, setShowHiddenExecutables] = useState(false);
-  const [newExecutable, setNewExecutable] = useState("");
-  const [newExecutableError, setNewExecutableError] =
-    useState<NewExecutableError>(null);
-  const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [registrationMessage, setRegistrationMessage] =
     useState<RegistrationMessage | null>(null);
@@ -281,26 +273,6 @@ export function WindowFeature() {
       ...hiddenSettings.names,
       exeName.trim(),
     ]);
-  }
-
-  function addHiddenExecutable() {
-    const exeName = newExecutable.trim();
-    if (!exeName) {
-      setNewExecutableError("empty");
-      return;
-    }
-    if (/[\\/:*?"<>|\x00-\x1f]/.test(exeName)) {
-      setNewExecutableError("invalid");
-      return;
-    }
-    if (isExecutableHidden(exeName, hiddenSettings.names)) {
-      setNewExecutableError("duplicate");
-      return;
-    }
-    if (hideExecutable(exeName)) {
-      setNewExecutable("");
-      setNewExecutableError(null);
-    }
   }
 
   function showExecutable(exeName: string) {
@@ -433,147 +405,15 @@ export function WindowFeature() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Dialog.Root>
-            <Dialog.Trigger
-              render={<Button type="button" variant="outline" />}
-            >
-              {t("home.hiddenExecutables")}
-            </Dialog.Trigger>
-            <Dialog.Portal>
-              <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
-              <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
-                <Dialog.Title className="text-lg font-semibold">
-                  {t("home.hiddenExecutables")}
-                </Dialog.Title>
-                <Dialog.Description className="text-sm text-muted-foreground">
-                  {t("home.hiddenExecutablesCaseInsensitive")}
-                </Dialog.Description>
-                {hiddenSettings.loadFailed && (
-                  <p role="alert" className="text-sm text-destructive">
-                    {t("home.loadHiddenExecutablesError")}
-                  </p>
-                )}
-                {settingsError === "save" && (
-                  <p role="alert" className="text-sm text-destructive">
-                    {t("home.saveHiddenExecutablesError")}
-                  </p>
-                )}
-                {hiddenSettings.names.length > 0 ? (
-                  <ul className="min-h-0 space-y-2 overflow-y-auto">
-                    {hiddenSettings.names.map((exeName, index) => (
-                      <li
-                        key={`${normalizeExecutableName(exeName)}-${index}`}
-                        className="flex items-center justify-between gap-4 rounded-lg border border-border bg-card p-4 text-card-foreground"
-                      >
-                        <p className="break-all text-sm">{exeName}</p>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => showExecutable(exeName)}
-                          aria-label={t("home.showExecutable", { exeName })}
-                          className="shrink-0"
-                        >
-                          <Eye aria-hidden="true" />
-                          {t("home.show")}
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : !hiddenSettings.loadFailed ? (
-                  <p className="text-sm text-muted-foreground">
-                    {t("home.noHiddenExecutables")}
-                  </p>
-                ) : null}
-                <form
-                  className="space-y-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    addHiddenExecutable();
-                  }}
-                >
-                  <div className="flex items-center gap-2">
-                    <Input
-                      aria-label={t("home.executableName")}
-                      value={newExecutable}
-                      onChange={(event) => {
-                        setNewExecutable(event.currentTarget.value);
-                        setNewExecutableError(null);
-                      }}
-                      placeholder={t("home.executableNamePlaceholder")}
-                      disabled={hiddenSettings.loadFailed}
-                      aria-invalid={newExecutableError !== null}
-                      aria-describedby={
-                        newExecutableError ? newExecutableErrorId : undefined
-                      }
-                    />
-                    <Button type="submit" disabled={hiddenSettings.loadFailed}>
-                      {t("home.addExecutable")}
-                    </Button>
-                  </div>
-                  {newExecutableError !== null && (
-                    <p
-                      id={newExecutableErrorId}
-                      role="alert"
-                      className="text-sm text-destructive"
-                    >
-                      {t(
-                        newExecutableError === "empty"
-                          ? "home.emptyExecutableName"
-                          : newExecutableError === "invalid"
-                            ? "home.invalidExecutableName"
-                            : "home.duplicateExecutableName"
-                      )}
-                    </p>
-                  )}
-                </form>
-                <div className="flex flex-wrap justify-end gap-2">
-                  <AlertDialog.Root
-                    open={resetDialogOpen}
-                    onOpenChange={setResetDialogOpen}
-                  >
-                    <AlertDialog.Trigger
-                      render={<Button type="button" variant="outline" />}
-                    >
-                      {t("home.resetHiddenExecutables")}
-                    </AlertDialog.Trigger>
-                    <AlertDialog.Portal>
-                      <AlertDialog.Backdrop className="fixed inset-0 z-[60] bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
-                      <AlertDialog.Popup className="fixed top-1/2 left-1/2 z-[60] flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
-                        <AlertDialog.Title className="text-lg font-semibold">
-                          {t("home.resetHiddenExecutables")}
-                        </AlertDialog.Title>
-                        <AlertDialog.Description className="text-sm text-muted-foreground">
-                          {t("home.resetHiddenExecutablesConfirmation")}
-                        </AlertDialog.Description>
-                        <div className="flex flex-wrap justify-end gap-2">
-                          <AlertDialog.Close
-                            render={<Button type="button" variant="outline" />}
-                          >
-                            {t("common.cancel")}
-                          </AlertDialog.Close>
-                          <Button
-                            type="button"
-                            variant="destructive"
-                            onClick={() => {
-                              saveHiddenExecutables([...defaultHiddenExecutables]);
-                              setResetDialogOpen(false);
-                            }}
-                          >
-                            {t("home.resetHiddenExecutables")}
-                          </Button>
-                        </div>
-                      </AlertDialog.Popup>
-                    </AlertDialog.Portal>
-                  </AlertDialog.Root>
-                  <Dialog.Close
-                    render={<Button type="button" variant="outline" />}
-                  >
-                    {t("common.close")}
-                  </Dialog.Close>
-                </div>
-              </Dialog.Popup>
-            </Dialog.Portal>
-          </Dialog.Root>
+          <HiddenExecutablesDialog
+            names={hiddenSettings.names}
+            loadFailed={hiddenSettings.loadFailed}
+            saveFailed={settingsError === "save"}
+            isHidden={(exeName) => isExecutableHidden(exeName, hiddenSettings.names)}
+            onAdd={hideExecutable}
+            onShow={showExecutable}
+            onReset={() => saveHiddenExecutables([...defaultHiddenExecutables])}
+          />
           {hiddenSettings.names.length > 0 && (
             <div className="flex items-center gap-2">
               <Switch.Root
@@ -673,81 +513,25 @@ export function WindowFeature() {
                       <div className="border-t border-border" />
                     </li>
                   )}
-                  <li
-                    className={cn(
-                      "flex items-start justify-between gap-4 rounded-lg border border-border p-4 text-card-foreground",
-                      isHidden ? "bg-muted/50" : "bg-card"
-                    )}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p
-                        title={windowInfo.title}
-                        className={cn(
-                          "truncate text-lg font-semibold",
-                          isHidden && "text-muted-foreground"
-                        )}
-                      >
-                        {windowInfo.title}
-                      </p>
-                      <p
-                        title={windowInfo.exePath ?? undefined}
-                        className="break-all text-sm text-muted-foreground"
-                      >
-                        {windowInfo.exeName ?? t("home.exeNameUnavailable")}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 flex-col items-end gap-1">
-                      <Button
-                        size="sm"
-                        disabled={registering || registrationCheckFailed}
-                        onClick={() => void registerGame(windowInfo)}
-                        aria-label={t("home.registerWindow", {
-                          title: windowInfo.title,
-                        })}
-                      >
-                        <Plus aria-hidden="true" />
-                        {t("home.registerGame")}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={
-                          hiddenSettings.loadFailed || !windowInfo.exeName?.trim()
-                        }
-                        onClick={() => {
-                          if (!windowInfo.exeName) {
-                            return;
-                          }
-                          if (isHidden) {
-                            showExecutable(windowInfo.exeName);
-                          } else {
-                            hideExecutable(windowInfo.exeName);
-                          }
-                        }}
-                        aria-label={t(
-                          isHidden ? "home.showExecutable" : "home.hideExecutable",
-                          {
-                            exeName:
-                              windowInfo.exeName ??
-                              t("home.exeNameUnavailable"),
-                          }
-                        )}
-                        className="shrink-0"
-                      >
-                        {isHidden ? (
-                          <Eye aria-hidden="true" />
-                        ) : (
-                          <EyeOff aria-hidden="true" />
-                        )}
-                        {t(isHidden ? "home.show" : "home.hide")}
-                      </Button>
-                      {isHidden && (
-                        <p className="max-w-40 break-words text-right text-xs text-muted-foreground">
-                          {t("home.hiddenStatus")}
-                        </p>
-                      )}
-                    </div>
-                  </li>
+                  <WindowListItem
+                    title={windowInfo.title}
+                    exeName={windowInfo.exeName}
+                    exePath={windowInfo.exePath}
+                    isHidden={isHidden}
+                    registrationDisabled={registering || registrationCheckFailed}
+                    hiddenSettingsLoadFailed={hiddenSettings.loadFailed}
+                    onRegister={() => void registerGame(windowInfo)}
+                    onToggleHidden={() => {
+                      if (!windowInfo.exeName) {
+                        return;
+                      }
+                      if (isHidden) {
+                        showExecutable(windowInfo.exeName);
+                      } else {
+                        hideExecutable(windowInfo.exeName);
+                      }
+                    }}
+                  />
                 </Fragment>
               );
             })}
