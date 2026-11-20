@@ -63,7 +63,7 @@ fn settings_path(app: &tauri::AppHandle) -> tauri::Result<std::path::PathBuf> {
     Ok(app.path().app_config_dir()?.join(SETTINGS_FILE))
 }
 
-fn show_window(app: &tauri::AppHandle) {
+pub(crate) fn show_window(app: &tauri::AppHandle) {
     match app.get_webview_window("main") {
         Some(window) => {
             if let Err(error) = window
