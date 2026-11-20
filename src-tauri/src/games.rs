@@ -1,4 +1,4 @@
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Game {
     game_id: String,
@@ -7,7 +7,7 @@ pub(crate) struct Game {
     registered_at: String,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RunningGames {
     games: Vec<Game>,
@@ -378,7 +378,21 @@ mod storage {
     }
 
     pub(super) fn list_running(app: &tauri::AppHandle) -> StorageResult<RunningGames> {
-        let games = list(app)?;
+        list_running_at(&database_path(app)?)
+    }
+
+    fn list_running_at(path: &Path) -> StorageResult<RunningGames> {
+        if !path.try_exists()? {
+            return Ok(RunningGames {
+                games: Vec::new(),
+                incomplete: false,
+                title_update_failed: false,
+            });
+        }
+        let (connection, comparison_failed) = open_database(path)?;
+        let games = read_games(&connection)?;
+        check_comparison(&comparison_failed)?;
+        drop(connection);
         if games.is_empty() {
             return Ok(RunningGames {
                 games,
@@ -391,7 +405,7 @@ mod storage {
         if !running.games.is_empty() {
             let result = (|| -> StorageResult<bool> {
                 let windows = enumerate_windows().map_err(std::io::Error::other)?;
-                let (mut connection, comparison_failed) = open_database(&database_path(app)?)?;
+                let (mut connection, comparison_failed) = open_database(path)?;
                 update_latest_titles(
                     &mut connection,
                     &comparison_failed,
@@ -470,6 +484,60 @@ mod storage {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn monitor_detects_registration_and_deletion_without_a_window() {
+            let directory =
+                std::env::temp_dir().join(format!("primula-monitor-test-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&directory).unwrap();
+            let path = directory.join(DATABASE_NAME);
+            let (mut db, flag) = open_database(&path).unwrap();
+            let executable = std::env::current_exe().unwrap();
+            let executable = normalize_path(executable.to_str().unwrap()).unwrap();
+
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let (observed, results) = std::sync::mpsc::channel();
+            let monitor_path = path.clone();
+            let worker = std::thread::spawn(move || {
+                crate::running_games::run_monitor(receiver, Duration::from_secs(60), || {
+                    observed
+                        .send(list_running_at(&monitor_path).unwrap())
+                        .unwrap();
+                });
+            });
+
+            assert!(
+                results
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .games
+                    .is_empty()
+            );
+            insert_game(&mut db, &flag, &executable, "Test game").unwrap();
+            sender
+                .send(crate::running_games::MonitorCommand::Refresh)
+                .unwrap();
+            let running = results.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(running.games.len(), 1);
+            assert_eq!(running.games[0].executable_path, executable);
+            remove_game(&mut db, &flag, &running.games[0].game_id).unwrap();
+            sender
+                .send(crate::running_games::MonitorCommand::Refresh)
+                .unwrap();
+            assert!(
+                results
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .games
+                    .is_empty()
+            );
+
+            drop(sender);
+            worker.join().unwrap();
+            drop(db);
+            std::fs::remove_file(path).unwrap();
+            std::fs::remove_dir(directory).unwrap();
+        }
 
         fn window(title: &str, path: Option<&str>) -> WindowInfo {
             WindowInfo {
@@ -907,11 +975,10 @@ mod storage {
     }
 }
 
-#[tauri::command]
-pub(crate) async fn list_running_games(app: tauri::AppHandle) -> Result<RunningGames, String> {
+pub(crate) fn list_running_games(app: &tauri::AppHandle) -> Result<RunningGames, String> {
     #[cfg(target_os = "windows")]
     {
-        storage::list_running(&app).map_err(|error| {
+        storage::list_running(app).map_err(|error| {
             eprintln!("Failed to retrieve running games: {error}");
             "running_games_error".to_owned()
         })
@@ -931,7 +998,9 @@ pub(crate) async fn register_game(
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        storage::register(&app, &exe_path, &title)
+        storage::register(&app, &exe_path, &title)?;
+        crate::running_games::request_refresh(&app);
+        Ok(())
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -982,7 +1051,10 @@ pub(crate) async fn delete_game(app: tauri::AppHandle, game_id: String) -> Resul
     #[cfg(target_os = "windows")]
     {
         match storage::remove(&app, &game_id) {
-            Ok(true) => Ok(()),
+            Ok(true) => {
+                crate::running_games::request_refresh(&app);
+                Ok(())
+            }
             Ok(false) => Err("not_found".to_owned()),
             Err(error) => {
                 eprintln!("Failed to delete game: {error}");

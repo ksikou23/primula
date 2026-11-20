@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
-import { gameRegistrationEvents } from "../games/gameRegistrationEvents";
 
 type RunningGame = {
   gameId: string;
@@ -16,10 +15,10 @@ type RunningGamesResult = {
 
 type RunningGamesState =
   | { status: "loading" }
-  | { status: "error"; unsupported: boolean }
+  | { status: "error"; error: string }
   | { status: "loaded"; result: RunningGamesResult };
 
-const refreshInterval = 5000;
+const displayRefreshInterval = 1000;
 
 export function RunningGames() {
   const { t } = useTranslation();
@@ -28,49 +27,38 @@ export function RunningGames() {
   useEffect(() => {
     let cancelled = false;
     let loading = false;
-    let pending = false;
-
     async function load() {
       if (loading) {
         return;
       }
       loading = true;
       try {
-        const result = await invoke<RunningGamesResult>("list_running_games");
-        if (!cancelled && !pending) {
-          setState({ status: "loaded", result });
+        const result = await invoke<RunningGamesState>("get_running_games");
+        if (!cancelled) {
+          setState(result);
         }
       } catch (error) {
-        if (!cancelled && !pending) {
-          if (error !== "unsupported_platform") {
-            console.error("Failed to retrieve running games:", error);
-          }
-          setState({ status: "error", unsupported: error === "unsupported_platform" });
+        if (!cancelled) {
+          console.error("Failed to retrieve running games:", error);
+          setState({ status: "error", error: "running_games_error" });
         }
       } finally {
         loading = false;
-        if (!cancelled && pending) {
-          pending = false;
-          void load();
-        }
       }
     }
 
-    function onRegistrationChange() {
-      if (loading) {
-        pending = true;
-      } else {
+    void load();
+    const timer = window.setInterval(() => void load(), displayRefreshInterval);
+    function onVisibilityChange() {
+      if (document.visibilityState === "visible") {
         void load();
       }
     }
-
-    gameRegistrationEvents.addEventListener("change", onRegistrationChange);
-    void load();
-    const timer = window.setInterval(() => void load(), refreshInterval);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
-      gameRegistrationEvents.removeEventListener("change", onRegistrationChange);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, []);
 
@@ -83,7 +71,7 @@ export function RunningGames() {
         </p>
       ) : state.status === "error" ? (
         <p role="alert" className="text-sm text-destructive">
-          {t(state.unsupported ? "home.runningGamesUnsupported" : "home.runningGamesError")}
+          {t(state.error === "unsupported_platform" ? "home.runningGamesUnsupported" : "home.runningGamesError")}
         </p>
       ) : (
         <>
