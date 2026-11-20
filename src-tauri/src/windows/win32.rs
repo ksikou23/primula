@@ -64,7 +64,7 @@ unsafe extern "system" fn collect_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
     1
 }
 
-fn executable_path(process_id: u32) -> Result<String, ExecutablePathError> {
+pub(crate) fn executable_path(process_id: u32) -> Result<String, ExecutablePathError> {
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
     if process.is_null() {
         return Err(path_error(unsafe { GetLastError() }));

@@ -13,6 +13,12 @@
   },
   "home": {
     "title": "Home",
+    "runningGamesTitle": "Running games",
+    "runningGamesLoading": "Checking running games.",
+    "runningGamesError": "Could not retrieve running games. The app will retry automatically.",
+    "runningGamesUnsupported": "Checking running games is only available on Windows.",
+    "runningGamesIncomplete": "Some processes could not be inspected, so not all running games may be shown.",
+    "noRunningGames": "No registered games are running.",
     "windowListTitle": "Open windows",
     "loadWindows": "Refresh",
     "autoRefresh": "Automatic refresh (every 5 seconds)",

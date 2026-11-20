@@ -7,6 +7,13 @@ pub(crate) struct Game {
     registered_at: String,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RunningGames {
+    games: Vec<Game>,
+    incomplete: bool,
+}
+
 #[cfg(target_os = "windows")]
 mod storage {
     use std::cmp::Ordering;
@@ -22,7 +29,8 @@ mod storage {
         CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringOrdinal,
     };
 
-    use super::Game;
+    use super::{Game, RunningGames};
+    use crate::windows::{ExecutablePathError, executable_path, processes};
 
     type StorageResult<T> = Result<T, Box<dyn Error>>;
     const DATABASE_NAME: &str = "primula.sqlite3";
@@ -230,6 +238,84 @@ mod storage {
         Ok(games)
     }
 
+    fn find_running_games(
+        games: Vec<Game>,
+        processes: &[processes::ProcessInfo],
+        mut process_path: impl FnMut(u32) -> Result<String, ExecutablePathError>,
+    ) -> StorageResult<RunningGames> {
+        let comparison_failed = AtomicBool::new(false);
+        let names = games
+            .iter()
+            .map(|game| {
+                Path::new(&game.executable_path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or("Registered executable path has no valid file name")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut running = vec![false; games.len()];
+        let mut uncertain = vec![false; games.len()];
+        for process in processes {
+            let candidates: Vec<usize> = names
+                .iter()
+                .enumerate()
+                .filter_map(|(index, name)| {
+                    (!running[index]
+                        && compare_paths(name, &process.name, &comparison_failed)
+                            == Ordering::Equal)
+                        .then_some(index)
+                })
+                .collect();
+            check_comparison(&comparison_failed)?;
+            if candidates.is_empty() {
+                continue;
+            }
+            let path = match process_path(process.id) {
+                Ok(path) => normalize_path(&path)?,
+                Err(ExecutablePathError::ProcessUnavailable) => continue,
+                Err(error) => {
+                    eprintln!("Failed to inspect process {}: {error:?}", process.id);
+                    for index in candidates {
+                        uncertain[index] = true;
+                    }
+                    continue;
+                }
+            };
+            for index in candidates {
+                if compare_paths(&games[index].executable_path, &path, &comparison_failed)
+                    == Ordering::Equal
+                {
+                    running[index] = true;
+                }
+            }
+            check_comparison(&comparison_failed)?;
+        }
+        let incomplete = uncertain
+            .iter()
+            .zip(&running)
+            .any(|(unknown, running)| *unknown && !running);
+        Ok(RunningGames {
+            games: games
+                .into_iter()
+                .zip(running)
+                .filter_map(|(game, running)| running.then_some(game))
+                .collect(),
+            incomplete,
+        })
+    }
+
+    pub(super) fn list_running(app: &tauri::AppHandle) -> StorageResult<RunningGames> {
+        let games = list(app)?;
+        if games.is_empty() {
+            return Ok(RunningGames {
+                games,
+                incomplete: false,
+            });
+        }
+        let processes = processes::list_processes()?;
+        find_running_games(games, &processes, executable_path)
+    }
+
     fn remove_game(
         connection: &mut Connection,
         comparison_failed: &AtomicBool,
@@ -285,6 +371,102 @@ mod storage {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn running_games_use_full_normalized_paths_and_report_inaccessible_candidates() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\Å\game.exe", "Game").unwrap();
+            insert_game(&mut db, &flag, r"C:\Other\game.exe", "Other").unwrap();
+            let games = read_games(&db).unwrap();
+            let processes = [
+                processes::ProcessInfo {
+                    id: 1,
+                    name: "GAME.exe".into(),
+                },
+                processes::ProcessInfo {
+                    id: 2,
+                    name: "game.exe".into(),
+                },
+                processes::ProcessInfo {
+                    id: 3,
+                    name: "unrelated.exe".into(),
+                },
+                processes::ProcessInfo {
+                    id: 4,
+                    name: "game.exe".into(),
+                },
+            ];
+            let result = find_running_games(games, &processes, |id| match id {
+                1 => Ok(r"c:/games/å/other/../GAME.exe".into()),
+                2 => Ok(r"C:\Unregistered\game.exe".into()),
+                4 => Err(ExecutablePathError::AccessDenied),
+                _ => panic!("Unrelated processes should not be opened"),
+            })
+            .unwrap();
+            assert_eq!(result.games.len(), 1);
+            assert_eq!(result.games[0].title, "Game");
+            assert!(result.incomplete);
+        }
+
+        #[test]
+        fn exited_processes_do_not_make_results_incomplete() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            let processes = [processes::ProcessInfo {
+                id: 1,
+                name: "game.exe".into(),
+            }];
+            let result = find_running_games(read_games(&db).unwrap(), &processes, |_| {
+                Err(ExecutablePathError::ProcessUnavailable)
+            })
+            .unwrap();
+            assert!(result.games.is_empty());
+            assert!(!result.incomplete);
+        }
+
+        #[test]
+        fn confirmed_game_is_not_incomplete_or_duplicated() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            let processes = [
+                processes::ProcessInfo {
+                    id: 1,
+                    name: "game.exe".into(),
+                },
+                processes::ProcessInfo {
+                    id: 2,
+                    name: "game.exe".into(),
+                },
+                processes::ProcessInfo {
+                    id: 3,
+                    name: "game.exe".into(),
+                },
+            ];
+            let result = find_running_games(read_games(&db).unwrap(), &processes, |id| match id {
+                1 => Err(ExecutablePathError::AccessDenied),
+                2 => Ok(r"C:\Games\game.exe".into()),
+                _ => panic!("Confirmed games should not be checked again"),
+            })
+            .unwrap();
+            assert_eq!(result.games.len(), 1);
+            assert!(!result.incomplete);
+        }
+
+        #[test]
+        fn finds_current_process_without_requiring_a_window() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let executable =
+                normalize_path(std::env::current_exe().unwrap().to_str().unwrap()).unwrap();
+            insert_game(&mut db, &flag, &executable, "Current process").unwrap();
+            let result = find_running_games(
+                read_games(&db).unwrap(),
+                &processes::list_processes().unwrap(),
+                executable_path,
+            )
+            .unwrap();
+            assert_eq!(result.games.len(), 1);
+            assert_eq!(result.games[0].title, "Current process");
+        }
 
         #[test]
         fn registration_records_utc_timestamp() {
@@ -483,6 +665,22 @@ mod storage {
             drop(db);
             std::fs::remove_file(path).unwrap();
         }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn list_running_games(app: tauri::AppHandle) -> Result<RunningGames, String> {
+    #[cfg(target_os = "windows")]
+    {
+        storage::list_running(&app).map_err(|error| {
+            eprintln!("Failed to retrieve running games: {error}");
+            "running_games_error".to_owned()
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Err("unsupported_platform".to_owned())
     }
 }
 

@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { WindowFeature } from "../window/WindowFeature";
+import { RunningGames } from "./RunningGames";
 
 export function HomeFeature() {
   const { t } = useTranslation();
@@ -9,6 +10,7 @@ export function HomeFeature() {
       <h1 className="text-2xl font-semibold tracking-tight">
         {t("home.title")}
       </h1>
+      <RunningGames />
       <WindowFeature />
     </section>
   );

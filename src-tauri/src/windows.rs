@@ -1,5 +1,9 @@
 #[cfg(target_os = "windows")]
+pub(crate) mod processes;
+#[cfg(target_os = "windows")]
 mod win32;
+#[cfg(target_os = "windows")]
+pub(crate) use win32::executable_path;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]

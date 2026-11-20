@@ -9,6 +9,7 @@ pub fn run() {
             windows::list_windows,
             games::register_game,
             games::list_games,
+            games::list_running_games,
             games::registered_window_paths,
             games::delete_game
         ])
