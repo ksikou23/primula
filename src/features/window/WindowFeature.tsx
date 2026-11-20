@@ -8,6 +8,7 @@ import { gameRegistrationEvents } from "../games/gameRegistrationEvents";
 import { HiddenExecutablesDialog } from "./HiddenExecutablesDialog";
 import { WindowListItem } from "./WindowListItem";
 import { useHiddenExecutables } from "./useHiddenExecutables";
+import { useWindowIcons } from "./useWindowIcons";
 
 type WindowInfo = {
   title: string;
@@ -130,6 +131,7 @@ export function WindowFeature() {
       windowInfo.exeName !== null &&
       isExecutableHidden(windowInfo.exeName)
   );
+  const getWindowIcon = useWindowIcons(windows, displayedWindows);
 
   useEffect(() => {
     function invalidateRegistrationCheck() {
@@ -402,6 +404,7 @@ export function WindowFeature() {
                     title={windowInfo.title}
                     exeName={windowInfo.exeName}
                     exePath={windowInfo.exePath}
+                    iconUrl={getWindowIcon(windowInfo.exePath)}
                     isHidden={isHidden}
                     registrationDisabled={registering || registrationCheckFailed}
                     hiddenSettingsLoadFailed={hiddenSettings.loadFailed}

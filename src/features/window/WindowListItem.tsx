@@ -1,4 +1,5 @@
-import { Eye, EyeOff, Plus } from "lucide-react";
+import { useState } from "react";
+import { AppWindow, Eye, EyeOff, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -7,6 +8,7 @@ type WindowListItemProps = {
   title: string;
   exeName: string | null;
   exePath: string | null;
+  iconUrl: string | null;
   isHidden: boolean;
   registrationDisabled: boolean;
   hiddenSettingsLoadFailed: boolean;
@@ -18,6 +20,7 @@ export function WindowListItem({
   title,
   exeName,
   exePath,
+  iconUrl,
   isHidden,
   registrationDisabled,
   hiddenSettingsLoadFailed,
@@ -25,6 +28,7 @@ export function WindowListItem({
   onToggleHidden,
 }: WindowListItemProps) {
   const { t } = useTranslation();
+  const [failedIconUrl, setFailedIconUrl] = useState<string | null>(null);
 
   return (
     <li
@@ -33,6 +37,19 @@ export function WindowListItem({
         isHidden ? "bg-muted/50" : "bg-card"
       )}
     >
+      {iconUrl && iconUrl !== failedIconUrl ? (
+        <img
+          src={iconUrl}
+          alt=""
+          className="size-8 shrink-0"
+          onError={() => {
+            console.error("Failed to display executable icon:", exePath);
+            setFailedIconUrl(iconUrl);
+          }}
+        />
+      ) : (
+        <AppWindow aria-hidden="true" className="size-8 shrink-0 text-muted-foreground" />
+      )}
       <div className="min-w-0 flex-1">
         <p
           title={title}

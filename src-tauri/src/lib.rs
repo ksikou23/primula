@@ -7,6 +7,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             windows::list_windows,
+            windows::window_executable_icon,
             games::register_game,
             games::list_games,
             games::list_running_games,

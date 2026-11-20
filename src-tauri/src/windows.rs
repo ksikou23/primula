@@ -1,4 +1,6 @@
 #[cfg(target_os = "windows")]
+mod icons;
+#[cfg(target_os = "windows")]
 pub(crate) mod processes;
 #[cfg(target_os = "windows")]
 mod win32;
@@ -31,6 +33,23 @@ pub(crate) async fn list_windows() -> Result<Vec<WindowInfo>, String> {
 
     #[cfg(not(target_os = "windows"))]
     {
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn window_executable_icon(exe_path: String) -> Result<Vec<u8>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        icons::executable_icon(&exe_path).map_err(|error| {
+            eprintln!("Failed to retrieve executable icon for {exe_path}: {error}");
+            "icon_unavailable".to_owned()
+        })
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = exe_path;
         Err("unsupported_platform".to_owned())
     }
 }
