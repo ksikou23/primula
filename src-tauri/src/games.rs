@@ -1,18 +1,58 @@
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Game {
-    game_id: String,
-    title: String,
-    executable_path: String,
+    pub(crate) game_id: String,
+    pub(crate) title: String,
+    pub(crate) executable_path: String,
     registered_at: String,
 }
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RunningGames {
-    games: Vec<Game>,
-    incomplete: bool,
+    pub(crate) games: Vec<Game>,
+    pub(crate) incomplete: bool,
     title_update_failed: bool,
+    #[serde(skip)]
+    pub(crate) uncertain_game_ids: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PlaytimeMode {
+    Inherit,
+    Running,
+    Active,
+}
+
+impl PlaytimeMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Inherit => "inherit",
+            Self::Running => "running",
+            Self::Active => "active",
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlaytimeGame {
+    pub(crate) game_id: String,
+    pub(crate) executable_path: String,
+    pub(crate) mode: PlaytimeMode,
+    pub(crate) total_seconds: u64,
+}
+
+pub(crate) struct PlaytimeUpdate {
+    pub(crate) game_id: String,
+    pub(crate) local_date: String,
+    pub(crate) seconds: i64,
+}
+
+pub(crate) struct LastPlayedUpdate {
+    pub(crate) game_id: String,
+    pub(crate) timestamp: String,
 }
 
 #[cfg(target_os = "windows")]
@@ -24,20 +64,20 @@ mod storage {
     use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
     use std::time::Duration;
 
-    use rusqlite::{Connection, TransactionBehavior, params};
+    use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
     use tauri::Manager;
     use windows_sys::Win32::Globalization::{
         CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringOrdinal,
     };
 
-    use super::{Game, RunningGames};
+    use super::{Game, LastPlayedUpdate, PlaytimeGame, PlaytimeMode, PlaytimeUpdate, RunningGames};
     use crate::windows::{
         ExecutablePathError, WindowInfo, enumerate_windows, executable_path, processes,
     };
 
     type StorageResult<T> = Result<T, Box<dyn Error>>;
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 2;
+    const SCHEMA_VERSION: i64 = 3;
 
     fn database_path(app: &tauri::AppHandle) -> StorageResult<PathBuf> {
         Ok(app.path().app_data_dir()?.join(DATABASE_NAME))
@@ -74,6 +114,7 @@ mod storage {
         mut connection: Connection,
     ) -> StorageResult<(Connection, Arc<AtomicBool>)> {
         connection.busy_timeout(Duration::from_secs(5))?;
+        connection.pragma_update(None, "foreign_keys", true)?;
         let comparison_failed = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&comparison_failed);
         connection.create_collation("WINDOWS_PATH", move |left, right| {
@@ -91,12 +132,32 @@ mod storage {
                     user_title TEXT,
                     registered_window_title TEXT NOT NULL,
                     latest_window_title TEXT,
-                    registered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                PRAGMA user_version = 2;",
+                    registered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    last_played_at TEXT,
+                    playtime_mode TEXT NOT NULL DEFAULT 'inherit'
+                        CHECK (playtime_mode IN ('inherit', 'running', 'active'))
+                );",
+            )?,
+            2 => transaction.execute_batch(
+                "ALTER TABLE games ADD COLUMN last_played_at TEXT;
+                ALTER TABLE games ADD COLUMN playtime_mode TEXT NOT NULL DEFAULT 'inherit'
+                    CHECK (playtime_mode IN ('inherit', 'running', 'active'));",
             )?,
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
+        }
+        if version != SCHEMA_VERSION {
+            transaction.execute_batch(
+                "CREATE TABLE daily_playtimes (
+                    game_id TEXT NOT NULL,
+                    local_date TEXT NOT NULL,
+                    playtime_seconds INTEGER NOT NULL DEFAULT 0
+                        CHECK (playtime_seconds >= 0),
+                    PRIMARY KEY (game_id, local_date),
+                    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
+                );
+                PRAGMA user_version = 3;",
+            )?;
         }
         transaction.commit()?;
         Ok((connection, comparison_failed))
@@ -104,6 +165,17 @@ mod storage {
 
     fn open_database(path: &Path) -> StorageResult<(Connection, Arc<AtomicBool>)> {
         prepare_connection(Connection::open(path)?)
+    }
+
+    fn open_existing_database(path: &Path) -> StorageResult<(Connection, Arc<AtomicBool>)> {
+        prepare_connection(Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?)
+    }
+
+    pub(super) fn database_exists(app: &tauri::AppHandle) -> StorageResult<bool> {
+        Ok(database_path(app)?.try_exists()?)
     }
 
     fn normalize_path(path: &str) -> StorageResult<String> {
@@ -235,10 +307,112 @@ mod storage {
         if !path.try_exists()? {
             return Ok(Vec::new());
         }
-        let (connection, comparison_failed) = open_database(&path)?;
+        let (connection, comparison_failed) = open_existing_database(&path)?;
         let games = read_games(&connection)?;
         check_comparison(&comparison_failed)?;
         Ok(games)
+    }
+
+    pub(super) fn playtime_games(app: &tauri::AppHandle) -> StorageResult<Vec<PlaytimeGame>> {
+        let path = database_path(app)?;
+        if !path.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let (connection, _) = open_existing_database(&path)?;
+        let mut statement = connection.prepare(
+            "SELECT game_id, executable_path, playtime_mode,
+                    COALESCE((SELECT SUM(playtime_seconds) FROM daily_playtimes
+                              WHERE daily_playtimes.game_id = games.game_id), 0)
+             FROM games",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let mode: String = row.get(2)?;
+            let mode = match mode.as_str() {
+                "inherit" => PlaytimeMode::Inherit,
+                "running" => PlaytimeMode::Running,
+                "active" => PlaytimeMode::Active,
+                _ => {
+                    return Err(rusqlite::Error::InvalidColumnType(
+                        2,
+                        "playtime_mode".to_owned(),
+                        rusqlite::types::Type::Text,
+                    ));
+                }
+            };
+            let seconds: i64 = row.get(3)?;
+            Ok(PlaytimeGame {
+                game_id: row.get(0)?,
+                executable_path: row.get(1)?,
+                mode,
+                total_seconds: u64::try_from(seconds)
+                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, seconds))?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    fn write_playtime(
+        connection: &mut Connection,
+        updates: &[PlaytimeUpdate],
+        last_played: &[LastPlayedUpdate],
+    ) -> StorageResult<()> {
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for update in updates {
+            transaction.execute(
+                "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds)
+                 SELECT game_id, ?2, ?3 FROM games WHERE game_id = ?1
+                 ON CONFLICT(game_id, local_date) DO UPDATE SET
+                    playtime_seconds = daily_playtimes.playtime_seconds + excluded.playtime_seconds",
+                params![update.game_id, update.local_date, update.seconds],
+            )?;
+        }
+        for update in last_played {
+            transaction.execute(
+                "UPDATE games SET last_played_at = ?2
+                 WHERE game_id = ?1 AND (last_played_at IS NULL OR last_played_at < ?2)",
+                params![update.game_id, update.timestamp],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn save_playtime(
+        app: &tauri::AppHandle,
+        updates: &[PlaytimeUpdate],
+        last_played: &[LastPlayedUpdate],
+    ) -> StorageResult<()> {
+        if updates.is_empty() && last_played.is_empty() {
+            return Ok(());
+        }
+        let path = database_path(app)?;
+        let (mut connection, _) = open_existing_database(&path)?;
+        write_playtime(&mut connection, updates, last_played)
+    }
+
+    pub(super) fn set_playtime_mode(
+        app: &tauri::AppHandle,
+        game_id: &str,
+        mode: PlaytimeMode,
+    ) -> StorageResult<bool> {
+        let path = database_path(app)?;
+        if !path.try_exists()? {
+            return Ok(false);
+        }
+        let (connection, _) = open_existing_database(&path)?;
+        Ok(connection.execute(
+            "UPDATE games SET playtime_mode = ?2 WHERE game_id = ?1",
+            params![game_id, mode.as_str()],
+        )? > 0)
+    }
+
+    pub(super) fn same_executable(left: &str, right: &str) -> StorageResult<bool> {
+        let failed = AtomicBool::new(false);
+        let left = normalize_path(left)?;
+        let right = normalize_path(right)?;
+        let equal = compare_paths(&left, &right, &failed) == Ordering::Equal;
+        check_comparison(&failed)?;
+        Ok(equal)
     }
 
     fn find_running_games(
@@ -293,6 +467,13 @@ mod storage {
             }
             check_comparison(&comparison_failed)?;
         }
+        let uncertain_game_ids = games
+            .iter()
+            .zip(uncertain.iter().zip(&running))
+            .filter_map(|(game, (unknown, running))| {
+                (*unknown && !running).then(|| game.game_id.clone())
+            })
+            .collect::<Vec<_>>();
         let incomplete = uncertain
             .iter()
             .zip(&running)
@@ -305,6 +486,7 @@ mod storage {
                 .collect(),
             incomplete,
             title_update_failed: false,
+            uncertain_game_ids,
         })
     }
 
@@ -387,9 +569,10 @@ mod storage {
                 games: Vec::new(),
                 incomplete: false,
                 title_update_failed: false,
+                uncertain_game_ids: Vec::new(),
             });
         }
-        let (connection, comparison_failed) = open_database(path)?;
+        let (connection, comparison_failed) = open_existing_database(path)?;
         let games = read_games(&connection)?;
         check_comparison(&comparison_failed)?;
         drop(connection);
@@ -398,6 +581,7 @@ mod storage {
                 games,
                 incomplete: false,
                 title_update_failed: false,
+                uncertain_game_ids: Vec::new(),
             });
         }
         let processes = processes::list_processes()?;
@@ -405,7 +589,7 @@ mod storage {
         if !running.games.is_empty() {
             let result = (|| -> StorageResult<bool> {
                 let windows = enumerate_windows().map_err(std::io::Error::other)?;
-                let (mut connection, comparison_failed) = open_database(path)?;
+                let (mut connection, comparison_failed) = open_existing_database(path)?;
                 update_latest_titles(
                     &mut connection,
                     &comparison_failed,
@@ -446,7 +630,7 @@ mod storage {
         if !path.try_exists()? {
             return Ok(false);
         }
-        let (mut connection, comparison_failed) = open_database(&path)?;
+        let (mut connection, comparison_failed) = open_existing_database(&path)?;
         remove_game(&mut connection, &comparison_failed, game_id)
     }
 
@@ -477,7 +661,7 @@ mod storage {
         if !path.try_exists()? {
             return Ok(Vec::new());
         }
-        let (connection, comparison_failed) = open_database(&path)?;
+        let (connection, comparison_failed) = open_existing_database(&path)?;
         find_registered_paths(&connection, &comparison_failed, paths)
     }
 
@@ -812,6 +996,256 @@ mod storage {
         }
 
         #[test]
+        fn migrates_version_two_without_losing_registered_games() {
+            let db = Connection::open_in_memory().unwrap();
+            let comparison_failed = Arc::new(AtomicBool::new(false));
+            let comparison_flag = Arc::clone(&comparison_failed);
+            db.create_collation("WINDOWS_PATH", move |left, right| {
+                compare_paths(left, right, &comparison_flag)
+            })
+            .unwrap();
+            db.execute_batch(
+                "CREATE TABLE games (
+                    game_id TEXT PRIMARY KEY NOT NULL,
+                    executable_path TEXT NOT NULL COLLATE WINDOWS_PATH UNIQUE,
+                    user_title TEXT,
+                    registered_window_title TEXT NOT NULL,
+                    latest_window_title TEXT,
+                    registered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                INSERT INTO games (
+                    game_id, executable_path, user_title, registered_window_title,
+                    latest_window_title, registered_at
+                ) VALUES (
+                    'existing-game', 'C:\\Games\\game.exe', 'Preferred', 'Original',
+                    'Latest', '2026-01-02 03:04:05'
+                );
+                PRAGMA user_version = 2;",
+            )
+            .unwrap();
+
+            let (mut db, flag) = prepare_connection(db).unwrap();
+            let version: i64 = db
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            let games = read_games(&db).unwrap();
+            assert_eq!(games.len(), 1);
+            assert_eq!(games[0].game_id, "existing-game");
+            assert_eq!(games[0].title, "Preferred");
+            assert_eq!(games[0].executable_path, r"C:\Games\game.exe");
+            assert_eq!(games[0].registered_at, "2026-01-02 03:04:05");
+            let values: (String, String, String, Option<String>) = db
+                .query_row(
+                    "SELECT registered_window_title, latest_window_title, playtime_mode,
+                            last_played_at FROM games",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                values,
+                ("Original".into(), "Latest".into(), "inherit".into(), None)
+            );
+            assert!(!insert_game(&mut db, &flag, r"c:\games\GAME.exe", "Duplicate").unwrap());
+            db.execute(
+                "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds)
+                 VALUES ('existing-game', '2026-11-21', 60)",
+                [],
+            )
+            .unwrap();
+            drop(flag);
+            let (mut db, flag) = prepare_connection(db).unwrap();
+            assert_eq!(read_games(&db).unwrap().len(), 1);
+            let saved_seconds: i64 = db
+                .query_row("SELECT playtime_seconds FROM daily_playtimes", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(saved_seconds, 60);
+            assert!(remove_game(&mut db, &flag, "existing-game").unwrap());
+            let remaining: i64 = db
+                .query_row("SELECT COUNT(*) FROM daily_playtimes", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(remaining, 0);
+            drop(flag);
+            let (db, _) = prepare_connection(db).unwrap();
+            assert!(read_games(&db).unwrap().is_empty());
+        }
+
+        #[test]
+        fn failed_migration_rolls_back_schema_changes() {
+            let path =
+                std::env::temp_dir().join(format!("primula-test-{}.sqlite3", uuid::Uuid::new_v4()));
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE games (
+                    game_id TEXT PRIMARY KEY NOT NULL,
+                    executable_path TEXT NOT NULL UNIQUE,
+                    user_title TEXT,
+                    registered_window_title TEXT NOT NULL,
+                    latest_window_title TEXT,
+                    registered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE daily_playtimes (existing TEXT);
+                PRAGMA user_version = 2;",
+            )
+            .unwrap();
+            drop(db);
+
+            assert!(open_database(&path).is_err());
+            let db = Connection::open(&path).unwrap();
+            let version: i64 = db
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            let added_columns: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('games')
+                     WHERE name IN ('last_played_at', 'playtime_mode')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(version, 2);
+            assert_eq!(added_columns, 0);
+            drop(db);
+            std::fs::remove_file(path).unwrap();
+        }
+
+        #[test]
+        fn opening_missing_database_for_playtime_does_not_create_it() {
+            let path =
+                std::env::temp_dir().join(format!("primula-test-{}.sqlite3", uuid::Uuid::new_v4()));
+            assert!(open_existing_database(&path).is_err());
+            assert!(!path.exists());
+        }
+
+        #[test]
+        fn daily_playtimes_enforce_game_and_date_and_follow_game_deletion() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\one.exe", "One").unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\two.exe", "Two").unwrap();
+            let games = read_games(&db).unwrap();
+            let first = games.iter().find(|game| game.title == "One").unwrap();
+            let second = games.iter().find(|game| game.title == "Two").unwrap();
+
+            for (game_id, date, seconds) in [
+                (&first.game_id, "2026-11-20", 30),
+                (&first.game_id, "2026-11-21", 90),
+                (&second.game_id, "2026-11-21", 60),
+            ] {
+                db.execute(
+                    "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds)
+                     VALUES (?1, ?2, ?3)",
+                    params![game_id, date, seconds],
+                )
+                .unwrap();
+            }
+            assert!(
+                db.execute(
+                    "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds)
+                     VALUES (?1, '2026-11-21', 1)",
+                    [&first.game_id],
+                )
+                .is_err()
+            );
+            assert!(
+                db.execute(
+                    "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds)
+                     VALUES ('missing', '2026-11-21', 1)",
+                    [],
+                )
+                .is_err()
+            );
+            assert!(
+                db.execute(
+                    "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds)
+                     VALUES (?1, '2026-11-22', -1)",
+                    [&first.game_id],
+                )
+                .is_err()
+            );
+
+            assert!(remove_game(&mut db, &flag, &first.game_id).unwrap());
+            let remaining: (String, i64) = db
+                .query_row(
+                    "SELECT game_id, playtime_seconds FROM daily_playtimes",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(remaining, (second.game_id.clone(), 60));
+        }
+
+        #[test]
+        fn playtime_writes_are_atomic_and_increment_daily_totals() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            let id = read_games(&db).unwrap().remove(0).game_id;
+            let update = |date: &str, seconds| PlaytimeUpdate {
+                game_id: id.clone(),
+                local_date: date.to_owned(),
+                seconds,
+            };
+            let last = [LastPlayedUpdate {
+                game_id: id.clone(),
+                timestamp: "2026-01-02 03:04:05".to_owned(),
+            }];
+            assert!(
+                write_playtime(
+                    &mut db,
+                    &[update("2026-01-01", 10), update("2026-01-02", -1)],
+                    &last,
+                )
+                .is_err()
+            );
+            let count: i64 = db
+                .query_row("SELECT COUNT(*) FROM daily_playtimes", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(count, 0);
+            let last_played: Option<String> = db
+                .query_row("SELECT last_played_at FROM games", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(last_played, None);
+
+            write_playtime(&mut db, &[update("2026-01-01", 10)], &last).unwrap();
+            write_playtime(&mut db, &[update("2026-01-01", 5)], &[]).unwrap();
+            let seconds: i64 = db
+                .query_row("SELECT playtime_seconds FROM daily_playtimes", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(seconds, 15);
+            let stored: String = db
+                .query_row("SELECT last_played_at FROM games", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(stored, "2026-01-02 03:04:05");
+        }
+
+        #[test]
+        fn playtime_mode_defaults_to_inherit_and_rejects_invalid_values() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            let (mode, last_played_at): (String, Option<String>) = db
+                .query_row(
+                    "SELECT playtime_mode, last_played_at FROM games",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(mode, "inherit");
+            assert_eq!(last_played_at, None);
+            assert!(
+                db.execute("UPDATE games SET playtime_mode = 'invalid'", [])
+                    .is_err()
+            );
+            for mode in ["running", "active", "inherit"] {
+                db.execute("UPDATE games SET playtime_mode = ?1", [mode])
+                    .unwrap();
+            }
+        }
+
+        #[test]
         fn serializes_game_identifier_as_game_id() {
             let game = Game {
                 game_id: "game-id".to_owned(),
@@ -986,6 +1420,103 @@ pub(crate) fn list_running_games(app: &tauri::AppHandle) -> Result<RunningGames,
     #[cfg(not(target_os = "windows"))]
     {
         let _ = app;
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn list_playtime_games(
+    app: tauri::AppHandle,
+) -> Result<Vec<PlaytimeGame>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        storage::playtime_games(&app).map_err(|error| {
+            eprintln!("Failed to retrieve playtime games: {error}");
+            "database_error".to_owned()
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+pub(crate) fn playtime_games(app: &tauri::AppHandle) -> Result<Vec<PlaytimeGame>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        storage::playtime_games(app).map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+pub(crate) fn game_database_exists(app: &tauri::AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        storage::database_exists(app).map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+pub(crate) fn save_playtime(
+    app: &tauri::AppHandle,
+    updates: &[PlaytimeUpdate],
+    last_played: &[LastPlayedUpdate],
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        storage::save_playtime(app, updates, last_played).map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, updates, last_played);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+pub(crate) fn same_executable(left: &str, right: &str) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        storage::same_executable(left, right).map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (left, right);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn set_game_playtime_mode(
+    app: tauri::AppHandle,
+    game_id: String,
+    mode: PlaytimeMode,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        match storage::set_playtime_mode(&app, &game_id, mode) {
+            Ok(true) => {
+                crate::running_games::request_refresh(&app);
+                Ok(())
+            }
+            Ok(false) => Err("not_found".to_owned()),
+            Err(error) => {
+                eprintln!("Failed to update game playtime mode: {error}");
+                Err("database_error".to_owned())
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, game_id, mode);
         Err("unsupported_platform".to_owned())
     }
 }

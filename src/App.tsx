@@ -8,6 +8,7 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Sidebar } from "./components/Sidebar";
 import { featureRegistry, type FeatureId } from "./features/featureRegistry";
+import { PlaytimeNotifications } from "./features/playtime/PlaytimeNotifications";
 import "./App.css";
 
 function App() {
@@ -32,6 +33,7 @@ function App() {
         />
 
         <SidebarInset className="main-content">
+          <PlaytimeNotifications />
           {featureRegistry.map((feature) => {
             const FeatureComponent = feature.component;
 

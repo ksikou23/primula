@@ -1,4 +1,5 @@
 mod games;
+mod playtime;
 mod running_games;
 mod tray;
 mod windows;
@@ -8,29 +9,42 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
 struct Shutdown {
-    stopping: bool,
+    stopping: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
 }
 
 impl Shutdown {
     fn request(
         &mut self,
-        stop: impl FnOnce() + Send + 'static,
+        stop: impl FnOnce() -> Result<(), String> + Send + 'static,
         exit: impl FnOnce() + Send + 'static,
     ) -> std::io::Result<bool> {
         if self.stopped.load(Ordering::Acquire) {
             return Ok(false);
         }
-        if !self.stopping {
+        if self
+            .stopping
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
             let stopped = Arc::clone(&self.stopped);
-            std::thread::Builder::new()
+            let stopping = Arc::clone(&self.stopping);
+            if let Err(error) = std::thread::Builder::new()
                 .name("shutdown".to_owned())
-                .spawn(move || {
-                    stop();
-                    stopped.store(true, Ordering::Release);
-                    exit();
-                })?;
-            self.stopping = true;
+                .spawn(move || match stop() {
+                    Ok(()) => {
+                        stopped.store(true, Ordering::Release);
+                        exit();
+                    }
+                    Err(error) => {
+                        eprintln!("Failed to stop before shutdown: {error}");
+                        stopping.store(false, Ordering::Release);
+                    }
+                })
+            {
+                self.stopping.store(false, Ordering::Release);
+                return Err(error);
+            }
         }
         Ok(true)
     }
@@ -49,6 +63,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             tray::setup(app)?;
+            playtime::setup(app)?;
             running_games::setup(app)?;
             Ok(())
         })
@@ -61,6 +76,13 @@ pub fn run() {
             windows::window_executable_icon,
             games::register_game,
             games::list_games,
+            games::list_playtime_games,
+            games::set_game_playtime_mode,
+            playtime::get_playtime_settings,
+            playtime::set_playtime_settings,
+            playtime::get_playtime_status,
+            playtime::dismiss_playtime_notice,
+            playtime::resolve_playtime_shutdown,
             running_games::get_running_games,
             games::registered_window_paths,
             games::delete_game
@@ -72,7 +94,16 @@ pub fn run() {
                 let stop_app = app.clone();
                 let exit_app = app.clone();
                 match shutdown.request(
-                    move || running_games::stop(&stop_app),
+                    move || {
+                        let discard = playtime::take_discard_on_exit(&stop_app)?;
+                        match running_games::stop(&stop_app, discard) {
+                            Ok(()) => Ok(()),
+                            Err(error) => {
+                                playtime::shutdown_failed(&stop_app);
+                                Err(error)
+                            }
+                        }
+                    },
                     move || exit_app.exit(code.unwrap_or(0)),
                 ) {
                     Ok(false) => {}
@@ -105,6 +136,7 @@ mod tests {
                     move || {
                         started.send(()).unwrap();
                         proceed.recv().unwrap();
+                        Ok(())
                     },
                     move || exited.send(()).unwrap(),
                 )
@@ -122,6 +154,6 @@ mod tests {
         assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
         release.send(()).unwrap();
         result.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(!shutdown.request(|| {}, || {}).unwrap());
+        assert!(!shutdown.request(|| Ok(()), || {}).unwrap());
     }
 }

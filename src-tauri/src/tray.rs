@@ -145,7 +145,10 @@ pub(crate) fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                     eprintln!("Failed to hide the main window: {error}");
                 }
             }
-            Ok(_) => {}
+            Ok(_) => {
+                api.prevent_close();
+                window.app_handle().exit(0);
+            }
             Err(error) => {
                 api.prevent_close();
                 eprintln!("Failed to check tray settings before closing: {error}");

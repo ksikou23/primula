@@ -6,6 +6,7 @@ use serde::Serialize;
 use tauri::{Manager, State};
 
 use crate::games::{self, RunningGames};
+use crate::playtime::Tracker;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -24,7 +25,12 @@ pub(crate) struct RunningGamesMonitor {
 
 pub(crate) enum MonitorCommand {
     Refresh,
+    #[cfg(test)]
     Stop,
+    Shutdown {
+        discard: bool,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
 }
 
 struct MonitorWorker {
@@ -33,17 +39,22 @@ struct MonitorWorker {
 }
 
 impl MonitorWorker {
-    fn start(interval: Duration, refresh: impl FnMut() + Send + 'static) -> std::io::Result<Self> {
+    fn start(
+        interval: Duration,
+        refresh: impl FnMut() + Send + 'static,
+        shutdown: impl FnMut(bool) -> Result<(), String> + Send + 'static,
+    ) -> std::io::Result<Self> {
         let (sender, receiver) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("running-games-monitor".to_owned())
-            .spawn(move || run_monitor(receiver, interval, refresh))?;
+            .spawn(move || run_monitor_with_shutdown(receiver, interval, refresh, shutdown))?;
         Ok(Self {
             sender,
             thread: Mutex::new(Some(thread)),
         })
     }
 
+    #[cfg(test)]
     fn stop(&self) {
         let thread = match self.thread.lock() {
             Ok(mut thread) => thread.take(),
@@ -61,21 +72,89 @@ impl MonitorWorker {
             }
         }
     }
+
+    fn try_shutdown(&self, discard: bool) -> Result<(), String> {
+        let (reply, result) = mpsc::channel();
+        if let Err(error) = self
+            .sender
+            .send(MonitorCommand::Shutdown { discard, reply })
+        {
+            if !discard {
+                return Err(error.to_string());
+            }
+            if let Some(thread) = self
+                .thread
+                .lock()
+                .map_err(|error| error.to_string())?
+                .take()
+            {
+                if let Err(error) = thread.join() {
+                    eprintln!("Running games monitor panicked: {error:?}");
+                }
+            }
+            return Ok(());
+        }
+        result.recv().map_err(|error| error.to_string())??;
+        let thread = self
+            .thread
+            .lock()
+            .map_err(|error| error.to_string())?
+            .take();
+        if let Some(thread) = thread {
+            thread
+                .join()
+                .map_err(|error| format!("Running games monitor panicked: {error:?}"))?;
+        }
+        Ok(())
+    }
 }
 
+#[cfg(test)]
 pub(crate) fn run_monitor(
     receiver: mpsc::Receiver<MonitorCommand>,
     interval: Duration,
+    refresh: impl FnMut(),
+) {
+    run_monitor_with_shutdown(receiver, interval, refresh, |_| Ok(()));
+}
+
+fn run_monitor_with_shutdown(
+    receiver: mpsc::Receiver<MonitorCommand>,
+    interval: Duration,
     mut refresh: impl FnMut(),
+    mut shutdown: impl FnMut(bool) -> Result<(), String>,
 ) {
     loop {
         refresh();
         match receiver.recv_timeout(interval) {
+            #[cfg(test)]
             Ok(MonitorCommand::Stop) => break,
+            Ok(MonitorCommand::Shutdown { discard, reply }) => {
+                let result = shutdown(discard);
+                let stopped = result.is_ok();
+                if let Err(error) = reply.send(result) {
+                    eprintln!("Failed to report monitor shutdown result: {error}");
+                }
+                if stopped {
+                    break;
+                }
+            }
             Ok(MonitorCommand::Refresh) => loop {
                 match receiver.try_recv() {
                     Ok(MonitorCommand::Refresh) => {}
-                    Ok(MonitorCommand::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
+                    #[cfg(test)]
+                    Ok(MonitorCommand::Stop) => return,
+                    Err(mpsc::TryRecvError::Disconnected) => return,
+                    Ok(MonitorCommand::Shutdown { discard, reply }) => {
+                        let result = shutdown(discard);
+                        let stopped = result.is_ok();
+                        if let Err(error) = reply.send(result) {
+                            eprintln!("Failed to report monitor shutdown result: {error}");
+                        }
+                        if stopped {
+                            return;
+                        }
+                    }
                     Err(mpsc::TryRecvError::Empty) => break,
                 }
             },
@@ -89,18 +168,36 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     let state = Arc::new(Mutex::new(RunningGamesState::Loading));
     let worker_state = Arc::clone(&state);
     let handle = app.handle().clone();
-    let worker = MonitorWorker::start(REFRESH_INTERVAL, move || {
-        let state = match games::list_running_games(&handle) {
-            Ok(result) => RunningGamesState::Loaded { result },
-            Err(error) => RunningGamesState::Error { error },
-        };
-        match worker_state.lock() {
-            Ok(mut current) => *current = state,
-            Err(error) => {
-                eprintln!("Failed to update running games state: {error}");
+    let tracker = Arc::new(Mutex::new(Tracker::new()));
+    let refresh_tracker = Arc::clone(&tracker);
+    let shutdown_handle = handle.clone();
+    let worker = MonitorWorker::start(
+        REFRESH_INTERVAL,
+        move || {
+            let result = games::list_running_games(&handle);
+            match refresh_tracker.lock() {
+                Ok(mut tracker) => tracker.refresh(&handle, &result, true),
+                Err(error) => eprintln!("Failed to lock playtime tracker: {error}"),
             }
-        }
-    })?;
+            let state = match result {
+                Ok(result) => RunningGamesState::Loaded { result },
+                Err(error) => RunningGamesState::Error { error },
+            };
+            match worker_state.lock() {
+                Ok(mut current) => *current = state,
+                Err(error) => eprintln!("Failed to update running games state: {error}"),
+            }
+        },
+        move |discard| {
+            if discard {
+                return Ok(());
+            }
+            let mut tracker = tracker.lock().map_err(|error| error.to_string())?;
+            let result = games::list_running_games(&shutdown_handle);
+            tracker.refresh(&shutdown_handle, &result, false);
+            tracker.save(&shutdown_handle)
+        },
+    )?;
     app.manage(RunningGamesMonitor { state, worker });
     Ok(())
 }
@@ -116,8 +213,10 @@ pub(crate) fn request_refresh(app: &tauri::AppHandle) {
     }
 }
 
-pub(crate) fn stop(app: &tauri::AppHandle) {
-    app.state::<RunningGamesMonitor>().worker.stop();
+pub(crate) fn stop(app: &tauri::AppHandle, discard: bool) -> Result<(), String> {
+    app.state::<RunningGamesMonitor>()
+        .worker
+        .try_shutdown(discard)
 }
 
 #[tauri::command]
@@ -175,10 +274,14 @@ mod tests {
         let (started, observed) = mpsc::channel();
         let (release, proceed) = mpsc::channel();
         let worker = Arc::new(
-            MonitorWorker::start(Duration::from_secs(60), move || {
-                started.send(()).unwrap();
-                proceed.recv().unwrap();
-            })
+            MonitorWorker::start(
+                Duration::from_secs(60),
+                move || {
+                    started.send(()).unwrap();
+                    proceed.recv().unwrap();
+                },
+                |_| Ok(()),
+            )
             .unwrap(),
         );
         observed.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -215,5 +318,28 @@ mod tests {
         release.send(()).unwrap();
         worker.join().unwrap();
         assert!(observed.try_recv().is_err());
+    }
+
+    #[test]
+    fn failed_shutdown_keeps_monitor_running_until_retry_succeeds() {
+        let (observed, results) = mpsc::channel();
+        let mut attempts = 0;
+        let worker = MonitorWorker::start(
+            Duration::from_secs(60),
+            move || observed.send(()).unwrap(),
+            move |_| {
+                attempts += 1;
+                if attempts == 1 {
+                    Err("save failed".to_owned())
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap();
+        results.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(worker.try_shutdown(false).is_err());
+        results.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(worker.try_shutdown(false).is_ok());
     }
 }

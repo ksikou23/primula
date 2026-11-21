@@ -5,6 +5,8 @@ import { Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { gameRegistrationEvents } from "./gameRegistrationEvents";
+import { GamePlaytimeMode } from "./GamePlaytimeMode";
+import type { PlaytimeGame, PlaytimeMode, PlaytimeSettings } from "../playtime/playtime";
 
 type Game = {
   gameId: string;
@@ -27,6 +29,11 @@ export function GamesFeature() {
   const deletingRef = useRef(false);
   const deletedGameIdsRef = useRef(new Set<string>());
   const [deleted, setDeleted] = useState(false);
+  const [playtimeGames, setPlaytimeGames] = useState<PlaytimeGame[] | null>(null);
+  const [playtimeSettings, setPlaytimeSettings] = useState<PlaytimeSettings | null>(null);
+  const [playtimeError, setPlaytimeError] = useState(false);
+  const [savingMode, setSavingMode] = useState(false);
+  const savingModeRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -50,6 +57,23 @@ export function GamesFeature() {
             setState({ status: "error", unsupported: error === "unsupported_platform" });
           }
         });
+      Promise.all([
+        invoke<PlaytimeGame[]>("list_playtime_games"),
+        invoke<PlaytimeSettings>("get_playtime_settings"),
+      ]).then(([values, settings]) => {
+        if (!cancelled && currentRequest === requestId) {
+          setPlaytimeGames(values);
+          setPlaytimeSettings(settings);
+          setPlaytimeError(false);
+        }
+      }).catch((error: unknown) => {
+        if (!cancelled && currentRequest === requestId) {
+          console.error("Failed to load game playtime settings:", error);
+          setPlaytimeError(true);
+          setPlaytimeGames(null);
+          setPlaytimeSettings(null);
+        }
+      });
     }
 
     gameRegistrationEvents.addEventListener("change", loadGames);
@@ -59,6 +83,26 @@ export function GamesFeature() {
       gameRegistrationEvents.removeEventListener("change", loadGames);
     };
   }, []);
+
+  async function changePlaytimeMode(gameId: string, value: string) {
+    if ((value !== "inherit" && value !== "running" && value !== "active") || savingModeRef.current) {
+      return;
+    }
+    const mode: PlaytimeMode = value;
+    savingModeRef.current = true;
+    setSavingMode(true);
+    setPlaytimeError(false);
+    try {
+      await invoke("set_game_playtime_mode", { gameId, mode });
+      setPlaytimeGames((current) => current?.map((game) => game.gameId === gameId ? { ...game, mode } : game) ?? null);
+    } catch (error) {
+      console.error("Failed to save game playtime settings:", error);
+      setPlaytimeError(true);
+    } finally {
+      savingModeRef.current = false;
+      setSavingMode(false);
+    }
+  }
 
   async function deleteGame() {
     if (!selectedGame || deletingRef.current) {
@@ -99,6 +143,7 @@ export function GamesFeature() {
       {deleted && (
         <p role="status" className="text-sm">{t("games.deleted")}</p>
       )}
+      {playtimeError && <p role="alert" className="text-sm text-destructive">{t("playtime.gameSettingsError")}</p>}
       {state.status === "loading" ? (
         <p role="status" className="text-sm text-muted-foreground">
           {t("games.loading")}
@@ -124,6 +169,15 @@ export function GamesFeature() {
                 <p className="text-sm text-muted-foreground">
                   {t("games.registeredAt", { date: game.registeredAt })}
                 </p>
+                {playtimeGames && playtimeSettings && (
+                  <GamePlaytimeMode
+                    gameId={game.gameId}
+                    mode={playtimeGames.find((item) => item.gameId === game.gameId)?.mode}
+                    settings={playtimeSettings}
+                    saving={savingMode}
+                    onChange={(value) => void changePlaytimeMode(game.gameId, value)}
+                  />
+                )}
               </div>
               <Button
                 type="button"
