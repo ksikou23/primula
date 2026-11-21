@@ -1,6 +1,7 @@
 use rusqlite::{Connection, TransactionBehavior, params};
 
-use super::storage::{StorageResult, database_path, open_existing_database};
+use super::GameResult as StorageResult;
+use super::storage::{database_path, open_existing_database};
 use super::{LastPlayedUpdate, PlaytimeGame, PlaytimeMode, PlaytimeUpdate};
 
 pub(super) fn playtime_games(app: &tauri::AppHandle) -> StorageResult<Vec<PlaytimeGame>> {

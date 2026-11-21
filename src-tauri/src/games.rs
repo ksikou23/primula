@@ -1,5 +1,12 @@
 #[cfg(target_os = "windows")]
+mod paths;
+#[cfg(target_os = "windows")]
 mod playtime_storage;
+#[cfg(target_os = "windows")]
+mod running;
+
+#[cfg(target_os = "windows")]
+type GameResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,58 +68,26 @@ pub(crate) struct LastPlayedUpdate {
 #[cfg(target_os = "windows")]
 mod storage {
     use std::cmp::Ordering;
-    use std::error::Error;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
     use tauri::Manager;
-    use windows_sys::Win32::Globalization::{
-        CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringOrdinal,
-    };
 
-    use super::{Game, RunningGames};
+    use super::Game;
+    use super::GameResult as StorageResult;
+    use super::paths::{check_comparison, compare_paths, normalize_path};
     #[cfg(test)]
     use super::{LastPlayedUpdate, PlaytimeUpdate};
-    use crate::windows::{
-        ExecutablePathError, WindowInfo, enumerate_windows, executable_path, processes,
-    };
+    use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
-    pub(super) type StorageResult<T> = Result<T, Box<dyn Error>>;
     const DATABASE_NAME: &str = "primula.sqlite3";
     const SCHEMA_VERSION: i64 = 3;
 
     pub(super) fn database_path(app: &tauri::AppHandle) -> StorageResult<PathBuf> {
         Ok(app.path().app_data_dir()?.join(DATABASE_NAME))
-    }
-
-    fn compare_paths(left: &str, right: &str, failed: &AtomicBool) -> Ordering {
-        if left.is_empty() || right.is_empty() {
-            return left.cmp(right);
-        }
-        let left_wide: Vec<u16> = left.encode_utf16().collect();
-        let right_wide: Vec<u16> = right.encode_utf16().collect();
-        let result = unsafe {
-            CompareStringOrdinal(
-                left_wide.as_ptr(),
-                left_wide.len() as i32,
-                right_wide.as_ptr(),
-                right_wide.len() as i32,
-                1,
-            )
-        };
-        match result {
-            CSTR_LESS_THAN => Ordering::Less,
-            CSTR_EQUAL => Ordering::Equal,
-            CSTR_GREATER_THAN => Ordering::Greater,
-            _ => {
-                // SQLite collations cannot return an error; roll back the transaction afterwards.
-                failed.store(true, AtomicOrdering::Relaxed);
-                left.cmp(right)
-            }
-        }
     }
 
     fn prepare_connection(
@@ -185,34 +160,6 @@ mod storage {
         Ok(database_path(app)?.try_exists()?)
     }
 
-    fn normalize_path(path: &str) -> StorageResult<String> {
-        if path.contains('\0') {
-            return Err("Executable path contains a null character".into());
-        }
-        let path = if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
-            format!(r"\\{unc}")
-        } else if let Some(dos) = path.strip_prefix(r"\\?\") {
-            dos.to_owned()
-        } else {
-            path.to_owned()
-        };
-        if !Path::new(&path).is_absolute() {
-            return Err("Executable path must be absolute".into());
-        }
-        let normalized = std::path::absolute(path)?;
-        Ok(normalized
-            .to_str()
-            .ok_or("Executable path is not valid Unicode")?
-            .to_owned())
-    }
-
-    fn check_comparison(flag: &AtomicBool) -> StorageResult<()> {
-        if flag.load(AtomicOrdering::Relaxed) {
-            return Err("Windows path comparison failed".into());
-        }
-        Ok(())
-    }
-
     fn insert_game(
         connection: &mut Connection,
         comparison_failed: &AtomicBool,
@@ -263,7 +210,7 @@ mod storage {
         }
     }
 
-    fn read_games(connection: &Connection) -> StorageResult<Vec<Game>> {
+    pub(super) fn read_games(connection: &Connection) -> StorageResult<Vec<Game>> {
         let mut statement = connection.prepare(
             "SELECT game_id, user_title, registered_window_title, latest_window_title,
                     executable_path, registered_at
@@ -329,82 +276,7 @@ mod storage {
         Ok(equal)
     }
 
-    fn find_running_games(
-        games: Vec<Game>,
-        processes: &[processes::ProcessInfo],
-        mut process_path: impl FnMut(u32) -> Result<String, ExecutablePathError>,
-    ) -> StorageResult<RunningGames> {
-        let comparison_failed = AtomicBool::new(false);
-        let names = games
-            .iter()
-            .map(|game| {
-                Path::new(&game.executable_path)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .ok_or("Registered executable path has no valid file name")
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut running = vec![false; games.len()];
-        let mut uncertain = vec![false; games.len()];
-        for process in processes {
-            let candidates: Vec<usize> = names
-                .iter()
-                .enumerate()
-                .filter_map(|(index, name)| {
-                    (!running[index]
-                        && compare_paths(name, &process.name, &comparison_failed)
-                            == Ordering::Equal)
-                        .then_some(index)
-                })
-                .collect();
-            check_comparison(&comparison_failed)?;
-            if candidates.is_empty() {
-                continue;
-            }
-            let path = match process_path(process.id) {
-                Ok(path) => normalize_path(&path)?,
-                Err(ExecutablePathError::ProcessUnavailable) => continue,
-                Err(error) => {
-                    eprintln!("Failed to inspect process {}: {error:?}", process.id);
-                    for index in candidates {
-                        uncertain[index] = true;
-                    }
-                    continue;
-                }
-            };
-            for index in candidates {
-                if compare_paths(&games[index].executable_path, &path, &comparison_failed)
-                    == Ordering::Equal
-                {
-                    running[index] = true;
-                }
-            }
-            check_comparison(&comparison_failed)?;
-        }
-        let uncertain_game_ids = games
-            .iter()
-            .zip(uncertain.iter().zip(&running))
-            .filter_map(|(game, (unknown, running))| {
-                (*unknown && !running).then(|| game.game_id.clone())
-            })
-            .collect::<Vec<_>>();
-        let incomplete = uncertain
-            .iter()
-            .zip(&running)
-            .any(|(unknown, running)| *unknown && !running);
-        Ok(RunningGames {
-            games: games
-                .into_iter()
-                .zip(running)
-                .filter_map(|(game, running)| running.then_some(game))
-                .collect(),
-            incomplete,
-            title_update_failed: false,
-            uncertain_game_ids,
-        })
-    }
-
-    fn update_latest_titles(
+    pub(super) fn update_latest_titles(
         connection: &mut Connection,
         comparison_failed: &AtomicBool,
         games: &[Game],
@@ -473,60 +345,6 @@ mod storage {
         Ok(incomplete)
     }
 
-    pub(super) fn list_running(app: &tauri::AppHandle) -> StorageResult<RunningGames> {
-        list_running_at(&database_path(app)?)
-    }
-
-    fn list_running_at(path: &Path) -> StorageResult<RunningGames> {
-        if !path.try_exists()? {
-            return Ok(RunningGames {
-                games: Vec::new(),
-                incomplete: false,
-                title_update_failed: false,
-                uncertain_game_ids: Vec::new(),
-            });
-        }
-        let (connection, comparison_failed) = open_existing_database(path)?;
-        let games = read_games(&connection)?;
-        check_comparison(&comparison_failed)?;
-        drop(connection);
-        if games.is_empty() {
-            return Ok(RunningGames {
-                games,
-                incomplete: false,
-                title_update_failed: false,
-                uncertain_game_ids: Vec::new(),
-            });
-        }
-        let processes = processes::list_processes()?;
-        let mut running = find_running_games(games, &processes, executable_path)?;
-        if !running.games.is_empty() {
-            let result = (|| -> StorageResult<bool> {
-                let windows = enumerate_windows().map_err(std::io::Error::other)?;
-                let (mut connection, comparison_failed) = open_existing_database(path)?;
-                update_latest_titles(
-                    &mut connection,
-                    &comparison_failed,
-                    &running.games,
-                    &windows,
-                    &processes,
-                )
-            })();
-            match result {
-                Ok(true) => {
-                    eprintln!("Could not inspect some windows for running games");
-                    running.title_update_failed = true;
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    eprintln!("Failed to update latest window titles: {error}");
-                    running.title_update_failed = true;
-                }
-            }
-        }
-        Ok(running)
-    }
-
     fn remove_game(
         connection: &mut Connection,
         comparison_failed: &AtomicBool,
@@ -582,7 +400,9 @@ mod storage {
     #[cfg(test)]
     mod tests {
         use super::super::playtime_storage::write_playtime;
+        use super::super::running::{find_running_games, list_running_at};
         use super::*;
+        use crate::windows::executable_path;
 
         #[test]
         fn monitor_detects_registration_and_deletion_without_a_window() {
@@ -1327,7 +1147,7 @@ mod storage {
 pub(crate) fn list_running_games(app: &tauri::AppHandle) -> Result<RunningGames, String> {
     #[cfg(target_os = "windows")]
     {
-        storage::list_running(app).map_err(|error| {
+        running::list_running(app).map_err(|error| {
             eprintln!("Failed to retrieve running games: {error}");
             "running_games_error".to_owned()
         })
