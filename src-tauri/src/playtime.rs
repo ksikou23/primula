@@ -3,11 +3,13 @@ use std::io;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::{DateTime, Local, TimeZone, Utc};
+use chrono::{DateTime, Local, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
-use crate::games::{self, LastPlayedUpdate, PlaytimeMode, PlaytimeUpdate, RunningGames};
+use crate::games::{
+    self, ACTIVITY_BITMAP_BYTES, LastPlayedUpdate, PlaytimeMode, PlaytimeUpdate, RunningGames,
+};
 use crate::settings::SettingsState;
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(60);
@@ -229,6 +231,21 @@ struct Observation {
     countable: Option<bool>,
 }
 
+struct PendingPlaytime {
+    duration: Duration,
+    // Bits represent local minutes, starting with the least significant bit of the first byte.
+    activity_minutes: [u8; ACTIVITY_BITMAP_BYTES],
+}
+
+impl Default for PendingPlaytime {
+    fn default() -> Self {
+        Self {
+            duration: Duration::ZERO,
+            activity_minutes: [0; ACTIVITY_BITMAP_BYTES],
+        }
+    }
+}
+
 fn active_only(settings: &PlaytimeSettings, mode: PlaytimeMode) -> bool {
     if settings.individual_enabled && mode != PlaytimeMode::Inherit {
         mode == PlaytimeMode::Active
@@ -240,7 +257,7 @@ fn active_only(settings: &PlaytimeSettings, mode: PlaytimeMode) -> bool {
 pub(crate) struct Tracker {
     last_clock: Option<Clock>,
     sessions: HashMap<String, GameSession>,
-    pending: BTreeMap<(String, String), Duration>,
+    pending: BTreeMap<(String, String), PendingPlaytime>,
     last_played: HashMap<String, DateTime<Utc>>,
     last_save: Option<Duration>,
     save_failures: Failures,
@@ -430,46 +447,187 @@ mod tests {
             "game",
             midnight - chrono::Duration::seconds(2),
             Duration::from_secs(5),
+            &Local,
         );
         assert_eq!(
-            tracker.pending[&("game".into(), "2026-01-01".into())],
+            tracker.pending[&("game".into(), "2026-01-01".into())].duration,
             Duration::from_secs(2)
         );
         assert_eq!(
-            tracker.pending[&("game".into(), "2026-01-02".into())],
+            tracker.pending[&("game".into(), "2026-01-02".into())].duration,
             Duration::from_secs(3)
         );
+        assert_eq!(
+            tracker.pending[&("game".into(), "2026-01-01".into())].activity_minutes[179],
+            0x80
+        );
+        assert_eq!(
+            tracker.pending[&("game".into(), "2026-01-02".into())].activity_minutes[0],
+            0x01
+        );
+    }
+
+    #[test]
+    fn folds_repeated_local_minutes_and_leaves_skipped_minutes_empty() {
+        let before_fall = chrono::FixedOffset::west_opt(4 * 3600).unwrap();
+        let after_fall = chrono::FixedOffset::west_opt(5 * 3600).unwrap();
+        let mut tracker = Tracker::new();
+        tracker.add_interval(
+            "game",
+            Utc.with_ymd_and_hms(2026, 11, 1, 5, 30, 0).unwrap(),
+            Duration::from_secs(5),
+            &before_fall,
+        );
+        tracker.add_interval(
+            "game",
+            Utc.with_ymd_and_hms(2026, 11, 1, 6, 30, 0).unwrap(),
+            Duration::from_secs(5),
+            &after_fall,
+        );
+        let fall = &tracker.pending[&("game".into(), "2026-11-01".into())];
+        assert_eq!(fall.duration, Duration::from_secs(10));
+        assert_eq!(fall.activity_minutes[90 / 8], 1 << (90 % 8));
+        assert_eq!(
+            fall.activity_minutes
+                .iter()
+                .filter(|byte| **byte != 0)
+                .count(),
+            1
+        );
+
+        tracker.add_interval(
+            "game",
+            Utc.with_ymd_and_hms(2026, 3, 8, 6, 59, 59).unwrap(),
+            Duration::from_secs(1),
+            &after_fall,
+        );
+        tracker.add_interval(
+            "game",
+            Utc.with_ymd_and_hms(2026, 3, 8, 7, 0, 0).unwrap(),
+            Duration::from_secs(1),
+            &before_fall,
+        );
+        let spring = &tracker.pending[&("game".into(), "2026-03-08".into())];
+        assert_eq!(
+            spring.activity_minutes[119 / 8] & (1 << (119 % 8)),
+            1 << (119 % 8)
+        );
+        assert_eq!(
+            spring.activity_minutes[180 / 8] & (1 << (180 % 8)),
+            1 << (180 % 8)
+        );
+        assert!(
+            (120..180).all(|minute| spring.activity_minutes[minute / 8] & (1 << (minute % 8)) == 0)
+        );
+    }
+
+    #[test]
+    fn records_only_counted_intervals_across_minute_boundaries() {
+        let start = Local
+            .with_ymd_and_hms(2026, 1, 2, 12, 0, 58)
+            .single()
+            .unwrap()
+            .with_timezone(&Utc);
+        let clock = |seconds| Clock {
+            wall: start + chrono::Duration::seconds(seconds),
+            awake: Duration::from_secs(seconds as u64),
+        };
+        let mut tracker = Tracker::new();
+        tracker.advance(clock(0), &[observation("game", true, Some(true))]);
+        tracker.advance(clock(5), &[observation("game", true, Some(false))]);
+        tracker.advance(clock(10), &[observation("game", true, None)]);
+        tracker.advance(clock(15), &[observation("game", true, Some(true))]);
+        tracker.advance(clock(20), &[observation("game", true, Some(true))]);
+
+        let pending = &tracker.pending[&("game".into(), "2026-01-02".into())];
+        assert_eq!(pending.duration, Duration::from_secs(10));
+        assert_eq!(pending.activity_minutes[90], 0b0000_0011);
+        assert_eq!(
+            pending
+                .activity_minutes
+                .iter()
+                .filter(|byte| **byte != 0)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn records_partial_minutes_without_marking_an_exclusive_end() {
+        let start = Utc.with_ymd_and_hms(2026, 1, 2, 0, 0, 59).unwrap()
+            + chrono::Duration::milliseconds(999);
+        let mut tracker = Tracker::new();
+        tracker.add_interval("game", start, Duration::from_millis(1), &Utc);
+        let pending = &tracker.pending[&("game".into(), "2026-01-02".into())];
+        assert_eq!(pending.activity_minutes[0], 0b0000_0001);
+
+        tracker.add_interval(
+            "game",
+            start + chrono::Duration::milliseconds(1),
+            Duration::from_millis(1),
+            &Utc,
+        );
+        let pending = &tracker.pending[&("game".into(), "2026-01-02".into())];
+        assert_eq!(pending.activity_minutes[0], 0b0000_0011);
+        assert_eq!(pending.duration, Duration::from_millis(2));
     }
 
     #[test]
     fn failed_save_keeps_data_and_success_keeps_fractional_seconds() {
         let mut tracker = Tracker::new();
         let key = ("game".to_owned(), "2026-01-01".to_owned());
-        tracker
-            .pending
-            .insert(key.clone(), Duration::from_millis(2500));
+        let mut pending = PendingPlaytime::default();
+        pending.duration = Duration::from_millis(2500);
+        pending.activity_minutes[0] = 1;
+        tracker.pending.insert(key.clone(), pending);
         tracker
             .last_played
             .insert("game".to_owned(), sample(0, 0).wall);
         assert!(tracker.flush(|_, _| Err("write failed".into())).is_err());
-        assert_eq!(tracker.pending[&key], Duration::from_millis(2500));
+        assert_eq!(tracker.pending[&key].duration, Duration::from_millis(2500));
+        assert_eq!(tracker.pending[&key].activity_minutes[0], 1);
         assert_eq!(tracker.last_played.len(), 1);
         assert!(
             tracker
                 .flush(|updates, last| {
                     assert_eq!(updates[0].seconds, 2);
+                    assert_eq!(updates[0].activity_minutes[0], 1);
                     assert_eq!(last.len(), 1);
                     Ok(())
                 })
                 .unwrap()
         );
-        assert_eq!(tracker.pending[&key], Duration::from_millis(500));
+        assert_eq!(tracker.pending[&key].duration, Duration::from_millis(500));
+        assert_eq!(tracker.pending[&key].activity_minutes[0], 0);
         assert!(tracker.last_played.is_empty());
         assert!(
             !tracker
                 .flush(|_, _| panic!("fractional time should be retained"))
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn saves_activity_even_when_less_than_a_second_is_pending() {
+        let mut tracker = Tracker::new();
+        let key = ("game".to_owned(), "2026-01-01".to_owned());
+        let mut pending = PendingPlaytime::default();
+        pending.duration = Duration::from_millis(500);
+        pending.activity_minutes[0] = 1;
+        tracker.pending.insert(key.clone(), pending);
+
+        assert!(
+            tracker
+                .flush(|updates, _| {
+                    assert_eq!(updates[0].seconds, 0);
+                    assert_eq!(updates[0].activity_minutes[0], 1);
+                    Ok(())
+                })
+                .unwrap()
+        );
+        assert_eq!(tracker.pending[&key].duration, Duration::from_millis(500));
+        assert_eq!(tracker.pending[&key].activity_minutes[0], 0);
+        assert!(!tracker.flush(|_, _| panic!("nothing new to save")).unwrap());
     }
 
     #[test]
@@ -502,7 +660,13 @@ mod tests {
 }
 
 impl Tracker {
-    fn add_interval(&mut self, game_id: &str, start: DateTime<Utc>, duration: Duration) {
+    fn add_interval(
+        &mut self,
+        game_id: &str,
+        start: DateTime<Utc>,
+        duration: Duration,
+        timezone: &impl TimeZone,
+    ) {
         let mut offset = Duration::ZERO;
         while offset < duration {
             let current =
@@ -513,8 +677,12 @@ impl Tracker {
                 .expect("valid timestamp");
             let to_boundary = (next_second - current).to_std().expect("future timestamp");
             let part = (duration - offset).min(to_boundary);
-            let date = current.with_timezone(&Local).format("%Y-%m-%d").to_string();
-            *self.pending.entry((game_id.to_owned(), date)).or_default() += part;
+            let local = current.with_timezone(timezone);
+            let date = local.date_naive().format("%Y-%m-%d").to_string();
+            let minute = (local.hour() * 60 + local.minute()) as usize;
+            let pending = self.pending.entry((game_id.to_owned(), date)).or_default();
+            pending.duration += part;
+            pending.activity_minutes[minute / 8] |= 1 << (minute % 8);
             offset += part;
         }
     }
@@ -703,7 +871,7 @@ impl Tracker {
                 if let Some(last) = last {
                     self.last_played.insert(game.game_id.clone(), last);
                 }
-                self.add_interval(&game.game_id, start, duration);
+                self.add_interval(&game.game_id, start, duration, &Local);
             }
             let session = self
                 .sessions
@@ -714,7 +882,7 @@ impl Tracker {
                 .pending
                 .iter()
                 .filter(|((id, _), _)| id == &game.game_id)
-                .fold(Duration::ZERO, |sum, (_, duration)| sum + *duration);
+                .fold(Duration::ZERO, |sum, (_, pending)| sum + pending.duration);
             if game.running {
                 game_times.push(GameTime {
                     game_id: game.game_id.clone(),
@@ -757,12 +925,15 @@ impl Tracker {
         let updates: Vec<_> = self
             .pending
             .iter()
-            .filter_map(|((game_id, local_date), duration)| {
-                let seconds = duration.as_secs();
-                (seconds > 0).then(|| PlaytimeUpdate {
-                    game_id: game_id.clone(),
-                    local_date: local_date.clone(),
-                    seconds: i64::try_from(seconds).expect("playtime fits in SQLite integer"),
+            .filter_map(|((game_id, local_date), pending)| {
+                let seconds = pending.duration.as_secs();
+                (seconds > 0 || pending.activity_minutes.iter().any(|byte| *byte != 0)).then(|| {
+                    PlaytimeUpdate {
+                        game_id: game_id.clone(),
+                        local_date: local_date.clone(),
+                        seconds: i64::try_from(seconds).expect("playtime fits in SQLite integer"),
+                        activity_minutes: pending.activity_minutes,
+                    }
                 })
             })
             .collect();
@@ -780,11 +951,13 @@ impl Tracker {
         save(&updates, &last_played)?;
         for update in updates {
             let key = (update.game_id, update.local_date);
-            if let Some(duration) = self.pending.get_mut(&key) {
-                *duration -= Duration::from_secs(update.seconds as u64);
+            if let Some(pending) = self.pending.get_mut(&key) {
+                pending.duration -= Duration::from_secs(update.seconds as u64);
+                pending.activity_minutes = [0; ACTIVITY_BITMAP_BYTES];
             }
         }
-        self.pending.retain(|_, duration| !duration.is_zero());
+        self.pending
+            .retain(|_, pending| !pending.duration.is_zero());
         self.last_played.clear();
         Ok(true)
     }

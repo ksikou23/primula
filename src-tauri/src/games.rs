@@ -54,10 +54,13 @@ pub(crate) struct PlaytimeGame {
     pub(crate) total_seconds: u64,
 }
 
+pub(crate) const ACTIVITY_BITMAP_BYTES: usize = 180;
+
 pub(crate) struct PlaytimeUpdate {
     pub(crate) game_id: String,
     pub(crate) local_date: String,
     pub(crate) seconds: i64,
+    pub(crate) activity_minutes: [u8; ACTIVITY_BITMAP_BYTES],
 }
 
 pub(crate) struct LastPlayedUpdate {
@@ -84,7 +87,7 @@ mod storage {
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 3;
+    const SCHEMA_VERSION: i64 = 4;
 
     pub(super) fn database_path(app: &tauri::AppHandle) -> StorageResult<PathBuf> {
         Ok(app.path().app_data_dir()?.join(DATABASE_NAME))
@@ -116,28 +119,22 @@ mod storage {
                     last_played_at TEXT,
                     playtime_mode TEXT NOT NULL DEFAULT 'inherit'
                         CHECK (playtime_mode IN ('inherit', 'running', 'active'))
-                );",
-            )?,
-            2 => transaction.execute_batch(
-                "ALTER TABLE games ADD COLUMN last_played_at TEXT;
-                ALTER TABLE games ADD COLUMN playtime_mode TEXT NOT NULL DEFAULT 'inherit'
-                    CHECK (playtime_mode IN ('inherit', 'running', 'active'));",
-            )?,
-            SCHEMA_VERSION => {}
-            _ => return Err(format!("Unsupported game database schema version: {version}").into()),
-        }
-        if version != SCHEMA_VERSION {
-            transaction.execute_batch(
-                "CREATE TABLE daily_playtimes (
+                );
+                CREATE TABLE daily_playtimes (
                     game_id TEXT NOT NULL,
                     local_date TEXT NOT NULL,
                     playtime_seconds INTEGER NOT NULL DEFAULT 0
                         CHECK (playtime_seconds >= 0),
+                    activity_minutes BLOB NOT NULL
+                        CHECK (typeof(activity_minutes) = 'blob' AND length(activity_minutes) = 180),
                     PRIMARY KEY (game_id, local_date),
                     FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
                 );
-                PRAGMA user_version = 3;",
-            )?;
+                CREATE INDEX daily_playtimes_date ON daily_playtimes (local_date, game_id);
+                PRAGMA user_version = 4;",
+            )?,
+            SCHEMA_VERSION => {}
+            _ => return Err(format!("Unsupported game database schema version: {version}").into()),
         }
         transaction.commit()?;
         Ok((connection, comparison_failed))
@@ -722,131 +719,14 @@ mod storage {
 
         #[test]
         fn rejects_older_schema() {
-            let db = Connection::open_in_memory().unwrap();
-            db.pragma_update(None, "user_version", 1).unwrap();
-            let error = prepare_connection(db).unwrap_err();
-            assert!(
-                error
-                    .to_string()
-                    .contains("Unsupported game database schema version: 1")
-            );
-        }
-
-        #[test]
-        fn migrates_version_two_without_losing_registered_games() {
-            let db = Connection::open_in_memory().unwrap();
-            let comparison_failed = Arc::new(AtomicBool::new(false));
-            let comparison_flag = Arc::clone(&comparison_failed);
-            db.create_collation("WINDOWS_PATH", move |left, right| {
-                compare_paths(left, right, &comparison_flag)
-            })
-            .unwrap();
-            db.execute_batch(
-                "CREATE TABLE games (
-                    game_id TEXT PRIMARY KEY NOT NULL,
-                    executable_path TEXT NOT NULL COLLATE WINDOWS_PATH UNIQUE,
-                    user_title TEXT,
-                    registered_window_title TEXT NOT NULL,
-                    latest_window_title TEXT,
-                    registered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                INSERT INTO games (
-                    game_id, executable_path, user_title, registered_window_title,
-                    latest_window_title, registered_at
-                ) VALUES (
-                    'existing-game', 'C:\\Games\\game.exe', 'Preferred', 'Original',
-                    'Latest', '2026-01-02 03:04:05'
-                );
-                PRAGMA user_version = 2;",
-            )
-            .unwrap();
-
-            let (mut db, flag) = prepare_connection(db).unwrap();
-            let version: i64 = db
-                .pragma_query_value(None, "user_version", |row| row.get(0))
-                .unwrap();
-            assert_eq!(version, SCHEMA_VERSION);
-            let games = read_games(&db).unwrap();
-            assert_eq!(games.len(), 1);
-            assert_eq!(games[0].game_id, "existing-game");
-            assert_eq!(games[0].title, "Preferred");
-            assert_eq!(games[0].executable_path, r"C:\Games\game.exe");
-            assert_eq!(games[0].registered_at, "2026-01-02 03:04:05");
-            let values: (String, String, String, Option<String>) = db
-                .query_row(
-                    "SELECT registered_window_title, latest_window_title, playtime_mode,
-                            last_played_at FROM games",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                )
-                .unwrap();
-            assert_eq!(
-                values,
-                ("Original".into(), "Latest".into(), "inherit".into(), None)
-            );
-            assert!(!insert_game(&mut db, &flag, r"c:\games\GAME.exe", "Duplicate").unwrap());
-            db.execute(
-                "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds)
-                 VALUES ('existing-game', '2026-11-21', 60)",
-                [],
-            )
-            .unwrap();
-            drop(flag);
-            let (mut db, flag) = prepare_connection(db).unwrap();
-            assert_eq!(read_games(&db).unwrap().len(), 1);
-            let saved_seconds: i64 = db
-                .query_row("SELECT playtime_seconds FROM daily_playtimes", [], |row| {
-                    row.get(0)
-                })
-                .unwrap();
-            assert_eq!(saved_seconds, 60);
-            assert!(remove_game(&mut db, &flag, "existing-game").unwrap());
-            let remaining: i64 = db
-                .query_row("SELECT COUNT(*) FROM daily_playtimes", [], |row| row.get(0))
-                .unwrap();
-            assert_eq!(remaining, 0);
-            drop(flag);
-            let (db, _) = prepare_connection(db).unwrap();
-            assert!(read_games(&db).unwrap().is_empty());
-        }
-
-        #[test]
-        fn failed_migration_rolls_back_schema_changes() {
-            let path =
-                std::env::temp_dir().join(format!("primula-test-{}.sqlite3", uuid::Uuid::new_v4()));
-            let db = Connection::open(&path).unwrap();
-            db.execute_batch(
-                "CREATE TABLE games (
-                    game_id TEXT PRIMARY KEY NOT NULL,
-                    executable_path TEXT NOT NULL UNIQUE,
-                    user_title TEXT,
-                    registered_window_title TEXT NOT NULL,
-                    latest_window_title TEXT,
-                    registered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE TABLE daily_playtimes (existing TEXT);
-                PRAGMA user_version = 2;",
-            )
-            .unwrap();
-            drop(db);
-
-            assert!(open_database(&path).is_err());
-            let db = Connection::open(&path).unwrap();
-            let version: i64 = db
-                .pragma_query_value(None, "user_version", |row| row.get(0))
-                .unwrap();
-            let added_columns: i64 = db
-                .query_row(
-                    "SELECT COUNT(*) FROM pragma_table_info('games')
-                     WHERE name IN ('last_played_at', 'playtime_mode')",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(version, 2);
-            assert_eq!(added_columns, 0);
-            drop(db);
-            std::fs::remove_file(path).unwrap();
+            for version in [1, 2, 3] {
+                let db = Connection::open_in_memory().unwrap();
+                db.pragma_update(None, "user_version", version).unwrap();
+                let error = prepare_connection(db).unwrap_err();
+                assert!(error.to_string().contains(&format!(
+                    "Unsupported game database schema version: {version}"
+                )));
+            }
         }
 
         #[test]
@@ -872,36 +752,53 @@ mod storage {
                 (&second.game_id, "2026-11-21", 60),
             ] {
                 db.execute(
-                    "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds)
-                     VALUES (?1, ?2, ?3)",
+                    "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds, activity_minutes)
+                     VALUES (?1, ?2, ?3, zeroblob(180))",
                     params![game_id, date, seconds],
                 )
                 .unwrap();
             }
             assert!(
                 db.execute(
-                    "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds)
-                     VALUES (?1, '2026-11-21', 1)",
+                    "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds, activity_minutes)
+                     VALUES (?1, '2026-11-21', 1, zeroblob(180))",
                     [&first.game_id],
                 )
                 .is_err()
             );
             assert!(
                 db.execute(
-                    "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds)
-                     VALUES ('missing', '2026-11-21', 1)",
+                    "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds, activity_minutes)
+                     VALUES ('missing', '2026-11-21', 1, zeroblob(180))",
                     [],
                 )
                 .is_err()
             );
             assert!(
                 db.execute(
-                    "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds)
-                     VALUES (?1, '2026-11-22', -1)",
+                    "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds, activity_minutes)
+                     VALUES (?1, '2026-11-22', -1, zeroblob(180))",
                     [&first.game_id],
                 )
                 .is_err()
             );
+            for activity in [
+                "zeroblob(179)",
+                "zeroblob(181)",
+                "printf('%0180d', 0)",
+                "NULL",
+            ] {
+                assert!(
+                    db.execute(
+                        &format!(
+                            "INSERT INTO daily_playtimes (game_id, local_date, activity_minutes)
+                             VALUES (?1, '2026-11-22', {activity})"
+                        ),
+                        [&first.game_id],
+                    )
+                    .is_err()
+                );
+            }
 
             assert!(remove_game(&mut db, &flag, &first.game_id).unwrap());
             let remaining: (String, i64) = db
@@ -919,10 +816,15 @@ mod storage {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
             let id = read_games(&db).unwrap().remove(0).game_id;
-            let update = |date: &str, seconds| PlaytimeUpdate {
-                game_id: id.clone(),
-                local_date: date.to_owned(),
-                seconds,
+            let update = |date: &str, seconds, minute: usize| {
+                let mut activity_minutes = [0; 180];
+                activity_minutes[minute / 8] |= 1 << (minute % 8);
+                PlaytimeUpdate {
+                    game_id: id.clone(),
+                    local_date: date.to_owned(),
+                    seconds,
+                    activity_minutes,
+                }
             };
             let last = [LastPlayedUpdate {
                 game_id: id.clone(),
@@ -931,7 +833,7 @@ mod storage {
             assert!(
                 write_playtime(
                     &mut db,
-                    &[update("2026-01-01", 10), update("2026-01-02", -1)],
+                    &[update("2026-01-01", 10, 0), update("2026-01-02", -1, 1)],
                     &last,
                 )
                 .is_err()
@@ -945,18 +847,83 @@ mod storage {
                 .unwrap();
             assert_eq!(last_played, None);
 
-            write_playtime(&mut db, &[update("2026-01-01", 10)], &last).unwrap();
-            write_playtime(&mut db, &[update("2026-01-01", 5)], &[]).unwrap();
-            let seconds: i64 = db
-                .query_row("SELECT playtime_seconds FROM daily_playtimes", [], |row| {
-                    row.get(0)
-                })
+            write_playtime(&mut db, &[update("2026-01-01", 10, 0)], &last).unwrap();
+            assert!(
+                write_playtime(
+                    &mut db,
+                    &[update("2026-01-01", 5, 1), update("2026-01-02", -1, 2)],
+                    &[],
+                )
+                .is_err()
+            );
+            write_playtime(&mut db, &[update("2026-01-01", 5, 1439)], &[]).unwrap();
+            let (seconds, activity): (i64, Vec<u8>) = db
+                .query_row(
+                    "SELECT playtime_seconds, activity_minutes FROM daily_playtimes",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
                 .unwrap();
             assert_eq!(seconds, 15);
+            assert_eq!(activity[0], 1);
+            assert_eq!(activity[179], 128);
+            assert!(activity[1..179].iter().all(|byte| *byte == 0));
             let stored: String = db
                 .query_row("SELECT last_played_at FROM games", [], |row| row.get(0))
                 .unwrap();
             assert_eq!(stored, "2026-01-02 03:04:05");
+        }
+
+        #[test]
+        fn activity_survives_reopening_and_merges_later_updates() {
+            let path =
+                std::env::temp_dir().join(format!("primula-test-{}.sqlite3", uuid::Uuid::new_v4()));
+            let (mut db, flag) = open_database(&path).unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            let id = read_games(&db).unwrap().remove(0).game_id;
+            let mut first = [0; 180];
+            first[0] = 0b0000_0001;
+            write_playtime(
+                &mut db,
+                &[PlaytimeUpdate {
+                    game_id: id.clone(),
+                    local_date: "2026-01-01".into(),
+                    seconds: 5,
+                    activity_minutes: first,
+                }],
+                &[],
+            )
+            .unwrap();
+            drop(db);
+
+            let (mut db, _) = open_existing_database(&path).unwrap();
+            let mut second = [0; 180];
+            second[0] = 0b0000_0010;
+            write_playtime(
+                &mut db,
+                &[PlaytimeUpdate {
+                    game_id: id,
+                    local_date: "2026-01-01".into(),
+                    seconds: 10,
+                    activity_minutes: second,
+                }],
+                &[],
+            )
+            .unwrap();
+            drop(db);
+
+            let (db, _) = open_existing_database(&path).unwrap();
+            let (seconds, activity): (i64, Vec<u8>) = db
+                .query_row(
+                    "SELECT playtime_seconds, activity_minutes FROM daily_playtimes",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(seconds, 15);
+            assert_eq!(activity[0], 0b0000_0011);
+            drop(db);
+            std::fs::remove_file(path).unwrap();
         }
 
         #[test]
