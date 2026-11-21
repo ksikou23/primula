@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
+import { Fragment, useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import { useTranslation } from "react-i18next";
@@ -10,19 +10,7 @@ import { HiddenExecutablesDialog } from "./HiddenExecutablesDialog";
 import { WindowListItem } from "./WindowListItem";
 import { useHiddenExecutables } from "./useHiddenExecutables";
 import { useWindowIcons } from "./useWindowIcons";
-
-type WindowInfo = {
-  title: string;
-  exeName: string | null;
-  exePath: string | null;
-  exePathError: "access_denied" | "process_unavailable" | "unknown" | null;
-};
-
-type RegistrationCheck = {
-  windows: WindowInfo[];
-  revision: number;
-  paths: Set<string> | null;
-};
+import { useWindowList, type WindowInfo } from "./useWindowList";
 
 type RegistrationMessage =
   | "registered"
@@ -33,18 +21,6 @@ type RegistrationMessage =
   | "invalidGameTitle"
   | "invalidGamePath"
   | "registerGameError";
-
-const autoRefreshInterval = 5000;
-
-async function getRegisteredPaths(windows: WindowInfo[]) {
-  const paths = windows.flatMap((windowInfo) =>
-    windowInfo.exePath ? [windowInfo.exePath] : []
-  );
-  const registeredPaths = paths.length
-    ? await invoke<string[]>("registered_window_paths", { paths })
-    : [];
-  return new Set(registeredPaths);
-}
 
 export function WindowFeature() {
   const { t } = useTranslation();
@@ -59,36 +35,21 @@ export function WindowFeature() {
     showExecutable,
     resetHiddenExecutables,
   } = useHiddenExecutables();
-  const [windows, setWindows] = useState<WindowInfo[] | null>(null);
-  const [registrationRevision, setRegistrationRevision] = useState(0);
-  const registrationRevisionRef = useRef(0);
-  const [registrationCheck, setRegistrationCheck] =
-    useState<RegistrationCheck | null>(null);
-  const isLoadingRef = useRef(false);
   const { values, saving } = useSettingsSnapshot();
   const autoRefresh = values.autoRefresh;
+  const {
+    windows,
+    unregisteredWindows,
+    checkingRegistration,
+    registrationCheckFailed,
+    error,
+    loadWindows,
+  } = useWindowList(autoRefresh);
   const [showHiddenExecutables, setShowHiddenExecutables] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [registrationMessage, setRegistrationMessage] =
     useState<RegistrationMessage | null>(null);
   const [registering, setRegistering] = useState(false);
   const registeringRef = useRef(false);
-  const currentCheck =
-    registrationCheck?.windows === windows &&
-    registrationCheck.revision === registrationRevision
-      ? registrationCheck
-      : null;
-  const registeredPaths = currentCheck?.paths;
-  const registrationCheckFailed = currentCheck?.paths === null;
-  const unregisteredWindows =
-    windows !== null && currentCheck !== null
-      ? registeredPaths
-        ? windows.filter(
-            (windowInfo) =>
-              !windowInfo.exePath || !registeredPaths.has(windowInfo.exePath)
-          )
-        : windows
-      : null;
   const displayedWindows =
     unregisteredWindows
       ?.filter(
@@ -112,80 +73,6 @@ export function WindowFeature() {
       isExecutableHidden(windowInfo.exeName)
   );
   const getWindowIcon = useWindowIcons(windows, displayedWindows);
-
-  useEffect(() => {
-    function invalidateRegistrationCheck() {
-      registrationRevisionRef.current += 1;
-      setRegistrationRevision(registrationRevisionRef.current);
-    }
-
-    gameRegistrationEvents.addEventListener("change", invalidateRegistrationCheck);
-    return () => {
-      gameRegistrationEvents.removeEventListener("change", invalidateRegistrationCheck);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (windows === null || currentCheck !== null) {
-      return;
-    }
-    let cancelled = false;
-    getRegisteredPaths(windows)
-      .then((registeredPaths) => {
-        if (!cancelled) {
-          setRegistrationCheck({
-            windows,
-            revision: registrationRevision,
-            paths: registeredPaths,
-          });
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          console.error("Failed to check registered window paths:", error);
-          setRegistrationCheck({
-            windows,
-            revision: registrationRevision,
-            paths: null,
-          });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [windows, registrationRevision, currentCheck]);
-
-  const loadWindows = useCallback(async () => {
-    if (isLoadingRef.current) {
-      return;
-    }
-    isLoadingRef.current = true;
-
-    try {
-      const result = await invoke<WindowInfo[]>("list_windows");
-      const revision = registrationRevisionRef.current;
-      let paths: Set<string> | null;
-      try {
-        paths = await getRegisteredPaths(result);
-      } catch (error) {
-        console.error("Failed to check registered window paths:", error);
-        paths = null;
-      }
-      setWindows(result);
-      setRegistrationCheck({ windows: result, revision, paths });
-      setError(null);
-    } catch (error) {
-      setWindows(null);
-      if (error === "unsupported_platform") {
-        setError(t("home.unsupportedPlatform"));
-      } else {
-        console.error("Failed to retrieve windows:", error);
-        setError(t("home.loadError"));
-      }
-    } finally {
-      isLoadingRef.current = false;
-    }
-  }, [t]);
 
   async function registerGame(windowInfo: WindowInfo) {
     if (registeringRef.current) {
@@ -228,17 +115,6 @@ export function WindowFeature() {
       setRegistering(false);
     }
   }
-
-  useEffect(() => {
-    if (!autoRefresh) {
-      return;
-    }
-    void loadWindows();
-    const timer = window.setInterval(() => {
-      void loadWindows();
-    }, autoRefreshInterval);
-    return () => window.clearInterval(timer);
-  }, [autoRefresh, loadWindows]);
 
   async function changeAutoRefresh(enabled: boolean) {
     await setUiSetting("autoRefresh", enabled, "home.saveAutoRefreshError");
@@ -312,7 +188,7 @@ export function WindowFeature() {
           {t("home.registeredWindowsCheckError")}
         </p>
       )}
-      {windows !== null && currentCheck === null && (
+      {checkingRegistration && (
         <p role="status" className="text-sm text-muted-foreground">
           {t("home.checkingRegisteredWindows")}
         </p>
