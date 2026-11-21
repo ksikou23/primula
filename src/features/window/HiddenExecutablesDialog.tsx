@@ -10,18 +10,16 @@ type NewExecutableError = "empty" | "invalid" | "duplicate" | null;
 
 type HiddenExecutablesDialogProps = {
   names: string[];
-  loadFailed: boolean;
-  saveFailed: boolean;
+  saving: boolean;
   isHidden: (exeName: string) => boolean;
-  onAdd: (exeName: string) => boolean;
-  onShow: (exeName: string) => void;
-  onReset: () => void;
+  onAdd: (exeName: string) => Promise<boolean>;
+  onShow: (exeName: string) => Promise<boolean>;
+  onReset: () => Promise<boolean>;
 };
 
 export function HiddenExecutablesDialog({
   names,
-  loadFailed,
-  saveFailed,
+  saving,
   isHidden,
   onAdd,
   onShow,
@@ -34,7 +32,7 @@ export function HiddenExecutablesDialog({
     useState<NewExecutableError>(null);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
 
-  function addHiddenExecutable() {
+  async function addHiddenExecutable() {
     const exeName = newExecutable.trim();
     if (!exeName) {
       setNewExecutableError("empty");
@@ -48,7 +46,7 @@ export function HiddenExecutablesDialog({
       setNewExecutableError("duplicate");
       return;
     }
-    if (onAdd(exeName)) {
+    if (await onAdd(exeName)) {
       setNewExecutable("");
       setNewExecutableError(null);
     }
@@ -70,16 +68,6 @@ export function HiddenExecutablesDialog({
           <Dialog.Description className="text-sm text-muted-foreground">
             {t("home.hiddenExecutablesCaseInsensitive")}
           </Dialog.Description>
-          {loadFailed && (
-            <p role="alert" className="text-sm text-destructive">
-              {t("home.loadHiddenExecutablesError")}
-            </p>
-          )}
-          {saveFailed && (
-            <p role="alert" className="text-sm text-destructive">
-              {t("home.saveHiddenExecutablesError")}
-            </p>
-          )}
           {names.length > 0 ? (
             <ul className="min-h-0 space-y-2 overflow-y-auto">
               {names.map((exeName, index) => (
@@ -91,7 +79,8 @@ export function HiddenExecutablesDialog({
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => onShow(exeName)}
+                    disabled={saving}
+                    onClick={() => void onShow(exeName)}
                     aria-label={t("home.showExecutable", { exeName })}
                     className="shrink-0"
                   >
@@ -101,16 +90,16 @@ export function HiddenExecutablesDialog({
                 </li>
               ))}
             </ul>
-          ) : !loadFailed ? (
+          ) : (
             <p className="text-sm text-muted-foreground">
               {t("home.noHiddenExecutables")}
             </p>
-          ) : null}
+          )}
           <form
             className="space-y-2"
             onSubmit={(event) => {
               event.preventDefault();
-              addHiddenExecutable();
+              void addHiddenExecutable();
             }}
           >
             <div className="flex items-center gap-2">
@@ -122,13 +111,13 @@ export function HiddenExecutablesDialog({
                   setNewExecutableError(null);
                 }}
                 placeholder={t("home.executableNamePlaceholder")}
-                disabled={loadFailed}
+                disabled={saving}
                 aria-invalid={newExecutableError !== null}
                 aria-describedby={
                   newExecutableError ? newExecutableErrorId : undefined
                 }
               />
-              <Button type="submit" disabled={loadFailed}>
+              <Button type="submit" disabled={saving}>
                 {t("home.addExecutable")}
               </Button>
             </div>
@@ -154,7 +143,7 @@ export function HiddenExecutablesDialog({
               onOpenChange={setResetDialogOpen}
             >
               <AlertDialog.Trigger
-                render={<Button type="button" variant="outline" />}
+                render={<Button type="button" variant="outline" disabled={saving} />}
               >
                 {t("home.resetHiddenExecutables")}
               </AlertDialog.Trigger>
@@ -177,7 +166,7 @@ export function HiddenExecutablesDialog({
                       type="button"
                       variant="destructive"
                       onClick={() => {
-                        onReset();
+                        void onReset();
                         setResetDialogOpen(false);
                       }}
                     >

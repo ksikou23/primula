@@ -1,18 +1,10 @@
-use std::io::{self, Write};
-use std::path::Path;
 use std::sync::Mutex;
 
-use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, State, WindowEvent};
 
-const SETTINGS_FILE: &str = "tray.json";
-
-#[derive(Deserialize, Serialize)]
-struct TraySettings {
-    enabled: bool,
-}
+use crate::settings::SettingsState;
 
 struct TrayStatus {
     enabled: bool,
@@ -24,43 +16,6 @@ pub(crate) struct TrayState {
     icon: TrayIcon,
     show: MenuItem<tauri::Wry>,
     quit: MenuItem<tauri::Wry>,
-}
-
-fn load_settings(path: &Path) -> io::Result<TraySettings> {
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(TraySettings { enabled: true }),
-        Err(error) => Err(error),
-    }
-}
-
-fn save_settings(path: &Path, enabled: bool) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("Missing settings directory"))?;
-    std::fs::create_dir_all(parent)?;
-    let temporary = parent.join(format!(".tray-{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        serde_json::to_writer(&mut file, &TraySettings { enabled }).map_err(io::Error::other)?;
-        file.flush()?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temporary, path)
-    })();
-    if result.is_err() && temporary.exists() {
-        if let Err(error) = std::fs::remove_file(&temporary) {
-            eprintln!("Failed to remove temporary tray settings: {error}");
-        }
-    }
-    result
-}
-
-fn settings_path(app: &tauri::AppHandle) -> tauri::Result<std::path::PathBuf> {
-    Ok(app.path().app_config_dir()?.join(SETTINGS_FILE))
 }
 
 pub(crate) fn show_window(app: &tauri::AppHandle) {
@@ -79,14 +34,11 @@ pub(crate) fn show_window(app: &tauri::AppHandle) {
 }
 
 pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let (enabled, load_error) = match settings_path(app.handle())
-        .map_err(io::Error::other)
-        .and_then(|path| load_settings(&path))
-    {
-        Ok(settings) => (settings.enabled, None),
+    let (enabled, load_error) = match app.state::<SettingsState>().get() {
+        Ok(settings) => (settings.tray_enabled, None),
         Err(error) => {
             eprintln!("Failed to load tray settings: {error}");
-            (true, Some(error.to_string()))
+            (true, Some(error))
         }
     };
     let show = MenuItem::with_id(app, "tray-show", "Show Primula", true, None::<&str>)?;
@@ -168,7 +120,7 @@ pub(crate) async fn get_tray_enabled(state: State<'_, TrayState>) -> Result<bool
 
 #[tauri::command]
 pub(crate) async fn set_tray_enabled(
-    app: tauri::AppHandle,
+    settings: State<'_, SettingsState>,
     state: State<'_, TrayState>,
     enabled: bool,
 ) -> Result<(), String> {
@@ -183,15 +135,16 @@ pub(crate) async fn set_tray_enabled(
         .icon
         .set_visible(enabled)
         .map_err(|error| error.to_string())?;
-    let result = settings_path(&app)
-        .map_err(io::Error::other)
-        .and_then(|path| save_settings(&path, enabled));
+    let result = settings.update(|settings| {
+        settings.tray_enabled = enabled;
+        Ok(())
+    });
     if let Err(error) = result {
         if let Err(rollback_error) = state.icon.set_visible(status.enabled) {
             eprintln!("Failed to restore tray icon visibility: {rollback_error}");
             status.enabled = enabled;
         }
-        return Err(error.to_string());
+        return Err(error);
     }
     status.enabled = enabled;
     Ok(())
@@ -212,35 +165,4 @@ pub(crate) async fn set_tray_menu_text(
         .set_text(quit)
         .map_err(|error| error.to_string())?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tray_settings_default_to_enabled_and_persist_changes() {
-        let directory =
-            std::env::temp_dir().join(format!("primula-tray-test-{}", uuid::Uuid::new_v4()));
-        let path = directory.join(SETTINGS_FILE);
-        assert!(load_settings(&path).unwrap().enabled);
-        save_settings(&path, false).unwrap();
-        assert!(!load_settings(&path).unwrap().enabled);
-        save_settings(&path, true).unwrap();
-        assert!(load_settings(&path).unwrap().enabled);
-        std::fs::remove_file(path).unwrap();
-        std::fs::remove_dir(directory).unwrap();
-    }
-
-    #[test]
-    fn invalid_settings_are_reported() {
-        let directory =
-            std::env::temp_dir().join(format!("primula-tray-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&directory).unwrap();
-        let path = directory.join(SETTINGS_FILE);
-        std::fs::write(&path, b"invalid").unwrap();
-        assert!(load_settings(&path).is_err());
-        std::fs::remove_file(path).unwrap();
-        std::fs::remove_dir(directory).unwrap();
-    }
 }

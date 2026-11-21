@@ -2,15 +2,10 @@ import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import en from "./i18n/locales/en.json";
 import ja from "./i18n/locales/ja.json";
+import { getUiSettings, setUiSetting } from "./settings";
 
 export type LanguagePreference = "system" | "en" | "ja";
 type SupportedLanguage = Exclude<LanguagePreference, "system">;
-
-const languageStorageKey = "primula-language";
-
-function isSupportedLanguage(value: string | null): value is SupportedLanguage {
-  return value === "en" || value === "ja";
-}
 
 function getSystemLanguage(): SupportedLanguage {
   const languages = navigator.languages.length
@@ -31,8 +26,7 @@ function getSystemLanguage(): SupportedLanguage {
 }
 
 export function getLanguagePreference(): LanguagePreference {
-  const savedLanguage = window.localStorage.getItem(languageStorageKey);
-  return isSupportedLanguage(savedLanguage) ? savedLanguage : "system";
+  return getUiSettings().language;
 }
 
 function resolveLanguage(preference: LanguagePreference): SupportedLanguage {
@@ -43,7 +37,7 @@ function updateDocumentLanguage(language: string) {
   document.documentElement.lang = language.startsWith("ja") ? "ja" : "en";
 }
 
-const initialLanguage = resolveLanguage(getLanguagePreference());
+const initialLanguage = getSystemLanguage();
 document.documentElement.lang = initialLanguage;
 
 i18n.on("languageChanged", updateDocumentLanguage);
@@ -60,20 +54,21 @@ void i18n.use(initReactI18next).init({
   },
 });
 
-window.addEventListener("languagechange", () => {
-  if (getLanguagePreference() === "system") {
-    void i18n.changeLanguage(getSystemLanguage());
-  }
-});
-
 export async function setLanguagePreference(
   preference: LanguagePreference
 ): Promise<void> {
-  if (preference === "system") {
-    window.localStorage.removeItem(languageStorageKey);
-  } else {
-    window.localStorage.setItem(languageStorageKey, preference);
+  if (await setUiSetting("language", preference)) {
+    await i18n.changeLanguage(resolveLanguage(preference));
   }
-
-  await i18n.changeLanguage(resolveLanguage(preference));
 }
+
+export async function initializeLanguage(): Promise<void> {
+  await i18n.changeLanguage(resolveLanguage(getLanguagePreference()));
+  window.addEventListener("languagechange", () => {
+    if (getLanguagePreference() === "system") {
+      void i18n.changeLanguage(getSystemLanguage());
+    }
+  });
+}
+
+export default i18n;

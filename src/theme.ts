@@ -1,8 +1,7 @@
+import { getUiSettings, setUiSetting } from "./settings";
+
 export type ThemeMode = "auto" | "light" | "dark";
 
-const themeStorageKey = "primula-theme";
-const accentColorStorageKey = "primula-accent-color";
-const defaultAccentColor = "#8563d6";
 let systemThemeQuery: MediaQueryList | undefined;
 
 function getSystemThemeQuery(): MediaQueryList {
@@ -14,13 +13,7 @@ function getSystemThemeQuery(): MediaQueryList {
 }
 
 export function getThemeMode(): ThemeMode {
-  const savedTheme = window.localStorage.getItem(themeStorageKey);
-
-  if (savedTheme === "light" || savedTheme === "dark") {
-    return savedTheme;
-  }
-
-  return "auto";
+  return getUiSettings().theme;
 }
 
 function isHexColor(value: string | null): value is string {
@@ -28,8 +21,7 @@ function isHexColor(value: string | null): value is string {
 }
 
 export function getAccentColor(): string {
-  const savedColor = window.localStorage.getItem(accentColorStorageKey);
-  return isHexColor(savedColor) ? savedColor : defaultAccentColor;
+  return getUiSettings().accentColor;
 }
 
 function getAccentForeground(color: string): string {
@@ -63,13 +55,14 @@ function applyAccentColor(color: string) {
   );
 }
 
-export function setAccentColor(color: string) {
+export async function setAccentColor(color: string) {
   if (!isHexColor(color)) {
     throw new TypeError("Accent color must be a six-digit hex color.");
   }
 
-  applyAccentColor(color);
-  window.localStorage.setItem(accentColorStorageKey, color);
+  if (await setUiSetting("accentColor", color)) {
+    applyAccentColor(color);
+  }
 }
 
 function applyThemeMode(mode: ThemeMode) {
@@ -87,9 +80,10 @@ function handleSystemThemeChange() {
   }
 }
 
-export function setThemeMode(mode: ThemeMode) {
-  applyThemeMode(mode);
-  window.localStorage.setItem(themeStorageKey, mode);
+export async function setThemeMode(mode: ThemeMode) {
+  if (await setUiSetting("theme", mode)) {
+    applyThemeMode(mode);
+  }
 }
 
 export function initializeTheme() {

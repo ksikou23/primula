@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Monitor, Moon, Sun } from "lucide-react";
 import { Label } from "@/components/ui/label";
@@ -6,7 +5,8 @@ import {
   RadioGroup,
   RadioGroupItem,
 } from "@/components/ui/radio-group";
-import { getThemeMode, setThemeMode, type ThemeMode } from "@/theme";
+import { setThemeMode, type ThemeMode } from "@/theme";
+import { isSettingSaving, useSettingsSnapshot } from "@/settings";
 
 const themeOptions = [
   {
@@ -35,15 +35,15 @@ function isThemeMode(value: string | null): value is ThemeMode {
 
 export function MainColorSettings() {
   const { t } = useTranslation();
-  const [theme, setTheme] = useState(getThemeMode);
+  const { values, saving } = useSettingsSnapshot();
+  const theme = values.theme;
 
-  function handleThemeChange(value: string | null) {
-    if (!isThemeMode(value)) {
+  async function handleThemeChange(value: string | null) {
+    if (!isThemeMode(value) || isSettingSaving("theme") || value === theme) {
       return;
     }
 
-    setTheme(value);
-    setThemeMode(value);
+    await setThemeMode(value);
   }
 
   return (
@@ -60,7 +60,8 @@ export function MainColorSettings() {
       <RadioGroup
         aria-label={t("settings.appearance.mainColor.groupLabel")}
         value={theme}
-        onValueChange={handleThemeChange}
+        onValueChange={(value) => void handleThemeChange(value)}
+        disabled={Boolean(saving.theme)}
         className="grid gap-3 sm:grid-cols-3"
       >
         {themeOptions.map((option) => {
@@ -70,7 +71,7 @@ export function MainColorSettings() {
           return (
             <div
               key={option.value}
-              onClick={() => handleThemeChange(option.value)}
+              onClick={() => void handleThemeChange(option.value)}
               className={`flex cursor-pointer items-start gap-3 rounded-lg border p-4 transition-colors hover:bg-accent/50 ${
               isSelected ? "border-primary bg-accent/40" : "border-foreground/30"
               }`}

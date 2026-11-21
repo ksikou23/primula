@@ -4,6 +4,7 @@ import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { isSettingSaving, trackSettingsSave, useSettingsSnapshot } from "@/settings";
 import { gameRegistrationEvents } from "./gameRegistrationEvents";
 import { GamePlaytimeMode } from "./GamePlaytimeMode";
 import type { PlaytimeGame, PlaytimeMode, PlaytimeSettings } from "../playtime/playtime";
@@ -32,8 +33,8 @@ export function GamesFeature() {
   const [playtimeGames, setPlaytimeGames] = useState<PlaytimeGame[] | null>(null);
   const [playtimeSettings, setPlaytimeSettings] = useState<PlaytimeSettings | null>(null);
   const [playtimeError, setPlaytimeError] = useState(false);
-  const [savingMode, setSavingMode] = useState(false);
-  const savingModeRef = useRef(false);
+  const { saving } = useSettingsSnapshot();
+  const savingMode = Boolean(saving.gamePlaytimeMode);
 
   useEffect(() => {
     let cancelled = false;
@@ -82,25 +83,20 @@ export function GamesFeature() {
       cancelled = true;
       gameRegistrationEvents.removeEventListener("change", loadGames);
     };
-  }, []);
+  }, [savingMode]);
 
   async function changePlaytimeMode(gameId: string, value: string) {
-    if ((value !== "inherit" && value !== "running" && value !== "active") || savingModeRef.current) {
+    if ((value !== "inherit" && value !== "running" && value !== "active") || isSettingSaving("gamePlaytimeMode")) {
       return;
     }
     const mode: PlaytimeMode = value;
-    savingModeRef.current = true;
-    setSavingMode(true);
     setPlaytimeError(false);
-    try {
-      await invoke("set_game_playtime_mode", { gameId, mode });
+    if (await trackSettingsSave(
+      "gamePlaytimeMode",
+      () => invoke("set_game_playtime_mode", { gameId, mode }),
+      "playtime.gameSettingsError",
+    )) {
       setPlaytimeGames((current) => current?.map((game) => game.gameId === gameId ? { ...game, mode } : game) ?? null);
-    } catch (error) {
-      console.error("Failed to save game playtime settings:", error);
-      setPlaytimeError(true);
-    } finally {
-      savingModeRef.current = false;
-      setSavingMode(false);
     }
   }
 

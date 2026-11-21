@@ -1,6 +1,7 @@
 mod games;
 mod playtime;
 mod running_games;
+mod settings;
 mod tray;
 mod windows;
 
@@ -62,6 +63,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            settings::setup(app)?;
             tray::setup(app)?;
             playtime::setup(app)?;
             running_games::setup(app)?;
@@ -69,6 +71,9 @@ pub fn run() {
         })
         .on_window_event(tray::on_window_event)
         .invoke_handler(tauri::generate_handler![
+            settings::get_ui_settings,
+            settings::set_ui_setting,
+            settings::get_default_hidden_executables,
             tray::get_tray_enabled,
             tray::set_tray_enabled,
             tray::set_tray_menu_text,

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
+import { setUiSetting, useSettingsSnapshot } from "@/settings";
 import { Button } from "@/components/ui/button";
 import { gameRegistrationEvents } from "../games/gameRegistrationEvents";
 import { HiddenExecutablesDialog } from "./HiddenExecutablesDialog";
@@ -33,26 +34,7 @@ type RegistrationMessage =
   | "invalidGamePath"
   | "registerGameError";
 
-type SettingsError = "load" | "save" | null;
-
-const autoRefreshStorageKey = "primula-window-auto-refresh";
 const autoRefreshInterval = 5000;
-
-function readAutoRefreshSettings() {
-  try {
-    const stored = window.localStorage.getItem(autoRefreshStorageKey);
-    if (stored === null) {
-      return { enabled: true, loadFailed: false };
-    }
-    if (stored !== "true" && stored !== "false") {
-      throw new Error("Stored automatic refresh setting is invalid.");
-    }
-    return { enabled: stored === "true", loadFailed: false };
-  } catch (error) {
-    console.error("Failed to load automatic refresh setting:", error);
-    return { enabled: true, loadFailed: true };
-  }
-}
 
 async function getRegisteredPaths(windows: WindowInfo[]) {
   const paths = windows.flatMap((windowInfo) =>
@@ -69,8 +51,8 @@ export function WindowFeature() {
   const showHiddenExecutablesId = useId();
   const autoRefreshId = useId();
   const {
-    hiddenSettings,
-    settingsError,
+    hiddenExecutables,
+    saving: hiddenSaving,
     getHiddenExecutableIndex,
     isExecutableHidden,
     hideExecutable,
@@ -83,10 +65,8 @@ export function WindowFeature() {
   const [registrationCheck, setRegistrationCheck] =
     useState<RegistrationCheck | null>(null);
   const isLoadingRef = useRef(false);
-  const [autoRefresh, setAutoRefresh] = useState(readAutoRefreshSettings);
-  const [autoRefreshError, setAutoRefreshError] = useState<SettingsError>(
-    autoRefresh.loadFailed ? "load" : null
-  );
+  const { values, saving } = useSettingsSnapshot();
+  const autoRefresh = values.autoRefresh;
   const [showHiddenExecutables, setShowHiddenExecutables] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [registrationMessage, setRegistrationMessage] =
@@ -250,7 +230,7 @@ export function WindowFeature() {
   }
 
   useEffect(() => {
-    if (!autoRefresh.enabled) {
+    if (!autoRefresh) {
       return;
     }
     void loadWindows();
@@ -258,18 +238,10 @@ export function WindowFeature() {
       void loadWindows();
     }, autoRefreshInterval);
     return () => window.clearInterval(timer);
-  }, [autoRefresh.enabled, loadWindows]);
+  }, [autoRefresh, loadWindows]);
 
-  function changeAutoRefresh(enabled: boolean) {
-    try {
-      window.localStorage.setItem(autoRefreshStorageKey, String(enabled));
-    } catch (error) {
-      console.error("Failed to save automatic refresh setting:", error);
-      setAutoRefreshError("save");
-      return;
-    }
-    setAutoRefresh({ enabled, loadFailed: false });
-    setAutoRefreshError(null);
+  async function changeAutoRefresh(enabled: boolean) {
+    await setUiSetting("autoRefresh", enabled, "home.saveAutoRefreshError");
   }
 
   return (
@@ -283,28 +255,28 @@ export function WindowFeature() {
           <div className="flex items-center gap-2">
             <Switch.Root
               id={autoRefreshId}
-              checked={autoRefresh.enabled}
-              onCheckedChange={changeAutoRefresh}
+              checked={autoRefresh}
+              disabled={Boolean(saving.autoRefresh)}
+              onCheckedChange={(value) => void changeAutoRefresh(value)}
               className="inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-input p-0.5 outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-primary"
             >
               <Switch.Thumb className="size-4 rounded-full bg-white shadow-sm transition-transform data-checked:translate-x-4" />
             </Switch.Root>
             <label htmlFor={autoRefreshId} className="cursor-pointer text-sm font-medium">
-              {t(autoRefresh.enabled ? "home.autoRefresh" : "home.manualRefresh")}
+              {t(autoRefresh ? "home.autoRefresh" : "home.manualRefresh")}
             </label>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <HiddenExecutablesDialog
-            names={hiddenSettings.names}
-            loadFailed={hiddenSettings.loadFailed}
-            saveFailed={settingsError === "save"}
+            names={hiddenExecutables}
+            saving={hiddenSaving}
             isHidden={isExecutableHidden}
             onAdd={hideExecutable}
             onShow={showExecutable}
             onReset={resetHiddenExecutables}
           />
-          {hiddenSettings.names.length > 0 && (
+          {hiddenExecutables.length > 0 && (
             <div className="flex items-center gap-2">
               <Switch.Root
                 id={showHiddenExecutablesId}
@@ -356,25 +328,6 @@ export function WindowFeature() {
           {t(`home.${registrationMessage}`)}
         </p>
       )}
-      {autoRefreshError !== null && (
-        <p role="alert" className="text-sm text-destructive">
-          {t(
-            autoRefreshError === "load"
-              ? "home.loadAutoRefreshError"
-              : "home.saveAutoRefreshError"
-          )}
-        </p>
-      )}
-      {settingsError === "load" && (
-        <p role="alert" className="text-sm text-destructive">
-          {t("home.loadHiddenExecutablesError")}
-        </p>
-      )}
-      {settingsError === "save" && (
-        <p role="alert" className="text-sm text-destructive">
-          {t("home.saveHiddenExecutablesError")}
-        </p>
-      )}
       {windows !== null &&
         unregisteredWindows !== null &&
         displayedWindows !== null &&
@@ -407,16 +360,16 @@ export function WindowFeature() {
                     iconUrl={getWindowIcon(windowInfo.exePath)}
                     isHidden={isHidden}
                     registrationDisabled={registering || registrationCheckFailed}
-                    hiddenSettingsLoadFailed={hiddenSettings.loadFailed}
+                    hiddenSettingsDisabled={hiddenSaving}
                     onRegister={() => void registerGame(windowInfo)}
                     onToggleHidden={() => {
                       if (!windowInfo.exeName) {
                         return;
                       }
                       if (isHidden) {
-                        showExecutable(windowInfo.exeName);
+                        void showExecutable(windowInfo.exeName);
                       } else {
-                        hideExecutable(windowInfo.exeName);
+                        void hideExecutable(windowInfo.exeName);
                       }
                     }}
                   />

@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  dismissSettingsNotice,
+  getSettingsNotices,
+  getUiSettings,
+  initializeSettings,
+  isSettingSaving,
+  setUiSetting,
+  updateUiSetting,
+} from "../src/settings.ts";
+
+const initialSettings = {
+  language: "en",
+  theme: "auto",
+  accentColor: "#8563d6",
+  autoRefresh: true,
+  hiddenExecutables: [] as string[],
+};
+
+test("queued updates use the latest saved value and retain saving state", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  let first = true;
+  const saved = structuredClone(initialSettings);
+  Object.assign(globalThis, {
+    window: {
+      __TAURI_INTERNALS__: {
+        async invoke(command: string, args: { setting?: { key: string; value: string[] } }) {
+          if (command === "get_ui_settings") return structuredClone(saved);
+          if (command === "set_ui_setting" && args.setting) {
+            if (first) {
+              first = false;
+              entered();
+              await gate;
+            }
+            saved.hiddenExecutables = args.setting.value;
+            return;
+          }
+          throw new Error(`Unexpected command: ${command}`);
+        },
+      },
+    },
+  });
+  await initializeSettings();
+  const one = updateUiSetting("hiddenExecutables", (current) => [...current, "one.exe"]);
+  await started;
+  const two = updateUiSetting("hiddenExecutables", (current) => [...current, "two.exe"]);
+  assert.equal(isSettingSaving("hiddenExecutables"), true);
+  release();
+  assert.equal(await one, true);
+  assert.equal(await two, true);
+  assert.deepEqual(saved.hiddenExecutables, ["one.exe", "two.exe"]);
+  assert.deepEqual(getUiSettings().hiddenExecutables, saved.hiddenExecutables);
+  assert.equal(isSettingSaving("hiddenExecutables"), false);
+});
+
+test("failed saves remain visible until dismissed and do not block later saves", async () => {
+  let failures = 2;
+  Object.assign(globalThis, {
+    window: {
+      __TAURI_INTERNALS__: {
+        async invoke(command: string) {
+          if (command === "get_ui_settings") return structuredClone(initialSettings);
+          if (command === "set_ui_setting" && failures > 0) {
+            failures -= 1;
+            throw new Error("write failed");
+          }
+          if (command === "set_ui_setting") return;
+          throw new Error(`Unexpected command: ${command}`);
+        },
+      },
+    },
+  });
+  await initializeSettings();
+  assert.equal(await setUiSetting("autoRefresh", false, "home.saveAutoRefreshError"), false);
+  assert.equal(getUiSettings().autoRefresh, true);
+  assert.equal(getSettingsNotices().at(-1)?.message, "home.saveAutoRefreshError");
+  assert.equal(await setUiSetting("autoRefresh", false, "home.saveAutoRefreshError"), false);
+  assert.equal(getSettingsNotices().length, 1);
+  assert.equal(await setUiSetting("autoRefresh", false), true);
+  assert.equal(getUiSettings().autoRefresh, false);
+  const notice = getSettingsNotices().at(-1);
+  assert.ok(notice);
+  dismissSettingsNotice(notice.id);
+  assert.equal(getSettingsNotices().length, 0);
+});

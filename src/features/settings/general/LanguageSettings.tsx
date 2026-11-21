@@ -1,10 +1,10 @@
-import { useState, type ChangeEvent } from "react";
+import { type ChangeEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  getLanguagePreference,
   setLanguagePreference,
   type LanguagePreference,
 } from "@/i18n";
+import { useSettingsSnapshot } from "@/settings";
 
 const languageOptions = [
   { value: "system", labelKey: "settings.general.language.system" },
@@ -18,7 +18,7 @@ function isLanguagePreference(value: string): value is LanguagePreference {
 
 export function LanguageSettings() {
   const { t } = useTranslation();
-  const [language, setLanguage] = useState(getLanguagePreference);
+  const { values, saving } = useSettingsSnapshot();
 
   async function handleLanguageChange(
     event: ChangeEvent<HTMLSelectElement>
@@ -28,8 +28,11 @@ export function LanguageSettings() {
       return;
     }
 
-    await setLanguagePreference(value);
-    setLanguage(value);
+    try {
+      await setLanguagePreference(value);
+    } catch (error) {
+      console.error("Failed to apply language setting:", error);
+    }
   }
 
   return (
@@ -45,7 +48,8 @@ export function LanguageSettings() {
       <select
         id="language-setting"
         aria-label={t("settings.general.language.title")}
-        value={language}
+        value={values.language}
+        disabled={Boolean(saving.language)}
         onChange={handleLanguageChange}
         className="h-10 w-full min-w-40 rounded-md border border-input bg-background px-3 text-sm sm:w-auto"
       >

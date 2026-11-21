@@ -9,7 +9,9 @@
   },
   "common": {
     "close": "Close",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "settingsLoadError": "Could not load settings. Check the settings file and restart the app.",
+    "settingsSaveError": "Could not save settings."
   },
   "playtime": {
     "settingsTitle": "Playtime",

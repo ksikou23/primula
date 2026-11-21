@@ -11,7 +11,7 @@ type WindowListItemProps = {
   iconUrl: string | null;
   isHidden: boolean;
   registrationDisabled: boolean;
-  hiddenSettingsLoadFailed: boolean;
+  hiddenSettingsDisabled: boolean;
   onRegister: () => void;
   onToggleHidden: () => void;
 };
@@ -23,7 +23,7 @@ export function WindowListItem({
   iconUrl,
   isHidden,
   registrationDisabled,
-  hiddenSettingsLoadFailed,
+  hiddenSettingsDisabled,
   onRegister,
   onToggleHidden,
 }: WindowListItemProps) {
@@ -80,7 +80,7 @@ export function WindowListItem({
         <Button
           variant="outline"
           size="sm"
-          disabled={hiddenSettingsLoadFailed || !exeName?.trim()}
+          disabled={hiddenSettingsDisabled || !exeName?.trim()}
           onClick={onToggleHidden}
           aria-label={t(
             isHidden ? "home.showExecutable" : "home.hideExecutable",

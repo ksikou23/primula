@@ -3,20 +3,26 @@ import { invoke } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { trackSettingsSave, useSettingsSnapshot } from "@/settings";
 import type { PlaytimeSettings as Settings } from "@/features/playtime/playtime";
 import { PlaytimeDisplaySettings } from "./PlaytimeDisplaySettings";
 
 export function PlaytimeSettings() {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [error, setError] = useState<"load" | "save" | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<"load" | null>(null);
+  const { saving: pending } = useSettingsSnapshot();
+  const saving = Boolean(pending.playtime);
 
   useEffect(() => {
+    if (saving) return;
     let cancelled = false;
     invoke<Settings>("get_playtime_settings")
       .then((value) => {
-        if (!cancelled) setSettings(value);
+        if (!cancelled) {
+          setSettings(value);
+          setError(null);
+        }
       })
       .catch((error: unknown) => {
         if (!cancelled) {
@@ -25,19 +31,16 @@ export function PlaytimeSettings() {
         }
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [saving]);
 
   async function changeSettings(next: Settings) {
-    setSaving(true);
     setError(null);
-    try {
-      await invoke("set_playtime_settings", { settings: next });
+    if (await trackSettingsSave(
+      "playtime",
+      () => invoke("set_playtime_settings", { settings: next }),
+      "playtime.saveSettingsError",
+    )) {
       setSettings(next);
-    } catch (error) {
-      console.error("Failed to save playtime settings:", error);
-      setError("save");
-    } finally {
-      setSaving(false);
     }
   }
 
@@ -75,7 +78,7 @@ export function PlaytimeSettings() {
         </Tooltip>
       ))}
       <PlaytimeDisplaySettings settings={settings} saving={saving} onChange={changeSettings} />
-      {error && <p role="alert" className="text-sm text-destructive">{t(`playtime.${error}SettingsError`)}</p>}
+      {error && <p role="alert" className="text-sm text-destructive">{t("playtime.loadSettingsError")}</p>}
     </section>
   );
 }

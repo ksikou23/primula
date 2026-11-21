@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { getAccentColor, setAccentColor } from "@/theme";
+import { useSettingsSnapshot } from "@/settings";
 
 const accentColorOptions = [
   { labelKey: "settings.appearance.subColor.colors.purple", value: "#8563d6" },
@@ -17,11 +18,21 @@ export function SubColorSettings() {
   const { t } = useTranslation();
   const [accentColor, setAccentColorState] = useState(getAccentColor);
   const [hexInput, setHexInput] = useState(getAccentColor);
+  const editingHex = useRef(false);
+  const { values, saving } = useSettingsSnapshot();
 
-  function handleAccentColorChange(value: string) {
+  useEffect(() => {
+    if (!saving.accentColor) {
+      setAccentColorState(values.accentColor);
+      if (!editingHex.current) setHexInput(values.accentColor);
+    }
+  }, [values.accentColor, saving.accentColor]);
+
+  async function handleAccentColorChange(value: string) {
+    if (value === accentColor) return;
     setAccentColorState(value);
     setHexInput(value);
-    setAccentColor(value);
+    await setAccentColor(value);
   }
 
   function handleHexColorChange(value: string) {
@@ -29,7 +40,7 @@ export function SubColorSettings() {
 
     const normalized = value.startsWith("#") ? value : `#${value}`;
     if (/^#[\da-f]{6}$/i.test(normalized)) {
-      handleAccentColorChange(normalized.toLowerCase());
+      void handleAccentColorChange(normalized.toLowerCase());
     }
   }
 
@@ -56,7 +67,7 @@ export function SubColorSettings() {
                 color: t(option.labelKey),
               })}
               aria-pressed={accentColor.toLowerCase() === option.value}
-              onClick={() => handleAccentColorChange(option.value)}
+              onClick={() => void handleAccentColorChange(option.value)}
               className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition-colors hover:bg-accent ${
                 accentColor.toLowerCase() === option.value
                   ? "border-primary bg-accent"
@@ -85,8 +96,12 @@ export function SubColorSettings() {
             id="sub-color-hex"
             type="text"
             value={hexInput}
+            onFocus={() => { editingHex.current = true; }}
             onChange={(event) => handleHexColorChange(event.currentTarget.value)}
-            onBlur={() => setHexInput(accentColor)}
+            onBlur={() => {
+              editingHex.current = false;
+              setHexInput(accentColor);
+            }}
             className="w-28 font-mono uppercase"
           />
           <input
@@ -95,7 +110,7 @@ export function SubColorSettings() {
             aria-label={t("settings.appearance.subColor.chooseColor")}
             value={accentColor}
             onChange={(event) =>
-              handleAccentColorChange(event.currentTarget.value)
+              void handleAccentColorChange(event.currentTarget.value)
             }
             className="size-10 cursor-pointer rounded-md border border-input bg-background p-1"
           />

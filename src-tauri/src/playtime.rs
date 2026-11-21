@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{self, Write};
-use std::path::Path;
+use std::io;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -9,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
 use crate::games::{self, LastPlayedUpdate, PlaytimeMode, PlaytimeUpdate, RunningGames};
+use crate::settings::SettingsState;
 
-const SETTINGS_FILE: &str = "playtime.json";
 const SAVE_INTERVAL: Duration = Duration::from_secs(60);
 const FAILURE_THRESHOLD: u32 = 4;
 
@@ -30,7 +29,6 @@ pub(crate) struct PlaytimeSettings {
     active_only: bool,
     individual_enabled: bool,
     display_days: bool,
-    #[serde(default)]
     display_format: DisplayFormat,
 }
 
@@ -58,8 +56,6 @@ pub(crate) struct PlaytimeStatus {
 }
 
 struct SharedState {
-    settings: Option<PlaytimeSettings>,
-    settings_error: Option<String>,
     status: PlaytimeStatus,
     next_notice_id: u64,
     discard_on_exit: bool,
@@ -77,58 +73,8 @@ impl PlaytimeShared {
     }
 }
 
-fn settings_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    app.path()
-        .app_config_dir()
-        .map(|path| path.join(SETTINGS_FILE))
-        .map_err(|error| error.to_string())
-}
-
-fn load_settings(path: &Path) -> io::Result<PlaytimeSettings> {
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(PlaytimeSettings::default()),
-        Err(error) => Err(error),
-    }
-}
-
-fn save_settings(path: &Path, settings: &PlaytimeSettings) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("Missing settings directory"))?;
-    std::fs::create_dir_all(parent)?;
-    let temporary = parent.join(format!(".playtime-{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        serde_json::to_writer(&mut file, settings).map_err(io::Error::other)?;
-        file.flush()?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temporary, path)
-    })();
-    if result.is_err() && temporary.exists() {
-        if let Err(error) = std::fs::remove_file(temporary) {
-            eprintln!("Failed to remove temporary playtime settings: {error}");
-        }
-    }
-    result
-}
-
 pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let path = settings_path(app.handle()).map_err(io::Error::other)?;
-    let (settings, settings_error) = match load_settings(&path) {
-        Ok(settings) => (Some(settings), None),
-        Err(error) => {
-            eprintln!("Failed to load playtime settings: {error}");
-            (None, Some(error.to_string()))
-        }
-    };
     app.manage(PlaytimeShared(Mutex::new(SharedState {
-        settings,
-        settings_error,
         status: PlaytimeStatus::default(),
         next_notice_id: 0,
         discard_on_exit: false,
@@ -138,31 +84,21 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 
 #[tauri::command]
 pub(crate) fn get_playtime_settings(
-    state: State<'_, PlaytimeShared>,
+    state: State<'_, SettingsState>,
 ) -> Result<PlaytimeSettings, String> {
-    let state = state.0.lock().map_err(|error| error.to_string())?;
-    state.settings.clone().ok_or_else(|| {
-        state
-            .settings_error
-            .clone()
-            .unwrap_or_else(|| "Playtime settings unavailable".to_owned())
-    })
+    Ok(state.get()?.playtime)
 }
 
 #[tauri::command]
 pub(crate) async fn set_playtime_settings(
     app: tauri::AppHandle,
-    state: State<'_, PlaytimeShared>,
+    state: State<'_, SettingsState>,
     settings: PlaytimeSettings,
 ) -> Result<(), String> {
-    let mut shared = state.0.lock().map_err(|error| error.to_string())?;
-    if let Some(error) = &shared.settings_error {
-        return Err(error.clone());
-    }
-    let path = settings_path(&app)?;
-    save_settings(&path, &settings).map_err(|error| error.to_string())?;
-    shared.settings = Some(settings);
-    drop(shared);
+    state.update(|current| {
+        current.playtime = settings;
+        Ok(())
+    })?;
     crate::running_games::request_refresh(&app);
     Ok(())
 }
@@ -360,6 +296,27 @@ mod tests {
     }
 
     #[test]
+    fn playtime_settings_serialize_display_formats_and_reject_invalid_values() {
+        for format in [
+            DisplayFormat::Language,
+            DisplayFormat::Japanese,
+            DisplayFormat::English,
+            DisplayFormat::Colon,
+        ] {
+            let settings = PlaytimeSettings {
+                display_format: format,
+                ..PlaytimeSettings::default()
+            };
+            let bytes = serde_json::to_vec(&settings).unwrap();
+            let loaded: PlaytimeSettings = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(loaded.display_format, format);
+        }
+        assert!(serde_json::from_str::<PlaytimeSettings>(
+            r#"{"activeOnly":false,"individualEnabled":false,"displayDays":false,"displayFormat":"invalid"}"#
+        ).is_err());
+    }
+
+    #[test]
     fn last_played_does_not_advance_for_an_inactive_game() {
         let mut tracker = Tracker::new();
         let inactive = [observation("game", true, Some(false))];
@@ -519,8 +476,6 @@ mod tests {
     fn failure_notifications_are_once_per_outage_and_recovery() {
         let mut failures = Failures::default();
         let mut state = SharedState {
-            settings: Some(PlaytimeSettings::default()),
-            settings_error: None,
             status: PlaytimeStatus::default(),
             next_notice_id: 0,
             discard_on_exit: false,
@@ -543,63 +498,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["failed", "recovered"]
         );
-    }
-
-    #[test]
-    fn settings_default_persist_and_report_invalid_data() {
-        let directory =
-            std::env::temp_dir().join(format!("primula-playtime-test-{}", uuid::Uuid::new_v4()));
-        let path = directory.join(SETTINGS_FILE);
-        let settings = load_settings(&path).unwrap();
-        assert!(!settings.active_only);
-        assert!(!settings.individual_enabled);
-        assert!(!settings.display_days);
-        assert_eq!(settings.display_format, DisplayFormat::Language);
-        let settings = PlaytimeSettings {
-            active_only: true,
-            individual_enabled: true,
-            display_days: true,
-            display_format: DisplayFormat::Colon,
-        };
-        save_settings(&path, &settings).unwrap();
-        let loaded = load_settings(&path).unwrap();
-        assert!(loaded.active_only && loaded.individual_enabled && loaded.display_days);
-        assert_eq!(loaded.display_format, DisplayFormat::Colon);
-        save_settings(&path, &PlaytimeSettings::default()).unwrap();
-        let loaded = load_settings(&path).unwrap();
-        assert!(!loaded.active_only);
-        assert_eq!(loaded.display_format, DisplayFormat::Language);
-        for format in [
-            DisplayFormat::Japanese,
-            DisplayFormat::English,
-            DisplayFormat::Colon,
-        ] {
-            let settings = PlaytimeSettings {
-                display_format: format,
-                ..PlaytimeSettings::default()
-            };
-            save_settings(&path, &settings).unwrap();
-            assert_eq!(load_settings(&path).unwrap().display_format, format);
-        }
-        std::fs::write(
-            &path,
-            br#"{"activeOnly":true,"individualEnabled":true,"displayDays":false}"#,
-        )
-        .unwrap();
-        let loaded = load_settings(&path).unwrap();
-        assert!(loaded.active_only && loaded.individual_enabled);
-        assert!(!loaded.display_days);
-        assert_eq!(loaded.display_format, DisplayFormat::Language);
-        std::fs::write(
-            &path,
-            br#"{"activeOnly":false,"individualEnabled":false,"displayDays":false,"displayFormat":"invalid"}"#,
-        )
-        .unwrap();
-        assert!(load_settings(&path).is_err());
-        std::fs::write(&path, b"invalid").unwrap();
-        assert!(load_settings(&path).is_err());
-        std::fs::remove_file(path).unwrap();
-        std::fs::remove_dir(directory).unwrap();
     }
 }
 
@@ -645,14 +543,7 @@ impl Tracker {
     ) {
         let sample = (|| -> Result<_, String> {
             let now = clock()?;
-            let shared = app.state::<PlaytimeShared>();
-            let settings = shared
-                .0
-                .lock()
-                .map_err(|error| error.to_string())?
-                .settings
-                .clone()
-                .ok_or("Playtime settings unavailable")?;
+            let settings = app.state::<SettingsState>().get()?.playtime;
             let games = games::playtime_games(app)?;
             if (!self.sessions.is_empty()
                 || !self.pending.is_empty()

@@ -2,20 +2,24 @@ import { useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import { useTranslation } from "react-i18next";
+import { trackSettingsSave, useSettingsSnapshot } from "@/settings";
 
 export function TraySettings() {
   const { t } = useTranslation();
   const id = useId();
   const [enabled, setEnabled] = useState<boolean | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<"load" | "save" | null>(null);
+  const [error, setError] = useState<"load" | null>(null);
+  const { saving: pending } = useSettingsSnapshot();
+  const saving = Boolean(pending.tray);
 
   useEffect(() => {
+    if (saving) return;
     let cancelled = false;
     invoke<boolean>("get_tray_enabled")
       .then((value) => {
         if (!cancelled) {
           setEnabled(value);
+          setError(null);
         }
       })
       .catch((error: unknown) => {
@@ -27,25 +31,17 @@ export function TraySettings() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [saving]);
 
   async function changeEnabled(value: boolean) {
-    setSaving(true);
     setError(null);
-    try {
-      await invoke("set_tray_enabled", { enabled: value });
+    const saved = await trackSettingsSave(
+      "tray",
+      () => invoke("set_tray_enabled", { enabled: value }),
+      "settings.general.tray.saveError",
+    );
+    if (saved) {
       setEnabled(value);
-    } catch (error) {
-      console.error("Failed to save tray settings:", error);
-      setError("save");
-      try {
-        setEnabled(await invoke<boolean>("get_tray_enabled"));
-      } catch (loadError) {
-        console.error("Failed to reload tray settings:", loadError);
-        setEnabled(null);
-      }
-    } finally {
-      setSaving(false);
     }
   }
 
@@ -72,7 +68,7 @@ export function TraySettings() {
       </div>
       {error && (
         <p role="alert" className="text-sm text-destructive">
-          {t(error === "load" ? "settings.general.tray.loadError" : "settings.general.tray.saveError")}
+          {t("settings.general.tray.loadError")}
         </p>
       )}
     </section>
