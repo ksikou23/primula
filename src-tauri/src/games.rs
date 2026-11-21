@@ -1,3 +1,6 @@
+#[cfg(target_os = "windows")]
+mod playtime_storage;
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Game {
@@ -70,16 +73,18 @@ mod storage {
         CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringOrdinal,
     };
 
-    use super::{Game, LastPlayedUpdate, PlaytimeGame, PlaytimeMode, PlaytimeUpdate, RunningGames};
+    use super::{Game, RunningGames};
+    #[cfg(test)]
+    use super::{LastPlayedUpdate, PlaytimeUpdate};
     use crate::windows::{
         ExecutablePathError, WindowInfo, enumerate_windows, executable_path, processes,
     };
 
-    type StorageResult<T> = Result<T, Box<dyn Error>>;
+    pub(super) type StorageResult<T> = Result<T, Box<dyn Error>>;
     const DATABASE_NAME: &str = "primula.sqlite3";
     const SCHEMA_VERSION: i64 = 3;
 
-    fn database_path(app: &tauri::AppHandle) -> StorageResult<PathBuf> {
+    pub(super) fn database_path(app: &tauri::AppHandle) -> StorageResult<PathBuf> {
         Ok(app.path().app_data_dir()?.join(DATABASE_NAME))
     }
 
@@ -167,7 +172,9 @@ mod storage {
         prepare_connection(Connection::open(path)?)
     }
 
-    fn open_existing_database(path: &Path) -> StorageResult<(Connection, Arc<AtomicBool>)> {
+    pub(super) fn open_existing_database(
+        path: &Path,
+    ) -> StorageResult<(Connection, Arc<AtomicBool>)> {
         prepare_connection(Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE,
@@ -311,99 +318,6 @@ mod storage {
         let games = read_games(&connection)?;
         check_comparison(&comparison_failed)?;
         Ok(games)
-    }
-
-    pub(super) fn playtime_games(app: &tauri::AppHandle) -> StorageResult<Vec<PlaytimeGame>> {
-        let path = database_path(app)?;
-        if !path.try_exists()? {
-            return Ok(Vec::new());
-        }
-        let (connection, _) = open_existing_database(&path)?;
-        let mut statement = connection.prepare(
-            "SELECT game_id, executable_path, playtime_mode,
-                    COALESCE((SELECT SUM(playtime_seconds) FROM daily_playtimes
-                              WHERE daily_playtimes.game_id = games.game_id), 0)
-             FROM games",
-        )?;
-        let rows = statement.query_map([], |row| {
-            let mode: String = row.get(2)?;
-            let mode = match mode.as_str() {
-                "inherit" => PlaytimeMode::Inherit,
-                "running" => PlaytimeMode::Running,
-                "active" => PlaytimeMode::Active,
-                _ => {
-                    return Err(rusqlite::Error::InvalidColumnType(
-                        2,
-                        "playtime_mode".to_owned(),
-                        rusqlite::types::Type::Text,
-                    ));
-                }
-            };
-            let seconds: i64 = row.get(3)?;
-            Ok(PlaytimeGame {
-                game_id: row.get(0)?,
-                executable_path: row.get(1)?,
-                mode,
-                total_seconds: u64::try_from(seconds)
-                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, seconds))?,
-            })
-        })?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
-    }
-
-    fn write_playtime(
-        connection: &mut Connection,
-        updates: &[PlaytimeUpdate],
-        last_played: &[LastPlayedUpdate],
-    ) -> StorageResult<()> {
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for update in updates {
-            transaction.execute(
-                "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds)
-                 SELECT game_id, ?2, ?3 FROM games WHERE game_id = ?1
-                 ON CONFLICT(game_id, local_date) DO UPDATE SET
-                    playtime_seconds = daily_playtimes.playtime_seconds + excluded.playtime_seconds",
-                params![update.game_id, update.local_date, update.seconds],
-            )?;
-        }
-        for update in last_played {
-            transaction.execute(
-                "UPDATE games SET last_played_at = ?2
-                 WHERE game_id = ?1 AND (last_played_at IS NULL OR last_played_at < ?2)",
-                params![update.game_id, update.timestamp],
-            )?;
-        }
-        transaction.commit()?;
-        Ok(())
-    }
-
-    pub(super) fn save_playtime(
-        app: &tauri::AppHandle,
-        updates: &[PlaytimeUpdate],
-        last_played: &[LastPlayedUpdate],
-    ) -> StorageResult<()> {
-        if updates.is_empty() && last_played.is_empty() {
-            return Ok(());
-        }
-        let path = database_path(app)?;
-        let (mut connection, _) = open_existing_database(&path)?;
-        write_playtime(&mut connection, updates, last_played)
-    }
-
-    pub(super) fn set_playtime_mode(
-        app: &tauri::AppHandle,
-        game_id: &str,
-        mode: PlaytimeMode,
-    ) -> StorageResult<bool> {
-        let path = database_path(app)?;
-        if !path.try_exists()? {
-            return Ok(false);
-        }
-        let (connection, _) = open_existing_database(&path)?;
-        Ok(connection.execute(
-            "UPDATE games SET playtime_mode = ?2 WHERE game_id = ?1",
-            params![game_id, mode.as_str()],
-        )? > 0)
     }
 
     pub(super) fn same_executable(left: &str, right: &str) -> StorageResult<bool> {
@@ -667,6 +581,7 @@ mod storage {
 
     #[cfg(test)]
     mod tests {
+        use super::super::playtime_storage::write_playtime;
         use super::*;
 
         #[test]
@@ -1430,7 +1345,7 @@ pub(crate) async fn list_playtime_games(
 ) -> Result<Vec<PlaytimeGame>, String> {
     #[cfg(target_os = "windows")]
     {
-        storage::playtime_games(&app).map_err(|error| {
+        playtime_storage::playtime_games(&app).map_err(|error| {
             eprintln!("Failed to retrieve playtime games: {error}");
             "database_error".to_owned()
         })
@@ -1445,7 +1360,7 @@ pub(crate) async fn list_playtime_games(
 pub(crate) fn playtime_games(app: &tauri::AppHandle) -> Result<Vec<PlaytimeGame>, String> {
     #[cfg(target_os = "windows")]
     {
-        storage::playtime_games(app).map_err(|error| error.to_string())
+        playtime_storage::playtime_games(app).map_err(|error| error.to_string())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -1473,7 +1388,8 @@ pub(crate) fn save_playtime(
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        storage::save_playtime(app, updates, last_played).map_err(|error| error.to_string())
+        playtime_storage::save_playtime(app, updates, last_played)
+            .map_err(|error| error.to_string())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -1502,7 +1418,7 @@ pub(crate) async fn set_game_playtime_mode(
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        match storage::set_playtime_mode(&app, &game_id, mode) {
+        match playtime_storage::set_playtime_mode(&app, &game_id, mode) {
             Ok(true) => {
                 crate::running_games::request_refresh(&app);
                 Ok(())
