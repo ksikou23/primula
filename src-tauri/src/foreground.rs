@@ -1,0 +1,436 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
+
+use tauri::Manager;
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetMessageW,
+    GetWindowThreadProcessId, IsWindow, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+    TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_QUIT,
+};
+
+use crate::games::Game;
+use crate::windows::{ExecutablePathError, WindowInfo, executable_path};
+
+#[derive(Default)]
+struct History {
+    sequence: u64,
+    windows: HashMap<(usize, u32), u64>,
+    executables: HashMap<String, u64>,
+}
+
+impl History {
+    fn record_window(&mut self, window: usize, process: u32) -> u64 {
+        self.sequence += 1;
+        self.windows.insert((window, process), self.sequence);
+        self.sequence
+    }
+
+    fn game_ranks(
+        &self,
+        paths: &[&str],
+        mut same_executable: impl FnMut(&str, &str) -> Result<bool, String>,
+    ) -> Result<Vec<Option<u64>>, String> {
+        let mut ranks = Vec::with_capacity(paths.len());
+        for game_path in paths {
+            let mut latest = None;
+            for (path, &sequence) in &self.executables {
+                if same_executable(path, game_path)? {
+                    latest = Some(latest.unwrap_or(0_u64).max(sequence));
+                }
+            }
+            ranks.push(latest);
+        }
+        Ok(ranks)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Activation {
+    window: usize,
+    process: u32,
+}
+
+struct CallbackContext {
+    sender: mpsc::Sender<Activation>,
+    failed: Arc<AtomicBool>,
+}
+
+thread_local! {
+    static CALLBACK: RefCell<Option<CallbackContext>> = const { RefCell::new(None) };
+}
+
+fn send_foreground(window: HWND) {
+    if window.is_null() {
+        return;
+    }
+    let mut process = 0;
+    if unsafe { GetWindowThreadProcessId(window, &mut process) } == 0 || process == 0 {
+        eprintln!("Failed to identify activated window process");
+        return;
+    }
+    if process == std::process::id() {
+        return;
+    }
+    CALLBACK.with(|callback| {
+        if let Some(context) = callback.borrow().as_ref() {
+            if let Err(error) = context.sender.send(Activation {
+                window: window as usize,
+                process,
+            }) {
+                context.failed.store(true, Ordering::Release);
+                eprintln!("Failed to record foreground activation: {error}");
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn foreground_changed(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    window: HWND,
+    _object: i32,
+    _child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    send_foreground(window);
+}
+
+fn valid_window(window: usize, process: u32) -> bool {
+    let window = window as HWND;
+    if unsafe { IsWindow(window) } == 0 {
+        return false;
+    }
+    let mut actual_process = 0;
+    (unsafe { GetWindowThreadProcessId(window, &mut actual_process) }) != 0
+        && actual_process == process
+}
+
+fn run_hook(
+    sender: mpsc::Sender<Activation>,
+    failed: Arc<AtomicBool>,
+    ready: mpsc::SyncSender<Result<u32, String>>,
+) {
+    CALLBACK.with(|callback| {
+        *callback.borrow_mut() = Some(CallbackContext {
+            sender,
+            failed: Arc::clone(&failed),
+        });
+    });
+    let mut message: MSG = unsafe { std::mem::zeroed() };
+    unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
+    let hook = unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            std::ptr::null_mut(),
+            Some(foreground_changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    if hook.is_null() {
+        let error = io::Error::last_os_error().to_string();
+        failed.store(true, Ordering::Release);
+        let _ = ready.send(Err(error));
+        return;
+    }
+    if ready.send(Ok(unsafe { GetCurrentThreadId() })).is_err() {
+        eprintln!("Failed to report foreground monitor startup");
+    } else {
+        send_foreground(unsafe { GetForegroundWindow() });
+        loop {
+            let result = unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) };
+            if result == 0 {
+                break;
+            }
+            if result == -1 {
+                failed.store(true, Ordering::Release);
+                eprintln!("Foreground monitor failed: {}", io::Error::last_os_error());
+                break;
+            }
+            unsafe {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    }
+    if unsafe { UnhookWinEvent(hook) } == 0 {
+        eprintln!(
+            "Failed to remove foreground hook: {}",
+            io::Error::last_os_error()
+        );
+    }
+    CALLBACK.with(|callback| *callback.borrow_mut() = None);
+}
+
+fn run_recorder(
+    receiver: mpsc::Receiver<Activation>,
+    history: Arc<Mutex<History>>,
+    failed: Arc<AtomicBool>,
+) {
+    while let Ok(activation) = receiver.recv() {
+        let sequence = match history.lock() {
+            Ok(mut history) => {
+                let sequence = history.record_window(activation.window, activation.process);
+                if sequence % 128 == 0 {
+                    history
+                        .windows
+                        .retain(|&(window, process), _| valid_window(window, process));
+                }
+                sequence
+            }
+            Err(error) => {
+                failed.store(true, Ordering::Release);
+                eprintln!("Failed to record activated window: {error}");
+                return;
+            }
+        };
+        match executable_path(activation.process) {
+            Ok(path) => match history.lock() {
+                Ok(mut history) => {
+                    history.executables.insert(path, sequence);
+                }
+                Err(error) => {
+                    failed.store(true, Ordering::Release);
+                    eprintln!("Failed to record activated executable: {error}");
+                    return;
+                }
+            },
+            Err(ExecutablePathError::ProcessUnavailable) => {}
+            Err(error) => eprintln!(
+                "Failed to inspect activated process {}: {error:?}",
+                activation.process
+            ),
+        }
+    }
+}
+
+struct HookWorker {
+    thread_id: u32,
+    thread: JoinHandle<()>,
+    recorder: JoinHandle<()>,
+}
+
+pub(crate) struct ForegroundMonitor {
+    history: Arc<Mutex<History>>,
+    failed: Arc<AtomicBool>,
+    worker: Option<HookWorker>,
+}
+
+impl ForegroundMonitor {
+    fn start() -> Self {
+        let history = Arc::new(Mutex::new(History::default()));
+        let failed = Arc::new(AtomicBool::new(false));
+        let result = Self::start_worker(Arc::clone(&history), Arc::clone(&failed));
+        let worker = match result {
+            Ok(worker) => Some(worker),
+            Err(error) => {
+                failed.store(true, Ordering::Release);
+                eprintln!("Failed to start foreground monitor: {error}");
+                None
+            }
+        };
+        Self {
+            history,
+            failed,
+            worker,
+        }
+    }
+
+    fn start_worker(
+        history: Arc<Mutex<History>>,
+        failed: Arc<AtomicBool>,
+    ) -> Result<HookWorker, String> {
+        let (sender, receiver) = mpsc::channel::<Activation>();
+        let recorder_failed = Arc::clone(&failed);
+        let recorder = std::thread::Builder::new()
+            .name("foreground-recorder".to_owned())
+            .spawn(move || run_recorder(receiver, history, recorder_failed))
+            .map_err(|error| error.to_string())?;
+        let (ready, result) = mpsc::sync_channel(1);
+        let hook_failed = Arc::clone(&failed);
+        let thread = match std::thread::Builder::new()
+            .name("foreground-hook".to_owned())
+            .spawn(move || run_hook(sender, hook_failed, ready))
+        {
+            Ok(thread) => thread,
+            Err(error) => {
+                if let Err(error) = recorder.join() {
+                    eprintln!("Foreground recorder panicked: {error:?}");
+                }
+                return Err(error.to_string());
+            }
+        };
+        match result.recv() {
+            Ok(Ok(thread_id)) => Ok(HookWorker {
+                thread_id,
+                thread,
+                recorder,
+            }),
+            result => {
+                if let Err(error) = thread.join() {
+                    eprintln!("Foreground hook panicked: {error:?}");
+                }
+                if let Err(error) = recorder.join() {
+                    eprintln!("Foreground recorder panicked: {error:?}");
+                }
+                Err(match result {
+                    Ok(Err(error)) => error,
+                    Err(error) => error.to_string(),
+                    Ok(Ok(_)) => unreachable!(),
+                })
+            }
+        }
+    }
+
+    pub(crate) fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+            || self
+                .worker
+                .as_ref()
+                .is_some_and(|worker| worker.thread.is_finished() || worker.recorder.is_finished())
+    }
+
+    pub(crate) fn rank_windows(&self, windows: &mut [WindowInfo]) -> Result<(), String> {
+        let mut history = self.history.lock().map_err(|error| error.to_string())?;
+        history
+            .windows
+            .retain(|&(window, process), _| valid_window(window, process));
+        for window in windows {
+            window.last_active = history
+                .windows
+                .get(&(window.window_id, window.process_id))
+                .copied();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rank_games(&self, games: &mut [Game]) -> Result<(), String> {
+        let history = self.history.lock().map_err(|error| error.to_string())?;
+        let paths: Vec<_> = games
+            .iter()
+            .map(|game| game.executable_path.as_str())
+            .collect();
+        let ranks = history.game_ranks(&paths, crate::games::same_executable)?;
+        let by_id: HashMap<_, _> = games
+            .iter()
+            .zip(ranks)
+            .map(|(game, rank)| (game.game_id.clone(), rank))
+            .collect();
+        games.sort_by(|a, b| by_id[&b.game_id].cmp(&by_id[&a.game_id]));
+        Ok(())
+    }
+}
+
+impl Drop for ForegroundMonitor {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            if unsafe { PostThreadMessageW(worker.thread_id, WM_QUIT, 0, 0) } == 0 {
+                eprintln!(
+                    "Failed to stop foreground monitor: {}",
+                    io::Error::last_os_error()
+                );
+                return;
+            }
+            if let Err(error) = worker.thread.join() {
+                eprintln!("Foreground hook panicked: {error:?}");
+            }
+            if let Err(error) = worker.recorder.join() {
+                eprintln!("Foreground recorder panicked: {error:?}");
+            }
+        }
+    }
+}
+
+pub(crate) fn setup(app: &mut tauri::App) {
+    app.manage(ForegroundMonitor::start());
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+
+    use super::{Activation, ForegroundMonitor, History, run_recorder};
+
+    #[test]
+    fn foreground_hook_starts_and_stops() {
+        let monitor = ForegroundMonitor::start();
+        assert!(!monitor.failed());
+        drop(monitor);
+    }
+
+    #[test]
+    fn tracks_recency_per_window_and_process() {
+        let mut history = History::default();
+        let first = history.record_window(1, 10);
+        let second = history.record_window(2, 10);
+        let latest = history.record_window(1, 10);
+        assert!(first < second && second < latest);
+        assert_eq!(history.windows.get(&(1, 10)), Some(&latest));
+        assert_eq!(history.windows.get(&(2, 10)), Some(&second));
+        assert_eq!(history.windows.get(&(1, 11)), None);
+    }
+
+    #[test]
+    fn recorder_keeps_rapid_activation_order() {
+        let history = Arc::new(Mutex::new(History::default()));
+        let failed = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = mpsc::channel();
+        let process = std::process::id();
+        for window in [1, 2, 1] {
+            sender.send(Activation { window, process }).unwrap();
+        }
+        drop(sender);
+        run_recorder(receiver, Arc::clone(&history), Arc::clone(&failed));
+        let history = history.lock().unwrap();
+        assert_eq!(history.windows.get(&(1, process)), Some(&3));
+        assert_eq!(history.windows.get(&(2, process)), Some(&2));
+        assert_eq!(history.executables.values().copied().max(), Some(3));
+        assert!(!failed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn game_ranks_use_latest_matching_executable_and_propagate_errors() {
+        let mut history = History::default();
+        history.executables.insert("C:\\Games\\A.exe".into(), 1);
+        history.executables.insert("c:\\games\\a.EXE".into(), 3);
+        history.executables.insert("C:\\Games\\B.exe".into(), 2);
+        let paths = ["c:\\games\\a.exe", "C:\\Games\\B.exe", "C:\\Games\\C.exe"];
+        assert_eq!(
+            history
+                .game_ranks(&paths, |a, b| Ok(a.eq_ignore_ascii_case(b)))
+                .unwrap(),
+            vec![Some(3), Some(2), None]
+        );
+        assert!(
+            history
+                .game_ranks(&paths, |_, _| Err("comparison failed".into()))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn game_ranks_use_windows_path_comparison() {
+        let mut history = History::default();
+        history.executables.insert(r"C:\Games\Å\game.exe".into(), 4);
+        assert_eq!(
+            history
+                .game_ranks(
+                    &[r"c:\games\å\other\..\GAME.exe"],
+                    crate::games::same_executable
+                )
+                .unwrap(),
+            vec![Some(4)]
+        );
+    }
+}

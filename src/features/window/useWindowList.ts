@@ -8,6 +8,7 @@ export type WindowInfo = {
   exeName: string | null;
   exePath: string | null;
   exePathError: "access_denied" | "process_unavailable" | "unknown" | null;
+  lastActive: number | null;
 };
 
 type RegistrationCheck = {

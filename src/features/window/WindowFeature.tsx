@@ -11,6 +11,7 @@ import { WindowListItem } from "./WindowListItem";
 import { useHiddenExecutables } from "./useHiddenExecutables";
 import { useWindowIcons } from "./useWindowIcons";
 import { useWindowList, type WindowInfo } from "./useWindowList";
+import { compareWindowOrder } from "./windowOrder";
 
 type RegistrationMessage =
   | "registered"
@@ -58,15 +59,7 @@ export function WindowFeature() {
           !windowInfo.exeName ||
           !isExecutableHidden(windowInfo.exeName)
       )
-      .sort((a, b) => {
-        const indexA = a.exeName
-          ? getHiddenExecutableIndex(a.exeName)
-          : -1;
-        const indexB = b.exeName
-          ? getHiddenExecutableIndex(b.exeName)
-          : -1;
-        return indexA - indexB;
-      }) ?? null;
+      .sort((a, b) => compareWindowOrder(a, b, getHiddenExecutableIndex)) ?? null;
   const firstHiddenWindowIndex = displayedWindows?.findIndex(
     (windowInfo) =>
       windowInfo.exeName !== null &&

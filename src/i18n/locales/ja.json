@@ -63,6 +63,7 @@
     "runningGamesError": "起動中のゲームを取得できませんでした。自動的に再試行します。",
     "runningGamesUnsupported": "起動中のゲームの確認はWindowsでのみ利用できます。",
     "runningGamesIncomplete": "一部のプロセスを確認できなかったため、起動中のゲームがすべて表示されていない可能性があります。",
+    "foregroundTrackingError": "アクティブウィンドウの監視に失敗しました。使用順に並べ替えられない場合があります。",
     "latestWindowTitleUpdateError": "最新ウィンドウ名を更新できませんでした。自動的に再試行します。",
     "noRunningGames": "起動中の登録済みゲームはありません。",
     "windowListTitle": "ウィンドウ一覧",

@@ -14,8 +14,14 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 #[serde(tag = "status", rename_all = "lowercase")]
 pub(crate) enum RunningGamesState {
     Loading,
-    Loaded { result: RunningGames },
-    Error { error: String },
+    Loaded {
+        result: RunningGames,
+        #[serde(rename = "foregroundTrackingFailed")]
+        foreground_tracking_failed: bool,
+    },
+    Error {
+        error: String,
+    },
 }
 
 pub(crate) struct RunningGamesMonitor {
@@ -180,7 +186,10 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
                 Err(error) => eprintln!("Failed to lock playtime tracker: {error}"),
             }
             let state = match result {
-                Ok(result) => RunningGamesState::Loaded { result },
+                Ok(result) => RunningGamesState::Loaded {
+                    result,
+                    foreground_tracking_failed: false,
+                },
                 Err(error) => RunningGamesState::Error { error },
             };
             match worker_state.lock() {
@@ -221,13 +230,28 @@ pub(crate) fn stop(app: &tauri::AppHandle, discard: bool) -> Result<(), String> 
 
 #[tauri::command]
 pub(crate) fn get_running_games(
+    app: tauri::AppHandle,
     monitor: State<'_, RunningGamesMonitor>,
 ) -> Result<RunningGamesState, String> {
-    monitor
+    let state = monitor
         .state
         .lock()
         .map(|snapshot| snapshot.clone())
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "windows")]
+    {
+        if let RunningGamesState::Loaded { mut result, .. } = state {
+            let foreground = app.state::<crate::foreground::ForegroundMonitor>();
+            foreground.rank_games(&mut result.games)?;
+            return Ok(RunningGamesState::Loaded {
+                result,
+                foreground_tracking_failed: foreground.failed(),
+            });
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
+    Ok(state)
 }
 
 #[cfg(test)]

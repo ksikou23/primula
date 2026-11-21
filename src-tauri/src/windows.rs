@@ -18,8 +18,11 @@ pub(crate) struct WindowInfo {
     pub(crate) exe_name: Option<String>,
     pub(crate) exe_path: Option<String>,
     pub(crate) exe_path_error: Option<ExecutablePathError>,
+    pub(crate) last_active: Option<u64>,
     #[serde(skip_serializing)]
     pub(crate) process_id: u32,
+    #[serde(skip_serializing)]
+    pub(crate) window_id: usize,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -31,14 +34,19 @@ pub(crate) enum ExecutablePathError {
 }
 
 #[tauri::command]
-pub(crate) async fn list_windows() -> Result<Vec<WindowInfo>, String> {
+pub(crate) async fn list_windows(app: tauri::AppHandle) -> Result<Vec<WindowInfo>, String> {
     #[cfg(target_os = "windows")]
     {
-        win32::list_windows()
+        use tauri::Manager;
+        let mut windows = win32::list_windows()?;
+        app.state::<crate::foreground::ForegroundMonitor>()
+            .rank_windows(&mut windows)?;
+        Ok(windows)
     }
 
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = app;
         Err("unsupported_platform".to_owned())
     }
 }

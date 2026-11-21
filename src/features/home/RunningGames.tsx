@@ -17,7 +17,7 @@ type RunningGamesResult = {
 type RunningGamesState =
   | { status: "loading" }
   | { status: "error"; error: string }
-  | { status: "loaded"; result: RunningGamesResult };
+  | { status: "loaded"; result: RunningGamesResult; foregroundTrackingFailed: boolean };
 
 const displayRefreshInterval = 1000;
 
@@ -95,6 +95,11 @@ export function RunningGames() {
         </p>
       ) : (
         <>
+          {state.foregroundTrackingFailed && (
+            <p role="alert" className="text-sm text-destructive">
+              {t("home.foregroundTrackingError")}
+            </p>
+          )}
           {state.result.incomplete && (
             <p role="alert" className="text-sm text-destructive">
               {t("home.runningGamesIncomplete")}

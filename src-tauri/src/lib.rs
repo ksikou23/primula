@@ -1,3 +1,5 @@
+#[cfg(target_os = "windows")]
+mod foreground;
 mod games;
 mod playtime;
 mod running_games;
@@ -66,6 +68,8 @@ pub fn run() {
             settings::setup(app)?;
             tray::setup(app)?;
             playtime::setup(app)?;
+            #[cfg(target_os = "windows")]
+            foreground::setup(app);
             running_games::setup(app)?;
             Ok(())
         })

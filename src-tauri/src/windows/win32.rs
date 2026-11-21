@@ -74,7 +74,9 @@ unsafe extern "system" fn collect_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
         exe_name,
         exe_path,
         exe_path_error,
+        last_active: None,
         process_id,
+        window_id: hwnd as usize,
     });
 
     1

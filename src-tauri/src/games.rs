@@ -464,7 +464,9 @@ mod storage {
                 exe_name: None,
                 exe_path: path.map(str::to_owned),
                 exe_path_error: None,
+                last_active: None,
                 process_id: 1,
+                window_id: 0,
             }
         }
 
