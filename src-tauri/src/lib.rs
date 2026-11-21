@@ -83,14 +83,14 @@ pub fn run() {
             games::list_games,
             games::list_playtime_games,
             games::set_game_playtime_mode,
+            games::registered_window_paths,
+            games::delete_game,
             playtime::get_playtime_settings,
             playtime::set_playtime_settings,
             playtime::get_playtime_status,
             playtime::dismiss_playtime_notice,
             playtime::resolve_playtime_shutdown,
-            running_games::get_running_games,
-            games::registered_window_paths,
-            games::delete_game
+            running_games::get_running_games
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
