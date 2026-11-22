@@ -14,6 +14,27 @@
     "settingsLoadError": "設定を読み込めませんでした。設定ファイルを確認してアプリを再起動してください。",
     "settingsSaveError": "設定を保存できませんでした。"
   },
+  "erogamescape": {
+    "linkTitle": "ErogameScapeに紐づけ",
+    "linkDescription": "ゲームを選択してください。紐づけずに閉じることもできます。",
+    "link": "検索・紐づけ",
+    "unlink": "紐づけ解除",
+    "searchTitle": "ゲーム名",
+    "search": "検索",
+    "loading": "取得中です。",
+    "operationError": "ErogameScapeの情報を取得または保存できませんでした。",
+    "noResults": "該当するゲームがありませんでした。",
+    "showMore": "さらに表示",
+    "onRegistration": "ゲーム登録時に紐づけを確認",
+    "update": "情報を一括更新",
+    "cancelError": "更新の中止を要求できませんでした。",
+    "updateStatus": {
+      "running": "情報を更新中です。",
+      "success": "情報の更新が完了しました。",
+      "cancelled": "情報の更新を中止しました。",
+      "failed": "情報の更新に失敗しました。"
+    }
+  },
   "audio": {
     "statusError": "音声の通知を取得できませんでした。",
     "actionError": "音声の処理に失敗しました。再試行してください。",

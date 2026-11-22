@@ -14,6 +14,27 @@
     "settingsLoadError": "Could not load settings. Check the settings file and restart the app.",
     "settingsSaveError": "Could not save settings."
   },
+  "erogamescape": {
+    "linkTitle": "Link to ErogameScape",
+    "linkDescription": "Select a game, or close without linking.",
+    "link": "Search and link",
+    "unlink": "Unlink",
+    "searchTitle": "Game title",
+    "search": "Search",
+    "loading": "Loading.",
+    "operationError": "Could not retrieve or save ErogameScape information.",
+    "noResults": "No games found.",
+    "showMore": "Show more",
+    "onRegistration": "Offer linking when registering a game",
+    "update": "Update information",
+    "cancelError": "Could not request cancellation.",
+    "updateStatus": {
+      "running": "Updating information.",
+      "success": "Information updated.",
+      "cancelled": "Update cancelled.",
+      "failed": "Could not update information."
+    }
+  },
   "audio": {
     "statusError": "Could not retrieve audio notices.",
     "actionError": "The audio operation failed. Please retry.",

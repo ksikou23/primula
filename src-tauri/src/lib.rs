@@ -2,6 +2,8 @@
 mod audio;
 mod audio_notices;
 #[cfg(target_os = "windows")]
+mod erogamescape;
+#[cfg(target_os = "windows")]
 mod foreground;
 mod games;
 mod playtime;
@@ -91,6 +93,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             settings::setup(app)?;
+            #[cfg(target_os = "windows")]
+            erogamescape::setup(app)?;
             tray::setup(app)?;
             playtime::setup(app)?;
             audio_notices::setup(app);
@@ -126,6 +130,18 @@ pub fn run() {
             games::set_game_background_mute_delay_override,
             games::registered_window_paths,
             games::delete_game,
+            #[cfg(target_os = "windows")]
+            erogamescape::search_erogamescape,
+            #[cfg(target_os = "windows")]
+            erogamescape::get_erogamescape_link,
+            #[cfg(target_os = "windows")]
+            erogamescape::link_erogamescape,
+            #[cfg(target_os = "windows")]
+            erogamescape::unlink_erogamescape,
+            #[cfg(target_os = "windows")]
+            erogamescape::update_erogamescape,
+            #[cfg(target_os = "windows")]
+            erogamescape::cancel_erogamescape_update,
             playtime::get_playtime_settings,
             playtime::set_playtime_settings,
             playtime::get_playtime_status,

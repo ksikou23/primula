@@ -2,6 +2,7 @@ import { AppInformation } from "./AppInformation";
 import { LanguageSettings } from "./LanguageSettings";
 import { TraySettings } from "./TraySettings";
 import { PlaytimeSettings } from "./PlaytimeSettings";
+import { ErogamescapeSettings } from "./ErogamescapeSettings";
 
 export function GeneralSettings() {
   return (
@@ -9,6 +10,7 @@ export function GeneralSettings() {
       <LanguageSettings />
       <TraySettings />
       <PlaytimeSettings />
+      <ErogamescapeSettings />
       <AppInformation />
     </div>
   );

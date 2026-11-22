@@ -127,7 +127,7 @@ CREATE TABLE game_background_mute_delay_overrides (
 );";
 
 #[cfg(target_os = "windows")]
-mod storage {
+pub(crate) mod storage {
     use std::cmp::Ordering;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -145,9 +145,40 @@ mod storage {
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 6;
+    const SCHEMA_VERSION: i64 = 7;
 
-    pub(super) fn database_path(app: &tauri::AppHandle) -> StorageResult<PathBuf> {
+    pub(crate) const EROGAMESCAPE_SCHEMA: &str = "
+CREATE TABLE erogamescape_brands (
+    erogamescape_brand_id INTEGER PRIMARY KEY,
+    brand_name TEXT,
+    furigana TEXT,
+    kind TEXT
+);
+CREATE TABLE erogamescape_games (
+    erogamescape_game_id INTEGER PRIMARY KEY,
+    erogamescape_brand_id INTEGER,
+    game_name TEXT,
+    furigana TEXT,
+    release_date TEXT,
+    dlsite_domain TEXT,
+    dlsite_id TEXT,
+    fanza_genre TEXT,
+    fanza_subgenre TEXT,
+    fanza_id TEXT,
+    steam_id TEXT,
+    booth_subdomain TEXT,
+    booth_id TEXT,
+    vndb_id TEXT,
+    FOREIGN KEY (erogamescape_brand_id) REFERENCES erogamescape_brands(erogamescape_brand_id)
+);
+CREATE TABLE game_erogamescape_links (
+    game_id TEXT PRIMARY KEY NOT NULL,
+    erogamescape_game_id INTEGER NOT NULL,
+    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE,
+    FOREIGN KEY (erogamescape_game_id) REFERENCES erogamescape_games(erogamescape_game_id)
+);";
+
+    pub(crate) fn database_path(app: &tauri::AppHandle) -> StorageResult<PathBuf> {
         Ok(app.path().app_data_dir()?.join(DATABASE_NAME))
     }
 
@@ -200,11 +231,17 @@ mod storage {
                 CREATE INDEX daily_playtimes_date ON daily_playtimes (local_date, game_id);",
                 )?;
                 transaction.execute_batch(BACKGROUND_MUTE_OVERRIDE_SCHEMA)?;
-                transaction.execute_batch("PRAGMA user_version = 6;")?;
+                transaction.execute_batch(EROGAMESCAPE_SCHEMA)?;
+                transaction.execute_batch("PRAGMA user_version = 7;")?;
             }
             5 => {
                 transaction.execute_batch(BACKGROUND_MUTE_OVERRIDE_SCHEMA)?;
-                transaction.execute_batch("PRAGMA user_version = 6;")?;
+                transaction.execute_batch(EROGAMESCAPE_SCHEMA)?;
+                transaction.execute_batch("PRAGMA user_version = 7;")?;
+            }
+            6 => {
+                transaction.execute_batch(EROGAMESCAPE_SCHEMA)?;
+                transaction.execute_batch("PRAGMA user_version = 7;")?;
             }
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
@@ -217,7 +254,7 @@ mod storage {
         prepare_connection(Connection::open(path)?)
     }
 
-    pub(super) fn open_existing_database(
+    pub(crate) fn open_existing_database(
         path: &Path,
     ) -> StorageResult<(Connection, Arc<AtomicBool>)> {
         prepare_connection(Connection::open_with_flags(
@@ -242,7 +279,7 @@ mod storage {
         comparison_failed: &AtomicBool,
         path: &str,
         title: &str,
-    ) -> StorageResult<bool> {
+    ) -> StorageResult<Option<String>> {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let duplicate: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM games WHERE executable_path = ?1)",
@@ -251,19 +288,24 @@ mod storage {
         )?;
         check_comparison(comparison_failed)?;
         if duplicate {
-            return Ok(false);
+            return Ok(None);
         }
+        let id = uuid::Uuid::new_v4().to_string();
         transaction.execute(
             "INSERT INTO games (game_id, executable_path, registered_window_title, latest_window_title)
              VALUES (?1, ?2, ?3, ?3)",
-            params![uuid::Uuid::new_v4().to_string(), path, title],
+            params![id, path, title],
         )?;
         check_comparison(comparison_failed)?;
         transaction.commit()?;
-        Ok(true)
+        Ok(Some(id))
     }
 
-    pub(super) fn register(app: &tauri::AppHandle, path: &str, title: &str) -> Result<(), String> {
+    pub(super) fn register(
+        app: &tauri::AppHandle,
+        path: &str,
+        title: &str,
+    ) -> Result<String, String> {
         if title.trim().is_empty() {
             return Err("invalid_title".to_owned());
         }
@@ -271,15 +313,15 @@ mod storage {
             eprintln!("Invalid executable path: {error}");
             "invalid_path".to_owned()
         })?;
-        let result = (|| -> StorageResult<bool> {
+        let result = (|| -> StorageResult<Option<String>> {
             let database = database_path(app)?;
             std::fs::create_dir_all(database.parent().ok_or("Missing database directory")?)?;
             let (mut connection, comparison_failed) = open_database(&database)?;
             insert_game(&mut connection, &comparison_failed, &path, title)
         })();
         match result {
-            Ok(true) => Ok(()),
-            Ok(false) => Err("duplicate".to_owned()),
+            Ok(Some(id)) => Ok(id),
+            Ok(None) => Err("duplicate".to_owned()),
             Err(error) => {
                 eprintln!("Failed to register game: {error}");
                 Err("database_error".to_owned())
@@ -940,7 +982,7 @@ mod storage {
                     row.get(0)
                 })
                 .unwrap();
-            assert_eq!(version, 6);
+            assert_eq!(version, 7);
             assert_eq!(game_id, "game");
             assert_eq!(playtime_seconds, 123);
             assert_eq!(
@@ -956,6 +998,40 @@ mod storage {
                 )
                 .unwrap(),
                 2
+            );
+        }
+
+        #[test]
+        fn migrates_schema_six_without_losing_game_data() {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(
+                "CREATE TABLE games (game_id TEXT PRIMARY KEY NOT NULL);
+                 CREATE TABLE daily_playtimes (game_id TEXT, playtime_seconds INTEGER);
+                 INSERT INTO games VALUES ('game');
+                 INSERT INTO daily_playtimes VALUES ('game', 123);
+                 PRAGMA user_version = 6;",
+            )
+            .unwrap();
+            let (db, _) = prepare_connection(db).unwrap();
+            assert_eq!(
+                db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(),
+                7
+            );
+            assert_eq!(
+                db.query_row("SELECT playtime_seconds FROM daily_playtimes WHERE game_id = 'game'", [], |row| row.get::<_, i64>(0)).unwrap(),
+                123
+            );
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM games WHERE game_id = 'game'", [], |row| row.get::<_, i64>(0)).unwrap(),
+                1
+            );
+            assert_eq!(
+                db.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
+                     AND name IN ('erogamescape_games', 'erogamescape_brands', 'game_erogamescape_links')",
+                    [], |row| row.get::<_, i64>(0)
+                ).unwrap(),
+                3
             );
         }
 
@@ -1275,7 +1351,7 @@ mod storage {
                     .unwrap()
                     .is_empty()
             );
-            assert!(insert_game(&mut db, &flag, path, "One").unwrap());
+            assert!(insert_game(&mut db, &flag, path, "One").unwrap().is_some());
         }
 
         #[test]
@@ -1303,8 +1379,8 @@ mod storage {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             let path = normalize_path(r"C:\Games\Å\game.exe").unwrap();
             let equivalent = normalize_path(r"c:/games/å/other/../GAME.exe").unwrap();
-            assert!(insert_game(&mut db, &flag, &path, "Original").unwrap());
-            assert!(!insert_game(&mut db, &flag, &equivalent, "Duplicate").unwrap());
+            assert!(insert_game(&mut db, &flag, &path, "Original").unwrap().is_some());
+            assert!(insert_game(&mut db, &flag, &equivalent, "Duplicate").unwrap().is_none());
             assert!(db.execute(
                 "INSERT INTO games (game_id, executable_path, registered_window_title) VALUES ('other', ?1, 'Other')",
                 [&equivalent]
@@ -1349,7 +1425,7 @@ mod storage {
                     .map(|worker| worker.join().unwrap())
                     .collect::<Vec<_>>()
             });
-            assert_eq!(results.iter().filter(|&&inserted| inserted).count(), 1);
+            assert_eq!(results.iter().filter(|inserted| inserted.is_some()).count(), 1);
             let (db, _) = open_database(&path).unwrap();
             let (game_id, count): (String, i64) = db
                 .query_row("SELECT game_id, COUNT(*) FROM games", [], |row| {
@@ -1625,12 +1701,12 @@ pub(crate) async fn register_game(
     app: tauri::AppHandle,
     exe_path: String,
     title: String,
-) -> Result<(), String> {
+) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
-        storage::register(&app, &exe_path, &title)?;
+        let id = storage::register(&app, &exe_path, &title)?;
         crate::running_games::request_refresh(&app);
-        Ok(())
+        Ok(id)
     }
 
     #[cfg(not(target_os = "windows"))]

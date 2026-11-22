@@ -1,0 +1,1269 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use reqwest::blocking::Client;
+use reqwest::{Method, Url};
+use rusqlite::{Connection, OptionalExtension, params};
+use scraper::{Html, Selector};
+use serde::Serialize;
+use tauri::{Manager, State};
+
+const BASE: &str = "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/";
+const BATCH_SIZE: usize = 1000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Priority {
+    User,
+    Background,
+}
+
+#[derive(Default)]
+struct HostState {
+    active: bool,
+    waiting_users: usize,
+    last: Option<(Instant, Priority)>,
+}
+
+#[derive(Default)]
+struct HostGate {
+    state: Mutex<HostState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct RequestGate {
+    hosts: Mutex<HashMap<String, Arc<HostGate>>>,
+}
+
+impl RequestGate {
+    fn run<T>(
+        &self,
+        host: &str,
+        priority: Priority,
+        cancelled: &AtomicBool,
+        request: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let gate = {
+            let mut hosts = self.hosts.lock().map_err(|e| e.to_string())?;
+            Arc::clone(hosts.entry(host.to_owned()).or_default())
+        };
+        let mut state = gate.state.lock().map_err(|e| e.to_string())?;
+        if priority == Priority::User {
+            state.waiting_users += 1;
+            gate.changed.notify_all();
+        }
+        loop {
+            if priority == Priority::Background && cancelled.load(Ordering::Acquire) {
+                return Err("cancelled".into());
+            }
+            let remaining = state.last.map_or(Duration::ZERO, |(last, previous)| {
+                let interval = if previous == Priority::User && priority == Priority::User {
+                    Duration::from_secs(2)
+                } else {
+                    Duration::from_secs(5)
+                };
+                interval.saturating_sub(last.elapsed())
+            });
+            if !state.active
+                && remaining.is_zero()
+                && (priority == Priority::User || state.waiting_users == 0)
+            {
+                state.active = true;
+                if priority == Priority::User {
+                    state.waiting_users -= 1;
+                }
+                break;
+            }
+            let wait = if remaining.is_zero() {
+                Duration::from_millis(100)
+            } else {
+                remaining.min(Duration::from_millis(100))
+            };
+            state = gate
+                .changed
+                .wait_timeout(state, wait)
+                .map_err(|e| e.to_string())?
+                .0;
+        }
+        drop(state);
+        let result = request();
+        let mut state = gate.state.lock().map_err(|e| e.to_string())?;
+        state.last = Some((Instant::now(), priority));
+        state.active = false;
+        gate.changed.notify_all();
+        result
+    }
+}
+
+pub(crate) struct ErogamescapeState {
+    client: Client,
+    gate: RequestGate,
+    update_running: Mutex<bool>,
+    cancel_update: AtomicBool,
+}
+
+pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    app.manage(ErogamescapeState {
+        client: Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(30))
+            .user_agent(concat!(
+                "Primula/",
+                env!("CARGO_PKG_VERSION"),
+                " (https://github.com/ksikou23/primula)"
+            ))
+            .build()?,
+        gate: RequestGate::default(),
+        update_running: Mutex::new(false),
+        cancel_update: AtomicBool::new(false),
+    });
+    Ok(())
+}
+
+impl ErogamescapeState {
+    fn request(
+        &self,
+        mut url: Url,
+        mut method: Method,
+        sql: Option<&str>,
+        priority: Priority,
+    ) -> Result<String, String> {
+        for _ in 0..=10 {
+            let host = url.host_str().ok_or("URL has no host")?.to_owned();
+            let (status, location, body) =
+                self.gate.run(&host, priority, &self.cancel_update, || {
+                    let mut request = self.client.request(method.clone(), url.clone());
+                    if method == Method::POST {
+                        request = request.form(&[("sql", sql.ok_or("Missing SQL")?)]);
+                    }
+                    let response = request.send().map_err(|e| e.to_string())?;
+                    let status = response.status();
+                    let location = response
+                        .headers()
+                        .get(reqwest::header::LOCATION)
+                        .map(|value| value.to_str().map(str::to_owned))
+                        .transpose()
+                        .map_err(|e| e.to_string())?;
+                    let body = response.bytes().map_err(|e| e.to_string())?;
+                    Ok((status, location, body))
+                })?;
+            if status.is_redirection() {
+                let location = location.ok_or("Redirect missing location")?;
+                let next = url.join(&location).map_err(|e| e.to_string())?;
+                if next.scheme() != "https" || next.host_str() != url.host_str() {
+                    return Err("Redirect to an unexpected host".into());
+                }
+                url = next;
+                if status.as_u16() == 303
+                    || ((status.as_u16() == 301 || status.as_u16() == 302)
+                        && method == Method::POST)
+                {
+                    method = Method::GET;
+                }
+                continue;
+            }
+            if !status.is_success() {
+                return Err(format!("HTTP {status}"));
+            }
+            return String::from_utf8(body.to_vec()).map_err(|e| e.to_string());
+        }
+        Err("Too many redirects".into())
+    }
+}
+
+fn selector(value: &str) -> Selector {
+    Selector::parse(value).expect("static selector")
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SearchResult {
+    id: i64,
+    title: String,
+    brand: String,
+    release_date: String,
+}
+
+fn parse_search(html: &str, query: &str) -> Result<Vec<SearchResult>, String> {
+    let document = Html::parse_document(html);
+    let result = document
+        .select(&selector("#result"))
+        .next()
+        .ok_or("Missing search result")?;
+    let tables: Vec<_> = result.select(&selector("table")).collect();
+    if tables.is_empty() {
+        let text = result.text().collect::<String>();
+        let rejection = "記号文字だけの検索は出来ません。";
+        if text.contains(rejection) && !query.contains(rejection) {
+            return Err("Search rejected: symbols only".into());
+        }
+        return if text.contains("該当するゲームがありませんでした。") {
+            Ok(Vec::new())
+        } else {
+            Err("Unrecognized search result".into())
+        };
+    }
+    if tables.len() != 1 {
+        return Err("Unexpected search tables".into());
+    }
+    let row_selector = selector("tr");
+    let mut rows = tables[0].select(&row_selector);
+    let header = rows.next().ok_or("Missing search header")?;
+    if header.select(&selector("th")).count() != 6 {
+        return Err("Unexpected search header".into());
+    }
+    let mut results = Vec::new();
+    for row in rows {
+        let cells: Vec<_> = row.select(&selector("td")).collect();
+        if cells.len() != 6 {
+            return Err("Unexpected search row".into());
+        }
+        let link = cells[0]
+            .select(&selector("a"))
+            .next()
+            .ok_or("Missing game link")?;
+        let href = link.value().attr("href").ok_or("Missing game URL")?;
+        let url = Url::parse(BASE)
+            .map_err(|e| e.to_string())?
+            .join(href)
+            .map_err(|e| e.to_string())?;
+        if !url.path().ends_with("/game.php") {
+            return Err("Unexpected game URL".into());
+        }
+        let id = url
+            .query_pairs()
+            .find(|(key, _)| key == "game")
+            .ok_or("Missing game ID")?
+            .1
+            .parse::<i64>()
+            .map_err(|e| e.to_string())?;
+        if id <= 0 {
+            return Err("Invalid game ID".into());
+        }
+        let title = link.text().collect::<String>().trim().to_owned();
+        if title.is_empty() {
+            return Err("Missing game title".into());
+        }
+        let brand = cells[1].text().collect::<String>().trim().to_owned();
+        let release_date = cells[2].text().collect::<String>().trim().to_owned();
+        results.push(SearchResult {
+            id,
+            title,
+            brand,
+            release_date,
+        });
+    }
+    if results.is_empty() {
+        return Err("Empty search table".into());
+    }
+    Ok(results)
+}
+
+const GAME_COLUMNS: [&str; 14] = [
+    "id",
+    "brandname",
+    "gamename",
+    "furigana",
+    "sellday",
+    "dlsite_domain",
+    "dlsite_id",
+    "dmm_genre",
+    "dmm_genre_2",
+    "dmm",
+    "steam",
+    "booth_sub_domain",
+    "booth_item_id",
+    "vndb",
+];
+const BRAND_COLUMNS: [&str; 4] = ["id", "brandname", "brandfurigana", "kind"];
+
+fn sql_for_ids(table: &str, columns: &[&str], ids: &[i64]) -> Result<String, String> {
+    if ids.is_empty() || ids.len() > BATCH_SIZE || ids.iter().any(|id| *id <= 0) {
+        return Err("Invalid batch IDs".into());
+    }
+    // Encode values so markup in source data cannot alter the result table.
+    let fields = columns
+        .iter()
+        .enumerate()
+        .map(|(i, column)| {
+            if i == 0 {
+                format!("{column}::text AS {column}")
+            } else {
+                format!("encode(convert_to({column}::text, 'UTF8'), 'base64') AS {column}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    // The form omits the table entirely for zero rows.
+    let sentinel = columns
+        .iter()
+        .enumerate()
+        .map(|(i, column)| {
+            if i == 0 {
+                format!("'0' AS {column}")
+            } else {
+                format!("NULL::text AS {column}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(format!(
+        "SELECT * FROM (SELECT {fields} FROM {table} WHERE id IN ({}) UNION ALL SELECT {sentinel}) AS results ORDER BY CASE WHEN id = '0' THEN 1 ELSE 0 END",
+        ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+    ))
+}
+
+fn parse_sql(html: &str, columns: &[&str], requested: &[i64]) -> Result<Vec<Vec<String>>, String> {
+    let document = Html::parse_document(html);
+    let main = document
+        .select(&selector("#query_result_main"))
+        .next()
+        .ok_or("Missing SQL result")?;
+    let tables: Vec<_> = main.select(&selector("table")).collect();
+    if tables.len() != 1 {
+        return Err("Missing SQL result table".into());
+    }
+    let row_selector = selector("tr");
+    let mut rows = tables[0].select(&row_selector);
+    let header = rows.next().ok_or("Missing SQL header")?;
+    let names: Vec<_> = header
+        .select(&selector("th"))
+        .map(|cell| cell.text().collect::<String>())
+        .collect();
+    if names != columns {
+        return Err("Unexpected SQL columns".into());
+    }
+    let requested: HashSet<_> = requested.iter().copied().collect();
+    let mut seen = HashSet::new();
+    let mut sentinel = false;
+    let mut values = Vec::new();
+    for row in rows {
+        if sentinel {
+            return Err("SQL sentinel is not last".into());
+        }
+        let mut cells: Vec<_> = row
+            .select(&selector("td"))
+            .map(|cell| cell.text().collect::<String>())
+            .collect();
+        if cells.len() != columns.len() {
+            return Err("Unexpected SQL row".into());
+        }
+        let id = cells[0].parse::<i64>().map_err(|e| e.to_string())?;
+        if id == 0 {
+            if cells[1..].iter().any(|value| !value.is_empty()) {
+                return Err("Invalid SQL sentinel".into());
+            }
+            sentinel = true;
+        } else {
+            if !requested.contains(&id) || !seen.insert(id) {
+                return Err("Unexpected SQL ID".into());
+            }
+            for value in &mut cells[1..] {
+                let encoded: String = value.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+                let decoded = base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .map_err(|e| e.to_string())?;
+                *value = String::from_utf8(decoded).map_err(|e| e.to_string())?;
+            }
+            values.push(cells);
+        }
+    }
+    if !sentinel {
+        return Err("Missing SQL sentinel".into());
+    }
+    Ok(values)
+}
+
+impl ErogamescapeState {
+    fn fetch_rows(
+        &self,
+        table: &str,
+        columns: &[&str],
+        ids: &[i64],
+        priority: Priority,
+    ) -> Result<Vec<Vec<String>>, String> {
+        let sql = sql_for_ids(table, columns, ids)?;
+        let url = Url::parse(BASE)
+            .map_err(|e| e.to_string())?
+            .join("sql_for_erogamer_form.php")
+            .map_err(|e| e.to_string())?;
+        let html = self.request(url, Method::POST, Some(&sql), priority)?;
+        parse_sql(&html, columns, ids)
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn search_erogamescape(
+    app: tauri::AppHandle,
+    query: String,
+) -> Result<Vec<SearchResult>, String> {
+    if query.trim().is_empty() {
+        return Err("empty_search".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut url = Url::parse(BASE)
+            .map_err(|e| e.to_string())?
+            .join("kensaku.php")
+            .map_err(|e| e.to_string())?;
+        url.query_pairs_mut()
+            .append_pair("category", "game")
+            .append_pair("word_category", "name")
+            .append_pair("word", &query)
+            .append_pair("mode", "normal");
+        let html =
+            app.state::<ErogamescapeState>()
+                .request(url, Method::GET, None, Priority::User)?;
+        parse_search(&html, &query)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| {
+        eprintln!("ErogameScape search failed: {e}");
+        "search_failed".to_owned()
+    })
+}
+
+#[derive(Clone)]
+struct Brand {
+    id: i64,
+    name: Option<String>,
+    furigana: Option<String>,
+    kind: Option<String>,
+}
+
+#[derive(Clone)]
+struct RemoteGame {
+    id: i64,
+    brand_id: Option<i64>,
+    fields: Vec<Option<String>>,
+}
+
+fn optional(value: &str) -> Option<String> {
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_owned())
+    }
+}
+
+fn parse_brands(rows: Vec<Vec<String>>) -> Result<Vec<Brand>, String> {
+    rows.into_iter()
+        .map(|row| {
+            Ok(Brand {
+                id: row[0].parse::<i64>().map_err(|e| e.to_string())?,
+                name: optional(&row[1]),
+                furigana: optional(&row[2]),
+                kind: optional(&row[3]),
+            })
+        })
+        .collect()
+}
+
+fn parse_games(rows: Vec<Vec<String>>) -> Result<Vec<RemoteGame>, String> {
+    rows.into_iter()
+        .map(|row| {
+            let id = row[0].parse::<i64>().map_err(|e| e.to_string())?;
+            let brand_id = optional(&row[1])
+                .map(|value| value.parse::<i64>().map_err(|e| e.to_string()))
+                .transpose()?;
+            if brand_id.is_some_and(|id| id <= 0) {
+                return Err("Invalid brand ID".into());
+            }
+            let mut fields: Vec<_> = row[2..].iter().map(|value| optional(value)).collect();
+            if fields[2].as_deref() == Some("2050-01-01") {
+                fields[2] = None;
+            } else if let Some(date) = &fields[2] {
+                chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|e| e.to_string())?;
+            }
+            if fields[10].as_deref() == Some("0") {
+                fields[10] = None;
+            }
+            Ok(RemoteGame {
+                id,
+                brand_id,
+                fields,
+            })
+        })
+        .collect()
+}
+
+fn database(app: &tauri::AppHandle) -> Result<Connection, String> {
+    let path = crate::games::storage::database_path(app).map_err(|e| e.to_string())?;
+    crate::games::storage::open_existing_database(&path)
+        .map(|(connection, _)| connection)
+        .map_err(|e| e.to_string())
+}
+
+fn read_ids(connection: &Connection, table: &str, column: &str) -> Result<Vec<i64>, String> {
+    let mut statement = connection
+        .prepare(&format!("SELECT {column} FROM {table} ORDER BY {column}"))
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, i64>(0))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}
+
+fn save_brand(connection: &Connection, brand: &Brand) -> Result<(), String> {
+    connection
+        .execute(
+            "INSERT INTO erogamescape_brands (erogamescape_brand_id, brand_name, furigana, kind)
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT(erogamescape_brand_id) DO UPDATE SET
+         brand_name = excluded.brand_name, furigana = excluded.furigana, kind = excluded.kind",
+            params![brand.id, brand.name, brand.furigana, brand.kind],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn save_game(connection: &Connection, game: &RemoteGame) -> Result<(), String> {
+    connection.execute(
+        "INSERT INTO erogamescape_games
+         (erogamescape_game_id, erogamescape_brand_id, game_name, furigana, release_date,
+          dlsite_domain, dlsite_id, fanza_genre, fanza_subgenre, fanza_id, steam_id, booth_subdomain, booth_id, vndb_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ON CONFLICT(erogamescape_game_id) DO UPDATE SET
+         erogamescape_brand_id = excluded.erogamescape_brand_id, game_name = excluded.game_name,
+         furigana = excluded.furigana, release_date = excluded.release_date,
+         dlsite_domain = excluded.dlsite_domain, dlsite_id = excluded.dlsite_id,
+         fanza_genre = excluded.fanza_genre, fanza_subgenre = excluded.fanza_subgenre,
+         fanza_id = excluded.fanza_id, steam_id = excluded.steam_id,
+         booth_subdomain = excluded.booth_subdomain, booth_id = excluded.booth_id, vndb_id = excluded.vndb_id",
+        params![game.id, game.brand_id, game.fields[0], game.fields[1], game.fields[2],
+            game.fields[3], game.fields[4], game.fields[5], game.fields[6], game.fields[7],
+            game.fields[8], game.fields[9], game.fields[10], game.fields[11]],
+    ).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn missing_brand_ids(connection: &Connection, games: &[RemoteGame]) -> Result<Vec<i64>, String> {
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for id in games.iter().filter_map(|game| game.brand_id) {
+        let exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM erogamescape_brands WHERE erogamescape_brand_id = ?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !exists && seen.insert(id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LinkInfo {
+    search_title: String,
+    linked_title: Option<String>,
+    linked_id: Option<i64>,
+}
+
+#[tauri::command]
+pub(crate) async fn get_erogamescape_link(
+    app: tauri::AppHandle,
+    game_id: String,
+) -> Result<LinkInfo, String> {
+    let connection = database(&app)?;
+    connection.query_row(
+        "SELECT COALESCE(CASE WHEN TRIM(g.latest_window_title) != '' THEN g.latest_window_title END,
+                         CASE WHEN TRIM(g.registered_window_title) != '' THEN g.registered_window_title END, ''),
+                e.game_name, e.erogamescape_game_id
+         FROM games g
+         LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
+         LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
+         WHERE g.game_id = ?1",
+        [game_id], |row| Ok(LinkInfo { search_title: row.get(0)?, linked_title: row.get(1)?, linked_id: row.get(2)? }),
+    ).optional().map_err(|e| e.to_string())?.ok_or_else(|| "not_found".into())
+}
+
+#[tauri::command]
+pub(crate) async fn unlink_erogamescape(
+    app: tauri::AppHandle,
+    game_id: String,
+) -> Result<(), String> {
+    let connection = database(&app)?;
+    connection
+        .execute(
+            "DELETE FROM game_erogamescape_links WHERE game_id = ?1",
+            [game_id],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn link_game(app: &tauri::AppHandle, game_id: &str, id: i64) -> Result<(), String> {
+    let state = app.state::<ErogamescapeState>();
+    let games = parse_games(state.fetch_rows("gamelist", &GAME_COLUMNS, &[id], Priority::User)?)?;
+    let game = games.first().ok_or("Game no longer exists")?;
+    let mut connection = database(app)?;
+    let brands = if let Some(brand_id) = game.brand_id {
+        let brands = parse_brands(state.fetch_rows(
+            "brandlist",
+            &BRAND_COLUMNS,
+            &[brand_id],
+            Priority::User,
+        )?)?;
+        if brands.len() != 1 {
+            return Err("Referenced brand not found".into());
+        }
+        brands
+    } else {
+        Vec::new()
+    };
+    let transaction = connection.transaction().map_err(|e| e.to_string())?;
+    for brand in &brands {
+        save_brand(&transaction, brand)?;
+    }
+    save_game(&transaction, game)?;
+    transaction
+        .execute(
+            "INSERT INTO game_erogamescape_links (game_id, erogamescape_game_id) VALUES (?1, ?2)
+         ON CONFLICT(game_id) DO UPDATE SET erogamescape_game_id = excluded.erogamescape_game_id",
+            params![game_id, id],
+        )
+        .map_err(|e| e.to_string())?;
+    transaction.commit().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn link_erogamescape(
+    app: tauri::AppHandle,
+    game_id: String,
+    id: i64,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || link_game(&app, &game_id, id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| {
+            eprintln!("Failed to link ErogameScape: {e}");
+            "link_failed".to_owned()
+        })
+}
+
+fn update_all(app: &tauri::AppHandle) -> Result<(), String> {
+    let state = app.state::<ErogamescapeState>();
+    let path = crate::games::storage::database_path(app).map_err(|e| e.to_string())?;
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    let mut connection = database(app)?;
+    update_batches(
+        &mut connection,
+        &state.cancel_update,
+        &state.update_running,
+        |table, columns, ids| state.fetch_rows(table, columns, ids, Priority::Background),
+    )
+}
+
+fn update_batches(
+    connection: &mut Connection,
+    cancelled: &AtomicBool,
+    commit_lock: &Mutex<bool>,
+    mut fetch: impl FnMut(&str, &[&str], &[i64]) -> Result<Vec<Vec<String>>, String>,
+) -> Result<(), String> {
+    let game_ids = read_ids(connection, "erogamescape_games", "erogamescape_game_id")?;
+    let brand_ids = read_ids(connection, "erogamescape_brands", "erogamescape_brand_id")?;
+    for ids in game_ids.chunks(BATCH_SIZE) {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
+        let games = parse_games(fetch("gamelist", &GAME_COLUMNS, ids)?)?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
+        let missing = missing_brand_ids(connection, &games)?;
+        let brands = if missing.is_empty() {
+            Vec::new()
+        } else {
+            let brands = parse_brands(fetch("brandlist", &BRAND_COLUMNS, &missing)?)?;
+            if brands.len() != missing.len() {
+                return Err("Referenced brand not found".into());
+            }
+            brands
+        };
+        {
+            let _running = commit_lock.lock().map_err(|e| e.to_string())?;
+            if cancelled.load(Ordering::Acquire) {
+                return Err("cancelled".into());
+            }
+            let transaction = connection.transaction().map_err(|e| e.to_string())?;
+            for brand in &brands {
+                save_brand(&transaction, brand)?;
+            }
+            for game in &games {
+                save_game(&transaction, game)?;
+            }
+            transaction.commit().map_err(|e| e.to_string())?;
+        }
+    }
+    for ids in brand_ids.chunks(BATCH_SIZE) {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
+        let brands = parse_brands(fetch("brandlist", &BRAND_COLUMNS, ids)?)?;
+        {
+            let _running = commit_lock.lock().map_err(|e| e.to_string())?;
+            if cancelled.load(Ordering::Acquire) {
+                return Err("cancelled".into());
+            }
+            let transaction = connection.transaction().map_err(|e| e.to_string())?;
+            for brand in &brands {
+                save_brand(&transaction, brand)?;
+            }
+            transaction.commit().map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn update_erogamescape(app: tauri::AppHandle) -> Result<(), String> {
+    let state = app.state::<ErogamescapeState>();
+    {
+        let mut running = state.update_running.lock().map_err(|e| e.to_string())?;
+        if *running {
+            return Err("already_running".into());
+        }
+        state.cancel_update.store(false, Ordering::Release);
+        *running = true;
+    }
+    let task_app = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || update_all(&task_app)).await;
+    *state.update_running.lock().map_err(|e| e.to_string())? = false;
+    result.map_err(|e| e.to_string())?.map_err(|e| {
+        if e != "cancelled" {
+            eprintln!("ErogameScape update failed: {e}");
+        }
+        e
+    })
+}
+
+#[tauri::command]
+pub(crate) fn cancel_erogamescape_update(
+    state: State<'_, ErogamescapeState>,
+) -> Result<(), String> {
+    let running = state.update_running.lock().map_err(|e| e.to_string())?;
+    if !*running {
+        return Err("not_running".into());
+    }
+    state.cancel_update.store(true, Ordering::Release);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_database() -> Connection {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .unwrap();
+        connection
+            .execute_batch("CREATE TABLE games (game_id TEXT PRIMARY KEY NOT NULL); INSERT INTO games VALUES ('local');")
+            .unwrap();
+        connection
+            .execute_batch(crate::games::storage::EROGAMESCAPE_SCHEMA)
+            .unwrap();
+        connection
+    }
+
+    #[test]
+    #[ignore = "requires ErogameScape network access"]
+    fn live_search_and_sql_results_are_readable() {
+        let state = ErogamescapeState {
+            client: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .timeout(Duration::from_secs(30))
+                .build()
+                .unwrap(),
+            gate: RequestGate::default(),
+            update_running: Mutex::new(false),
+            cancel_update: AtomicBool::new(false),
+        };
+        let mut url = Url::parse(BASE).unwrap().join("kensaku.php").unwrap();
+        url.query_pairs_mut()
+            .append_pair("category", "game")
+            .append_pair("word_category", "name")
+            .append_pair("word", "あああ")
+            .append_pair("mode", "normal");
+        let search = state
+            .request(url, Method::GET, None, Priority::User)
+            .unwrap();
+        assert!(!parse_search(&search, "あああ").unwrap().is_empty());
+        let games = parse_games(
+            state
+                .fetch_rows("gamelist", &GAME_COLUMNS, &[3454], Priority::User)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].fields[0].as_deref(), Some("CLANNAD"));
+        let brands = parse_brands(
+            state
+                .fetch_rows(
+                    "brandlist",
+                    &BRAND_COLUMNS,
+                    &[games[0].brand_id.unwrap()],
+                    Priority::User,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(brands.len(), 1);
+    }
+
+    #[test]
+    fn search_distinguishes_empty_results_from_invalid_html() {
+        assert!(
+            parse_search(
+                "<div id='result'><p>該当するゲームがありませんでした。</p></div>",
+                "example"
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(parse_search("<div id='result'></div>", "example").is_err());
+        assert!(
+            parse_search("<div id='result'><h2>記号文字だけの検索は出来ません。</h2><p>該当するゲームがありませんでした。</p></div>", "!!!").is_err()
+        );
+        for query in [
+            "記号文字だけの検索は出来ません。",
+            "確認用記号文字だけの検索は出来ません。テスト",
+        ] {
+            let html = format!(
+                "<div id='result'><h2>検索結果 game : name : normal : {query}</h2><p>該当するゲームがありませんでした。</p></div>"
+            );
+            assert!(parse_search(&html, query).unwrap().is_empty());
+        }
+        let html = r#"<div id="result"><table>
+            <tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th></tr>
+            <tr><td><a href="game.php?game=123#ad">A &amp; B</a></td><td>Brand</td>
+                <td>2020-01-02</td><td></td><td></td><td></td></tr>
+            </table></div>"#;
+        let games = parse_search(html, "A").unwrap();
+        assert_eq!(games[0].id, 123);
+        assert_eq!(games[0].title, "A & B");
+        assert_eq!(games[0].brand, "Brand");
+        assert_eq!(games[0].release_date, "2020-01-02");
+    }
+
+    #[test]
+    fn sql_result_requires_sentinel_and_exact_columns() {
+        let empty = "<div id='query_result_main'><table><tr><th>id</th><th>brandname</th><th>brandfurigana</th><th>kind</th></tr><tr><td>0</td><td></td><td></td><td></td></tr></table></div>";
+        assert!(parse_sql(empty, &BRAND_COLUMNS, &[5]).unwrap().is_empty());
+        assert!(
+            parse_sql(
+                empty.replace("<td>0</td>", "<td>5</td>").as_str(),
+                &BRAND_COLUMNS,
+                &[5]
+            )
+            .is_err()
+        );
+        assert!(
+            parse_sql(
+                empty.replace("brandname", "wrong").as_str(),
+                &BRAND_COLUMNS,
+                &[5]
+            )
+            .is_err()
+        );
+        assert!(parse_sql("<div id='query_result_main'></div>", &BRAND_COLUMNS, &[5]).is_err());
+    }
+
+    #[test]
+    fn sql_rows_reject_unknown_and_duplicate_ids() {
+        let row = "<tr><td>5</td><td>QnJhbmQ=</td><td></td><td>Q0lSQ0xF</td></tr>";
+        let header = "<div id='query_result_main'><table><tr><th>id</th><th>brandname</th><th>brandfurigana</th><th>kind</th></tr>";
+        let sentinel = "<tr><td>0</td><td></td><td></td><td></td></tr></table></div>";
+        let parsed = parse_sql(&format!("{header}{row}{sentinel}"), &BRAND_COLUMNS, &[5]).unwrap();
+        assert_eq!(parsed[0][1], "Brand");
+        assert_eq!(parsed[0][3], "CIRCLE");
+        assert!(
+            parse_sql(
+                &format!("{header}{row}{row}{sentinel}"),
+                &BRAND_COLUMNS,
+                &[5]
+            )
+            .is_err()
+        );
+        let sentinel_row = "<tr><td>0</td><td></td><td></td><td></td></tr>";
+        assert!(
+            parse_sql(
+                &format!("{header}{sentinel_row}{row}</table></div>"),
+                &BRAND_COLUMNS,
+                &[5]
+            )
+            .is_err()
+        );
+        assert!(
+            parse_sql(
+                &format!("{header}{sentinel_row}<tr><td>5</td><td>QnJhbmQ=</td><td></td><td>"),
+                &BRAND_COLUMNS,
+                &[5]
+            )
+            .is_err()
+        );
+        assert!(
+            parse_sql(
+                &format!("{header}<tr><td>5</td><td>QnJhbmQ=</td><td></td><td>"),
+                &BRAND_COLUMNS,
+                &[5]
+            )
+            .is_err()
+        );
+        assert!(parse_sql(&format!("{header}{row}{sentinel}"), &BRAND_COLUMNS, &[6]).is_err());
+        assert!(
+            parse_sql(
+                &format!("{header}{}{sentinel}", row.replace("QnJhbmQ=", "!")),
+                &BRAND_COLUMNS,
+                &[5]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn unknown_release_date_and_empty_fields_are_null() {
+        let mut row = vec![String::new(); GAME_COLUMNS.len()];
+        row[0] = "5".into();
+        row[1] = "10".into();
+        row[2] = "Game".into();
+        row[4] = "2050-01-01".into();
+        let game = parse_games(vec![row.clone()]).unwrap().remove(0);
+        assert_eq!(game.brand_id, Some(10));
+        assert_eq!(game.fields[0].as_deref(), Some("Game"));
+        assert_eq!(game.fields[1], None);
+        assert_eq!(game.fields[2], None);
+        row[4] = "2050-01-02".into();
+        assert_eq!(
+            parse_games(vec![row.clone()]).unwrap()[0].fields[2].as_deref(),
+            Some("2050-01-02")
+        );
+        row[4] = "invalid".into();
+        assert!(parse_games(vec![row]).is_err());
+    }
+
+    #[test]
+    fn booth_id_zero_is_saved_as_null_and_other_ids_are_preserved() {
+        let connection = test_database();
+        let mut row = vec![String::new(); GAME_COLUMNS.len()];
+        row[0] = "5".into();
+        row[12] = "0".into();
+        let game = parse_games(vec![row.clone()]).unwrap().remove(0);
+        save_game(&connection, &game).unwrap();
+        let stored: Option<String> = connection
+            .query_row(
+                "SELECT booth_id FROM erogamescape_games WHERE erogamescape_game_id = 5",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, None);
+
+        row[12] = "5140322".into();
+        let game = parse_games(vec![row]).unwrap().remove(0);
+        save_game(&connection, &game).unwrap();
+        let stored: Option<String> = connection
+            .query_row(
+                "SELECT booth_id FROM erogamescape_games WHERE erogamescape_game_id = 5",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored.as_deref(), Some("5140322"));
+    }
+
+    #[test]
+    fn sql_builder_rejects_invalid_ids_and_keeps_sentinel() {
+        assert!(sql_for_ids("gamelist", &GAME_COLUMNS, &[0]).is_err());
+        assert!(sql_for_ids("gamelist", &GAME_COLUMNS, &[]).is_err());
+        assert!(sql_for_ids("gamelist", &GAME_COLUMNS, &vec![1; BATCH_SIZE + 1]).is_err());
+        let sql = sql_for_ids("gamelist", &GAME_COLUMNS, &[5, 6]).unwrap();
+        assert!(sql.contains("WHERE id IN (5,6) UNION ALL SELECT '0' AS id"));
+        assert!(sql.ends_with("ORDER BY CASE WHEN id = '0' THEN 1 ELSE 0 END"));
+    }
+
+    #[test]
+    fn game_and_new_brand_are_atomic_and_unlink_preserves_cached_records() {
+        let mut connection = test_database();
+        let brand = Brand {
+            id: 2,
+            name: Some("New".into()),
+            furigana: None,
+            kind: None,
+        };
+        let mut row = vec![String::new(); GAME_COLUMNS.len()];
+        row[0] = "5".into();
+        row[1] = "2".into();
+        row[2] = "Game".into();
+        let game = parse_games(vec![row]).unwrap().remove(0);
+
+        {
+            let tx = connection.transaction().unwrap();
+            save_brand(&tx, &brand).unwrap();
+            let mut invalid_game = game.clone();
+            invalid_game.brand_id = Some(999);
+            assert!(save_game(&tx, &invalid_game).is_err());
+        }
+        assert_eq!(
+            read_ids(&connection, "erogamescape_games", "erogamescape_game_id")
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            read_ids(&connection, "erogamescape_brands", "erogamescape_brand_id")
+                .unwrap()
+                .len(),
+            0
+        );
+        {
+            let tx = connection.transaction().unwrap();
+            save_brand(&tx, &brand).unwrap();
+            save_game(&tx, &game).unwrap();
+            tx.execute(
+                "INSERT INTO game_erogamescape_links VALUES ('local', 5)",
+                [],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        connection
+            .execute(
+                "DELETE FROM game_erogamescape_links WHERE game_id = 'local'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            read_ids(&connection, "erogamescape_games", "erogamescape_game_id").unwrap(),
+            vec![5]
+        );
+        assert_eq!(
+            read_ids(&connection, "erogamescape_brands", "erogamescape_brand_id").unwrap(),
+            vec![2]
+        );
+    }
+
+    #[test]
+    fn update_keeps_successful_batch_and_stops_after_failure() {
+        let mut connection = test_database();
+        {
+            let tx = connection.transaction().unwrap();
+            for id in 1..=1001 {
+                tx.execute(
+                        "INSERT INTO erogamescape_games (erogamescape_game_id, game_name) VALUES (?1, 'old')",
+                        [id],
+                    ).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let cancelled = AtomicBool::new(false);
+        let lock = Mutex::new(true);
+        let mut calls = Vec::new();
+        let result = update_batches(&mut connection, &cancelled, &lock, |table, _, ids| {
+            calls.push((table.to_owned(), ids.len()));
+            if calls.len() == 2 {
+                return Err("failed".into());
+            }
+            let mut row = vec![String::new(); GAME_COLUMNS.len()];
+            row[0] = ids[0].to_string();
+            row[2] = "updated".into();
+            Ok(vec![row])
+        });
+        assert_eq!(result, Err("failed".into()));
+        assert_eq!(calls, [("gamelist".into(), 1000), ("gamelist".into(), 1)]);
+        for (id, expected) in [(1, "updated"), (2, "old"), (1001, "old")] {
+            let name: String = connection
+                .query_row(
+                    "SELECT game_name FROM erogamescape_games WHERE erogamescape_game_id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(name, expected);
+        }
+    }
+
+    #[test]
+    fn cancelling_before_new_brand_fetch_does_not_save_partial_batch() {
+        let mut connection = test_database();
+        connection.execute(
+                "INSERT INTO erogamescape_games (erogamescape_game_id, game_name) VALUES (1, 'old')",
+                [],
+            ).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let lock = Mutex::new(true);
+        let mut calls = 0;
+        let result = update_batches(&mut connection, &cancelled, &lock, |_, _, _| {
+            calls += 1;
+            cancelled.store(true, Ordering::Release);
+            let mut row = vec![String::new(); GAME_COLUMNS.len()];
+            row[0] = "1".into();
+            row[1] = "2".into();
+            row[2] = "updated".into();
+            Ok(vec![row])
+        });
+        assert_eq!(result, Err("cancelled".into()));
+        assert_eq!(calls, 1);
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT game_name FROM erogamescape_games WHERE erogamescape_game_id = 1",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "old"
+        );
+        assert!(
+            read_ids(&connection, "erogamescape_brands", "erogamescape_brand_id")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn update_fetches_new_brand_and_updates_unlinked_cached_records() {
+        let mut connection = test_database();
+        connection.execute_batch(
+                "INSERT INTO erogamescape_brands (erogamescape_brand_id, brand_name) VALUES (10, 'old');
+                 INSERT INTO erogamescape_games (erogamescape_game_id, erogamescape_brand_id, game_name) VALUES (1, 10, 'old');",
+            ).unwrap();
+        let mut calls = Vec::new();
+        update_batches(
+            &mut connection,
+            &AtomicBool::new(false),
+            &Mutex::new(true),
+            |table, _, ids| {
+                calls.push((table.to_owned(), ids.to_vec()));
+                if table == "gamelist" {
+                    let mut row = vec![String::new(); GAME_COLUMNS.len()];
+                    row[0] = "1".into();
+                    row[1] = "20".into();
+                    row[2] = "updated".into();
+                    Ok(vec![row])
+                } else {
+                    Ok(vec![vec![
+                        ids[0].to_string(),
+                        "brand".into(),
+                        String::new(),
+                        "CIRCLE".into(),
+                    ]])
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            calls,
+            [
+                ("gamelist".into(), vec![1]),
+                ("brandlist".into(), vec![20]),
+                ("brandlist".into(), vec![10])
+            ]
+        );
+        assert_eq!(
+                connection.query_row("SELECT erogamescape_brand_id FROM erogamescape_games WHERE erogamescape_game_id = 1", [], |row| row.get::<_, i64>(0)).unwrap(),
+                20
+            );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM erogamescape_brands WHERE brand_name = 'brand'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            2
+        );
+    }
+    #[test]
+    fn waiting_user_is_prioritized_over_background() {
+        let gate = Arc::new(RequestGate::default());
+        let host = Arc::new(HostGate::default());
+        host.state.lock().unwrap().active = true;
+        gate.hosts
+            .lock()
+            .unwrap()
+            .insert("test".into(), Arc::clone(&host));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let background = {
+            let gate = Arc::clone(&gate);
+            let cancelled = Arc::clone(&cancelled);
+            let sender = sender.clone();
+            std::thread::spawn(move || {
+                gate.run("test", Priority::Background, &cancelled, || {
+                    sender.send("background").unwrap();
+                    Ok(())
+                })
+            })
+        };
+        let user = {
+            let gate = Arc::clone(&gate);
+            let cancelled = Arc::clone(&cancelled);
+            std::thread::spawn(move || {
+                gate.run("test", Priority::User, &cancelled, || {
+                    sender.send("user").unwrap();
+                    Ok(())
+                })
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let mut state = host.state.lock().unwrap();
+            if state.waiting_users > 0 {
+                state.active = false;
+                host.changed.notify_all();
+                break;
+            }
+            drop(state);
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            receiver.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "user"
+        );
+        cancelled.store(true, Ordering::Release);
+        host.changed.notify_all();
+        assert_eq!(user.join().unwrap(), Ok(()));
+        assert_eq!(background.join().unwrap(), Err("cancelled".into()));
+    }
+
+    #[test]
+    fn request_intervals_use_the_longer_operation_type() {
+        for (previous, next, interval) in [
+            (Priority::User, Priority::User, Duration::from_secs(2)),
+            (Priority::User, Priority::Background, Duration::from_secs(5)),
+            (Priority::Background, Priority::User, Duration::from_secs(5)),
+            (
+                Priority::Background,
+                Priority::Background,
+                Duration::from_secs(5),
+            ),
+        ] {
+            let gate = RequestGate::default();
+            let host = Arc::new(HostGate::default());
+            host.state.lock().unwrap().last = Some((
+                Instant::now() - interval + Duration::from_millis(150),
+                previous,
+            ));
+            gate.hosts.lock().unwrap().insert("test".into(), host);
+            let start = Instant::now();
+            gate.run("test", next, &AtomicBool::new(false), || Ok(()))
+                .unwrap();
+            assert!(start.elapsed() >= Duration::from_millis(120));
+        }
+    }
+}

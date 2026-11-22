@@ -8,6 +8,7 @@ type UiSettings = {
   theme: ThemeMode;
   accentColor: string;
   autoRefresh: boolean;
+  erogamescapeOnRegistration: boolean;
   hiddenExecutables: string[];
 };
 

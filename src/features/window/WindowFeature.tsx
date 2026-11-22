@@ -6,6 +6,7 @@ import { cn } from "cn";
 import { setUiSetting, useSettingsSnapshot } from "@/settings";
 import { Button } from "@/components/ui/button";
 import { gameRegistrationEvents } from "../games/gameRegistrationEvents";
+import { ErogamescapeLinkDialog } from "../games/ErogamescapeLinkDialog";
 import { HiddenExecutablesDialog } from "./HiddenExecutablesDialog";
 import { WindowListItem } from "./WindowListItem";
 import { useHiddenExecutables } from "./useHiddenExecutables";
@@ -50,6 +51,7 @@ export function WindowFeature() {
   const [registrationMessage, setRegistrationMessage] =
     useState<RegistrationMessage | null>(null);
   const [registering, setRegistering] = useState(false);
+  const [linkGameId, setLinkGameId] = useState<string | null>(null);
   const registeringRef = useRef(false);
   const displayedWindows =
     unregisteredWindows
@@ -85,12 +87,13 @@ export function WindowFeature() {
     setRegistering(true);
     setRegistrationMessage(null);
     try {
-      await invoke("register_game", {
+      const gameId = await invoke<string>("register_game", {
         exePath: windowInfo.exePath,
         title: windowInfo.title,
       });
       setRegistrationMessage("registered");
       gameRegistrationEvents.dispatchEvent(new Event("change"));
+      if (values.erogamescapeOnRegistration) setLinkGameId(gameId);
     } catch (error) {
       if (error === "duplicate") {
         setRegistrationMessage("duplicateGame");
@@ -115,6 +118,7 @@ export function WindowFeature() {
 
   return (
     <section className="space-y-4">
+      {linkGameId && <ErogamescapeLinkDialog gameId={linkGameId} onClose={() => setLinkGameId(null)} />}
       <h2 className="text-lg font-semibold">{t("home.windowListTitle")}</h2>
       <div className="flex flex-col items-start gap-2">
         <div className="flex flex-wrap items-center gap-2">

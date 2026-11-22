@@ -34,6 +34,7 @@ pub(crate) struct UiSettings {
     theme: Theme,
     accent_color: String,
     auto_refresh: bool,
+    erogamescape_on_registration: bool,
     hidden_executables: Vec<String>,
 }
 
@@ -44,6 +45,7 @@ impl Default for UiSettings {
             theme: Theme::default(),
             accent_color: "#8563d6".to_owned(),
             auto_refresh: true,
+            erogamescape_on_registration: true,
             hidden_executables: [
                 "primula.exe",
                 "explorer.exe",
@@ -131,6 +133,7 @@ pub(crate) enum UiSetting {
     Theme(Theme),
     AccentColor(String),
     AutoRefresh(bool),
+    ErogamescapeOnRegistration(bool),
     HiddenExecutables(Vec<String>),
 }
 
@@ -241,6 +244,9 @@ pub(crate) fn set_ui_setting(
                 settings.ui.accent_color = value;
             }
             UiSetting::AutoRefresh(value) => settings.ui.auto_refresh = value,
+            UiSetting::ErogamescapeOnRegistration(value) => {
+                settings.ui.erogamescape_on_registration = value
+            }
             UiSetting::HiddenExecutables(value) => settings.ui.hidden_executables = value,
         }
         Ok(())
@@ -398,6 +404,9 @@ mod tests {
         let setting: UiSetting =
             serde_json::from_str(r#"{"key":"autoRefresh","value":false}"#).unwrap();
         assert!(matches!(setting, UiSetting::AutoRefresh(false)));
+        let setting: UiSetting =
+            serde_json::from_str(r#"{"key":"erogamescapeOnRegistration","value":false}"#).unwrap();
+        assert!(matches!(setting, UiSetting::ErogamescapeOnRegistration(false)));
         assert!(
             serde_json::from_str::<UiSetting>(r#"{"key":"language","value":"unsupported"}"#)
                 .is_err()

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { PlaytimeHistory } from "../playtime/PlaytimeHistory";
 import { formatPlaytime, type PlaytimeSettings } from "../playtime/playtime";
 import { usePlaytimeSaved } from "../playtime/usePlaytimeSaved";
+import { ErogamescapeLink } from "./ErogamescapeLink";
 
 type GameState = { status: "loading" } | { status: "error"; error: unknown } |
   { status: "loaded"; title: string };
@@ -90,6 +91,7 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
       ) : total.status === "error" ? (
         <p role="alert" className="text-sm text-destructive">{t("history.totalLoadError")}</p>
       ) : null}
+      {game.status === "loaded" && <ErogamescapeLink gameId={gameId} />}
       <PlaytimeHistory gameId={gameId} saved={saved} />
     </section>
   );
