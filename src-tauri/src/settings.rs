@@ -70,11 +70,38 @@ impl Default for UiSettings {
     }
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct BackgroundMuteSettings {
+    enabled: bool,
+    delay_seconds: u8,
+}
+
+impl Default for BackgroundMuteSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            delay_seconds: 5,
+        }
+    }
+}
+
+impl BackgroundMuteSettings {
+    fn validate(&self) -> Result<(), String> {
+        if self.delay_seconds > 60 {
+            return Err("invalid_delay_seconds".to_owned());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AppSettings {
     pub(crate) tray_enabled: bool,
     pub(crate) playtime: PlaytimeSettings,
+    #[serde(default)]
+    pub(crate) background_mute: BackgroundMuteSettings,
     ui: UiSettings,
 }
 
@@ -83,6 +110,7 @@ impl Default for AppSettings {
         Self {
             tray_enabled: true,
             playtime: PlaytimeSettings::default(),
+            background_mute: BackgroundMuteSettings::default(),
             ui: UiSettings::default(),
         }
     }
@@ -211,6 +239,25 @@ pub(crate) fn set_ui_setting(
     })
 }
 
+#[tauri::command]
+pub(crate) fn get_background_mute_settings(
+    state: State<'_, SettingsState>,
+) -> Result<BackgroundMuteSettings, String> {
+    Ok(state.get()?.background_mute)
+}
+
+#[tauri::command]
+pub(crate) fn set_background_mute_settings(
+    state: State<'_, SettingsState>,
+    settings: BackgroundMuteSettings,
+) -> Result<(), String> {
+    settings.validate()?;
+    state.update(|current| {
+        current.background_mute = settings;
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,8 +299,55 @@ mod tests {
         assert_eq!(loaded.ui.accent_color, "#8563d6");
         assert!(loaded.ui.auto_refresh);
         assert!(!loaded.ui.hidden_executables.is_empty());
+        assert!(!loaded.background_mute.enabled);
+        assert_eq!(loaded.background_mute.delay_seconds, 5);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn background_mute_delay_is_limited_to_zero_through_sixty_seconds() {
+        for delay_seconds in [0, 60] {
+            assert!(
+                BackgroundMuteSettings {
+                    enabled: false,
+                    delay_seconds,
+                }
+                .validate()
+                .is_ok()
+            );
+        }
+        assert_eq!(
+            BackgroundMuteSettings {
+                enabled: true,
+                delay_seconds: 61,
+            }
+            .validate(),
+            Err("invalid_delay_seconds".to_owned())
+        );
+    }
+
+    #[test]
+    fn missing_background_mute_values_use_defaults() {
+        let defaults = serde_json::to_value(AppSettings::default()).unwrap();
+        let mut settings_without_background_mute = defaults.clone();
+        settings_without_background_mute
+            .as_object_mut()
+            .unwrap()
+            .remove("backgroundMute");
+
+        let loaded: AppSettings = serde_json::from_value(settings_without_background_mute).unwrap();
+        assert!(!loaded.background_mute.enabled);
+        assert_eq!(loaded.background_mute.delay_seconds, 5);
+
+        let mut settings_with_partial_background_mute = defaults;
+        settings_with_partial_background_mute["backgroundMute"] =
+            serde_json::json!({ "enabled": true });
+
+        let loaded: AppSettings =
+            serde_json::from_value(settings_with_partial_background_mute).unwrap();
+        assert!(loaded.background_mute.enabled);
+        assert_eq!(loaded.background_mute.delay_seconds, 5);
     }
 
     #[test]

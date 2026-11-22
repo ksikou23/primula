@@ -1,5 +1,6 @@
 import { AppearanceSettings } from "./appearance/AppearanceSettings";
 import { GeneralSettings } from "./general/GeneralSettings";
+import { GameLaunchSettings } from "./launch/GameLaunchSettings";
 import {
   Tabs,
   TabsIndicator,
@@ -9,6 +10,24 @@ import {
 } from "@/components/ui/tabs";
 import { Separator } from "@/components/ui/separator";
 import { useTranslation } from "react-i18next";
+
+const settingsTabs = [
+  {
+    value: "general",
+    titleKey: "settings.general.title",
+    Component: GeneralSettings,
+  },
+  {
+    value: "appearance",
+    titleKey: "settings.appearance.title",
+    Component: AppearanceSettings,
+  },
+  {
+    value: "gameLaunch",
+    titleKey: "settings.launch.title",
+    Component: GameLaunchSettings,
+  },
+] as const;
 
 export function SettingsFeature() {
   const { t } = useTranslation();
@@ -26,22 +45,20 @@ export function SettingsFeature() {
       >
         <div className="space-y-2">
           <TabsList variant="line" className="relative w-fit">
-            <TabsTrigger value="general" className="flex-none px-3">
-              {t("settings.general.title")}
-            </TabsTrigger>
-            <TabsTrigger value="appearance" className="flex-none px-3">
-              {t("settings.appearance.title")}
-            </TabsTrigger>
+            {settingsTabs.map(({ value, titleKey }) => (
+              <TabsTrigger key={value} value={value} className="flex-none px-3">
+                {t(titleKey)}
+              </TabsTrigger>
+            ))}
             <TabsIndicator />
           </TabsList>
           <Separator className="bg-foreground/30" />
         </div>
-        <TabsContent value="general">
-          <GeneralSettings />
-        </TabsContent>
-        <TabsContent value="appearance">
-          <AppearanceSettings />
-        </TabsContent>
+        {settingsTabs.map(({ value, Component }) => (
+          <TabsContent key={value} value={value}>
+            <Component />
+          </TabsContent>
+        ))}
       </Tabs>
     </section>
   );

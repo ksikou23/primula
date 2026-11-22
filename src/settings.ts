@@ -11,7 +11,7 @@ type UiSettings = {
   hiddenExecutables: string[];
 };
 
-type SaveKey = keyof UiSettings | "tray" | "playtime" | "gamePlaytimeMode";
+type SaveKey = keyof UiSettings | "tray" | "playtime" | "gamePlaytimeMode" | "backgroundMute";
 type SettingsSnapshot = {
   values: UiSettings;
   saving: Partial<Record<SaveKey, number>>;

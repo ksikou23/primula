@@ -169,6 +169,19 @@
         "japanese": "Japanese"
       }
     },
+    "launch": {
+      "title": "Game launch",
+      "backgroundMute": {
+        "title": "Automatically mute in the background",
+        "description": "Mute the game after it has been inactive for the specified delay.",
+        "delay": "Delay before muting",
+        "delayDescription": "Choose 0–60 seconds in 1-second steps. 0 seconds starts immediately.",
+        "seconds": "seconds",
+        "invalidDelay": "Enter a whole number from 0 to 60 seconds.",
+        "loadError": "Could not load the automatic mute settings.",
+        "saveError": "Could not save the automatic mute settings. Please try again."
+      }
+    },
     "appearance": {
       "title": "Appearance",
       "mainColor": {

@@ -176,6 +176,19 @@
         "japanese": "日本語"
       }
     },
+    "launch": {
+      "title": "ゲーム起動設定",
+      "backgroundMute": {
+        "title": "バックグラウンド時に自動で消音",
+        "description": "ゲームのウィンドウが非アクティブになった後、指定秒数待ってから消音します。",
+        "delay": "消音開始までのディレイ",
+        "delayDescription": "0〜60秒を1秒刻みで指定します。0秒は即時です。",
+        "seconds": "秒",
+        "invalidDelay": "ディレイは0〜60の整数で指定してください。",
+        "loadError": "自動消音の設定を読み込めませんでした。",
+        "saveError": "自動消音の設定を保存できませんでした。再試行してください。"
+      }
+    },
     "appearance": {
       "title": "外観",
       "mainColor": {

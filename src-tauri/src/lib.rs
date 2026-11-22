@@ -77,6 +77,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             settings::get_ui_settings,
             settings::set_ui_setting,
+            settings::get_background_mute_settings,
+            settings::set_background_mute_settings,
             settings::get_default_hidden_executables,
             tray::get_tray_enabled,
             tray::set_tray_enabled,
