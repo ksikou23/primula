@@ -174,28 +174,25 @@ pub(super) fn game_total(app: &tauri::AppHandle, game_id: &str) -> StorageResult
     read_game_total(&connection, game_id)
 }
 
-pub(super) fn playtime_games(app: &tauri::AppHandle) -> StorageResult<Vec<PlaytimeGame>> {
-    let path = database_path(app)?;
-    if !path.try_exists()? {
-        return Ok(Vec::new());
-    }
-    let (connection, _) = open_existing_database(&path)?;
+fn read_playtime_games(connection: &Connection) -> StorageResult<Vec<PlaytimeGame>> {
     let mut statement = connection.prepare(
-        "SELECT game_id, executable_path, playtime_mode,
+        "SELECT games.game_id, games.executable_path, game_playtime_mode_overrides.mode,
                 COALESCE((SELECT SUM(playtime_seconds) FROM daily_playtimes
                           WHERE daily_playtimes.game_id = games.game_id), 0)
-         FROM games",
+         FROM games
+         LEFT JOIN game_playtime_mode_overrides
+           ON game_playtime_mode_overrides.game_id = games.game_id",
     )?;
     let rows = statement.query_map([], |row| {
-        let mode: String = row.get(2)?;
-        let mode = match mode.as_str() {
-            "inherit" => PlaytimeMode::Inherit,
-            "running" => PlaytimeMode::Running,
-            "active" => PlaytimeMode::Active,
+        let mode: Option<String> = row.get(2)?;
+        let mode = match mode.as_deref() {
+            None => PlaytimeMode::Inherit,
+            Some("running") => PlaytimeMode::Running,
+            Some("active") => PlaytimeMode::Active,
             _ => {
                 return Err(rusqlite::Error::InvalidColumnType(
                     2,
-                    "playtime_mode".to_owned(),
+                    "game_playtime_mode_overrides.mode".to_owned(),
                     rusqlite::types::Type::Text,
                 ));
             }
@@ -210,6 +207,15 @@ pub(super) fn playtime_games(app: &tauri::AppHandle) -> StorageResult<Vec<Playti
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub(super) fn playtime_games(app: &tauri::AppHandle) -> StorageResult<Vec<PlaytimeGame>> {
+    let path = database_path(app)?;
+    if !path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let (connection, _) = open_existing_database(&path)?;
+    read_playtime_games(&connection)
 }
 
 pub(super) fn write_playtime(
@@ -281,16 +287,108 @@ pub(super) fn set_playtime_mode(
     if !path.try_exists()? {
         return Ok(false);
     }
-    let (connection, _) = open_existing_database(&path)?;
-    Ok(connection.execute(
-        "UPDATE games SET playtime_mode = ?2 WHERE game_id = ?1",
-        params![game_id, mode.as_str()],
-    )? > 0)
+    let (mut connection, _) = open_existing_database(&path)?;
+    set_playtime_mode_in_database(&mut connection, game_id, mode)
+}
+
+fn set_playtime_mode_in_database(
+    connection: &mut Connection,
+    game_id: &str,
+    mode: PlaytimeMode,
+) -> StorageResult<bool> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let game_exists = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM games WHERE game_id = ?1)",
+        [game_id],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !game_exists {
+        return Ok(false);
+    }
+
+    if let Some(mode) = mode.override_as_str() {
+        transaction.execute(
+            "INSERT INTO game_playtime_mode_overrides (game_id, mode)
+             VALUES (?1, ?2)
+             ON CONFLICT(game_id) DO UPDATE SET mode = excluded.mode",
+            params![game_id, mode],
+        )?;
+    } else {
+        transaction.execute(
+            "DELETE FROM game_playtime_mode_overrides WHERE game_id = ?1",
+            [game_id],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn playtime_mode_database() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.pragma_update(None, "foreign_keys", true).unwrap();
+        db.execute_batch(
+            "CREATE TABLE games (
+                 game_id TEXT PRIMARY KEY,
+                 executable_path TEXT NOT NULL
+             );
+             CREATE TABLE game_playtime_mode_overrides (
+                 game_id TEXT PRIMARY KEY NOT NULL,
+                 mode TEXT NOT NULL CHECK (mode IN ('running', 'active')),
+                 FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
+             );
+             CREATE TABLE daily_playtimes (game_id TEXT, playtime_seconds INTEGER);
+             INSERT INTO games VALUES ('game', 'game.exe');",
+        )
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn missing_playtime_mode_override_resolves_to_inherit() {
+        let db = playtime_mode_database();
+        let games = read_playtime_games(&db).unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].mode, PlaytimeMode::Inherit);
+    }
+
+    #[test]
+    fn setting_inherit_deletes_override_and_unknown_games_are_rejected() {
+        let mut db = playtime_mode_database();
+        assert!(set_playtime_mode_in_database(&mut db, "game", PlaytimeMode::Running).unwrap());
+        assert_eq!(
+            db.query_row(
+                "SELECT mode FROM game_playtime_mode_overrides WHERE game_id = 'game'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap(),
+            "running"
+        );
+        assert!(set_playtime_mode_in_database(&mut db, "game", PlaytimeMode::Active).unwrap());
+        assert_eq!(
+            db.query_row(
+                "SELECT mode FROM game_playtime_mode_overrides WHERE game_id = 'game'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap(),
+            "active"
+        );
+        assert!(set_playtime_mode_in_database(&mut db, "game", PlaytimeMode::Inherit).unwrap());
+        let override_count: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM game_playtime_mode_overrides",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(override_count, 0);
+        assert!(!set_playtime_mode_in_database(&mut db, "missing", PlaytimeMode::Active).unwrap());
+    }
 
     #[test]
     fn history_dates_are_distinct_scoped_and_exclude_future_records() {

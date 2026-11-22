@@ -36,11 +36,11 @@ pub(crate) enum PlaytimeMode {
 }
 
 impl PlaytimeMode {
-    fn as_str(self) -> &'static str {
+    fn override_as_str(self) -> Option<&'static str> {
         match self {
-            Self::Inherit => "inherit",
-            Self::Running => "running",
-            Self::Active => "active",
+            Self::Inherit => None,
+            Self::Running => Some("running"),
+            Self::Active => Some("active"),
         }
     }
 }
@@ -111,7 +111,7 @@ mod storage {
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 4;
+    const SCHEMA_VERSION: i64 = 5;
 
     pub(super) fn database_path(app: &tauri::AppHandle) -> StorageResult<PathBuf> {
         Ok(app.path().app_data_dir()?.join(DATABASE_NAME))
@@ -140,9 +140,12 @@ mod storage {
                     registered_window_title TEXT NOT NULL,
                     latest_window_title TEXT,
                     registered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    last_played_at TEXT,
-                    playtime_mode TEXT NOT NULL DEFAULT 'inherit'
-                        CHECK (playtime_mode IN ('inherit', 'running', 'active'))
+                    last_played_at TEXT
+                );
+                CREATE TABLE game_playtime_mode_overrides (
+                    game_id TEXT PRIMARY KEY NOT NULL,
+                    mode TEXT NOT NULL CHECK (mode IN ('running', 'active')),
+                    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
                 );
                 CREATE TABLE daily_playtimes (
                     game_id TEXT NOT NULL,
@@ -155,7 +158,7 @@ mod storage {
                     FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
                 );
                 CREATE INDEX daily_playtimes_date ON daily_playtimes (local_date, game_id);
-                PRAGMA user_version = 4;",
+                PRAGMA user_version = 5;",
             )?,
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
@@ -743,7 +746,7 @@ mod storage {
 
         #[test]
         fn rejects_older_schema() {
-            for version in [1, 2, 3] {
+            for version in [1, 2, 3, 4] {
                 let db = Connection::open_in_memory().unwrap();
                 db.pragma_update(None, "user_version", version).unwrap();
                 let error = prepare_connection(db).unwrap_err();
@@ -770,6 +773,12 @@ mod storage {
             let first = games.iter().find(|game| game.title == "One").unwrap();
             let second = games.iter().find(|game| game.title == "Two").unwrap();
 
+            db.execute(
+                "INSERT INTO game_playtime_mode_overrides (game_id, mode)
+                 VALUES (?1, 'active')",
+                [&first.game_id],
+            )
+            .unwrap();
             for (game_id, date, seconds) in [
                 (&first.game_id, "2026-11-20", 30),
                 (&first.game_id, "2026-11-21", 90),
@@ -833,6 +842,14 @@ mod storage {
                 )
                 .unwrap();
             assert_eq!(remaining, (second.game_id.clone(), 60));
+            let override_count: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM game_playtime_mode_overrides WHERE game_id = ?1",
+                    [&first.game_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(override_count, 0);
         }
 
         #[test]
@@ -951,24 +968,35 @@ mod storage {
         }
 
         #[test]
-        fn playtime_mode_defaults_to_inherit_and_rejects_invalid_values() {
+        fn playtime_mode_override_is_absent_by_default_and_rejects_invalid_values() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
-            let (mode, last_played_at): (String, Option<String>) = db
+            let (override_count, last_played_at): (i64, Option<String>) = db
                 .query_row(
-                    "SELECT playtime_mode, last_played_at FROM games",
+                    "SELECT (SELECT COUNT(*) FROM game_playtime_mode_overrides), last_played_at
+                     FROM games",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .unwrap();
-            assert_eq!(mode, "inherit");
+            assert_eq!(override_count, 0);
             assert_eq!(last_played_at, None);
             assert!(
-                db.execute("UPDATE games SET playtime_mode = 'invalid'", [])
-                    .is_err()
+                db.execute(
+                    "INSERT INTO game_playtime_mode_overrides (game_id, mode)
+                     SELECT game_id, 'invalid' FROM games",
+                    [],
+                )
+                .is_err()
             );
-            for mode in ["running", "active", "inherit"] {
-                db.execute("UPDATE games SET playtime_mode = ?1", [mode])
+            for mode in ["running", "active"] {
+                db.execute(
+                    "INSERT INTO game_playtime_mode_overrides (game_id, mode)
+                     SELECT game_id, ?1 FROM games",
+                    [mode],
+                )
+                .unwrap();
+                db.execute("DELETE FROM game_playtime_mode_overrides", [])
                     .unwrap();
             }
         }
