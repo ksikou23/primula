@@ -19,7 +19,7 @@ use windows::core::{BOOL, GUID, Interface, PWSTR, implement};
 
 use crate::audio_notices::AudioNotices;
 use crate::games::audio_restore_storage::{AudioRestoreJournal, AudioRestoreRecord};
-use crate::games::{self, BackgroundMuteGame};
+use crate::games::{self, BackgroundMuteGame, ExecutableIndex};
 use crate::settings::SettingsState;
 use crate::windows::{
     ExecutablePathError, enumerate_windows, executable_path, foreground_process_id, processes,
@@ -1124,13 +1124,42 @@ fn update_sessions(
     }
 }
 
+#[derive(Default)]
+struct AudioGames {
+    games: Vec<BackgroundMuteGame>,
+    index: ExecutableIndex,
+}
+
+impl AudioGames {
+    fn new(games: Vec<BackgroundMuteGame>) -> Result<Self, String> {
+        let index = ExecutableIndex::new(games.iter().map(|game| game.executable_path.as_str()))
+            .map_err(|error| error.to_string())?;
+        Ok(Self { games, index })
+    }
+
+    fn find_game(&self, path: &str) -> Result<Option<String>, String> {
+        self.index
+            .paths(path)
+            .map(|matches| {
+                matches
+                    .first()
+                    .map(|&index| self.games[index].game_id.clone())
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    fn find_names(&self, name: &str) -> Result<Vec<usize>, String> {
+        self.index.names(name).map_err(|error| error.to_string())
+    }
+}
+
 struct AudioEngine {
     app: tauri::AppHandle,
     journal: Option<AudioRestoreJournal>,
     sessions: HashMap<String, ManagedSession>,
     game_focus: HashMap<String, GameFocus>,
     foreground_process_cache: Option<ForegroundProcessCache>,
-    configs: Option<Vec<BackgroundMuteGame>>,
+    configs: Option<Arc<AudioGames>>,
     visible_games: Option<HashSet<String>>,
     uncertain_games: HashSet<String>,
     available_sessions: HashSet<String>,
@@ -1396,9 +1425,21 @@ impl AudioEngine {
             let mute = settings.background_mute;
             games::background_mute_games(&self.app, mute.enabled(), mute.delay_seconds())
         })();
+        let result = result.and_then(|configs| {
+            if let Some(existing) = &self.configs
+                && existing.games == configs
+            {
+                return Ok(Arc::clone(existing));
+            }
+            AudioGames::new(configs).map(Arc::new)
+        });
         match result {
             Ok(configs) => {
-                if self.configs.as_ref() != Some(&configs) {
+                if !self
+                    .configs
+                    .as_ref()
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &configs))
+                {
                     self.next_session_refresh = now;
                     self.visible_games = None;
                     self.uncertain_games.clear();
@@ -1455,7 +1496,7 @@ impl AudioEngine {
             self.startup_recovery_complete = true;
             return;
         }
-        let enumeration = match enumerate_sessions(&[], &mut self.errors) {
+        let enumeration = match enumerate_sessions(&AudioGames::default(), &mut self.errors) {
             Ok(sessions) => sessions,
             Err(error) => {
                 self.errors.log("enumerate-audio-recovery", error);
@@ -1603,7 +1644,7 @@ impl AudioEngine {
         let information_available = foreground_known && self.visible_games.is_some();
         if let (true, Some(visible_games)) = (foreground_known, self.visible_games.clone()) {
             self.update_game_focus(
-                &configs,
+                &configs.games,
                 &visible_games,
                 foreground.as_ref().and_then(Option::as_deref),
                 now,
@@ -1644,7 +1685,10 @@ impl AudioEngine {
             &mut self.sessions,
             SessionsUpdateContext {
                 now,
-                configs: self.configs.as_deref(),
+                configs: self
+                    .configs
+                    .as_deref()
+                    .map(|configs| configs.games.as_slice()),
                 visible_games: self.visible_games.as_ref(),
                 uncertain_games: &self.uncertain_games,
                 available_sessions: &self.available_sessions,
@@ -1775,7 +1819,7 @@ impl AudioEngine {
         let eligible_game = snapshot.game_id.as_deref().and_then(|game_id| {
             self.configs
                 .as_deref()
-                .and_then(|configs| configs.iter().find(|game| game.game_id == game_id))
+                .and_then(|configs| configs.games.iter().find(|game| game.game_id == game_id))
         });
         if !eligible_game.is_some_and(|game| game.enabled) {
             return;
@@ -2012,7 +2056,7 @@ fn remove_missing_sessions(
 }
 
 fn enumerate_sessions(
-    configs: &[BackgroundMuteGame],
+    configs: &AudioGames,
     errors: &mut ErrorLog,
 ) -> windows::core::Result<SessionEnumeration> {
     let enumerator: IMMDeviceEnumerator =
@@ -2037,7 +2081,7 @@ fn enumerate_sessions(
 
 fn enumerate_device_sessions(
     device: &IMMDevice,
-    configs: &[BackgroundMuteGame],
+    configs: &AudioGames,
     errors: &mut ErrorLog,
     result: &mut SessionEnumeration,
 ) -> windows::core::Result<()> {
@@ -2130,7 +2174,7 @@ fn enumerate_device_sessions(
                 }
             },
         };
-        let game_id = match find_game(&executable_path, configs) {
+        let game_id = match configs.find_game(&executable_path) {
             Ok(game_id) => game_id,
             Err(error) => {
                 errors.log(format!("match-audio-game-{process_id}"), error);
@@ -2176,15 +2220,6 @@ fn enumerate_device_sessions(
     Ok(())
 }
 
-fn find_game(path: &str, configs: &[BackgroundMuteGame]) -> Result<Option<String>, String> {
-    for config in configs {
-        if games::same_executable(path, &config.executable_path)? {
-            return Ok(Some(config.game_id.clone()));
-        }
-    }
-    Ok(None)
-}
-
 #[derive(Default)]
 struct GameWindowVisibility {
     visible: HashSet<String>,
@@ -2192,10 +2227,10 @@ struct GameWindowVisibility {
 }
 
 fn list_game_windows(
-    configs: &[BackgroundMuteGame],
+    configs: &AudioGames,
     windows: &[crate::windows::WindowInfo],
 ) -> Result<GameWindowVisibility, String> {
-    let needs_processes = !configs.is_empty()
+    let needs_processes = !configs.games.is_empty()
         && windows.iter().any(|window| {
             window.exe_path.is_none()
                 && !matches!(
@@ -2212,18 +2247,18 @@ fn list_game_windows(
 }
 
 fn game_window_visibility(
-    configs: &[BackgroundMuteGame],
+    configs: &AudioGames,
     windows: &[crate::windows::WindowInfo],
     processes: &[processes::ProcessInfo],
     mut process_path: impl FnMut(u32) -> Result<String, ExecutablePathError>,
 ) -> Result<GameWindowVisibility, String> {
     let mut visibility = GameWindowVisibility::default();
-    if configs.is_empty() {
+    if configs.games.is_empty() {
         return Ok(visibility);
     }
     for window in windows {
         if let Some(path) = window.exe_path.as_deref() {
-            if let Some(game_id) = find_game(path, configs)? {
+            if let Some(game_id) = configs.find_game(path)? {
                 visibility.visible.insert(game_id);
             }
         } else if !matches!(
@@ -2235,15 +2270,15 @@ fn game_window_visibility(
                 .find(|process| process.id == window.process_id)
             {
                 Some(process) if !process.name.is_empty() => {
-                    for config in configs {
-                        if games::executable_name_matches(&config.executable_path, &process.name)? {
-                            visibility.uncertain.insert(config.game_id.clone());
-                        }
+                    for index in configs.find_names(&process.name)? {
+                        visibility
+                            .uncertain
+                            .insert(configs.games[index].game_id.clone());
                     }
                 }
                 _ => match process_path(window.process_id) {
                     Ok(path) => {
-                        if let Some(game_id) = find_game(&path, configs)? {
+                        if let Some(game_id) = configs.find_game(&path)? {
                             visibility.visible.insert(game_id);
                         }
                     }
@@ -2265,7 +2300,7 @@ fn game_window_visibility(
 }
 
 fn foreground_game(
-    configs: &[BackgroundMuteGame],
+    configs: &AudioGames,
     cache: &mut Option<ForegroundProcessCache>,
     now: Instant,
 ) -> Result<Option<String>, String> {
@@ -2324,12 +2359,12 @@ fn cached_foreground_process_name(
 }
 
 fn identify_foreground_game(
-    configs: &[BackgroundMuteGame],
+    configs: &AudioGames,
     path: Result<String, ExecutablePathError>,
     process_name: impl FnOnce() -> Result<String, String>,
 ) -> Result<Option<String>, String> {
     match path {
-        Ok(path) => find_game(&path, configs),
+        Ok(path) => configs.find_game(&path),
         Err(ExecutablePathError::ProcessUnavailable) => {
             Err("Foreground process is unavailable".to_owned())
         }
@@ -2338,10 +2373,8 @@ fn identify_foreground_game(
             if name.is_empty() {
                 return Err("Foreground process name is unavailable".to_owned());
             }
-            for config in configs {
-                if games::executable_name_matches(&config.executable_path, &name)? {
-                    return Err(format!("Could not identify foreground game: {error:?}"));
-                }
+            if !configs.find_names(&name)?.is_empty() {
+                return Err(format!("Could not identify foreground game: {error:?}"));
             }
             Ok(None)
         }
@@ -2419,12 +2452,13 @@ fn should_suspend_after_external_change(
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioState, AudioWriteGuard, ErrorLog, FADE_DURATION, GameFocus, ManagedSession,
-        PRIMULA_AUDIO_EVENT_CONTEXT, Phase, RecoveryDecision, SessionKey, SessionSnapshot,
-        SessionUpdateContext, SessionsUpdateContext, cached_foreground_process_name, delay_elapsed,
-        external_change_detected, fade_value, game_window_visibility, identify_foreground_game,
-        recovery_decision, remove_missing_sessions, should_fade_out,
-        should_suspend_after_external_change, update_sessions,
+        AudioGames, AudioState, AudioWriteGuard, ErrorLog, FADE_DURATION, GameFocus,
+        ManagedSession, PRIMULA_AUDIO_EVENT_CONTEXT, Phase, RecoveryDecision, SessionKey,
+        SessionSnapshot, SessionUpdateContext, SessionsUpdateContext,
+        cached_foreground_process_name, delay_elapsed, external_change_detected, fade_value,
+        game_window_visibility, identify_foreground_game, recovery_decision,
+        remove_missing_sessions, should_fade_out, should_suspend_after_external_change,
+        update_sessions,
     };
     use crate::games::BackgroundMuteGame;
     use crate::games::audio_restore_storage::{AudioRestoreJournal, AudioRestoreRecord};
@@ -3958,6 +3992,7 @@ mod tests {
             enabled: true,
             delay_seconds: 0,
         }];
+        let configs = AudioGames::new(configs.to_vec()).unwrap();
         assert_eq!(
             identify_foreground_game(&configs, Err(ExecutablePathError::AccessDenied), || {
                 Ok("unrelated.exe".into())
@@ -4057,6 +4092,7 @@ mod tests {
             enabled: true,
             delay_seconds: 0,
         }];
+        let lookup = AudioGames::new(configs.to_vec()).unwrap();
         let (session, state) = test_session();
         let mut sessions = HashMap::from([(session.key.identifier.clone(), session)]);
         let mut journal = Some(AudioRestoreJournal::in_memory());
@@ -4072,7 +4108,7 @@ mod tests {
             },
         )]);
         let foreground =
-            identify_foreground_game(&configs, Err(ExecutablePathError::AccessDenied), || {
+            identify_foreground_game(&lookup, Err(ExecutablePathError::AccessDenied), || {
                 Ok("unrelated.exe".into())
             });
         for time in [now, now + FADE_DURATION] {
@@ -4124,7 +4160,8 @@ mod tests {
             window_id: 1,
         }];
 
-        let visibility = game_window_visibility(&configs, &windows, &[], |_| {
+        let lookup = AudioGames::new(configs.to_vec()).unwrap();
+        let visibility = game_window_visibility(&lookup, &windows, &[], |_| {
             panic!("Known paths should not require process lookup")
         })
         .unwrap();
@@ -4193,7 +4230,8 @@ mod tests {
                 name: "unrelated.exe".into(),
             },
         ];
-        let visibility = game_window_visibility(&configs, &windows, &processes, |_| {
+        let lookup = AudioGames::new(configs.to_vec()).unwrap();
+        let visibility = game_window_visibility(&lookup, &windows, &processes, |_| {
             panic!("Known process names should not require another lookup")
         })
         .unwrap();
@@ -4221,20 +4259,21 @@ mod tests {
             process_id: 1,
             window_id: 1,
         }];
+        let lookup = AudioGames::new(configs.to_vec()).unwrap();
         let visibility =
-            game_window_visibility(&configs, &windows, &[], |_| Ok(r"c:\games\GAME.exe".into()))
+            game_window_visibility(&lookup, &windows, &[], |_| Ok(r"c:\games\GAME.exe".into()))
                 .unwrap();
         assert_eq!(visibility.visible, HashSet::from(["game".to_owned()]));
         assert!(visibility.uncertain.is_empty());
 
-        let exited = game_window_visibility(&configs, &windows, &[], |_| {
+        let exited = game_window_visibility(&lookup, &windows, &[], |_| {
             Err(ExecutablePathError::ProcessUnavailable)
         })
         .unwrap();
         assert!(exited.visible.is_empty());
         assert!(exited.uncertain.is_empty());
         assert!(
-            game_window_visibility(&configs, &windows, &[], |_| {
+            game_window_visibility(&lookup, &windows, &[], |_| {
                 Err(ExecutablePathError::AccessDenied)
             })
             .is_err()
@@ -4273,7 +4312,8 @@ mod tests {
             id: 1,
             name: "game.exe".into(),
         }];
-        let visibility = game_window_visibility(&configs, &windows, &processes, |_| {
+        let lookup = AudioGames::new(configs.to_vec()).unwrap();
+        let visibility = game_window_visibility(&lookup, &windows, &processes, |_| {
             panic!("Known process names should not require another lookup")
         })
         .unwrap();

@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use super::paths::{check_comparison, compare_paths, normalize_path};
+use super::paths::{ExecutableIndex, check_comparison, compare_paths, normalize_path};
 use super::storage::{database_path, open_existing_database, read_games, update_latest_titles};
 use super::{Game, GameResult, RunningGames};
 use crate::windows::{ExecutablePathError, enumerate_windows, executable_path, processes};
@@ -13,28 +13,15 @@ pub(super) fn find_running_games(
     mut process_path: impl FnMut(u32) -> Result<String, ExecutablePathError>,
 ) -> GameResult<RunningGames> {
     let comparison_failed = AtomicBool::new(false);
-    let names = games
-        .iter()
-        .map(|game| {
-            Path::new(&game.executable_path)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or("Registered executable path has no valid file name")
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let index = ExecutableIndex::new(games.iter().map(|game| game.executable_path.as_str()))?;
     let mut running = vec![false; games.len()];
     let mut uncertain = vec![false; games.len()];
     for process in processes {
-        let candidates: Vec<usize> = names
-            .iter()
-            .enumerate()
-            .filter_map(|(index, name)| {
-                (!running[index]
-                    && compare_paths(name, &process.name, &comparison_failed) == Ordering::Equal)
-                    .then_some(index)
-            })
+        let candidates: Vec<usize> = index
+            .names(&process.name)?
+            .into_iter()
+            .filter(|&index| !running[index])
             .collect();
-        check_comparison(&comparison_failed)?;
         if candidates.is_empty() {
             continue;
         }

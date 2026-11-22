@@ -5,6 +5,8 @@ mod background_mute_storage;
 #[cfg(target_os = "windows")]
 mod paths;
 #[cfg(target_os = "windows")]
+pub(crate) use paths::ExecutableIndex;
+#[cfg(target_os = "windows")]
 mod playtime_storage;
 #[cfg(target_os = "windows")]
 mod running;
@@ -1642,18 +1644,6 @@ pub(crate) fn same_executable(left: &str, right: &str) -> Result<bool, String> {
         let _ = (left, right);
         Err("unsupported_platform".to_owned())
     }
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn executable_name_matches(path: &str, name: &str) -> Result<bool, String> {
-    let executable_name = std::path::Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("Registered executable path has no valid file name")?;
-    let failed = std::sync::atomic::AtomicBool::new(false);
-    let equal = paths::compare_paths(executable_name, name, &failed) == std::cmp::Ordering::Equal;
-    paths::check_comparison(&failed).map_err(|error| error.to_string())?;
-    Ok(equal)
 }
 
 #[tauri::command]
