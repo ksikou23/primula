@@ -54,6 +54,30 @@ pub(crate) struct PlaytimeGame {
     pub(crate) total_seconds: u64,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DailyActivity {
+    game_id: String,
+    title: String,
+    playtime_seconds: u64,
+    activity_minutes: Vec<u8>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlaytimeHistory {
+    date: String,
+    game: Option<HistoryGame>,
+    activities: Vec<DailyActivity>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HistoryGame {
+    title: String,
+    total_seconds: u64,
+}
+
 pub(crate) const ACTIVITY_BITMAP_BYTES: usize = 180;
 
 pub(crate) struct PlaytimeUpdate {
@@ -1146,6 +1170,26 @@ pub(crate) async fn list_playtime_games(
     }
 }
 
+#[tauri::command]
+pub(crate) async fn get_playtime_history(
+    app: tauri::AppHandle,
+    game_id: Option<String>,
+    date: Option<String>,
+) -> Result<PlaytimeHistory, String> {
+    #[cfg(target_os = "windows")]
+    {
+        playtime_storage::history(&app, game_id.as_deref(), date.as_deref()).map_err(|error| {
+            eprintln!("Failed to retrieve playtime history: {error}");
+            error.to_string()
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, game_id, date);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
 pub(crate) fn playtime_games(app: &tauri::AppHandle) -> Result<Vec<PlaytimeGame>, String> {
     #[cfg(target_os = "windows")]
     {
@@ -1258,6 +1302,47 @@ pub(crate) async fn list_games(app: tauri::AppHandle) -> Result<Vec<Game>, Strin
     #[cfg(not(target_os = "windows"))]
     {
         let _ = app;
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn get_game(app: tauri::AppHandle, game_id: String) -> Result<Game, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let games = storage::list(&app).map_err(|error| {
+            eprintln!("Failed to retrieve game: {error}");
+            "database_error".to_owned()
+        })?;
+        games
+            .into_iter()
+            .find(|game| game.game_id == game_id)
+            .ok_or_else(|| "not_found".to_owned())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, game_id);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn get_game_total_playtime(
+    app: tauri::AppHandle,
+    game_id: String,
+) -> Result<u64, String> {
+    #[cfg(target_os = "windows")]
+    {
+        playtime_storage::game_total(&app, &game_id)
+            .map_err(|error| {
+                eprintln!("Failed to retrieve total playtime: {error}");
+                "database_error".to_owned()
+            })?
+            .ok_or_else(|| "not_found".to_owned())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, game_id);
         Err("unsupported_platform".to_owned())
     }
 }

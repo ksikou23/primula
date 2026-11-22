@@ -10,10 +10,23 @@ import { Sidebar } from "./components/Sidebar";
 import { featureRegistry, type FeatureId } from "./features/featureRegistry";
 import { PlaytimeNotifications } from "./features/playtime/PlaytimeNotifications";
 import { SettingsNotifications } from "./features/settings/SettingsNotifications";
+import { GameDetailFeature } from "./features/games/GameDetailFeature";
 import "./App.css";
 
+type Screen =
+  | { type: "feature"; feature: FeatureId }
+  | { type: "gameDetail"; feature: FeatureId; gameId: string; returnTo: Screen };
+
+function featureLabelKey(id: FeatureId) {
+  const feature = featureRegistry.find((item) => item.id === id);
+  if (!feature) {
+    throw new Error(`Unknown feature: ${id}`);
+  }
+  return feature.labelKey;
+}
+
 function App() {
-  const [activeFeature, setActiveFeature] = useState<FeatureId>("home");
+  const [screen, setScreen] = useState<Screen>({ type: "feature", feature: "home" });
   const { t } = useTranslation();
 
   useEffect(() => {
@@ -29,18 +42,30 @@ function App() {
     <TooltipProvider>
       <SidebarProvider>
         <Sidebar
-          activeFeature={activeFeature}
-          onFeatureSelect={setActiveFeature}
+          activeFeature={screen.feature}
+          onFeatureSelect={(feature) => setScreen({ type: "feature", feature })}
         />
 
         <SidebarInset className="main-content">
           <PlaytimeNotifications />
           <SettingsNotifications />
-          {featureRegistry.map((feature) => {
+          {screen.type === "gameDetail" ? (
+            <GameDetailFeature
+              key={screen.gameId}
+              gameId={screen.gameId}
+              backLabel={t("history.backTo", { destination: t(featureLabelKey(screen.returnTo.feature)) })}
+              onBack={() => setScreen(screen.returnTo)}
+            />
+          ) : featureRegistry.map((feature) => {
             const FeatureComponent = feature.component;
 
-            return activeFeature === feature.id ? (
-              <FeatureComponent key={feature.id} />
+            return screen.feature === feature.id ? (
+              <FeatureComponent key={feature.id} onOpenGame={(gameId) => setScreen({
+                type: "gameDetail",
+                feature: screen.feature,
+                gameId,
+                returnTo: screen,
+              })} />
             ) : null;
           })}
         </SidebarInset>

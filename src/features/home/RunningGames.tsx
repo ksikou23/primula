@@ -21,7 +21,7 @@ type RunningGamesState =
 
 const displayRefreshInterval = 1000;
 
-export function RunningGames() {
+export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string) => void }) {
   const { t } = useTranslation();
   const [state, setState] = useState<RunningGamesState>({ status: "loading" });
   const [settings, setSettings] = useState<PlaytimeSettings | null>(null);
@@ -119,7 +119,8 @@ export function RunningGames() {
                 const time = playtime?.games.find((item) => item.gameId === game.gameId);
                 return (
                 <li key={game.gameId} className="rounded-lg border border-border bg-card p-4 text-card-foreground">
-                  <p>{game.title}</p>
+                  <button type="button" className="break-words text-left underline-offset-4 hover:underline focus-visible:underline"
+                    onClick={() => onOpenGame(game.gameId)}>{game.title}</button>
                   {!playtimeError && (time && settings ? (
                       <div className="mt-1 text-sm text-muted-foreground tabular-nums">
                         <p>{t("playtime.total", { time: formatPlaytime(time.totalSeconds, settings, t) })}</p>

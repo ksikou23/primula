@@ -21,7 +21,7 @@ type GamesState =
   | { status: "error"; unsupported: boolean }
   | { status: "loaded"; games: Game[] };
 
-export function GamesFeature() {
+export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => void }) {
   const { t } = useTranslation();
   const [state, setState] = useState<GamesState>({ status: "loading" });
   const [selectedGame, setSelectedGame] = useState<Game | null>(null);
@@ -158,7 +158,8 @@ export function GamesFeature() {
               className="flex items-start justify-between gap-4 rounded-lg border border-border bg-card p-4 text-card-foreground"
             >
               <div className="min-w-0 flex-1 space-y-1">
-                <p className="break-words text-lg font-semibold">{game.title}</p>
+                <button type="button" className="break-words text-left text-lg font-semibold underline-offset-4 hover:underline focus-visible:underline"
+                  onClick={() => onOpenGame(game.gameId)}>{game.title}</button>
                 <p className="break-all text-sm text-muted-foreground">
                   {game.executablePath}
                 </p>

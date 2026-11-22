@@ -2,6 +2,7 @@
   "navigation": {
     "home": "Home",
     "games": "Games",
+    "review": "Daily review",
     "settings": "Settings",
     "toggleSidebar": "Toggle sidebar",
     "sidebar": "Sidebar",
@@ -55,6 +56,31 @@
       "save_failed": "Could not save playtime. Unsaved data is retained and saving will be retried automatically.",
       "save_recovered": "Playtime can be saved again."
     }
+  },
+  "history": {
+    "title": "Daily review",
+    "gameDetails": "Game details",
+    "backTo": "Back to {{destination}}",
+    "date": "Selected date",
+    "invalidDate": "Choose a date on or before today.",
+    "previousDay": "Previous day",
+    "nextDay": "Next day",
+    "refresh": "Refresh",
+    "savedOnly": "Showing saved records. Recent tracking appears after it is saved and refreshed.",
+    "loading": "Loading play records.",
+    "empty": "There are no records for this day.",
+    "loadError": "Could not load play records. Refresh to try again.",
+    "gameLoadError": "Could not load game details. Refresh to try again.",
+    "totalLoadError": "Could not load total playtime. Refresh to try again.",
+    "gameNotFound": "The game was not found. Reopen the game list.",
+    "unsupportedPlatform": "Play records are only available on Windows.",
+    "dailyTotal": "Daily total: {{time}}",
+    "chart": "Playtime distribution. Scroll horizontally when zoomed in.",
+    "chartFor": "Playtime distribution for {{title}}",
+    "recordedRanges": "Recorded ranges",
+    "recordedRange": "Recorded {{start}}–{{end}}",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out"
   },
   "home": {
     "title": "Home",

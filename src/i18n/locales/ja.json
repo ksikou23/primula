@@ -2,6 +2,7 @@
   "navigation": {
     "home": "ホーム",
     "games": "ゲーム一覧",
+    "review": "1日の振り返り",
     "settings": "設定",
     "toggleSidebar": "サイドバーを切り替え",
     "sidebar": "サイドバー",
@@ -55,6 +56,31 @@
       "save_failed": "プレイ時間を保存できません。未保存分を保持して自動的に再試行します。",
       "save_recovered": "プレイ時間を保存できるようになりました。"
     }
+  },
+  "history": {
+    "title": "1日の振り返り",
+    "gameDetails": "ゲーム詳細",
+    "backTo": "{{destination}}に戻る",
+    "date": "表示する日付",
+    "invalidDate": "今日以前の日付を選択してください。",
+    "previousDay": "前日",
+    "nextDay": "翌日",
+    "refresh": "更新",
+    "savedOnly": "保存済みの記録を表示しています。直近の計測分は、保存後に更新すると反映されます。",
+    "loading": "プレイ記録を読み込み中です。",
+    "empty": "この日の記録はありません。",
+    "loadError": "プレイ記録を読み込めませんでした。更新して再試行してください。",
+    "gameLoadError": "ゲーム情報を読み込めませんでした。更新して再試行してください。",
+    "totalLoadError": "累計プレイ時間を読み込めませんでした。更新して再試行してください。",
+    "gameNotFound": "ゲームが見つかりません。ゲーム一覧を開き直してください。",
+    "unsupportedPlatform": "プレイ記録はWindowsでのみ利用できます。",
+    "dailyTotal": "この日の合計: {{time}}",
+    "chart": "プレイ時間帯。拡大中は横にスクロールできます。",
+    "chartFor": "{{title}}のプレイ時間帯",
+    "recordedRanges": "記録された時間帯",
+    "recordedRange": "{{start}}〜{{end}}に記録",
+    "zoomIn": "拡大",
+    "zoomOut": "縮小"
   },
   "home": {
     "title": "ホーム",

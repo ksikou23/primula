@@ -1,8 +1,149 @@
+use chrono::Datelike;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::GameResult as StorageResult;
-use super::storage::{database_path, open_existing_database};
-use super::{ACTIVITY_BITMAP_BYTES, LastPlayedUpdate, PlaytimeGame, PlaytimeMode, PlaytimeUpdate};
+use super::storage::{database_path, open_existing_database, read_games};
+use super::{
+    ACTIVITY_BITMAP_BYTES, DailyActivity, HistoryGame, LastPlayedUpdate, PlaytimeGame,
+    PlaytimeHistory, PlaytimeMode, PlaytimeUpdate,
+};
+
+fn validate_date(date: Option<&str>, today: chrono::NaiveDate) -> StorageResult<Option<String>> {
+    Ok(match date {
+        Some(value) => {
+            let parsed = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")?;
+            if parsed.format("%Y-%m-%d").to_string() != value || parsed > today || parsed.year() < 1
+            {
+                return Err("invalid_date".into());
+            }
+            Some(value.to_owned())
+        }
+        None => None,
+    })
+}
+
+fn read_game_total(connection: &Connection, game_id: &str) -> StorageResult<Option<u64>> {
+    let seconds: Option<i64> = connection
+        .query_row(
+            "SELECT COALESCE((SELECT SUM(playtime_seconds) FROM daily_playtimes
+             WHERE daily_playtimes.game_id = games.game_id), 0)
+             FROM games WHERE game_id = ?1",
+            [game_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(seconds.map(u64::try_from).transpose()?)
+}
+
+fn read_history(
+    connection: &mut Connection,
+    game_id: Option<&str>,
+    date: Option<&str>,
+    today: chrono::NaiveDate,
+) -> StorageResult<PlaytimeHistory> {
+    let selected_date = validate_date(date, today)?;
+    let transaction = connection.transaction()?;
+    let games = read_games(&transaction)?;
+    let game = match game_id {
+        Some(id) => {
+            let game = games
+                .iter()
+                .find(|game| game.game_id == id)
+                .ok_or("not_found")?;
+            let seconds = read_game_total(&transaction, id)?.ok_or("not_found")?;
+            Some(HistoryGame {
+                title: game.title.clone(),
+                total_seconds: seconds,
+            })
+        }
+        None => None,
+    };
+    let today = today.format("%Y-%m-%d").to_string();
+    let date = match selected_date {
+        Some(date) => date,
+        None => transaction
+            .query_row(
+                "SELECT MAX(local_date) FROM daily_playtimes
+             WHERE local_date <= ?1 AND (?2 IS NULL OR game_id = ?2)",
+                params![today, game_id],
+                |row| row.get::<_, Option<String>>(0),
+            )?
+            .unwrap_or(today),
+    };
+    let mut statement = transaction.prepare(
+        "SELECT game_id, playtime_seconds, activity_minutes FROM daily_playtimes
+         WHERE local_date = ?1 AND (?2 IS NULL OR game_id = ?2)",
+    )?;
+    let rows = statement.query_map(params![date, game_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, Vec<u8>>(2)?,
+        ))
+    })?;
+    let mut activities = Vec::new();
+    for row in rows {
+        let (id, seconds, activity_minutes) = row?;
+        if activity_minutes.len() != ACTIVITY_BITMAP_BYTES {
+            return Err("Invalid daily activity bitmap length".into());
+        }
+        let game = games
+            .iter()
+            .find(|game| game.game_id == id)
+            .ok_or("Game not found for daily activity")?;
+        activities.push(DailyActivity {
+            game_id: id,
+            title: game.title.clone(),
+            playtime_seconds: u64::try_from(seconds)?,
+            activity_minutes,
+        });
+    }
+    activities.sort_by(|left, right| {
+        right
+            .playtime_seconds
+            .cmp(&left.playtime_seconds)
+            .then(left.title.cmp(&right.title))
+            .then(left.game_id.cmp(&right.game_id))
+    });
+    drop(statement);
+    transaction.commit()?;
+    Ok(PlaytimeHistory {
+        date,
+        game,
+        activities,
+    })
+}
+
+pub(super) fn history(
+    app: &tauri::AppHandle,
+    game_id: Option<&str>,
+    date: Option<&str>,
+) -> StorageResult<PlaytimeHistory> {
+    let today = chrono::Local::now().date_naive();
+    let path = database_path(app)?;
+    if !path.try_exists()? {
+        if game_id.is_some() {
+            return Err("not_found".into());
+        }
+        return Ok(PlaytimeHistory {
+            date: validate_date(date, today)?
+                .unwrap_or_else(|| today.format("%Y-%m-%d").to_string()),
+            game: None,
+            activities: Vec::new(),
+        });
+    }
+    let (mut connection, _) = open_existing_database(&path)?;
+    read_history(&mut connection, game_id, date, today)
+}
+
+pub(super) fn game_total(app: &tauri::AppHandle, game_id: &str) -> StorageResult<Option<u64>> {
+    let path = database_path(app)?;
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let (connection, _) = open_existing_database(&path)?;
+    read_game_total(&connection, game_id)
+}
 
 pub(super) fn playtime_games(app: &tauri::AppHandle) -> StorageResult<Vec<PlaytimeGame>> {
     let path = database_path(app)?;
@@ -116,4 +257,98 @@ pub(super) fn set_playtime_mode(
         "UPDATE games SET playtime_mode = ?2 WHERE game_id = ?1",
         params![game_id, mode.as_str()],
     )? > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_total_uses_saved_seconds_without_reading_activity() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE games (game_id TEXT);
+             CREATE TABLE daily_playtimes (game_id TEXT, playtime_seconds INTEGER, activity_minutes BLOB);
+             INSERT INTO games VALUES ('a'), ('empty');
+             INSERT INTO daily_playtimes VALUES ('a', 10, x'00'), ('a', 20, x'01');",
+        ).unwrap();
+        assert_eq!(read_game_total(&db, "a").unwrap(), Some(30));
+        assert_eq!(read_game_total(&db, "empty").unwrap(), Some(0));
+        assert_eq!(read_game_total(&db, "missing").unwrap(), None);
+    }
+
+    #[test]
+    fn daily_history_sorts_by_daily_seconds_then_title_and_id() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE games (game_id TEXT, user_title TEXT, registered_window_title TEXT,
+             latest_window_title TEXT, executable_path TEXT, registered_at TEXT);
+             CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER, activity_minutes BLOB);
+             INSERT INTO games VALUES ('a', NULL, 'Alpha', NULL, 'a.exe', '2026-01-01');
+             INSERT INTO games VALUES ('z', NULL, 'Zeta', NULL, 'z.exe', '2026-01-01');
+             INSERT INTO games VALUES ('t2', NULL, 'Twin', NULL, 't2.exe', '2026-01-01');
+             INSERT INTO games VALUES ('t1', NULL, 'Twin', NULL, 't1.exe', '2026-01-01');
+             INSERT INTO games VALUES ('b', NULL, 'Beta', NULL, 'b.exe', '2026-01-01');
+             INSERT INTO daily_playtimes VALUES ('a', '2026-01-01', 1000, zeroblob(180));
+             INSERT INTO daily_playtimes VALUES ('a', '2026-01-02', 10, zeroblob(180));
+             INSERT INTO daily_playtimes VALUES ('z', '2026-01-02', 90, zeroblob(180));
+             INSERT INTO daily_playtimes VALUES ('t2', '2026-01-02', 30, zeroblob(180));
+             INSERT INTO daily_playtimes VALUES ('t1', '2026-01-02', 30, zeroblob(180));
+             INSERT INTO daily_playtimes VALUES ('b', '2026-01-02', 30, zeroblob(180));",
+        ).unwrap();
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 3).unwrap();
+        let history = read_history(&mut db, None, Some("2026-01-02"), today).unwrap();
+        let ids: Vec<_> = history
+            .activities
+            .iter()
+            .map(|activity| activity.game_id.as_str())
+            .collect();
+        assert_eq!(ids, ["z", "b", "t1", "t2", "a"]);
+    }
+
+    #[test]
+    fn history_uses_saved_records_for_latest_date_and_totals() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE games (game_id TEXT, user_title TEXT, registered_window_title TEXT,
+             latest_window_title TEXT, executable_path TEXT, registered_at TEXT);
+             CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER, activity_minutes BLOB);
+             INSERT INTO games VALUES ('a', NULL, 'Alpha', NULL, 'a.exe', '2026-01-01');
+             INSERT INTO games VALUES ('b', NULL, 'Beta', NULL, 'b.exe', '2026-01-01');
+             INSERT INTO games VALUES ('c', NULL, 'Empty', NULL, 'c.exe', '2026-01-01');
+             INSERT INTO daily_playtimes VALUES ('a', '2026-01-01', 10, zeroblob(180));
+             INSERT INTO daily_playtimes VALUES ('a', '2026-01-02', 20, zeroblob(180));
+             INSERT INTO daily_playtimes VALUES ('b', '2026-01-02', 15, zeroblob(180));
+             INSERT INTO daily_playtimes VALUES ('b', '2026-01-03', 30, zeroblob(180));
+             INSERT INTO daily_playtimes VALUES ('a', '2026-01-04', 40, zeroblob(180));",
+        ).unwrap();
+        let mut bitmap = vec![0; ACTIVITY_BITMAP_BYTES];
+        bitmap[0] = 1;
+        bitmap[179] = 128;
+        db.execute(
+            "UPDATE daily_playtimes SET activity_minutes = ?1 WHERE game_id = 'a' AND local_date = '2026-01-02'",
+            [&bitmap],
+        ).unwrap();
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 3).unwrap();
+        let all = read_history(&mut db, None, None, today).unwrap();
+        assert_eq!(all.date, "2026-01-03");
+        assert_eq!(all.activities.len(), 1);
+        assert_eq!(all.activities[0].title, "Beta");
+        let game = read_history(&mut db, Some("a"), None, today).unwrap();
+        assert_eq!(game.date, "2026-01-02");
+        assert_eq!(game.game.unwrap().total_seconds, 70);
+        assert_eq!(game.activities[0].playtime_seconds, 20);
+        assert_eq!(game.activities[0].activity_minutes, bitmap);
+        let empty = read_history(&mut db, Some("c"), None, today).unwrap();
+        assert_eq!(empty.date, "2026-01-03");
+        assert!(empty.activities.is_empty());
+        assert!(read_history(&mut db, Some("missing"), None, today).is_err());
+        assert!(read_history(&mut db, None, Some("2026-01-04"), today).is_err());
+        assert!(read_history(&mut db, None, Some("2026-02-30"), today).is_err());
+        assert!(read_history(&mut db, None, Some("2026-1-2"), today).is_err());
+        let past = read_history(&mut db, None, Some("2026-01-02"), today).unwrap();
+        assert_eq!(past.activities.len(), 2);
+        assert_eq!(past.activities[0].game_id, "a");
+        assert_eq!(past.activities[1].game_id, "b");
+    }
 }

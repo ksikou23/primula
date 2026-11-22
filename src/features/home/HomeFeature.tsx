@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { WindowFeature } from "../window/WindowFeature";
 import { RunningGames } from "./RunningGames";
 
-export function HomeFeature() {
+export function HomeFeature({ onOpenGame }: { onOpenGame: (gameId: string) => void }) {
   const { t } = useTranslation();
 
   return (
@@ -10,7 +10,7 @@ export function HomeFeature() {
       <h1 className="text-2xl font-semibold tracking-tight">
         {t("home.title")}
       </h1>
-      <RunningGames />
+      <RunningGames onOpenGame={onOpenGame} />
       <WindowFeature />
     </section>
   );
