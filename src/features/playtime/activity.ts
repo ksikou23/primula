@@ -40,12 +40,28 @@ export function centeredScrollLeft(center: number, width: number, axisWidth: num
 }
 
 export function localToday(): string {
-  const now = new Date();
-  return `${now.getFullYear().toString().padStart(4, "0")}-${(now.getMonth() + 1).toString().padStart(2, "0")}-${now.getDate().toString().padStart(2, "0")}`;
+  return localDateString(new Date());
 }
 
-export function shiftDate(date: string, days: number): string {
-  const value = new Date(`${date}T00:00:00Z`);
-  value.setUTCDate(value.getUTCDate() + days);
-  return value.toISOString().slice(0, 10);
+export function localDateString(date: Date): string {
+  return `${date.getFullYear().toString().padStart(4, "0")}-${(date.getMonth() + 1).toString().padStart(2, "0")}-${date.getDate().toString().padStart(2, "0")}`;
+}
+
+export function parseLocalDate(date: string): Date {
+  const [year, month, day] = date.split("-").map(Number);
+  const result = new Date(0);
+  result.setHours(12, 0, 0, 0);
+  result.setFullYear(year, month - 1, day);
+  return result;
+}
+
+export function availableHistoryDates(dates: string[], today: string): string[] {
+  return [...new Set([...dates.filter((date) => date <= today), today])].sort();
+}
+
+export function adjacentHistoryDates(dates: string[], selected: string) {
+  return {
+    previous: dates.filter((date) => date < selected).pop(),
+    next: dates.find((date) => date > selected),
+  };
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activityRanges, activityTicks, centeredScrollLeft, formatMinute, shiftDate, visibleAxisRange } from "../src/features/playtime/activity.ts";
+import { activityRanges, activityTicks, adjacentHistoryDates, availableHistoryDates, centeredScrollLeft, formatMinute, localDateString, parseLocalDate, visibleAxisRange } from "../src/features/playtime/activity.ts";
 
 test("decodes and merges recorded minutes including both day boundaries", () => {
   const bytes = Array<number>(180).fill(0);
@@ -18,9 +18,18 @@ test("decodes and merges recorded minutes including both day boundaries", () => 
   assert.throws(() => activityRanges([...Array<number>(179).fill(0), 256]));
 });
 
-test("changes dates across leap days and year boundaries", () => {
-  assert.equal(shiftDate("2024-03-01", -1), "2024-02-29");
-  assert.equal(shiftDate("2026-12-31", 1), "2027-01-01");
+test("available history dates include today and skip empty or future dates", () => {
+  const dates = availableHistoryDates(["2026-01-03", "2026-01-01", "2026-01-03", "2026-01-07"], "2026-01-05");
+  assert.deepEqual(dates, ["2026-01-01", "2026-01-03", "2026-01-05"]);
+  assert.deepEqual(adjacentHistoryDates(dates, "2026-01-03"), { previous: "2026-01-01", next: "2026-01-05" });
+  assert.deepEqual(adjacentHistoryDates(dates, "2026-01-01"), { previous: undefined, next: "2026-01-03" });
+  assert.deepEqual(availableHistoryDates([], "2026-01-05"), ["2026-01-05"]);
+});
+
+test("calendar dates round-trip as local dates including early years", () => {
+  for (const date of ["0001-01-01", "0099-12-31", "2024-02-29", "2026-12-31"]) {
+    assert.equal(localDateString(parseLocalDate(date)), date);
+  }
 });
 
 test("uses 3-hour and 90-minute ticks at 2x and 4x zoom", () => {

@@ -1171,6 +1171,25 @@ pub(crate) async fn list_playtime_games(
 }
 
 #[tauri::command]
+pub(crate) async fn get_playtime_history_dates(
+    app: tauri::AppHandle,
+    game_id: Option<String>,
+) -> Result<Vec<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        playtime_storage::history_dates(&app, game_id.as_deref()).map_err(|error| {
+            eprintln!("Failed to retrieve playtime history dates: {error}");
+            error.to_string()
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, game_id);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
 pub(crate) async fn get_playtime_history(
     app: tauri::AppHandle,
     game_id: Option<String>,

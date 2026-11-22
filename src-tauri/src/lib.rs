@@ -89,6 +89,7 @@ pub fn run() {
             games::get_game_total_playtime,
             games::list_playtime_games,
             games::get_playtime_history,
+            games::get_playtime_history_dates,
             games::set_game_playtime_mode,
             games::registered_window_paths,
             games::delete_game,

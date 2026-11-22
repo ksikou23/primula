@@ -35,6 +35,35 @@ fn read_game_total(connection: &Connection, game_id: &str) -> StorageResult<Opti
     Ok(seconds.map(u64::try_from).transpose()?)
 }
 
+fn read_history_dates(
+    connection: &Connection,
+    game_id: Option<&str>,
+    today: chrono::NaiveDate,
+) -> StorageResult<Vec<String>> {
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT local_date FROM daily_playtimes
+         WHERE local_date <= ?1 AND (?2 IS NULL OR game_id = ?2)
+         ORDER BY local_date",
+    )?;
+    let dates = statement.query_map(
+        params![today.format("%Y-%m-%d").to_string(), game_id],
+        |row| row.get(0),
+    )?;
+    Ok(dates.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub(super) fn history_dates(
+    app: &tauri::AppHandle,
+    game_id: Option<&str>,
+) -> StorageResult<Vec<String>> {
+    let path = database_path(app)?;
+    if !path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let (connection, _) = open_existing_database(&path)?;
+    read_history_dates(&connection, game_id, chrono::Local::now().date_naive())
+}
+
 fn read_history(
     connection: &mut Connection,
     game_id: Option<&str>,
@@ -262,6 +291,31 @@ pub(super) fn set_playtime_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_dates_are_distinct_scoped_and_exclude_future_records() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER);
+             INSERT INTO daily_playtimes VALUES
+               ('a', '2026-01-01', 0), ('b', '2026-01-01', 10),
+               ('b', '2026-01-02', 20), ('a', '2026-01-04', 30);",
+        ).unwrap();
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 3).unwrap();
+        assert_eq!(
+            read_history_dates(&db, None, today).unwrap(),
+            ["2026-01-01", "2026-01-02"]
+        );
+        assert_eq!(
+            read_history_dates(&db, Some("a"), today).unwrap(),
+            ["2026-01-01"]
+        );
+        assert!(
+            read_history_dates(&db, Some("missing"), today)
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn game_total_uses_saved_seconds_without_reading_activity() {
