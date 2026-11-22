@@ -3,12 +3,15 @@ import { useSyncExternalStore } from "react";
 import type { LanguagePreference } from "./i18n";
 import type { ThemeMode } from "./theme";
 
+export type ThumbnailSource = "fanza" | "booth" | "dlsite" | "steam" | "exe";
+
 type UiSettings = {
   language: LanguagePreference;
   theme: ThemeMode;
   accentColor: string;
   autoRefresh: boolean;
   erogamescapeOnRegistration: boolean;
+  thumbnailPriority: ThumbnailSource[];
   hiddenExecutables: string[];
 };
 

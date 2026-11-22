@@ -35,6 +35,14 @@
       "failed": "情報の更新に失敗しました。"
     }
   },
+  "thumbnail": {
+    "settingsTitle": "サムネイル",
+    "exe": "EXEアイコン",
+    "priorityDescription": "上から順に画像を取得します。オンライン画像は30日間キャッシュされます。",
+    "moveUp": "{{source}}の優先順位を上げる",
+    "moveDown": "{{source}}の優先順位を下げる",
+    "loadError": "サムネイルを取得できませんでした。"
+  },
   "audio": {
     "statusError": "音声の通知を取得できませんでした。",
     "actionError": "音声の処理に失敗しました。再試行してください。",

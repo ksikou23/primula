@@ -1,5 +1,5 @@
 #[cfg(target_os = "windows")]
-mod icons;
+pub(crate) mod icons;
 #[cfg(target_os = "windows")]
 pub(crate) mod processes;
 #[cfg(target_os = "windows")]

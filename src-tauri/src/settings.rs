@@ -27,6 +27,26 @@ pub(crate) enum Theme {
     Dark,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ThumbnailSource {
+    Fanza,
+    Booth,
+    Dlsite,
+    Steam,
+    Exe,
+}
+
+fn valid_thumbnail_priority(sources: &[ThumbnailSource]) -> bool {
+    sources.len() == 5
+        && sources
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            == 5
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UiSettings {
@@ -35,6 +55,7 @@ pub(crate) struct UiSettings {
     accent_color: String,
     auto_refresh: bool,
     erogamescape_on_registration: bool,
+    thumbnail_priority: Vec<ThumbnailSource>,
     hidden_executables: Vec<String>,
 }
 
@@ -46,6 +67,13 @@ impl Default for UiSettings {
             accent_color: "#8563d6".to_owned(),
             auto_refresh: true,
             erogamescape_on_registration: true,
+            thumbnail_priority: vec![
+                ThumbnailSource::Fanza,
+                ThumbnailSource::Booth,
+                ThumbnailSource::Dlsite,
+                ThumbnailSource::Steam,
+                ThumbnailSource::Exe,
+            ],
             hidden_executables: [
                 "primula.exe",
                 "explorer.exe",
@@ -126,6 +154,12 @@ impl Default for AppSettings {
     }
 }
 
+impl AppSettings {
+    pub(crate) fn thumbnail_priority(&self) -> &[ThumbnailSource] {
+        &self.ui.thumbnail_priority
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "key", content = "value", rename_all = "camelCase")]
 pub(crate) enum UiSetting {
@@ -134,6 +168,7 @@ pub(crate) enum UiSetting {
     AccentColor(String),
     AutoRefresh(bool),
     ErogamescapeOnRegistration(bool),
+    ThumbnailPriority(Vec<ThumbnailSource>),
     HiddenExecutables(Vec<String>),
 }
 
@@ -143,18 +178,70 @@ pub(crate) struct SettingsState {
 }
 
 fn load_settings(path: &Path) -> io::Result<AppSettings> {
-    let settings: AppSettings = match std::fs::read(path) {
+    let mut value: serde_json::Value = match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(AppSettings::default()),
         Err(error) => return Err(error),
     };
+    let migrated = if let Some(ui) = value
+        .get_mut("ui")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        if !ui.contains_key("thumbnailPriority") {
+            ui.insert(
+                "thumbnailPriority".to_owned(),
+                serde_json::to_value(UiSettings::default().thumbnail_priority)
+                    .map_err(io::Error::other)?,
+            );
+            true
+        } else if let Some(priority) = ui
+            .get_mut("thumbnailPriority")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            let previous: Result<Vec<ThumbnailSource>, _> =
+                serde_json::from_value(serde_json::Value::Array(priority.clone()));
+            if let Ok(previous) = previous {
+                if previous.len() == 4
+                    && previous
+                        .iter()
+                        .copied()
+                        .collect::<std::collections::HashSet<_>>()
+                        .len()
+                        == 4
+                    && !previous.contains(&ThumbnailSource::Exe)
+                {
+                    priority.push(serde_json::json!("exe"));
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    let settings: AppSettings = serde_json::from_value(value.clone()).map_err(io::Error::other)?;
     if !valid_color(&settings.ui.accent_color) {
         return Err(io::Error::other("Invalid accent color"));
+    }
+    if !valid_thumbnail_priority(&settings.ui.thumbnail_priority) {
+        return Err(io::Error::other("Invalid thumbnail priority"));
+    }
+    if migrated {
+        save_json(path, &value)?;
     }
     Ok(settings)
 }
 
 fn save_settings(path: &Path, settings: &AppSettings) -> io::Result<()> {
+    save_json(path, settings)
+}
+
+fn save_json(path: &Path, settings: &impl Serialize) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("Missing settings directory"))?;
@@ -230,10 +317,21 @@ pub(crate) fn get_default_hidden_executables() -> Vec<String> {
 
 #[tauri::command]
 pub(crate) fn set_ui_setting(
+    app: tauri::AppHandle,
     state: State<'_, SettingsState>,
     setting: UiSetting,
 ) -> Result<(), String> {
-    state.update(|settings| {
+    #[cfg(target_os = "windows")]
+    let priority_changed = match &setting {
+        UiSetting::ThumbnailPriority(value) => {
+            if !valid_thumbnail_priority(value) {
+                return Err("Invalid thumbnail priority".to_owned());
+            }
+            true
+        }
+        _ => false,
+    };
+    let update = || state.update(|settings| {
         match setting {
             UiSetting::Language(value) => settings.ui.language = value,
             UiSetting::Theme(value) => settings.ui.theme = value,
@@ -247,10 +345,25 @@ pub(crate) fn set_ui_setting(
             UiSetting::ErogamescapeOnRegistration(value) => {
                 settings.ui.erogamescape_on_registration = value
             }
+            UiSetting::ThumbnailPriority(value) => {
+                if !valid_thumbnail_priority(&value) {
+                    return Err("Invalid thumbnail priority".to_owned());
+                }
+                settings.ui.thumbnail_priority = value;
+            }
             UiSetting::HiddenExecutables(value) => settings.ui.hidden_executables = value,
         }
         Ok(())
-    })
+    });
+    #[cfg(target_os = "windows")]
+    {
+        if priority_changed {
+            return crate::erogamescape::thumbnail::with_invalidated_cache(&app, None, update);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
+    update()
 }
 
 #[tauri::command]
@@ -275,6 +388,92 @@ pub(crate) fn set_background_mute_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumbnail_priority_must_contain_each_source_once() {
+        let defaults = UiSettings::default().thumbnail_priority;
+        assert!(valid_thumbnail_priority(&defaults));
+        assert!(!valid_thumbnail_priority(&defaults[..3]));
+        let mut duplicate = defaults;
+        duplicate[0] = duplicate[1];
+        assert!(!valid_thumbnail_priority(&duplicate));
+    }
+
+    #[test]
+    fn missing_thumbnail_priority_is_migrated_without_losing_other_settings() {
+        let path =
+            std::env::temp_dir().join(format!("primula-settings-{}.json", uuid::Uuid::new_v4()));
+        let mut old = serde_json::to_value(AppSettings::default()).unwrap();
+        old["trayEnabled"] = serde_json::json!(false);
+        old["ui"]["language"] = serde_json::json!("ja");
+        old["ui"]["futureValue"] = serde_json::json!("preserved");
+        old["ui"]
+            .as_object_mut()
+            .unwrap()
+            .remove("thumbnailPriority");
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+
+        let settings = load_settings(&path).unwrap();
+        assert!(!settings.tray_enabled);
+        assert!(matches!(settings.ui.language, Language::Ja));
+        assert_eq!(
+            settings.ui.thumbnail_priority,
+            UiSettings::default().thumbnail_priority
+        );
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["ui"]["futureValue"], "preserved");
+        assert_eq!(
+            saved["ui"]["thumbnailPriority"],
+            serde_json::json!(["fanza", "booth", "dlsite", "steam", "exe"])
+        );
+        assert!(!load_settings(&path).unwrap().tray_enabled);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn invalid_existing_settings_are_not_migrated() {
+        let path =
+            std::env::temp_dir().join(format!("primula-settings-{}.json", uuid::Uuid::new_v4()));
+        let mut old = serde_json::to_value(AppSettings::default()).unwrap();
+        old["ui"]["accentColor"] = serde_json::json!("invalid");
+        old["ui"]
+            .as_object_mut()
+            .unwrap()
+            .remove("thumbnailPriority");
+        let bytes = serde_json::to_vec(&old).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(load_settings(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn existing_thumbnail_priority_is_preserved_when_executable_icon_is_added() {
+        let path =
+            std::env::temp_dir().join(format!("primula-settings-{}.json", uuid::Uuid::new_v4()));
+        let mut old = serde_json::to_value(AppSettings::default()).unwrap();
+        old["ui"]["thumbnailPriority"] = serde_json::json!(["steam", "dlsite", "fanza", "booth"]);
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let loaded = load_settings(&path).unwrap();
+        assert_eq!(
+            loaded.ui.thumbnail_priority,
+            [
+                ThumbnailSource::Steam,
+                ThumbnailSource::Dlsite,
+                ThumbnailSource::Fanza,
+                ThumbnailSource::Booth,
+                ThumbnailSource::Exe,
+            ]
+        );
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["ui"]["thumbnailPriority"],
+            serde_json::json!(["steam", "dlsite", "fanza", "booth", "exe"])
+        );
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn settings_updates_preserve_other_fields_and_persist() {

@@ -263,6 +263,22 @@ CREATE TABLE game_erogamescape_links (
         )?)
     }
 
+    pub(crate) fn open_existing_database_read_only(path: &Path) -> StorageResult<Connection> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        let version: i64 =
+            connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version != SCHEMA_VERSION {
+            drop(connection);
+            let (migrated, _) = open_existing_database(path)?;
+            drop(migrated);
+            let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            connection.busy_timeout(Duration::from_secs(5))?;
+            return Ok(connection);
+        }
+        Ok(connection)
+    }
+
     pub(super) fn open_audio_database(path: &Path) -> StorageResult<(Connection, Arc<AtomicBool>)> {
         prepare_connection_with_timeout(
             Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?,
@@ -1044,6 +1060,46 @@ CREATE TABLE game_erogamescape_links (
         }
 
         #[test]
+        fn read_only_connection_does_not_wait_for_an_uncommitted_writer() {
+            let path =
+                std::env::temp_dir().join(format!("primula-test-{}.sqlite3", uuid::Uuid::new_v4()));
+            let (mut writer, flag) = open_database(&path).unwrap();
+            insert_game(&mut writer, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+            let reader = open_existing_database_read_only(&path).unwrap();
+            assert_eq!(read_games(&reader).unwrap().len(), 1);
+            assert!(reader.is_readonly("main").unwrap());
+
+            drop(reader);
+            writer.execute_batch("ROLLBACK").unwrap();
+            drop(writer);
+            std::fs::remove_file(path).unwrap();
+        }
+
+        #[test]
+        fn read_only_connection_migrates_an_older_schema() {
+            let path =
+                std::env::temp_dir().join(format!("primula-test-{}.sqlite3", uuid::Uuid::new_v4()));
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE games (game_id TEXT PRIMARY KEY NOT NULL);
+                 PRAGMA user_version = 6;",
+            )
+            .unwrap();
+            drop(db);
+
+            let reader = open_existing_database_read_only(&path).unwrap();
+            assert_eq!(
+                reader.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(),
+                SCHEMA_VERSION
+            );
+            assert!(reader.is_readonly("main").unwrap());
+            drop(reader);
+            std::fs::remove_file(path).unwrap();
+        }
+
+        #[test]
         fn daily_playtimes_enforce_game_and_date_and_follow_game_deletion() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             insert_game(&mut db, &flag, r"C:\Games\one.exe", "One").unwrap();
@@ -1797,17 +1853,22 @@ pub(crate) async fn registered_window_paths(
 pub(crate) async fn delete_game(app: tauri::AppHandle, game_id: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        match storage::remove(&app, &game_id) {
-            Ok(true) => {
-                crate::running_games::request_refresh(&app);
-                Ok(())
+        crate::erogamescape::thumbnail::with_cache_changes(&app, |cache| {
+            cache.remove(&game_id).map_err(|error| {
+                eprintln!("Failed to remove game thumbnail: {error}");
+                "database_error".to_owned()
+            })?;
+            match storage::remove(&app, &game_id) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err("not_found".to_owned()),
+                Err(error) => {
+                    eprintln!("Failed to delete game: {error}");
+                    Err("database_error".to_owned())
+                }
             }
-            Ok(false) => Err("not_found".to_owned()),
-            Err(error) => {
-                eprintln!("Failed to delete game: {error}");
-                Err("database_error".to_owned())
-            }
-        }
+        })?;
+        crate::running_games::request_refresh(&app);
+        Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {

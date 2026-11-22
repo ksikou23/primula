@@ -6,10 +6,12 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use reqwest::blocking::Client;
 use reqwest::{Method, Url};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use scraper::{Html, Selector};
 use serde::Serialize;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
+
+pub(crate) mod thumbnail;
 
 const BASE: &str = "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/";
 const BATCH_SIZE: usize = 1000;
@@ -541,6 +543,101 @@ fn save_game(connection: &Connection, game: &RemoteGame) -> Result<(), String> {
     Ok(())
 }
 
+fn changed_thumbnail_games(
+    connection: &Connection,
+    games: &[RemoteGame],
+) -> Result<HashSet<String>, String> {
+    let mut statement = connection
+        .prepare(
+            "SELECT l.game_id FROM game_erogamescape_links l
+             JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
+             WHERE e.erogamescape_game_id = ?1 AND
+             (e.dlsite_id IS NOT ?2 OR e.fanza_genre IS NOT ?3 OR
+              e.fanza_subgenre IS NOT ?4 OR e.fanza_id IS NOT ?5 OR
+              e.steam_id IS NOT ?6 OR e.booth_id IS NOT ?7)",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut affected = HashSet::new();
+    for game in games {
+        let rows = statement
+            .query_map(
+                params![
+                    game.id,
+                    game.fields[4],
+                    game.fields[5],
+                    game.fields[6],
+                    game.fields[7],
+                    game.fields[8],
+                    game.fields[10]
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            affected.insert(row.map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(affected)
+}
+
+fn commit_game_changes(
+    connection: &mut Connection,
+    games: &[RemoteGame],
+    brands: &[Brand],
+    link: Option<(&str, i64)>,
+    invalidate: impl FnOnce(&HashSet<String>) -> Result<(), String>,
+) -> Result<HashSet<String>, String> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let mut affected = changed_thumbnail_games(&transaction, games)?;
+    if let Some((game_id, _)) = link {
+        affected.insert(game_id.to_owned());
+    }
+    invalidate(&affected)?;
+    for brand in brands {
+        save_brand(&transaction, brand)?;
+    }
+    for game in games {
+        save_game(&transaction, game)?;
+    }
+    if let Some((game_id, id)) = link {
+        transaction.execute(
+            "INSERT INTO game_erogamescape_links (game_id, erogamescape_game_id) VALUES (?1, ?2)
+             ON CONFLICT(game_id) DO UPDATE SET erogamescape_game_id = excluded.erogamescape_game_id",
+            params![game_id, id],
+        ).map_err(|e| e.to_string())?;
+    }
+    transaction.commit().map_err(|e| e.to_string())?;
+    Ok(affected)
+}
+
+fn commit_games_with_thumbnails(
+    app: &tauri::AppHandle,
+    connection: &mut Connection,
+    games: &[RemoteGame],
+    brands: &[Brand],
+    link: Option<(&str, i64)>,
+) -> Result<(), String> {
+    let affected = thumbnail::with_cache_changes(app, |cache| {
+        commit_game_changes(connection, games, brands, link, |affected| {
+            for game_id in affected {
+                cache.expire(game_id)?;
+            }
+            Ok(())
+        })
+    })?;
+    if !affected.is_empty() {
+        if let Err(error) = app.emit("thumbnail-invalidated", &affected) {
+            eprintln!("Failed to notify thumbnail invalidation: {error}");
+        }
+    }
+    for game_id in affected {
+        thumbnail::refresh_in_background(app.clone(), game_id);
+    }
+    Ok(())
+}
+
 fn missing_brand_ids(connection: &Connection, games: &[RemoteGame]) -> Result<Vec<i64>, String> {
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
@@ -590,13 +687,17 @@ pub(crate) async fn unlink_erogamescape(
     app: tauri::AppHandle,
     game_id: String,
 ) -> Result<(), String> {
-    let connection = database(&app)?;
-    connection
-        .execute(
-            "DELETE FROM game_erogamescape_links WHERE game_id = ?1",
-            [game_id],
-        )
-        .map_err(|e| e.to_string())?;
+    thumbnail::with_invalidated_cache(&app, Some(&game_id), || {
+        let connection = database(&app)?;
+        connection
+            .execute(
+                "DELETE FROM game_erogamescape_links WHERE game_id = ?1",
+                [&game_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })?;
+    thumbnail::refresh_in_background(app, game_id);
     Ok(())
 }
 
@@ -619,19 +720,13 @@ fn link_game(app: &tauri::AppHandle, game_id: &str, id: i64) -> Result<(), Strin
     } else {
         Vec::new()
     };
-    let transaction = connection.transaction().map_err(|e| e.to_string())?;
-    for brand in &brands {
-        save_brand(&transaction, brand)?;
-    }
-    save_game(&transaction, game)?;
-    transaction
-        .execute(
-            "INSERT INTO game_erogamescape_links (game_id, erogamescape_game_id) VALUES (?1, ?2)
-         ON CONFLICT(game_id) DO UPDATE SET erogamescape_game_id = excluded.erogamescape_game_id",
-            params![game_id, id],
-        )
-        .map_err(|e| e.to_string())?;
-    transaction.commit().map_err(|e| e.to_string())
+    commit_games_with_thumbnails(
+        app,
+        &mut connection,
+        std::slice::from_ref(game),
+        &brands,
+        Some((game_id, id)),
+    )
 }
 
 #[tauri::command]
@@ -661,6 +756,9 @@ fn update_all(app: &tauri::AppHandle) -> Result<(), String> {
         &state.cancel_update,
         &state.update_running,
         |table, columns, ids| state.fetch_rows(table, columns, ids, Priority::Background),
+        |connection, games, brands| {
+            commit_games_with_thumbnails(app, connection, games, brands, None)
+        },
     )
 }
 
@@ -669,6 +767,7 @@ fn update_batches(
     cancelled: &AtomicBool,
     commit_lock: &Mutex<bool>,
     mut fetch: impl FnMut(&str, &[&str], &[i64]) -> Result<Vec<Vec<String>>, String>,
+    mut commit_games: impl FnMut(&mut Connection, &[RemoteGame], &[Brand]) -> Result<(), String>,
 ) -> Result<(), String> {
     let game_ids = read_ids(connection, "erogamescape_games", "erogamescape_game_id")?;
     let brand_ids = read_ids(connection, "erogamescape_brands", "erogamescape_brand_id")?;
@@ -695,14 +794,7 @@ fn update_batches(
             if cancelled.load(Ordering::Acquire) {
                 return Err("cancelled".into());
             }
-            let transaction = connection.transaction().map_err(|e| e.to_string())?;
-            for brand in &brands {
-                save_brand(&transaction, brand)?;
-            }
-            for game in &games {
-                save_game(&transaction, game)?;
-            }
-            transaction.commit().map_err(|e| e.to_string())?;
+            commit_games(connection, &games, &brands)?;
         }
     }
     for ids in brand_ids.chunks(BATCH_SIZE) {
@@ -1056,6 +1148,65 @@ mod tests {
     }
 
     #[test]
+    fn image_metadata_changes_invalidate_all_linked_games_and_link_target() {
+        let mut connection = test_database();
+        connection.execute_batch(
+            "INSERT INTO games VALUES ('second'), ('target'), ('other');
+             INSERT INTO erogamescape_games (erogamescape_game_id, fanza_id) VALUES (5, 'old'), (6, 'other');
+             INSERT INTO game_erogamescape_links VALUES ('local', 5), ('second', 5), ('other', 6);",
+        ).unwrap();
+        let mut row = vec![String::new(); GAME_COLUMNS.len()];
+        row[0] = "5".into();
+        row[9] = "old".into();
+        row[2] = "new title".into();
+        let unchanged = parse_games(vec![row.clone()]).unwrap();
+        let affected =
+            commit_game_changes(&mut connection, &unchanged, &[], None, |_| Ok(())).unwrap();
+        assert!(affected.is_empty());
+
+        row[9] = "new".into();
+        let changed = parse_games(vec![row]).unwrap();
+        let result =
+            commit_game_changes(&mut connection, &changed, &[], Some(("target", 5)), |ids| {
+                assert_eq!(
+                    ids,
+                    &HashSet::from(["local".into(), "second".into(), "target".into()])
+                );
+                Err("cache failure".into())
+            });
+        assert_eq!(result, Err("cache failure".into()));
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT fanza_id FROM erogamescape_games WHERE erogamescape_game_id = 5",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+            "old"
+        );
+        let affected =
+            commit_game_changes(&mut connection, &changed, &[], Some(("target", 5)), |_| {
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            affected,
+            HashSet::from(["local".into(), "second".into(), "target".into()])
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT fanza_id FROM erogamescape_games WHERE erogamescape_game_id = 5",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+            "new"
+        );
+    }
+
+    #[test]
     fn update_keeps_successful_batch_and_stops_after_failure() {
         let mut connection = test_database();
         {
@@ -1071,16 +1222,24 @@ mod tests {
         let cancelled = AtomicBool::new(false);
         let lock = Mutex::new(true);
         let mut calls = Vec::new();
-        let result = update_batches(&mut connection, &cancelled, &lock, |table, _, ids| {
-            calls.push((table.to_owned(), ids.len()));
-            if calls.len() == 2 {
-                return Err("failed".into());
-            }
-            let mut row = vec![String::new(); GAME_COLUMNS.len()];
-            row[0] = ids[0].to_string();
-            row[2] = "updated".into();
-            Ok(vec![row])
-        });
+        let result = update_batches(
+            &mut connection,
+            &cancelled,
+            &lock,
+            |table, _, ids| {
+                calls.push((table.to_owned(), ids.len()));
+                if calls.len() == 2 {
+                    return Err("failed".into());
+                }
+                let mut row = vec![String::new(); GAME_COLUMNS.len()];
+                row[0] = ids[0].to_string();
+                row[2] = "updated".into();
+                Ok(vec![row])
+            },
+            |connection, games, brands| {
+                commit_game_changes(connection, games, brands, None, |_| Ok(())).map(|_| ())
+            },
+        );
         assert_eq!(result, Err("failed".into()));
         assert_eq!(calls, [("gamelist".into(), 1000), ("gamelist".into(), 1)]);
         for (id, expected) in [(1, "updated"), (2, "old"), (1001, "old")] {
@@ -1105,15 +1264,23 @@ mod tests {
         let cancelled = AtomicBool::new(false);
         let lock = Mutex::new(true);
         let mut calls = 0;
-        let result = update_batches(&mut connection, &cancelled, &lock, |_, _, _| {
-            calls += 1;
-            cancelled.store(true, Ordering::Release);
-            let mut row = vec![String::new(); GAME_COLUMNS.len()];
-            row[0] = "1".into();
-            row[1] = "2".into();
-            row[2] = "updated".into();
-            Ok(vec![row])
-        });
+        let result = update_batches(
+            &mut connection,
+            &cancelled,
+            &lock,
+            |_, _, _| {
+                calls += 1;
+                cancelled.store(true, Ordering::Release);
+                let mut row = vec![String::new(); GAME_COLUMNS.len()];
+                row[0] = "1".into();
+                row[1] = "2".into();
+                row[2] = "updated".into();
+                Ok(vec![row])
+            },
+            |connection, games, brands| {
+                commit_game_changes(connection, games, brands, None, |_| Ok(())).map(|_| ())
+            },
+        );
         assert_eq!(result, Err("cancelled".into()));
         assert_eq!(calls, 1);
         assert_eq!(
@@ -1161,6 +1328,9 @@ mod tests {
                         "CIRCLE".into(),
                     ]])
                 }
+            },
+            |connection, games, brands| {
+                commit_game_changes(connection, games, brands, None, |_| Ok(())).map(|_| ())
             },
         )
         .unwrap();

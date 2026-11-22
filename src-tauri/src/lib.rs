@@ -95,6 +95,8 @@ pub fn run() {
             settings::setup(app)?;
             #[cfg(target_os = "windows")]
             erogamescape::setup(app)?;
+            #[cfg(target_os = "windows")]
+            erogamescape::thumbnail::setup(app)?;
             tray::setup(app)?;
             playtime::setup(app)?;
             audio_notices::setup(app);
@@ -103,6 +105,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             audio::setup(app)?;
             running_games::setup(app)?;
+            #[cfg(target_os = "windows")]
+            erogamescape::thumbnail::start(app.handle().clone());
             Ok(())
         })
         .on_window_event(tray::on_window_event)
@@ -142,6 +146,12 @@ pub fn run() {
             erogamescape::update_erogamescape,
             #[cfg(target_os = "windows")]
             erogamescape::cancel_erogamescape_update,
+            #[cfg(target_os = "windows")]
+            erogamescape::thumbnail::get_game_thumbnail,
+            #[cfg(target_os = "windows")]
+            erogamescape::thumbnail::get_cached_game_thumbnail,
+            #[cfg(target_os = "windows")]
+            erogamescape::thumbnail::set_thumbnail_priority,
             playtime::get_playtime_settings,
             playtime::set_playtime_settings,
             playtime::get_playtime_status,
@@ -212,7 +222,11 @@ pub fn run() {
                             eprintln!("Failed to stop before shutdown: {error}");
                         }
                     },
-                    move || exit_app.exit(code.unwrap_or(0)),
+                    move || {
+                        #[cfg(target_os = "windows")]
+                        erogamescape::thumbnail::stop(&exit_app);
+                        exit_app.exit(code.unwrap_or(0))
+                    },
                 ) {
                     Ok(false) => {}
                     Ok(true) => api.prevent_exit(),

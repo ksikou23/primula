@@ -35,6 +35,14 @@
       "failed": "Could not update information."
     }
   },
+  "thumbnail": {
+    "settingsTitle": "Thumbnails",
+    "exe": "Executable icon",
+    "priorityDescription": "Sources are tried from top to bottom. Online images are cached for 30 days.",
+    "moveUp": "Move {{source}} up",
+    "moveDown": "Move {{source}} down",
+    "loadError": "Could not load thumbnail."
+  },
   "audio": {
     "statusError": "Could not retrieve audio notices.",
     "actionError": "The audio operation failed. Please retry.",

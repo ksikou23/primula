@@ -7,9 +7,10 @@ import { PlaytimeHistory } from "../playtime/PlaytimeHistory";
 import { formatPlaytime, type PlaytimeSettings } from "../playtime/playtime";
 import { usePlaytimeSaved } from "../playtime/usePlaytimeSaved";
 import { ErogamescapeLink } from "./ErogamescapeLink";
+import { GameSettings } from "./GameSettings";
 
 type GameState = { status: "loading" } | { status: "error"; error: unknown } |
-  { status: "loaded"; title: string };
+  { status: "loaded"; title: string; executablePath: string; registeredAt: string };
 type TotalState = { status: "loading" } | { status: "error"; error: unknown } |
   { status: "loaded"; seconds: number; settings: PlaytimeSettings };
 
@@ -23,13 +24,15 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
   const [gameRetry, setGameRetry] = useState(0);
   const [totalRetry, setTotalRetry] = useState(0);
   const [game, setGame] = useState<GameState>({ status: "loading" });
+  const [deleted, setDeleted] = useState(false);
   const [total, setTotal] = useState<TotalState>({ status: "loading" });
 
   useEffect(() => {
+    if (deleted) return;
     let cancelled = false;
     setGame((current) => current.status === "error" ? { status: "loading" } : current);
-    invoke<{ title: string }>("get_game", { gameId }).then((value) => {
-      if (!cancelled) setGame({ status: "loaded", title: value.title });
+    invoke<{ title: string; executablePath: string; registeredAt: string }>("get_game", { gameId }).then((value) => {
+      if (!cancelled) setGame({ status: "loaded", ...value });
     }).catch((error: unknown) => {
       if (!cancelled) {
         console.error("Failed to load game details:", error);
@@ -37,10 +40,10 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
       }
     });
     return () => { cancelled = true; };
-  }, [gameId, gameRetry]);
+  }, [gameId, gameRetry, deleted]);
 
   useEffect(() => {
-    if (!saved.initialized) return;
+    if (deleted || !saved.initialized) return;
     let cancelled = false;
     setTotal((current) => current.status === "error" ? { status: "loading" } : current);
     Promise.all([
@@ -55,19 +58,19 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
       }
     });
     return () => { cancelled = true; };
-  }, [gameId, saved.initialized, saved.revision, totalRetry]);
+  }, [gameId, saved.initialized, saved.revision, totalRetry, deleted]);
 
   useEffect(() => {
-    if (game.status !== "error" || game.error === "not_found" || game.error === "unsupported_platform") return;
+    if (deleted || game.status !== "error" || game.error === "not_found" || game.error === "unsupported_platform") return;
     const timer = window.setTimeout(() => setGameRetry((value) => value + 1), 10_000);
     return () => window.clearTimeout(timer);
-  }, [game]);
+  }, [game, deleted]);
 
   useEffect(() => {
-    if (total.status !== "error" || total.error === "not_found" || total.error === "unsupported_platform") return;
+    if (deleted || total.status !== "error" || total.error === "not_found" || total.error === "unsupported_platform") return;
     const timer = window.setTimeout(() => setTotalRetry((value) => value + 1), 10_000);
     return () => window.clearTimeout(timer);
-  }, [total]);
+  }, [total, deleted]);
 
   return (
     <section className="mx-auto w-full max-w-3xl space-y-6">
@@ -78,6 +81,15 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
       <h1 className="break-words text-2xl font-semibold tracking-tight">
         {game.status === "loaded" ? game.title : t("history.gameDetails")}
       </h1>
+      {deleted && <p role="status" className="text-sm">{t("games.deleted")}</p>}
+      {!deleted && game.status === "loaded" && (
+        <>
+          <p className="break-all text-sm text-muted-foreground">{game.executablePath}</p>
+          <p className="text-sm text-muted-foreground">{t("games.registeredAt", { date: game.registeredAt })}</p>
+          <GameSettings gameId={gameId} title={game.title} onDeleted={() => setDeleted(true)} />
+        </>
+      )}
+      {!deleted && <>
       {game.status === "error" && (
         <p role="alert" className="text-sm text-destructive">
           {t(game.error === "not_found" ? "history.gameNotFound" : "history.gameLoadError")}
@@ -93,6 +105,7 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
       ) : null}
       {game.status === "loaded" && <ErogamescapeLink gameId={gameId} />}
       <PlaytimeHistory gameId={gameId} saved={saved} />
+      </>}
     </section>
   );
 }

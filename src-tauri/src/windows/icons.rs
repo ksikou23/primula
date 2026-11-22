@@ -53,7 +53,7 @@ fn resource_bytes(module: HMODULE, resource: HRSRC) -> io::Result<Vec<u8>> {
     Ok(unsafe { slice::from_raw_parts(data.cast::<u8>(), size) }.to_vec())
 }
 
-fn choose_icon_entry(group: &[u8]) -> io::Result<&[u8]> {
+fn choose_icon_entry(group: &[u8], target_size: u16) -> io::Result<&[u8]> {
     if group.len() < 6 || group[..4] != [0, 0, 1, 0] {
         return Err(io::Error::other("Invalid icon group"));
     }
@@ -68,8 +68,8 @@ fn choose_icon_entry(group: &[u8]) -> io::Result<&[u8]> {
             let height = if entry[1] == 0 { 256 } else { entry[1] as u16 };
             let depth = u16::from_le_bytes([entry[6], entry[7]]);
             (
-                width < ICON_SIZE || height < ICON_SIZE,
-                width.abs_diff(ICON_SIZE) + height.abs_diff(ICON_SIZE),
+                width < target_size || height < target_size,
+                width.abs_diff(target_size) + height.abs_diff(target_size),
                 std::cmp::Reverse(depth),
             )
         })
@@ -77,6 +77,10 @@ fn choose_icon_entry(group: &[u8]) -> io::Result<&[u8]> {
 }
 
 pub(super) fn executable_icon(path: &str) -> io::Result<Vec<u8>> {
+    executable_icon_at_size(path, ICON_SIZE)
+}
+
+pub(crate) fn executable_icon_at_size(path: &str, target_size: u16) -> io::Result<Vec<u8>> {
     if path.contains('\0') || !Path::new(path).is_absolute() {
         return Err(io::Error::other("Invalid executable path"));
     }
@@ -105,7 +109,7 @@ pub(super) fn executable_icon(path: &str) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("Executable has no accessible icon group"));
     }
     let group = resource_bytes(module.0, group_resource)?;
-    let entry = choose_icon_entry(&group)?;
+    let entry = choose_icon_entry(&group, target_size)?;
     let resource_id = u16::from_le_bytes([entry[12], entry[13]]);
     let icon_resource = unsafe { FindResourceW(module.0, resource_id as usize as PCWSTR, RT_ICON) };
     if icon_resource.is_null() {
@@ -139,18 +143,19 @@ mod tests {
 
     #[test]
     fn rejects_missing_or_invalid_icon_groups() {
-        assert!(choose_icon_entry(&[]).is_err());
-        assert!(choose_icon_entry(&[0, 0, 1, 0, 0, 0]).is_err());
-        assert!(choose_icon_entry(&[0, 0, 1, 0, 1, 0]).is_err());
+        assert!(choose_icon_entry(&[], ICON_SIZE).is_err());
+        assert!(choose_icon_entry(&[0, 0, 1, 0, 0, 0], ICON_SIZE).is_err());
+        assert!(choose_icon_entry(&[0, 0, 1, 0, 1, 0], ICON_SIZE).is_err());
         assert!(executable_icon("relative.exe").is_err());
     }
 
     #[test]
     fn selects_matching_size_and_highest_color_depth() {
-        let mut group = vec![0, 0, 1, 0, 3, 0];
-        for (size, depth, id) in [(16, 32, 1), (32, 8, 2), (32, 32, 3)] {
+        let mut group = vec![0, 0, 1, 0, 4, 0];
+        for (size, depth, id) in [(16, 32, 1), (32, 8, 2), (32, 32, 3), (0, 32, 4)] {
             group.extend_from_slice(&[size, size, 0, 0, 1, 0, depth, 0, 0, 0, 0, 0, id, 0]);
         }
-        assert_eq!(choose_icon_entry(&group).unwrap()[12], 3);
+        assert_eq!(choose_icon_entry(&group, ICON_SIZE).unwrap()[12], 3);
+        assert_eq!(choose_icon_entry(&group, 256).unwrap()[12], 4);
     }
 }
