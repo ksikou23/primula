@@ -6,6 +6,10 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { isSettingSaving, trackSettingsSave, useSettingsSnapshot } from "@/settings";
 import { gameRegistrationEvents } from "./gameRegistrationEvents";
+import {
+  GameBackgroundMuteSettings,
+  type GameBackgroundMuteOverride,
+} from "./GameBackgroundMuteSettings";
 import { GamePlaytimeMode } from "./GamePlaytimeMode";
 import type { PlaytimeGame, PlaytimeMode } from "../playtime/playtime";
 
@@ -32,8 +36,15 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
   const [deleted, setDeleted] = useState(false);
   const [playtimeGames, setPlaytimeGames] = useState<PlaytimeGame[] | null>(null);
   const [playtimeError, setPlaytimeError] = useState(false);
+  const [backgroundMuteOverrides, setBackgroundMuteOverrides] =
+    useState<GameBackgroundMuteOverride[] | null>(null);
+  const [backgroundMuteError, setBackgroundMuteError] = useState(false);
+  const [globalMuteDelaySeconds, setGlobalMuteDelaySeconds] = useState<number | null>(null);
+  const [globalMuteSettingsError, setGlobalMuteSettingsError] = useState(false);
   const { saving } = useSettingsSnapshot();
   const savingMode = Boolean(saving.gamePlaytimeMode);
+  const savingBackgroundMute = Boolean(saving.gameBackgroundMute);
+  const savingGlobalBackgroundMute = Boolean(saving.backgroundMute);
 
   useEffect(() => {
     let cancelled = false;
@@ -69,6 +80,22 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
           setPlaytimeGames(null);
         }
       });
+      invoke<GameBackgroundMuteOverride[]>("list_game_background_mute_overrides")
+        .then((values) => {
+          if (!cancelled && currentRequest === requestId) {
+            setBackgroundMuteOverrides(values);
+            setBackgroundMuteError(false);
+          }
+        })
+        .catch((error: unknown) => {
+          if (!cancelled && currentRequest === requestId) {
+            if (error !== "unsupported_platform") {
+              console.error("Failed to load game background mute settings:", error);
+              setBackgroundMuteError(true);
+            }
+            setBackgroundMuteOverrides(null);
+          }
+        });
     }
 
     gameRegistrationEvents.addEventListener("change", loadGames);
@@ -77,7 +104,29 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
       cancelled = true;
       gameRegistrationEvents.removeEventListener("change", loadGames);
     };
-  }, [savingMode]);
+  }, [savingMode, savingBackgroundMute]);
+
+  useEffect(() => {
+    if (savingGlobalBackgroundMute) return;
+    let cancelled = false;
+    invoke<{ delaySeconds: number }>("get_background_mute_settings")
+      .then(({ delaySeconds }) => {
+        if (!cancelled) {
+          setGlobalMuteDelaySeconds(delaySeconds);
+          setGlobalMuteSettingsError(false);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          console.error("Failed to load global background mute settings:", error);
+          setGlobalMuteDelaySeconds(null);
+          setGlobalMuteSettingsError(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [savingGlobalBackgroundMute]);
 
   async function changePlaytimeMode(gameId: string, value: string) {
     if ((value !== "inherit" && value !== "running" && value !== "active") || isSettingSaving("gamePlaytimeMode")) {
@@ -92,6 +141,47 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
     )) {
       setPlaytimeGames((current) => current?.map((game) => game.gameId === gameId ? { ...game, mode } : game) ?? null);
     }
+  }
+
+  async function changeGameMuteEnabled(gameId: string, enabled: boolean | null) {
+    if (isSettingSaving("gameBackgroundMute")) {
+      return;
+    }
+    if (await trackSettingsSave(
+      "gameBackgroundMute",
+      () => invoke("set_game_background_mute_enabled_override", { gameId, enabled }),
+      "games.backgroundMuteSaveError",
+    )) {
+      setBackgroundMuteOverrides((current) =>
+        current?.map((settings) =>
+          settings.gameId === gameId ? { ...settings, enabled } : settings
+        ) ?? null
+      );
+    }
+  }
+
+  async function changeGameMuteDelay(gameId: string, delaySeconds: number | null) {
+    if (
+      isSettingSaving("gameBackgroundMute")
+      || (delaySeconds !== null && (
+        !Number.isInteger(delaySeconds) || delaySeconds < 0 || delaySeconds > 60
+      ))
+    ) {
+      return false;
+    }
+    const saved = await trackSettingsSave(
+      "gameBackgroundMute",
+      () => invoke("set_game_background_mute_delay_override", { gameId, delaySeconds }),
+      "games.backgroundMuteSaveError",
+    );
+    if (saved) {
+      setBackgroundMuteOverrides((current) =>
+        current?.map((settings) =>
+          settings.gameId === gameId ? { ...settings, delaySeconds } : settings
+        ) ?? null
+      );
+    }
+    return saved;
   }
 
   async function deleteGame() {
@@ -134,6 +224,16 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
         <p role="status" className="text-sm">{t("games.deleted")}</p>
       )}
       {playtimeError && <p role="alert" className="text-sm text-destructive">{t("playtime.gameSettingsError")}</p>}
+      {backgroundMuteError && (
+        <p role="alert" className="text-sm text-destructive">
+          {t("games.backgroundMuteLoadError")}
+        </p>
+      )}
+      {globalMuteSettingsError && (
+        <p role="alert" className="text-sm text-destructive">
+          {t("games.globalBackgroundMuteLoadError")}
+        </p>
+      )}
       {state.status === "loading" ? (
         <p role="status" className="text-sm text-muted-foreground">
           {t("games.loading")}
@@ -166,6 +266,21 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
                     mode={playtimeGames.find((item) => item.gameId === game.gameId)?.mode}
                     saving={savingMode}
                     onChange={(value) => void changePlaytimeMode(game.gameId, value)}
+                  />
+                )}
+                {backgroundMuteOverrides && (
+                  <GameBackgroundMuteSettings
+                    settings={backgroundMuteOverrides.find(
+                      (item) => item.gameId === game.gameId
+                    )}
+                    disabled={savingBackgroundMute}
+                    globalDelaySeconds={globalMuteDelaySeconds}
+                    onEnabledChange={(value) =>
+                      void changeGameMuteEnabled(game.gameId, value)
+                    }
+                    onDelayChange={(value) =>
+                      changeGameMuteDelay(game.gameId, value)
+                    }
                   />
                 )}
               </div>

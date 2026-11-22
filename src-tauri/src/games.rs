@@ -1,4 +1,6 @@
 #[cfg(target_os = "windows")]
+mod background_mute_storage;
+#[cfg(target_os = "windows")]
 mod paths;
 #[cfg(target_os = "windows")]
 mod playtime_storage;
@@ -54,6 +56,14 @@ pub(crate) struct PlaytimeGame {
     pub(crate) total_seconds: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GameBackgroundMuteOverride {
+    pub(crate) game_id: String,
+    pub(crate) enabled: Option<bool>,
+    pub(crate) delay_seconds: Option<u8>,
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DailyActivity {
@@ -93,6 +103,19 @@ pub(crate) struct LastPlayedUpdate {
 }
 
 #[cfg(target_os = "windows")]
+const BACKGROUND_MUTE_OVERRIDE_SCHEMA: &str = "
+CREATE TABLE game_background_mute_enabled_overrides (
+    game_id TEXT PRIMARY KEY NOT NULL,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
+);
+CREATE TABLE game_background_mute_delay_overrides (
+    game_id TEXT PRIMARY KEY NOT NULL,
+    delay_seconds INTEGER NOT NULL CHECK (delay_seconds BETWEEN 0 AND 60),
+    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
+);";
+
+#[cfg(target_os = "windows")]
 mod storage {
     use std::cmp::Ordering;
     use std::path::{Path, PathBuf};
@@ -103,15 +126,15 @@ mod storage {
     use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
     use tauri::Manager;
 
-    use super::Game;
     use super::GameResult as StorageResult;
     use super::paths::{check_comparison, compare_paths, normalize_path};
+    use super::{BACKGROUND_MUTE_OVERRIDE_SCHEMA, Game};
     #[cfg(test)]
     use super::{LastPlayedUpdate, PlaytimeUpdate};
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 5;
+    const SCHEMA_VERSION: i64 = 6;
 
     pub(super) fn database_path(app: &tauri::AppHandle) -> StorageResult<PathBuf> {
         Ok(app.path().app_data_dir()?.join(DATABASE_NAME))
@@ -132,8 +155,9 @@ mod storage {
         let version: i64 =
             transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
         match version {
-            0 => transaction.execute_batch(
-                "CREATE TABLE games (
+            0 => {
+                transaction.execute_batch(
+                    "CREATE TABLE games (
                     game_id TEXT PRIMARY KEY NOT NULL,
                     executable_path TEXT NOT NULL COLLATE WINDOWS_PATH UNIQUE,
                     user_title TEXT,
@@ -157,9 +181,15 @@ mod storage {
                     PRIMARY KEY (game_id, local_date),
                     FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
                 );
-                CREATE INDEX daily_playtimes_date ON daily_playtimes (local_date, game_id);
-                PRAGMA user_version = 5;",
-            )?,
+                CREATE INDEX daily_playtimes_date ON daily_playtimes (local_date, game_id);",
+                )?;
+                transaction.execute_batch(BACKGROUND_MUTE_OVERRIDE_SCHEMA)?;
+                transaction.execute_batch("PRAGMA user_version = 6;")?;
+            }
+            5 => {
+                transaction.execute_batch(BACKGROUND_MUTE_OVERRIDE_SCHEMA)?;
+                transaction.execute_batch("PRAGMA user_version = 6;")?;
+            }
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
         }
@@ -757,6 +787,49 @@ mod storage {
         }
 
         #[test]
+        fn migrates_schema_five_without_losing_game_data() {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(
+                "CREATE TABLE games (game_id TEXT PRIMARY KEY NOT NULL);
+                 CREATE TABLE daily_playtimes (game_id TEXT, playtime_seconds INTEGER);
+                 INSERT INTO games VALUES ('game');
+                 INSERT INTO daily_playtimes VALUES ('game', 123);
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+
+            let (db, _) = prepare_connection(db).unwrap();
+            let version: i64 = db
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            let game_id: String = db
+                .query_row("SELECT game_id FROM games", [], |row| row.get(0))
+                .unwrap();
+            let playtime_seconds: i64 = db
+                .query_row("SELECT playtime_seconds FROM daily_playtimes", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(version, 6);
+            assert_eq!(game_id, "game");
+            assert_eq!(playtime_seconds, 123);
+            assert_eq!(
+                db.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master
+                     WHERE type = 'table'
+                       AND name IN (
+                         'game_background_mute_enabled_overrides',
+                         'game_background_mute_delay_overrides'
+                       )",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap(),
+                2
+            );
+        }
+
+        #[test]
         fn opening_missing_database_for_playtime_does_not_create_it() {
             let path =
                 std::env::temp_dir().join(format!("primula-test-{}.sqlite3", uuid::Uuid::new_v4()));
@@ -1313,6 +1386,75 @@ pub(crate) async fn set_game_playtime_mode(
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (app, game_id, mode);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn list_game_background_mute_overrides(
+    app: tauri::AppHandle,
+) -> Result<Vec<GameBackgroundMuteOverride>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        background_mute_storage::overrides(&app).map_err(|error| {
+            eprintln!("Failed to retrieve game background mute settings: {error}");
+            "database_error".to_owned()
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn set_game_background_mute_enabled_override(
+    app: tauri::AppHandle,
+    game_id: String,
+    enabled: Option<bool>,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        match background_mute_storage::set_enabled_override(&app, &game_id, enabled) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("not_found".to_owned()),
+            Err(error) => {
+                eprintln!("Failed to update game background mute setting: {error}");
+                Err("database_error".to_owned())
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, game_id, enabled);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn set_game_background_mute_delay_override(
+    app: tauri::AppHandle,
+    game_id: String,
+    delay_seconds: Option<u8>,
+) -> Result<(), String> {
+    if delay_seconds.is_some_and(|value| value > 60) {
+        return Err("invalid_delay_seconds".to_owned());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        match background_mute_storage::set_delay_override(&app, &game_id, delay_seconds) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("not_found".to_owned()),
+            Err(error) => {
+                eprintln!("Failed to update game background mute delay: {error}");
+                Err("database_error".to_owned())
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, game_id, delay_seconds);
         Err("unsupported_platform".to_owned())
     }
 }

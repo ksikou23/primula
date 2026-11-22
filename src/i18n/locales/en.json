@@ -145,7 +145,20 @@
     "deleteConfirmation": "Remove the registration for \"{{title}}\"? The game files will not be deleted.",
     "deleted": "Game registration deleted.",
     "deleteNotFound": "The game was not found. Reopen the game list.",
-    "deleteError": "Could not delete the game registration. Please try again."
+    "deleteError": "Could not delete the game registration. Please try again.",
+    "backgroundMuteLoadError": "Could not load per-game automatic mute settings.",
+    "backgroundMuteSaveError": "Could not save per-game automatic mute settings.",
+    "globalBackgroundMuteLoadError": "Could not load the global automatic mute settings.",
+    "backgroundMute": {
+      "enabledLabel": "Mute in the background",
+      "inherit": "Follow global settings",
+      "enabled": "Mute",
+      "disabled": "Do not mute",
+      "delayLabel": "Delay before muting",
+      "delayTooltip": "When empty, the global delay is used. Enter a value to override it for this game.",
+      "seconds": "seconds",
+      "invalidDelay": "Enter a whole number from 0 to 60 seconds."
+    }
   },
   "settings": {
     "title": "Settings",

@@ -152,7 +152,20 @@
     "deleteConfirmation": "「{{title}}」の登録情報を削除しますか？ ゲームのファイルは削除されません。",
     "deleted": "ゲームの登録情報を削除しました。",
     "deleteNotFound": "ゲームが見つかりません。ゲーム一覧を開き直してください。",
-    "deleteError": "ゲームの登録情報を削除できませんでした。再試行してください。"
+    "deleteError": "ゲームの登録情報を削除できませんでした。再試行してください。",
+    "backgroundMuteLoadError": "ゲーム別の自動消音設定を読み込めませんでした。",
+    "backgroundMuteSaveError": "ゲーム別の自動消音設定を保存できませんでした。",
+    "globalBackgroundMuteLoadError": "グローバルな自動消音設定を読み込めませんでした。",
+    "backgroundMute": {
+      "enabledLabel": "バックグラウンド時の消音",
+      "inherit": "グローバル設定に従う",
+      "enabled": "消音する",
+      "disabled": "消音しない",
+      "delayLabel": "消音開始までのディレイ",
+      "delayTooltip": "空欄のときは、表示されている秒数（グローバル設定）が適用されます。数値を入力すると、このゲーム専用のディレイに切り替わります。",
+      "seconds": "秒",
+      "invalidDelay": "ディレイは0〜60の整数で指定してください。"
+    }
   },
   "settings": {
     "title": "設定",
