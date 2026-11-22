@@ -5,7 +5,6 @@ export type DisplayFormat = typeof displayFormats[number];
 
 export type PlaytimeSettings = {
   activeOnly: boolean;
-  individualEnabled: boolean;
   displayDays: boolean;
   displayFormat: DisplayFormat;
 };

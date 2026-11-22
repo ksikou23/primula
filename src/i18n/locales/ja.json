@@ -17,8 +17,6 @@
   "playtime": {
     "settingsTitle": "プレイ時間",
     "activeOnly": "ウィンドウがアクティブな時のみ計測",
-    "individualEnabled": "ゲーム個別の計測設定を使用",
-    "individualSettingDescription": "オフの場合、ゲーム個別の設定値は使用されず、グローバル設定が適用されます。",
     "displaySettingsTitle": "時間表示",
     "displayDays": "24時間以上を日・時間・分で表示",
     "displayFormat": "プレイ時間の表示形式",
@@ -36,8 +34,6 @@
     "modeInherit": "グローバル設定に従う",
     "modeRunning": "プロセス起動中",
     "modeActive": "ウィンドウがアクティブな時のみ",
-    "individualDisabled": "ゲーム個別の計測設定はオフです。",
-    "followingGlobalMode": "個別の設定値は使用されず、グローバル設定「{{mode}}」に従います。",
     "minutes": "{{minutes}}分",
     "hoursMinutes": "{{hours}}時間 {{minutes}}分",
     "daysHoursMinutes": "{{days}}日 {{hours}}時間 {{minutes}}分",

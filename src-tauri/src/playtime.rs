@@ -29,7 +29,6 @@ enum DisplayFormat {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PlaytimeSettings {
     active_only: bool,
-    individual_enabled: bool,
     display_days: bool,
     display_format: DisplayFormat,
 }
@@ -247,10 +246,10 @@ impl Default for PendingPlaytime {
 }
 
 fn active_only(settings: &PlaytimeSettings, mode: PlaytimeMode) -> bool {
-    if settings.individual_enabled && mode != PlaytimeMode::Inherit {
-        mode == PlaytimeMode::Active
-    } else {
-        settings.active_only
+    match mode {
+        PlaytimeMode::Inherit => settings.active_only,
+        PlaytimeMode::Running => false,
+        PlaytimeMode::Active => true,
     }
 }
 
@@ -299,16 +298,15 @@ mod tests {
     }
 
     #[test]
-    fn global_and_individual_modes_have_the_expected_precedence() {
+    fn individual_mode_overrides_global_mode() {
         let mut settings = PlaytimeSettings::default();
         assert!(!active_only(&settings, PlaytimeMode::Inherit));
-        assert!(!active_only(&settings, PlaytimeMode::Active));
+        assert!(!active_only(&settings, PlaytimeMode::Running));
+        assert!(active_only(&settings, PlaytimeMode::Active));
+
         settings.active_only = true;
-        assert!(active_only(&settings, PlaytimeMode::Running));
-        settings.individual_enabled = true;
         assert!(active_only(&settings, PlaytimeMode::Inherit));
         assert!(!active_only(&settings, PlaytimeMode::Running));
-        settings.active_only = false;
         assert!(active_only(&settings, PlaytimeMode::Active));
     }
 
@@ -328,9 +326,12 @@ mod tests {
             let loaded: PlaytimeSettings = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(loaded.display_format, format);
         }
-        assert!(serde_json::from_str::<PlaytimeSettings>(
-            r#"{"activeOnly":false,"individualEnabled":false,"displayDays":false,"displayFormat":"invalid"}"#
-        ).is_err());
+        assert!(
+            serde_json::from_str::<PlaytimeSettings>(
+                r#"{"activeOnly":false,"displayDays":false,"displayFormat":"invalid"}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]

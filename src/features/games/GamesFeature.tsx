@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { isSettingSaving, trackSettingsSave, useSettingsSnapshot } from "@/settings";
 import { gameRegistrationEvents } from "./gameRegistrationEvents";
 import { GamePlaytimeMode } from "./GamePlaytimeMode";
-import type { PlaytimeGame, PlaytimeMode, PlaytimeSettings } from "../playtime/playtime";
+import type { PlaytimeGame, PlaytimeMode } from "../playtime/playtime";
 
 type Game = {
   gameId: string;
@@ -31,7 +31,6 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
   const deletedGameIdsRef = useRef(new Set<string>());
   const [deleted, setDeleted] = useState(false);
   const [playtimeGames, setPlaytimeGames] = useState<PlaytimeGame[] | null>(null);
-  const [playtimeSettings, setPlaytimeSettings] = useState<PlaytimeSettings | null>(null);
   const [playtimeError, setPlaytimeError] = useState(false);
   const { saving } = useSettingsSnapshot();
   const savingMode = Boolean(saving.gamePlaytimeMode);
@@ -58,13 +57,9 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
             setState({ status: "error", unsupported: error === "unsupported_platform" });
           }
         });
-      Promise.all([
-        invoke<PlaytimeGame[]>("list_playtime_games"),
-        invoke<PlaytimeSettings>("get_playtime_settings"),
-      ]).then(([values, settings]) => {
+      invoke<PlaytimeGame[]>("list_playtime_games").then((values) => {
         if (!cancelled && currentRequest === requestId) {
           setPlaytimeGames(values);
-          setPlaytimeSettings(settings);
           setPlaytimeError(false);
         }
       }).catch((error: unknown) => {
@@ -72,7 +67,6 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
           console.error("Failed to load game playtime settings:", error);
           setPlaytimeError(true);
           setPlaytimeGames(null);
-          setPlaytimeSettings(null);
         }
       });
     }
@@ -166,11 +160,10 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
                 <p className="text-sm text-muted-foreground">
                   {t("games.registeredAt", { date: game.registeredAt })}
                 </p>
-                {playtimeGames && playtimeSettings && (
+                {playtimeGames && (
                   <GamePlaytimeMode
                     gameId={game.gameId}
                     mode={playtimeGames.find((item) => item.gameId === game.gameId)?.mode}
-                    settings={playtimeSettings}
                     saving={savingMode}
                     onChange={(value) => void changePlaytimeMode(game.gameId, value)}
                   />

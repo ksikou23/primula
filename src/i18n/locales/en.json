@@ -17,8 +17,6 @@
   "playtime": {
     "settingsTitle": "Playtime",
     "activeOnly": "Count only while the game window is active",
-    "individualEnabled": "Use individual game tracking settings",
-    "individualSettingDescription": "When off, individual game settings are not used; the global setting applies.",
     "displaySettingsTitle": "Time display",
     "displayDays": "Display times over 24 hours as days, hours and minutes",
     "displayFormat": "Playtime display format",
@@ -36,8 +34,6 @@
     "modeInherit": "Follow global settings",
     "modeRunning": "While the process is running",
     "modeActive": "Only while the game window is active",
-    "individualDisabled": "Individual game tracking settings are disabled.",
-    "followingGlobalMode": "Individual settings are not used; the global setting applies: {{mode}}.",
     "minutes": "{{minutes}}min",
     "hoursMinutes": "{{hours}}h {{minutes}}min",
     "daysHoursMinutes": "{{days}}d {{hours}}h {{minutes}}min",

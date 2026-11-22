@@ -16,7 +16,6 @@ await i18n.init({
 
 const settings: PlaytimeSettings = {
   activeOnly: false,
-  individualEnabled: false,
   displayDays: false,
   displayFormat: "language",
 };
