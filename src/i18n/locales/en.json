@@ -14,6 +14,21 @@
     "settingsLoadError": "Could not load settings. Check the settings file and restart the app.",
     "settingsSaveError": "Could not save settings."
   },
+  "audio": {
+    "statusError": "Could not retrieve audio notices.",
+    "actionError": "The audio operation failed. Please retry.",
+    "collision": "Primula's volume control for {{executableName}} may have overlapped with an external change. Automatic control has been suspended. Check the volume mixer.",
+    "cleanupFailure": "Could not clear the audio restore record for {{executableName}}. Automatic control is suspended until cleanup succeeds. If Primula exits before then, an old volume may be restored on restart.",
+    "manualReview": "Could not safely resume automatic audio control for {{executableName}}. Check the volume mixer. After confirmation, the restore record will be deleted.",
+    "restoreFailure": "Could not restore audio for {{executableName}}. Restoration will be retried. Please also check the volume mixer.",
+    "journalFailure": "Could not read the audio restore records. Automatic volume control is suspended until they can be checked; Primula will retry.",
+    "informationFailure": "Could not check the settings or window information needed for automatic muting. Affected automatic audio control will be paused while Primula retries.",
+    "confirmAndDelete": "Confirm and delete record",
+    "shutdownTitle": "Could not finish audio restoration",
+    "shutdownDescription": "Audio restoration or record cleanup failed. Retry, or quit knowing that an old volume may be restored next time.",
+    "retry": "Retry",
+    "quitAnyway": "Quit anyway"
+  },
   "playtime": {
     "settingsTitle": "Playtime",
     "activeOnly": "Count only while the game window is active",

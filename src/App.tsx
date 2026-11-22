@@ -9,6 +9,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Sidebar } from "./components/Sidebar";
 import { featureRegistry, type FeatureId } from "./features/featureRegistry";
 import { PlaytimeNotifications } from "./features/playtime/PlaytimeNotifications";
+import { AudioNotifications } from "./features/audio/AudioNotifications";
 import { SettingsNotifications } from "./features/settings/SettingsNotifications";
 import { GameDetailFeature } from "./features/games/GameDetailFeature";
 import "./App.css";
@@ -48,6 +49,7 @@ function App() {
 
         <SidebarInset className="main-content">
           <PlaytimeNotifications />
+          <AudioNotifications />
           <SettingsNotifications />
           {screen.type === "gameDetail" ? (
             <GameDetailFeature

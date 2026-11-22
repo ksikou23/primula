@@ -27,7 +27,7 @@ pub(crate) fn list_windows() -> Result<Vec<WindowInfo>, String> {
     Ok(windows)
 }
 
-pub(crate) fn foreground_executable() -> Result<Option<String>, String> {
+pub(crate) fn foreground_process_id() -> Result<Option<u32>, String> {
     let window = unsafe { GetForegroundWindow() };
     if window.is_null() {
         return Ok(None);
@@ -36,8 +36,13 @@ pub(crate) fn foreground_executable() -> Result<Option<String>, String> {
     if unsafe { GetWindowThreadProcessId(window, &mut process_id) } == 0 || process_id == 0 {
         return Err("Failed to identify the foreground window process".to_owned());
     }
-    executable_path(process_id)
-        .map(Some)
+    Ok(Some(process_id))
+}
+
+pub(crate) fn foreground_executable() -> Result<Option<String>, String> {
+    foreground_process_id()?
+        .map(executable_path)
+        .transpose()
         .map_err(|error| format!("Failed to inspect foreground process: {error:?}"))
 }
 

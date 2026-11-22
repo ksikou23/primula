@@ -1,0 +1,4379 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use tauri::Manager;
+use windows::Win32::Media::Audio::{
+    AUDCLNT_E_DEVICE_INVALIDATED, AudioSessionStateExpired, DEVICE_STATE_ACTIVE,
+    IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionEvents, IAudioSessionEvents_Impl,
+    IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+    eRender,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize,
+};
+use windows::core::{BOOL, GUID, Interface, PWSTR, implement};
+
+use crate::audio_notices::AudioNotices;
+use crate::games::audio_restore_storage::{AudioRestoreJournal, AudioRestoreRecord};
+use crate::games::{self, BackgroundMuteGame};
+use crate::settings::SettingsState;
+use crate::windows::{
+    ExecutablePathError, enumerate_windows, executable_path, foreground_process_id, processes,
+};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(40);
+const SESSION_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
+const CONFIG_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+const CLEANUP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+const FADE_DURATION: Duration = Duration::from_secs(1);
+const VOLUME_EPSILON: f32 = 0.0001;
+const PRIMULA_AUDIO_EVENT_CONTEXT: GUID = GUID::from_u128(0x9b86a95c_0c8e_4d75_9371_21f2674e80d2);
+
+enum AudioCommand {
+    PrepareShutdown(mpsc::Sender<Result<(), String>>),
+    Resume,
+    Finish,
+    AcknowledgeReview {
+        identifier: String,
+        executable_path: String,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+}
+
+pub(crate) struct AudioMonitor {
+    sender: mpsc::Sender<AudioCommand>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl AudioMonitor {
+    fn start(app: tauri::AppHandle) -> std::io::Result<(Self, mpsc::Receiver<Result<(), String>>)> {
+        let (sender, receiver) = mpsc::channel();
+        let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
+        let thread = std::thread::Builder::new()
+            .name("background-audio-monitor".to_owned())
+            .spawn(move || run_worker(app, receiver, ready_sender))?;
+        Ok((
+            Self {
+                sender,
+                thread: Mutex::new(Some(thread)),
+            },
+            ready_receiver,
+        ))
+    }
+}
+
+pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let (monitor, ready) = AudioMonitor::start(app.handle().clone())?;
+    match ready.recv_timeout(Duration::from_secs(15)) {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => eprintln!("Background audio monitoring is unavailable: {error}"),
+        Err(error) => eprintln!("Timed out while starting background audio monitoring: {error}"),
+    }
+    app.manage(monitor);
+    Ok(())
+}
+
+pub(crate) fn prepare_shutdown(app: &tauri::AppHandle) -> Result<(), String> {
+    let monitor = app.state::<AudioMonitor>();
+    let (reply, result) = mpsc::channel();
+    monitor
+        .sender
+        .send(AudioCommand::PrepareShutdown(reply))
+        .map_err(|error| error.to_string())?;
+    result.recv().map_err(|error| error.to_string())?
+}
+
+pub(crate) fn resume(app: &tauri::AppHandle) -> Result<(), String> {
+    app.state::<AudioMonitor>()
+        .sender
+        .send(AudioCommand::Resume)
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn finish(app: &tauri::AppHandle) -> Result<(), String> {
+    let monitor = app.state::<AudioMonitor>();
+    let send_result = monitor.sender.send(AudioCommand::Finish);
+    if let Some(thread) = monitor
+        .thread
+        .lock()
+        .map_err(|error| error.to_string())?
+        .take()
+    {
+        thread
+            .join()
+            .map_err(|error| format!("Background audio monitor panicked: {error:?}"))?;
+    }
+    send_result.map_err(|error| error.to_string())
+}
+
+pub(crate) fn acknowledge_review(
+    app: &tauri::AppHandle,
+    identifier: String,
+    executable_path: String,
+) -> Result<(), String> {
+    let (reply, result) = mpsc::channel();
+    app.state::<AudioMonitor>()
+        .sender
+        .send(AudioCommand::AcknowledgeReview {
+            identifier,
+            executable_path,
+            reply,
+        })
+        .map_err(|error| error.to_string())?;
+    result.recv().map_err(|error| error.to_string())?
+}
+
+struct ComApartment;
+
+impl ComApartment {
+    fn initialize() -> windows::core::Result<Self> {
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+}
+
+fn run_worker(
+    app: tauri::AppHandle,
+    receiver: mpsc::Receiver<AudioCommand>,
+    ready: mpsc::SyncSender<Result<(), String>>,
+) {
+    let _apartment = match ComApartment::initialize() {
+        Ok(apartment) => apartment,
+        Err(error) => {
+            if let Err(send_error) = ready.send(Err(error.to_string())) {
+                eprintln!("Failed to report audio monitor startup failure: {send_error}");
+            }
+            return;
+        }
+    };
+    let mut engine = AudioEngine::new(app);
+    engine.recover();
+    if let Err(error) = ready.send(Ok(())) {
+        eprintln!("Failed to report audio monitor readiness: {error}");
+    }
+
+    let mut shutdown_prepared = false;
+    loop {
+        match receiver.recv_timeout(POLL_INTERVAL) {
+            Ok(AudioCommand::PrepareShutdown(reply)) => {
+                let result = engine.restore_all();
+                shutdown_prepared = result.is_ok();
+                engine.report_notices();
+                if let Err(error) = reply.send(result) {
+                    eprintln!("Failed to report audio restoration result: {error}");
+                }
+            }
+            Ok(AudioCommand::Resume) => shutdown_prepared = false,
+            Ok(AudioCommand::Finish) => break,
+            Ok(AudioCommand::AcknowledgeReview {
+                identifier,
+                executable_path,
+                reply,
+            }) => {
+                let result = engine.acknowledge_review(&identifier, &executable_path);
+                if let Err(error) = reply.send(result) {
+                    eprintln!("Failed to report audio review result: {error}");
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if !shutdown_prepared => engine.tick(),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(error) = engine.restore_all() {
+                    eprintln!("Failed to restore audio after monitor disconnect: {error}");
+                }
+                engine.report_notices();
+                break;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct SessionKey {
+    endpoint_id: String,
+    identifier: String,
+    executable_path: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AudioState {
+    volume: f32,
+    muted: bool,
+}
+
+impl AudioState {
+    fn matches(self, other: Self) -> bool {
+        (self.volume - other.volume).abs() <= VOLUME_EPSILON && self.muted == other.muted
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Baseline {
+    volume: f32,
+    muted: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Unmanaged,
+    FadingOut { started: Instant, from: f32 },
+    Muted,
+    FadingIn { started: Instant, from: f32 },
+    ExternallyModified,
+}
+
+#[implement(IAudioSessionEvents)]
+struct SessionEvents {
+    external_change: Arc<AtomicBool>,
+    disconnected: Arc<AtomicBool>,
+    writing: Arc<AtomicBool>,
+    collision: Arc<AtomicBool>,
+}
+
+impl IAudioSessionEvents_Impl for SessionEvents_Impl {
+    fn OnDisplayNameChanged(
+        &self,
+        _newdisplayname: &windows::core::PCWSTR,
+        _eventcontext: *const GUID,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnIconPathChanged(
+        &self,
+        _newiconpath: &windows::core::PCWSTR,
+        _eventcontext: *const GUID,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnSimpleVolumeChanged(
+        &self,
+        _newvolume: f32,
+        _newmute: BOOL,
+        eventcontext: *const GUID,
+    ) -> windows::core::Result<()> {
+        let is_primula =
+            !eventcontext.is_null() && unsafe { *eventcontext == PRIMULA_AUDIO_EVENT_CONTEXT };
+        if !is_primula {
+            self.external_change.store(true, Ordering::Release);
+            if self.writing.load(Ordering::Acquire) {
+                self.collision.store(true, Ordering::Release);
+            }
+        }
+        Ok(())
+    }
+
+    fn OnChannelVolumeChanged(
+        &self,
+        _channelcount: u32,
+        _newchannelvolumearray: *const f32,
+        _changedchannel: u32,
+        _eventcontext: *const GUID,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnGroupingParamChanged(
+        &self,
+        _newgroupingparam: *const GUID,
+        _eventcontext: *const GUID,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnStateChanged(
+        &self,
+        _newstate: windows::Win32::Media::Audio::AudioSessionState,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnSessionDisconnected(
+        &self,
+        _disconnectreason: windows::Win32::Media::Audio::AudioSessionDisconnectReason,
+    ) -> windows::core::Result<()> {
+        self.disconnected.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
+struct ManagedSession {
+    key: SessionKey,
+    game_id: Option<String>,
+    control: IAudioSessionControl2,
+    volume: ISimpleAudioVolume,
+    events: IAudioSessionEvents,
+    external_change: Arc<AtomicBool>,
+    disconnected: Arc<AtomicBool>,
+    writing: Arc<AtomicBool>,
+    collision: Arc<AtomicBool>,
+    baseline: Option<Baseline>,
+    resumed_from_journal: bool,
+    cleanup_pending: bool,
+    cleanup_notice: bool,
+    restore_failed: bool,
+    restore_notice: bool,
+    information_paused: bool,
+    phase: Phase,
+    last_state: AudioState,
+    pending_state: Option<AudioState>,
+}
+
+struct SessionUpdateContext<'a> {
+    now: Instant,
+    config: Option<&'a BackgroundMuteGame>,
+    focused_game: Option<&'a str>,
+    foreground_known: bool,
+    game_window_present: bool,
+    unfocused_since: Option<Instant>,
+}
+
+struct AudioWriteGuard(Arc<AtomicBool>);
+
+impl AudioWriteGuard {
+    fn new(writing: Arc<AtomicBool>) -> Self {
+        writing.store(true, Ordering::Release);
+        Self(writing)
+    }
+}
+
+impl Drop for AudioWriteGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl ManagedSession {
+    fn new(
+        snapshot: SessionSnapshot,
+        game_id: Option<String>,
+        recovery: Option<&AudioRestoreRecord>,
+    ) -> windows::core::Result<Self> {
+        let external_change = Arc::new(AtomicBool::new(false));
+        let disconnected = Arc::new(AtomicBool::new(false));
+        let writing = Arc::new(AtomicBool::new(false));
+        let collision = Arc::new(AtomicBool::new(false));
+        let events: IAudioSessionEvents = SessionEvents {
+            external_change: Arc::clone(&external_change),
+            disconnected: Arc::clone(&disconnected),
+            writing: Arc::clone(&writing),
+            collision: Arc::clone(&collision),
+        }
+        .into();
+        unsafe {
+            snapshot.control.RegisterAudioSessionNotification(&events)?;
+        }
+
+        let mut session = Self {
+            key: snapshot.key,
+            game_id,
+            control: snapshot.control,
+            volume: snapshot.volume,
+            events,
+            external_change,
+            disconnected,
+            writing,
+            collision,
+            baseline: None,
+            resumed_from_journal: recovery.is_some(),
+            cleanup_pending: false,
+            cleanup_notice: false,
+            restore_failed: false,
+            restore_notice: false,
+            information_paused: false,
+            phase: Phase::Unmanaged,
+            last_state: snapshot.state,
+            pending_state: None,
+        };
+        if let Some(record) = recovery {
+            session.baseline = Some(Baseline {
+                volume: record.original_volume,
+                muted: record.original_muted,
+            });
+            session.last_state = snapshot.state;
+            session.phase = if snapshot.state.muted {
+                Phase::Muted
+            } else {
+                Phase::FadingOut {
+                    started: Instant::now(),
+                    from: snapshot.state.volume,
+                }
+            };
+        }
+        Ok(session)
+    }
+
+    fn controlled(&self) -> bool {
+        self.baseline.is_some() && !matches!(self.phase, Phase::ExternallyModified)
+    }
+
+    fn read_state(&self) -> windows::core::Result<AudioState> {
+        self.mark_invalidated((|| unsafe {
+            Ok(AudioState {
+                volume: self.volume.GetMasterVolume()?,
+                muted: self.volume.GetMute()?.0 != 0,
+            })
+        })())
+    }
+
+    fn mark_invalidated<T>(&self, result: windows::core::Result<T>) -> windows::core::Result<T> {
+        if result
+            .as_ref()
+            .is_err_and(|error| error.code() == AUDCLNT_E_DEVICE_INVALIDATED)
+        {
+            self.disconnected.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    fn expected_state_matches(&self, current: AudioState) -> bool {
+        state_matches_any(current, self.last_state, self.pending_state)
+    }
+
+    fn check_before_write(&self, expected: AudioState) -> Result<(), String> {
+        let current = self.read_state().map_err(|error| error.to_string())?;
+        if !current.matches(expected) {
+            self.external_change.store(true, Ordering::Release);
+        }
+        if self.external_change.load(Ordering::Acquire) {
+            self.collision.store(true, Ordering::Release);
+            return Err("external_change_detected".to_owned());
+        }
+        Ok(())
+    }
+
+    fn rebind(
+        &mut self,
+        snapshot: SessionSnapshot,
+        journal: &mut Option<AudioRestoreJournal>,
+        errors: &mut ErrorLog,
+    ) -> windows::core::Result<Self> {
+        let current = snapshot.state;
+        let game_id = snapshot.game_id.clone();
+        let mut replacement = Self::new(snapshot, game_id, None)?;
+        if self.collision.swap(false, Ordering::AcqRel) {
+            replacement.collision.store(true, Ordering::Release);
+        }
+        let notified = self.external_change.swap(false, Ordering::AcqRel);
+        if self.controlled()
+            && external_change_detected(notified, current, self.last_state, self.pending_state)
+        {
+            self.cancel_for_external_change(journal, errors);
+        } else if notified {
+            replacement.external_change.store(true, Ordering::Release);
+        }
+        replacement.baseline = self.baseline;
+        replacement.pending_state = self.pending_state;
+        replacement.last_state = self.last_state;
+        replacement.phase = self.phase;
+        replacement.resumed_from_journal = self.resumed_from_journal;
+        replacement.cleanup_pending = self.cleanup_pending;
+        replacement.cleanup_notice = self.cleanup_notice;
+        replacement.restore_failed = self.restore_failed;
+        replacement.restore_notice = self.restore_notice;
+        replacement.information_paused = self.information_paused;
+        Ok(replacement)
+    }
+
+    fn pause_for_information(
+        &mut self,
+        journal: &mut Option<AudioRestoreJournal>,
+        errors: &mut ErrorLog,
+    ) {
+        self.information_paused = true;
+        if self.controlled() {
+            match self.read_state() {
+                Ok(current) => {
+                    self.detect_external_change(current, journal, errors);
+                }
+                Err(error) => errors.log(format!("read-audio-{}", self.key.identifier), error),
+            }
+        } else if self.external_change.swap(false, Ordering::AcqRel) {
+            self.phase = Phase::ExternallyModified;
+        }
+    }
+
+    fn cancel_for_external_change(
+        &mut self,
+        journal: &mut Option<AudioRestoreJournal>,
+        errors: &mut ErrorLog,
+    ) {
+        self.baseline = None;
+        self.pending_state = None;
+        self.resumed_from_journal = false;
+        self.restore_failed = false;
+        self.phase = Phase::ExternallyModified;
+        self.cleanup_pending = true;
+        self.retry_external_cleanup(journal, errors);
+        if self.cleanup_pending {
+            self.cleanup_notice = true;
+        }
+    }
+
+    fn retry_external_cleanup(
+        &mut self,
+        journal: &mut Option<AudioRestoreJournal>,
+        errors: &mut ErrorLog,
+    ) {
+        if !self.cleanup_pending {
+            return;
+        }
+        if let Some(journal) = journal.as_mut() {
+            if let Err(error) =
+                journal.mark_external(&self.key.identifier, &self.key.executable_path)
+            {
+                errors.log("journal-external", error);
+            }
+            match journal.delete(&self.key.identifier, &self.key.executable_path) {
+                Ok(()) => self.cleanup_pending = false,
+                Err(error) => errors.log("journal-delete-external", error),
+            }
+        } else {
+            errors.log(
+                "journal-external-unavailable",
+                "Audio restore journal is unavailable",
+            );
+        }
+    }
+
+    fn detect_external_change(
+        &mut self,
+        current: AudioState,
+        journal: &mut Option<AudioRestoreJournal>,
+        errors: &mut ErrorLog,
+    ) -> bool {
+        if !self.controlled() {
+            self.external_change.store(false, Ordering::Release);
+            return false;
+        }
+
+        let notified = self.external_change.swap(false, Ordering::AcqRel);
+        if external_change_detected(notified, current, self.last_state, self.pending_state) {
+            self.cancel_for_external_change(journal, errors);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn restore_error(&mut self, error: String, errors: &mut ErrorLog) {
+        if error == "external_change_detected" {
+            return;
+        }
+        errors.log(format!("restore-audio-{}", self.key.identifier), &error);
+        if !self.restore_failed {
+            self.restore_notice = true;
+            self.restore_failed = true;
+        }
+    }
+
+    fn record(&self) -> Result<AudioRestoreRecord, String> {
+        let baseline = self
+            .baseline
+            .ok_or_else(|| "Audio session has no restore baseline".to_owned())?;
+        Ok(AudioRestoreRecord {
+            session_identifier: self.key.identifier.clone(),
+            executable_path: self.key.executable_path.clone(),
+            game_id: self.game_id.clone(),
+            original_volume: baseline.volume,
+            original_muted: baseline.muted,
+            last_volume: self.last_state.volume,
+            last_muted: self.last_state.muted,
+            pending_volume: self.pending_state.map(|state| state.volume),
+            pending_muted: self.pending_state.map(|state| state.muted),
+            externally_modified: false,
+            manual_review: false,
+        })
+    }
+
+    fn apply_volume(
+        &mut self,
+        target: f32,
+        journal: &mut Option<AudioRestoreJournal>,
+    ) -> Result<(), String> {
+        let current = self.read_state().map_err(|error| error.to_string())?;
+        if !self.controlled() {
+            return Ok(());
+        }
+        if !self.expected_state_matches(current) || self.external_change.load(Ordering::Acquire) {
+            return Err("external_change_detected".to_owned());
+        }
+        self.reconcile_pending(current, journal)?;
+        if (current.volume - target).abs() <= VOLUME_EPSILON {
+            return Ok(());
+        }
+        let journal = journal
+            .as_mut()
+            .ok_or_else(|| "Audio restore journal is unavailable".to_owned())?;
+        let target_state = AudioState {
+            volume: target.clamp(0.0, 1.0),
+            muted: current.muted,
+        };
+        let _writing = AudioWriteGuard::new(Arc::clone(&self.writing));
+        journal
+            .begin_change(&self.record()?, target_state.volume, target_state.muted)
+            .map_err(|error| error.to_string())?;
+        self.pending_state = Some(target_state);
+        self.check_before_write(current)?;
+        self.mark_invalidated(unsafe {
+            self.volume
+                .SetMasterVolume(target_state.volume, &PRIMULA_AUDIO_EVENT_CONTEXT)
+        })
+        .map_err(|error| error.to_string())?;
+        journal
+            .complete_change(
+                &self.key.identifier,
+                &self.key.executable_path,
+                target_state.volume,
+                target_state.muted,
+            )
+            .map_err(|error| error.to_string())?;
+        self.last_state = target_state;
+        self.pending_state = None;
+        Ok(())
+    }
+
+    fn apply_mute(
+        &mut self,
+        target: bool,
+        journal: &mut Option<AudioRestoreJournal>,
+    ) -> Result<(), String> {
+        let current = self.read_state().map_err(|error| error.to_string())?;
+        if !self.controlled() {
+            return Ok(());
+        }
+        if !self.expected_state_matches(current) || self.external_change.load(Ordering::Acquire) {
+            return Err("external_change_detected".to_owned());
+        }
+        self.reconcile_pending(current, journal)?;
+        if current.muted == target {
+            return Ok(());
+        }
+        let journal = journal
+            .as_mut()
+            .ok_or_else(|| "Audio restore journal is unavailable".to_owned())?;
+        let target_state = AudioState {
+            volume: current.volume,
+            muted: target,
+        };
+        let _writing = AudioWriteGuard::new(Arc::clone(&self.writing));
+        journal
+            .begin_change(&self.record()?, target_state.volume, target_state.muted)
+            .map_err(|error| error.to_string())?;
+        self.pending_state = Some(target_state);
+        self.check_before_write(current)?;
+        self.mark_invalidated(unsafe {
+            self.volume
+                .SetMute(target_state.muted, &PRIMULA_AUDIO_EVENT_CONTEXT)
+        })
+        .map_err(|error| error.to_string())?;
+        journal
+            .complete_change(
+                &self.key.identifier,
+                &self.key.executable_path,
+                target_state.volume,
+                target_state.muted,
+            )
+            .map_err(|error| error.to_string())?;
+        self.last_state = target_state;
+        self.pending_state = None;
+        Ok(())
+    }
+
+    fn start_fade_out(&mut self, current: AudioState, now: Instant) {
+        if self.baseline.is_none() {
+            if !should_fade_out(current) {
+                return;
+            }
+            self.baseline = Some(Baseline {
+                volume: current.volume,
+                muted: current.muted,
+            });
+            self.last_state = current;
+        }
+        self.phase = Phase::FadingOut {
+            started: now,
+            from: current.volume,
+        };
+    }
+
+    fn start_fade_in(
+        &mut self,
+        current: AudioState,
+        now: Instant,
+        journal: &mut Option<AudioRestoreJournal>,
+    ) -> Result<(), String> {
+        let Some(baseline) = self.baseline else {
+            self.phase = Phase::Unmanaged;
+            return Ok(());
+        };
+        if current.muted != baseline.muted {
+            self.apply_mute(baseline.muted, journal)?;
+        }
+        let current = self.read_state().map_err(|error| error.to_string())?;
+        if (current.volume - baseline.volume).abs() <= VOLUME_EPSILON {
+            self.finish_restore(journal)?;
+        } else {
+            self.phase = Phase::FadingIn {
+                started: now,
+                from: current.volume,
+            };
+        }
+        Ok(())
+    }
+
+    fn finish_restore(&mut self, journal: &mut Option<AudioRestoreJournal>) -> Result<(), String> {
+        if let Some(baseline) = self.baseline {
+            self.apply_volume(baseline.volume, journal)?;
+            self.apply_mute(baseline.muted, journal)?;
+            let journal = journal
+                .as_mut()
+                .ok_or_else(|| "Audio restore journal is unavailable".to_owned())?;
+            journal
+                .delete(&self.key.identifier, &self.key.executable_path)
+                .map_err(|error| error.to_string())?;
+        }
+        self.baseline = None;
+        self.pending_state = None;
+        self.resumed_from_journal = false;
+        self.restore_failed = false;
+        self.phase = Phase::Unmanaged;
+        Ok(())
+    }
+
+    fn reconcile_pending(
+        &mut self,
+        current: AudioState,
+        journal: &mut Option<AudioRestoreJournal>,
+    ) -> Result<(), String> {
+        if self.pending_state.is_none() {
+            return Ok(());
+        }
+        let journal = journal
+            .as_mut()
+            .ok_or_else(|| "Audio restore journal is unavailable".to_owned())?;
+        journal
+            .complete_change(
+                &self.key.identifier,
+                &self.key.executable_path,
+                current.volume,
+                current.muted,
+            )
+            .map_err(|error| error.to_string())?;
+        self.last_state = current;
+        self.pending_state = None;
+        Ok(())
+    }
+
+    fn restore_step(
+        &mut self,
+        now: Instant,
+        journal: &mut Option<AudioRestoreJournal>,
+        errors: &mut ErrorLog,
+    ) -> Result<(), String> {
+        if !self.controlled() {
+            return Ok(());
+        }
+        let current = self.read_state().map_err(|error| error.to_string())?;
+        if self.detect_external_change(current, journal, errors) {
+            return Ok(());
+        }
+        if !matches!(self.phase, Phase::FadingIn { .. }) {
+            self.start_fade_in(current, now, journal)?;
+        }
+        let Some(baseline) = self.baseline else {
+            return Ok(());
+        };
+        if let Phase::FadingIn { started, from } = self.phase {
+            let volume = fade_value(
+                from,
+                baseline.volume,
+                now.saturating_duration_since(started),
+            );
+            self.apply_volume(volume, journal)?;
+            if now.saturating_duration_since(started) >= FADE_DURATION {
+                self.finish_restore(journal)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn update(
+        &mut self,
+        context: SessionUpdateContext<'_>,
+        journal: &mut Option<AudioRestoreJournal>,
+        errors: &mut ErrorLog,
+    ) {
+        if self.cleanup_pending {
+            return;
+        }
+        let SessionUpdateContext {
+            now,
+            config,
+            focused_game,
+            foreground_known,
+            game_window_present,
+            unfocused_since,
+        } = context;
+        if !foreground_known {
+            self.pause_for_information(journal, errors);
+            return;
+        }
+        let focused = config.is_some_and(|config| {
+            foreground_known && focused_game == Some(config.game_id.as_str())
+        });
+        let current = match self.read_state() {
+            Ok(current) => current,
+            Err(error) => {
+                if self.controlled()
+                    && (focused
+                        || !game_window_present
+                        || !foreground_known
+                        || config.is_none_or(|config| !config.enabled)
+                        || matches!(self.phase, Phase::FadingIn { .. }))
+                {
+                    self.restore_error(error.to_string(), errors);
+                } else {
+                    errors.log(format!("read-audio-{}", self.key.identifier), error);
+                }
+                return;
+            }
+        };
+        if matches!(self.phase, Phase::ExternallyModified) {
+            if focused && config.is_some_and(|config| config.enabled) {
+                self.phase = Phase::Unmanaged;
+            } else {
+                self.external_change.store(false, Ordering::Release);
+                return;
+            }
+        }
+        let notified = self.external_change.swap(false, Ordering::AcqRel);
+        if self.controlled()
+            && external_change_detected(notified, current, self.last_state, self.pending_state)
+        {
+            self.cancel_for_external_change(journal, errors);
+            return;
+        }
+        if should_suspend_after_external_change(notified, focused, foreground_known) {
+            self.phase = Phase::ExternallyModified;
+            return;
+        }
+
+        if std::mem::take(&mut self.information_paused) {
+            self.phase = match self.phase {
+                Phase::FadingOut { .. } => Phase::FadingOut {
+                    started: now,
+                    from: current.volume,
+                },
+                Phase::FadingIn { .. } => Phase::FadingIn {
+                    started: now,
+                    from: current.volume,
+                },
+                phase => phase,
+            };
+        }
+
+        if self.restore_failed {
+            let result = if game_window_present {
+                self.restore_step(now, journal, errors)
+            } else {
+                self.finish_restore(journal)
+            };
+            if let Err(error) = result {
+                self.restore_error(error, errors);
+            }
+            return;
+        }
+
+        if !game_window_present {
+            if self.controlled()
+                && let Err(error) = self.finish_restore(journal)
+            {
+                self.restore_error(error, errors);
+            }
+            return;
+        }
+
+        let Some(config) = config else {
+            if !self.controlled() {
+                return;
+            }
+            if let Err(error) = self.restore_step(now, journal, errors) {
+                self.restore_error(error, errors);
+            }
+            return;
+        };
+        if !config.enabled {
+            if self.controlled()
+                && let Err(error) = self.restore_step(now, journal, errors)
+            {
+                self.restore_error(error, errors);
+            }
+            return;
+        }
+
+        let unfocused_long_enough = delay_elapsed(unfocused_since, now, config.delay_seconds);
+
+        match self.phase {
+            Phase::ExternallyModified => {}
+            Phase::Unmanaged => {
+                if !focused && unfocused_long_enough {
+                    self.start_fade_out(current, now);
+                }
+            }
+            Phase::FadingOut { started, from } => {
+                if !focused {
+                    let volume = fade_value(from, 0.0, now.saturating_duration_since(started));
+                    if let Err(error) = self.apply_volume(volume, journal) {
+                        errors.log(format!("fade-out-audio-{}", self.key.identifier), error);
+                    } else if now.saturating_duration_since(started) >= FADE_DURATION {
+                        if let Err(error) = self.apply_mute(true, journal) {
+                            errors.log(format!("mute-audio-{}", self.key.identifier), error);
+                        } else {
+                            self.phase = Phase::Muted;
+                        }
+                    }
+                } else if let Err(error) = self.start_fade_in(current, now, journal) {
+                    self.restore_error(error, errors);
+                }
+            }
+            Phase::Muted => {
+                if focused && let Err(error) = self.start_fade_in(current, now, journal) {
+                    self.restore_error(error, errors);
+                }
+            }
+            Phase::FadingIn { started, from } => {
+                if !focused && unfocused_long_enough {
+                    self.start_fade_out(current, now);
+                } else {
+                    let target = self.baseline.map_or(from, |baseline| baseline.volume);
+                    let volume = fade_value(from, target, now.saturating_duration_since(started));
+                    if let Err(error) = self.apply_volume(volume, journal) {
+                        self.restore_error(error, errors);
+                    } else if now.saturating_duration_since(started) >= FADE_DURATION
+                        && let Err(error) = self.finish_restore(journal)
+                    {
+                        self.restore_error(error, errors);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Drop for ManagedSession {
+    fn drop(&mut self) {
+        if let Err(error) = unsafe {
+            self.control
+                .UnregisterAudioSessionNotification(&self.events)
+        } {
+            eprintln!("Failed to unregister audio session notification: {error}");
+        }
+    }
+}
+
+struct SessionSnapshot {
+    key: SessionKey,
+    control: IAudioSessionControl2,
+    volume: ISimpleAudioVolume,
+    state: AudioState,
+    game_id: Option<String>,
+}
+
+#[derive(Default)]
+struct SessionEnumeration {
+    snapshots: Vec<SessionSnapshot>,
+    seen_sessions: HashSet<String>,
+    complete_endpoints: HashSet<String>,
+}
+
+#[derive(Clone, Copy)]
+struct GameFocus {
+    focused: bool,
+    unfocused_since: Option<Instant>,
+}
+
+struct ForegroundProcessCache {
+    process_id: u32,
+    checked_at: Instant,
+    name: Result<String, String>,
+}
+
+struct SessionsUpdateContext<'a> {
+    now: Instant,
+    configs: Option<&'a [BackgroundMuteGame]>,
+    visible_games: Option<&'a HashSet<String>>,
+    uncertain_games: &'a HashSet<String>,
+    available_sessions: &'a HashSet<String>,
+    focused_game: Option<&'a str>,
+    foreground_known: bool,
+    game_focus: &'a HashMap<String, GameFocus>,
+}
+
+struct PendingReview {
+    record: AudioRestoreRecord,
+    marked: bool,
+    reported: bool,
+    acknowledged: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RecoveryDecision {
+    Delete,
+    ManualReview,
+    Resume,
+}
+
+fn recovery_decision(record: &AudioRestoreRecord, current: Option<AudioState>) -> RecoveryDecision {
+    if record.externally_modified {
+        return RecoveryDecision::Delete;
+    }
+    if record.manual_review {
+        return RecoveryDecision::ManualReview;
+    }
+    if record.pending_volume.is_some() != record.pending_muted.is_some() {
+        return RecoveryDecision::ManualReview;
+    }
+    let Some(current) = current else {
+        return RecoveryDecision::ManualReview;
+    };
+    if !record_matches_state(record, current) {
+        return RecoveryDecision::ManualReview;
+    }
+    if current.matches(AudioState {
+        volume: record.original_volume,
+        muted: record.original_muted,
+    }) {
+        RecoveryDecision::Delete
+    } else {
+        RecoveryDecision::Resume
+    }
+}
+
+fn update_sessions(
+    sessions: &mut HashMap<String, ManagedSession>,
+    context: SessionsUpdateContext<'_>,
+    journal: &mut Option<AudioRestoreJournal>,
+    errors: &mut ErrorLog,
+) {
+    for session in sessions.values_mut() {
+        if session.cleanup_pending {
+            continue;
+        }
+        if !context.available_sessions.contains(&session.key.identifier)
+            || session.disconnected.load(Ordering::Acquire)
+        {
+            session.information_paused = true;
+            continue;
+        }
+        if context.configs.is_none() || context.visible_games.is_none() || !context.foreground_known
+        {
+            session.pause_for_information(journal, errors);
+            continue;
+        }
+        if session
+            .game_id
+            .as_ref()
+            .is_some_and(|game_id| context.uncertain_games.contains(game_id))
+        {
+            session.pause_for_information(journal, errors);
+            continue;
+        }
+        let game_window_present = session.game_id.as_deref().is_some_and(|game_id| {
+            context
+                .visible_games
+                .is_some_and(|games| games.contains(game_id))
+        });
+        let config = session.game_id.as_deref().and_then(|game_id| {
+            context
+                .configs
+                .and_then(|configs| configs.iter().find(|config| config.game_id == game_id))
+        });
+        let unfocused_since = session
+            .game_id
+            .as_deref()
+            .and_then(|game_id| context.game_focus.get(game_id))
+            .and_then(|focus| focus.unfocused_since);
+        session.update(
+            SessionUpdateContext {
+                now: context.now,
+                config,
+                focused_game: context.focused_game,
+                foreground_known: context.foreground_known,
+                game_window_present,
+                unfocused_since,
+            },
+            journal,
+            errors,
+        );
+    }
+}
+
+struct AudioEngine {
+    app: tauri::AppHandle,
+    journal: Option<AudioRestoreJournal>,
+    sessions: HashMap<String, ManagedSession>,
+    game_focus: HashMap<String, GameFocus>,
+    foreground_process_cache: Option<ForegroundProcessCache>,
+    configs: Option<Vec<BackgroundMuteGame>>,
+    visible_games: Option<HashSet<String>>,
+    uncertain_games: HashSet<String>,
+    available_sessions: HashSet<String>,
+    pending_reviews: HashMap<String, PendingReview>,
+    pending_record_deletions: HashMap<String, AudioRestoreRecord>,
+    reviewed_sessions: HashSet<String>,
+    game_titles: HashMap<String, String>,
+    startup_recovery_complete: bool,
+    information_failure_reported: bool,
+    next_startup_retry: Instant,
+    next_session_refresh: Instant,
+    next_config_refresh: Instant,
+    next_cleanup_retry: Instant,
+    errors: ErrorLog,
+}
+
+impl AudioEngine {
+    fn new(app: tauri::AppHandle) -> Self {
+        Self {
+            app,
+            journal: None,
+            sessions: HashMap::new(),
+            game_focus: HashMap::new(),
+            foreground_process_cache: None,
+            configs: None,
+            visible_games: None,
+            uncertain_games: HashSet::new(),
+            available_sessions: HashSet::new(),
+            pending_reviews: HashMap::new(),
+            pending_record_deletions: HashMap::new(),
+            reviewed_sessions: HashSet::new(),
+            game_titles: HashMap::new(),
+            startup_recovery_complete: false,
+            information_failure_reported: false,
+            next_startup_retry: Instant::now(),
+            next_session_refresh: Instant::now(),
+            next_config_refresh: Instant::now(),
+            next_cleanup_retry: Instant::now(),
+            errors: ErrorLog::default(),
+        }
+    }
+
+    fn ensure_journal(&mut self) {
+        if self.journal.is_some() {
+            return;
+        }
+        match AudioRestoreJournal::open(&self.app) {
+            Ok(journal) => self.journal = journal,
+            Err(error) => self.errors.log("open-audio-journal", error),
+        }
+    }
+
+    fn report_notices(&mut self) {
+        let notices = self.app.state::<AudioNotices>();
+        for session in self.sessions.values_mut() {
+            if session.collision.swap(false, Ordering::AcqRel)
+                && let Err(error) = notices.report_collision(&session.key.executable_path)
+            {
+                session.collision.store(true, Ordering::Release);
+                self.errors.log("report-audio-collision", error);
+            }
+            if session.cleanup_notice {
+                match notices.report_cleanup_failure(&session.key.executable_path) {
+                    Ok(()) => session.cleanup_notice = false,
+                    Err(error) => self.errors.log("report-audio-cleanup-failure", error),
+                }
+            }
+            if session.restore_notice {
+                match notices.report_restore_failure(&session.key.executable_path) {
+                    Ok(()) => session.restore_notice = false,
+                    Err(error) => self.errors.log("report-audio-restore-failure", error),
+                }
+            }
+        }
+        for review in self.pending_reviews.values_mut() {
+            if !review.reported {
+                let title = review
+                    .record
+                    .game_id
+                    .as_ref()
+                    .and_then(|id| self.game_titles.get(id))
+                    .map(String::as_str);
+                match notices.report_manual_review(
+                    &review.record.executable_path,
+                    &review.record.session_identifier,
+                    title,
+                ) {
+                    Ok(()) => review.reported = true,
+                    Err(error) => self.errors.log("report-audio-review", error),
+                }
+            }
+        }
+    }
+
+    fn queue_manual_review(&mut self, record: AudioRestoreRecord) {
+        let identifier = record.session_identifier.clone();
+        if self.pending_reviews.contains_key(&identifier) {
+            return;
+        }
+        if record
+            .game_id
+            .as_ref()
+            .is_some_and(|id| !self.game_titles.contains_key(id))
+        {
+            match games::audio_game_titles(&self.app) {
+                Ok(games) => self
+                    .game_titles
+                    .extend(games.into_iter().map(|game| (game.game_id, game.title))),
+                Err(error) => self.errors.log("read-audio-game-titles", error),
+            }
+        }
+        let marked = if record.manual_review {
+            true
+        } else {
+            match self.journal.as_mut().map(|journal| {
+                journal.mark_manual_review(&record.session_identifier, &record.executable_path)
+            }) {
+                Some(Ok(())) => true,
+                Some(Err(error)) => {
+                    self.errors.log("mark-audio-review", error);
+                    false
+                }
+                None => {
+                    self.errors
+                        .log("mark-audio-review", "Audio restore journal is unavailable");
+                    false
+                }
+            }
+        };
+        if !marked
+            && let Err(error) = self
+                .app
+                .state::<AudioNotices>()
+                .report_cleanup_failure(&record.executable_path)
+        {
+            self.errors.log("report-audio-cleanup-failure", error);
+        }
+        self.pending_reviews.insert(
+            identifier,
+            PendingReview {
+                marked,
+                record,
+                reported: false,
+                acknowledged: false,
+            },
+        );
+    }
+
+    fn retry_pending_records(&mut self) {
+        let Some(journal) = self.journal.as_mut() else {
+            return;
+        };
+        for review in self
+            .pending_reviews
+            .values_mut()
+            .filter(|review| !review.marked)
+        {
+            match journal.mark_manual_review(
+                &review.record.session_identifier,
+                &review.record.executable_path,
+            ) {
+                Ok(()) => review.marked = true,
+                Err(error) => {
+                    self.errors.log("mark-audio-review", error);
+                    if let Err(error) = self
+                        .app
+                        .state::<AudioNotices>()
+                        .report_cleanup_failure(&review.record.executable_path)
+                    {
+                        self.errors.log("report-audio-cleanup-failure", error);
+                    }
+                }
+            }
+        }
+        let mut completed = Vec::new();
+        for (identifier, review) in self
+            .pending_reviews
+            .iter()
+            .filter(|(_, review)| review.acknowledged)
+        {
+            match journal.delete(identifier, &review.record.executable_path) {
+                Ok(()) => {
+                    completed.push((identifier.clone(), review.record.executable_path.clone()))
+                }
+                Err(error) => {
+                    self.errors.log("delete-audio-review", error);
+                    if let Err(error) = self
+                        .app
+                        .state::<AudioNotices>()
+                        .report_cleanup_failure(&review.record.executable_path)
+                    {
+                        self.errors.log("report-audio-cleanup-failure", error);
+                    }
+                }
+            }
+        }
+        for (identifier, path) in completed {
+            if let Err(error) = self
+                .app
+                .state::<AudioNotices>()
+                .clear_manual_review(&path, &identifier)
+            {
+                self.errors.log("clear-audio-review", error);
+                continue;
+            }
+            self.reviewed_sessions.insert(identifier.clone());
+            self.pending_reviews.remove(&identifier);
+        }
+        self.pending_record_deletions.retain(|_, record| {
+            match journal.delete(&record.session_identifier, &record.executable_path) {
+                Ok(()) => false,
+                Err(error) => {
+                    self.errors.log("delete-audio-record", error);
+                    if let Err(error) = self
+                        .app
+                        .state::<AudioNotices>()
+                        .report_cleanup_failure(&record.executable_path)
+                    {
+                        self.errors.log("report-audio-cleanup-failure", error);
+                    }
+                    true
+                }
+            }
+        });
+    }
+
+    fn acknowledge_review(
+        &mut self,
+        identifier: &str,
+        executable_path: &str,
+    ) -> Result<(), String> {
+        let review = self
+            .pending_reviews
+            .get_mut(identifier)
+            .ok_or("Audio review is unavailable")?;
+        if review.record.executable_path != executable_path {
+            return Err("Audio review executable does not match".to_owned());
+        }
+        review.acknowledged = true;
+        let journal = self
+            .journal
+            .as_mut()
+            .ok_or("Audio restore journal is unavailable")?;
+        journal
+            .delete(identifier, executable_path)
+            .map_err(|error| error.to_string())?;
+        self.reviewed_sessions.insert(identifier.to_owned());
+        self.pending_reviews.remove(identifier);
+        Ok(())
+    }
+
+    fn refresh_configuration(&mut self, now: Instant) {
+        if now < self.next_config_refresh {
+            return;
+        }
+        self.next_config_refresh = now + CONFIG_REFRESH_INTERVAL;
+        let result = (|| {
+            let settings = self
+                .app
+                .state::<SettingsState>()
+                .get()
+                .map_err(|error| error.to_string())?;
+            let mute = settings.background_mute;
+            games::background_mute_games(&self.app, mute.enabled(), mute.delay_seconds())
+        })();
+        match result {
+            Ok(configs) => {
+                if self.configs.as_ref() != Some(&configs) {
+                    self.next_session_refresh = now;
+                    self.visible_games = None;
+                    self.uncertain_games.clear();
+                }
+                self.configs = Some(configs);
+            }
+            Err(error) => {
+                self.configs = None;
+                self.visible_games = None;
+                self.uncertain_games.clear();
+                self.errors.log("load-audio-configuration", error);
+            }
+        }
+    }
+
+    fn recover(&mut self) {
+        if self.journal.is_none() {
+            match AudioRestoreJournal::open(&self.app) {
+                Ok(Some(journal)) => self.journal = Some(journal),
+                Ok(None) => {
+                    self.startup_recovery_complete = true;
+                    return;
+                }
+                Err(error) => {
+                    self.errors.log("open-audio-journal", error);
+                    if let Err(error) = self.app.state::<AudioNotices>().report_journal_failure() {
+                        self.errors.log("report-audio-journal-failure", error);
+                    }
+                    return;
+                }
+            }
+        }
+        let records = match self.journal.as_ref().map(AudioRestoreJournal::records) {
+            Some(Ok(records)) => records,
+            Some(Err(error)) => {
+                self.errors.log("read-audio-journal", error);
+                if let Err(error) = self.app.state::<AudioNotices>().report_journal_failure() {
+                    self.errors.log("report-audio-journal-failure", error);
+                }
+                return;
+            }
+            None => return,
+        };
+        match games::audio_game_titles(&self.app) {
+            Ok(games) => {
+                self.game_titles = games
+                    .into_iter()
+                    .map(|game| (game.game_id, game.title))
+                    .collect();
+            }
+            Err(error) => self.errors.log("read-audio-game-titles", error),
+        }
+        if records.is_empty() {
+            self.startup_recovery_complete = true;
+            return;
+        }
+        let enumeration = match enumerate_sessions(&[], &mut self.errors) {
+            Ok(sessions) => sessions,
+            Err(error) => {
+                self.errors.log("enumerate-audio-recovery", error);
+                SessionEnumeration::default()
+            }
+        };
+        let mut snapshots = enumeration
+            .snapshots
+            .into_iter()
+            .map(|snapshot| (snapshot.key.identifier.clone(), snapshot))
+            .collect::<HashMap<_, _>>();
+        for record in records {
+            if recovery_decision(&record, None) == RecoveryDecision::Delete {
+                self.delete_record(&record);
+                continue;
+            }
+            if record.manual_review {
+                self.queue_manual_review(record);
+                continue;
+            }
+            let Some(snapshot) = snapshots.remove(&record.session_identifier) else {
+                self.queue_manual_review(record);
+                continue;
+            };
+            match games::same_executable(&record.executable_path, &snapshot.key.executable_path) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.queue_manual_review(record);
+                    continue;
+                }
+                Err(error) => {
+                    self.errors.log("match-audio-recovery", error);
+                    self.queue_manual_review(record);
+                    continue;
+                }
+            }
+            match recovery_decision(&record, Some(snapshot.state)) {
+                RecoveryDecision::Delete => {
+                    self.delete_record(&record);
+                    continue;
+                }
+                RecoveryDecision::ManualReview => {
+                    self.queue_manual_review(record);
+                    continue;
+                }
+                RecoveryDecision::Resume => {}
+            }
+            match ManagedSession::new(snapshot, record.game_id.clone(), Some(&record)) {
+                Ok(session) => {
+                    self.sessions
+                        .insert(session.key.identifier.clone(), session);
+                }
+                Err(error) => {
+                    self.errors.log("register-audio-recovery", error);
+                    self.queue_manual_review(record);
+                }
+            }
+        }
+        self.startup_recovery_complete = true;
+        self.report_notices();
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        self.report_notices();
+        if !self.startup_recovery_complete {
+            if now >= self.next_startup_retry {
+                self.next_startup_retry = now + CONFIG_REFRESH_INTERVAL;
+                self.recover();
+            }
+            if !self.startup_recovery_complete {
+                return;
+            }
+        }
+        self.refresh_configuration(now);
+        self.ensure_journal();
+        if now >= self.next_cleanup_retry {
+            self.next_cleanup_retry = now + CLEANUP_RETRY_INTERVAL;
+            for session in self.sessions.values_mut() {
+                session.retry_external_cleanup(&mut self.journal, &mut self.errors);
+            }
+            self.retry_pending_records();
+        }
+
+        let config_available = self.configs.is_some();
+        let configs = self.configs.clone().unwrap_or_default();
+        let mut session_enumeration = None;
+        if now >= self.next_session_refresh {
+            self.next_session_refresh = now + SESSION_REFRESH_INTERVAL;
+            match enumerate_sessions(&configs, &mut self.errors) {
+                Ok(enumeration) => {
+                    self.available_sessions = enumeration
+                        .snapshots
+                        .iter()
+                        .map(|snapshot| snapshot.key.identifier.clone())
+                        .collect();
+                    for snapshot in enumeration.snapshots {
+                        self.sync_session(snapshot);
+                    }
+                    session_enumeration =
+                        Some((enumeration.complete_endpoints, enumeration.seen_sessions));
+                }
+                Err(error) => {
+                    self.available_sessions.clear();
+                    self.errors.log("enumerate-audio-sessions", error);
+                }
+            }
+            self.visible_games = if config_available {
+                match enumerate_windows().and_then(|windows| list_game_windows(&configs, &windows))
+                {
+                    Ok(visibility) => {
+                        self.uncertain_games = visibility.uncertain;
+                        if !self.uncertain_games.is_empty() {
+                            self.errors.log(
+                                "identify-game-windows",
+                                "Could not identify some game windows",
+                            );
+                        }
+                        Some(visibility.visible)
+                    }
+                    Err(error) => {
+                        self.uncertain_games.clear();
+                        self.errors.log("enumerate-game-windows", error);
+                        None
+                    }
+                }
+            } else {
+                self.uncertain_games.clear();
+                None
+            };
+        }
+
+        let foreground = if config_available {
+            match foreground_game(&configs, &mut self.foreground_process_cache, now) {
+                Ok(game_id) => Some(game_id),
+                Err(error) => {
+                    self.errors.log("identify-foreground-game", error);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let foreground_known = config_available && foreground.is_some();
+        let information_available = foreground_known && self.visible_games.is_some();
+        if let (true, Some(visible_games)) = (foreground_known, self.visible_games.clone()) {
+            self.update_game_focus(
+                &configs,
+                &visible_games,
+                foreground.as_ref().and_then(Option::as_deref),
+                now,
+            );
+        } else {
+            self.game_focus.clear();
+        }
+        if information_available
+            && let Some((complete_endpoints, seen_sessions)) = session_enumeration
+        {
+            let manual_records = remove_missing_sessions(
+                &mut self.sessions,
+                &complete_endpoints,
+                &seen_sessions,
+                &self.uncertain_games,
+                &mut self.journal,
+                &mut self.errors,
+            );
+            for record in manual_records {
+                self.queue_manual_review(record);
+            }
+        }
+        let notices = self.app.state::<AudioNotices>();
+        let information_incomplete = !information_available || !self.uncertain_games.is_empty();
+        if information_incomplete && !self.information_failure_reported {
+            match notices.report_information_failure() {
+                Ok(()) => self.information_failure_reported = true,
+                Err(error) => self.errors.log("report-audio-information-failure", error),
+            }
+        } else if !information_incomplete && self.information_failure_reported {
+            match notices.clear_information_failure() {
+                Ok(()) => self.information_failure_reported = false,
+                Err(error) => self.errors.log("clear-audio-information-failure", error),
+            }
+        }
+
+        update_sessions(
+            &mut self.sessions,
+            SessionsUpdateContext {
+                now,
+                configs: self.configs.as_deref(),
+                visible_games: self.visible_games.as_ref(),
+                uncertain_games: &self.uncertain_games,
+                available_sessions: &self.available_sessions,
+                focused_game: foreground.as_ref().and_then(Option::as_deref),
+                foreground_known,
+                game_focus: &self.game_focus,
+            },
+            &mut self.journal,
+            &mut self.errors,
+        );
+        self.report_notices();
+    }
+
+    fn update_game_focus(
+        &mut self,
+        configs: &[BackgroundMuteGame],
+        visible_games: &HashSet<String>,
+        focused_game: Option<&str>,
+        now: Instant,
+    ) {
+        let configured_ids = configs
+            .iter()
+            .filter(|config| visible_games.contains(&config.game_id))
+            .map(|config| config.game_id.as_str())
+            .collect::<HashSet<_>>();
+        self.game_focus
+            .retain(|game_id, _| configured_ids.contains(game_id.as_str()));
+        for config in configs
+            .iter()
+            .filter(|config| visible_games.contains(&config.game_id))
+        {
+            let focused = focused_game == Some(config.game_id.as_str());
+            self.game_focus
+                .entry(config.game_id.clone())
+                .and_modify(|state| {
+                    if state.focused != focused {
+                        state.focused = focused;
+                        state.unfocused_since = (!focused).then_some(now);
+                    }
+                })
+                .or_insert(GameFocus {
+                    focused,
+                    unfocused_since: (!focused).then_some(now),
+                });
+        }
+    }
+
+    fn sync_session(&mut self, mut snapshot: SessionSnapshot) {
+        let identifier = snapshot.key.identifier.clone();
+        if self.pending_reviews.contains_key(&identifier)
+            || self.pending_record_deletions.contains_key(&identifier)
+        {
+            return;
+        }
+        if let Some(existing) = self.sessions.get_mut(&identifier)
+            && existing.key.executable_path == snapshot.key.executable_path
+        {
+            if self.configs.is_none() {
+                snapshot.game_id = existing.game_id.clone();
+            }
+            if existing.disconnected.load(Ordering::Acquire) {
+                match existing.rebind(snapshot, &mut self.journal, &mut self.errors) {
+                    Ok(replacement) => {
+                        self.sessions.insert(identifier, replacement);
+                    }
+                    Err(error) => self.errors.log("rebind-audio-session", error),
+                }
+            } else {
+                existing.game_id = snapshot.game_id;
+            }
+            return;
+        }
+        if self
+            .sessions
+            .get(&identifier)
+            .is_some_and(|session| session.cleanup_pending || session.cleanup_notice)
+        {
+            return;
+        }
+        self.sessions.remove(&identifier);
+
+        let recovery = match self.journal.as_ref().map(AudioRestoreJournal::records) {
+            Some(Ok(records)) => records
+                .into_iter()
+                .find(|record| record.session_identifier == identifier),
+            Some(Err(error)) => {
+                self.errors.log("read-audio-journal", error);
+                return;
+            }
+            None => return,
+        };
+        if let Some(record) = recovery {
+            if !record.externally_modified && !record.manual_review {
+                match games::same_executable(&record.executable_path, &snapshot.key.executable_path)
+                {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        self.queue_manual_review(record);
+                        return;
+                    }
+                    Err(error) => {
+                        self.errors.log("match-audio-recovery", error);
+                        self.queue_manual_review(record);
+                        return;
+                    }
+                }
+            }
+            match recovery_decision(&record, Some(snapshot.state)) {
+                RecoveryDecision::Delete => {
+                    self.delete_record(&record);
+                    return;
+                }
+                RecoveryDecision::ManualReview => {
+                    self.queue_manual_review(record);
+                    return;
+                }
+                RecoveryDecision::Resume => {}
+            }
+            match ManagedSession::new(snapshot, record.game_id.clone(), Some(&record)) {
+                Ok(session) => {
+                    self.sessions.insert(identifier, session);
+                }
+                Err(error) => self.errors.log("register-audio-recovery", error),
+            }
+            return;
+        }
+
+        let eligible_game = snapshot.game_id.as_deref().and_then(|game_id| {
+            self.configs
+                .as_deref()
+                .and_then(|configs| configs.iter().find(|game| game.game_id == game_id))
+        });
+        if !eligible_game.is_some_and(|game| game.enabled) {
+            return;
+        }
+        let game_id = snapshot.game_id.clone();
+        match ManagedSession::new(snapshot, game_id, None) {
+            Ok(mut session) => {
+                if self.reviewed_sessions.remove(&identifier) {
+                    session.phase = Phase::ExternallyModified;
+                }
+                self.sessions.insert(identifier, session);
+            }
+            Err(error) => self.errors.log("register-audio-session", error),
+        }
+    }
+
+    fn delete_record(&mut self, record: &AudioRestoreRecord) {
+        let deleted = match self
+            .journal
+            .as_mut()
+            .map(|journal| journal.delete(&record.session_identifier, &record.executable_path))
+        {
+            Some(Ok(())) => true,
+            Some(Err(error)) => {
+                self.errors.log("delete-audio-record", error);
+                false
+            }
+            None => {
+                self.errors.log(
+                    "delete-audio-record",
+                    "Audio restore journal is unavailable",
+                );
+                false
+            }
+        };
+        if !deleted {
+            self.pending_record_deletions
+                .insert(record.session_identifier.clone(), record.clone());
+            if let Err(error) = self
+                .app
+                .state::<AudioNotices>()
+                .report_cleanup_failure(&record.executable_path)
+            {
+                self.errors.log("report-audio-cleanup-failure", error);
+            }
+        }
+    }
+
+    fn restore_all(&mut self) -> Result<(), String> {
+        let start = Instant::now();
+        let deadline = start + FADE_DURATION + POLL_INTERVAL * 3;
+        let mut failures = HashMap::new();
+        if !self.startup_recovery_complete {
+            failures.insert(
+                "journal".to_owned(),
+                "Audio restore records could not be checked".to_owned(),
+            );
+        }
+        self.retry_pending_records();
+        for session in self.sessions.values_mut() {
+            session.retry_external_cleanup(&mut self.journal, &mut self.errors);
+            if session.cleanup_pending {
+                failures.insert(
+                    session.key.identifier.clone(),
+                    "External audio change record could not be cleared".to_owned(),
+                );
+                continue;
+            }
+            let current = match session.read_state() {
+                Ok(current) => current,
+                Err(error) => {
+                    if session.controlled() {
+                        failures.insert(session.key.identifier.clone(), error.to_string());
+                    }
+                    continue;
+                }
+            };
+            if session.detect_external_change(current, &mut self.journal, &mut self.errors) {
+                continue;
+            }
+            if session.controlled()
+                && let Err(error) = session.start_fade_in(current, start, &mut self.journal)
+            {
+                failures.insert(session.key.identifier.clone(), error);
+            }
+        }
+        while Instant::now() < deadline
+            && self.sessions.values().any(|session| session.controlled())
+        {
+            let now = Instant::now();
+            for session in self.sessions.values_mut() {
+                if session.controlled()
+                    && let Err(error) =
+                        session.restore_step(now, &mut self.journal, &mut self.errors)
+                {
+                    failures.insert(session.key.identifier.clone(), error);
+                }
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+        failures.retain(|identifier, _| {
+            identifier == "journal"
+                || self
+                    .sessions
+                    .get(identifier)
+                    .is_some_and(|session| session.controlled() || session.cleanup_pending)
+        });
+        for session in self
+            .sessions
+            .values()
+            .filter(|session| session.controlled())
+        {
+            failures
+                .entry(session.key.identifier.clone())
+                .or_insert_with(|| "restore fade did not finish".to_owned());
+        }
+        for session in self
+            .sessions
+            .values()
+            .filter(|session| session.cleanup_pending)
+        {
+            failures
+                .entry(session.key.identifier.clone())
+                .or_insert_with(|| "External audio change record could not be cleared".to_owned());
+        }
+        for (identifier, review) in &self.pending_reviews {
+            if !review.marked || review.acknowledged {
+                failures.insert(
+                    identifier.clone(),
+                    "Audio review record could not be saved or cleared".to_owned(),
+                );
+            }
+        }
+        for identifier in self.pending_record_deletions.keys() {
+            failures.insert(
+                identifier.clone(),
+                "Audio restore record could not be cleared".to_owned(),
+            );
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures
+                .into_iter()
+                .map(|(identifier, error)| format!("{identifier}: {error}"))
+                .collect::<Vec<_>>()
+                .join("; "))
+        }
+    }
+}
+
+#[derive(Default)]
+struct ErrorLog {
+    reported: HashSet<String>,
+}
+
+impl ErrorLog {
+    fn log(&mut self, key: impl Into<String>, error: impl std::fmt::Display) {
+        let key = key.into();
+        if self.reported.insert(key) {
+            eprintln!("Background audio control error: {error}");
+        }
+    }
+}
+
+fn remove_missing_sessions(
+    sessions: &mut HashMap<String, ManagedSession>,
+    available_endpoints: &HashSet<String>,
+    seen_sessions: &HashSet<String>,
+    uncertain_games: &HashSet<String>,
+    journal: &mut Option<AudioRestoreJournal>,
+    errors: &mut ErrorLog,
+) -> Vec<AudioRestoreRecord> {
+    let mut manual_records = Vec::new();
+    let missing: Vec<_> = sessions
+        .iter()
+        .filter(|(identifier, session)| {
+            available_endpoints.contains(&session.key.endpoint_id)
+                && !seen_sessions.contains(*identifier)
+                && !session
+                    .game_id
+                    .as_ref()
+                    .is_some_and(|game_id| uncertain_games.contains(game_id))
+        })
+        .map(|(identifier, _)| identifier.clone())
+        .collect();
+    for identifier in missing {
+        if let Some(mut session) = sessions.remove(&identifier) {
+            let mut needs_review = session.resumed_from_journal;
+            if session.controlled() {
+                match if needs_review {
+                    Err("Audio recovery session is unavailable".to_owned())
+                } else {
+                    session.read_state().map_err(|error| error.to_string())
+                } {
+                    Ok(current) if session.detect_external_change(current, journal, errors) => {}
+                    Ok(_) => {
+                        if let Err(error) = session.finish_restore(journal) {
+                            session.restore_error(error, errors);
+                        }
+                    }
+                    Err(error) => {
+                        errors.log(format!("read-audio-{identifier}"), error);
+                        needs_review = true;
+                    }
+                }
+            }
+            if needs_review && session.controlled() {
+                match journal.as_ref().map(AudioRestoreJournal::records) {
+                    Some(Ok(records)) => {
+                        if let Some(record) = records.into_iter().find(|record| {
+                            record.session_identifier == identifier
+                                && record.executable_path == session.key.executable_path
+                        }) {
+                            manual_records.push(record);
+                        }
+                        continue;
+                    }
+                    Some(Err(error)) => session.restore_error(error.to_string(), errors),
+                    None => session
+                        .restore_error("Audio restore journal is unavailable".to_owned(), errors),
+                }
+            }
+            if session.controlled()
+                || session.cleanup_pending
+                || session.cleanup_notice
+                || session.restore_notice
+            {
+                sessions.insert(identifier, session);
+            }
+        }
+    }
+    manual_records
+}
+
+fn enumerate_sessions(
+    configs: &[BackgroundMuteGame],
+    errors: &mut ErrorLog,
+) -> windows::core::Result<SessionEnumeration> {
+    let enumerator: IMMDeviceEnumerator =
+        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+    let devices = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)? };
+    let count = unsafe { devices.GetCount()? };
+    let mut result = SessionEnumeration::default();
+    for index in 0..count {
+        let device = match unsafe { devices.Item(index) } {
+            Ok(device) => device,
+            Err(error) => {
+                errors.log(format!("audio-endpoint-{index}"), error);
+                continue;
+            }
+        };
+        if let Err(error) = enumerate_device_sessions(&device, configs, errors, &mut result) {
+            errors.log(format!("enumerate-audio-endpoint-{index}"), error);
+        }
+    }
+    Ok(result)
+}
+
+fn enumerate_device_sessions(
+    device: &IMMDevice,
+    configs: &[BackgroundMuteGame],
+    errors: &mut ErrorLog,
+    result: &mut SessionEnumeration,
+) -> windows::core::Result<()> {
+    let endpoint_id = read_com_string(unsafe { device.GetId()? }).map_err(|error| {
+        windows::core::Error::new(windows::core::HRESULT(0x80004005_u32 as i32), error)
+    })?;
+    let manager: IAudioSessionManager2 = unsafe { device.Activate(CLSCTX_ALL, None)? };
+    let sessions: IAudioSessionEnumerator = unsafe { manager.GetSessionEnumerator()? };
+    let count = unsafe { sessions.GetCount()? };
+    let mut complete = true;
+    let mut process_paths: HashMap<u32, String> = HashMap::new();
+    for index in 0..count {
+        let session = match unsafe { sessions.GetSession(index) } {
+            Ok(session) => session,
+            Err(error) => {
+                complete = false;
+                errors.log(format!("audio-session-{endpoint_id}-{index}"), error);
+                continue;
+            }
+        };
+        let control: IAudioSessionControl2 = match session.cast() {
+            Ok(control) => control,
+            Err(error) => {
+                complete = false;
+                errors.log(
+                    format!("audio-session-control-{endpoint_id}-{index}"),
+                    error,
+                );
+                continue;
+            }
+        };
+        let state = match unsafe { control.GetState() } {
+            Ok(state) => state,
+            Err(error) => {
+                complete = false;
+                errors.log(format!("audio-session-state-{endpoint_id}-{index}"), error);
+                continue;
+            }
+        };
+        if state == AudioSessionStateExpired {
+            continue;
+        }
+        let instance_id = match unsafe { control.GetSessionInstanceIdentifier() } {
+            Ok(identifier) => match read_com_string(identifier) {
+                Ok(identifier) if !identifier.is_empty() => identifier,
+                Ok(_) => {
+                    complete = false;
+                    errors.log(
+                        format!("audio-session-id-{endpoint_id}-{index}"),
+                        "Windows returned an empty audio session identifier",
+                    );
+                    continue;
+                }
+                Err(error) => {
+                    complete = false;
+                    errors.log(format!("audio-session-id-{endpoint_id}-{index}"), error);
+                    continue;
+                }
+            },
+            Err(error) => {
+                complete = false;
+                errors.log(format!("audio-session-id-{endpoint_id}-{index}"), error);
+                continue;
+            }
+        };
+        let identifier = format!("{endpoint_id}::{instance_id}");
+        result.seen_sessions.insert(identifier.clone());
+        let process_id = match unsafe { control.GetProcessId() } {
+            Ok(process_id) if process_id != 0 => process_id,
+            Ok(_) => continue,
+            Err(error) => {
+                errors.log(format!("audio-session-process-{identifier}"), error);
+                continue;
+            }
+        };
+        let executable_path = match process_paths.get(&process_id) {
+            Some(path) => path.clone(),
+            None => match executable_path(process_id) {
+                Ok(path) => {
+                    process_paths.insert(process_id, path.clone());
+                    path
+                }
+                Err(ExecutablePathError::ProcessUnavailable) => continue,
+                Err(error) => {
+                    errors.log(
+                        format!("audio-process-path-{process_id}"),
+                        format!("{error:?}"),
+                    );
+                    continue;
+                }
+            },
+        };
+        let game_id = match find_game(&executable_path, configs) {
+            Ok(game_id) => game_id,
+            Err(error) => {
+                errors.log(format!("match-audio-game-{process_id}"), error);
+                continue;
+            }
+        };
+        let volume: ISimpleAudioVolume = match control.cast() {
+            Ok(volume) => volume,
+            Err(error) => {
+                errors.log(format!("audio-volume-interface-{identifier}"), error);
+                continue;
+            }
+        };
+        let audio_state = match unsafe {
+            volume.GetMasterVolume().and_then(|level| {
+                volume.GetMute().map(|muted| AudioState {
+                    volume: level,
+                    muted: muted.0 != 0,
+                })
+            })
+        } {
+            Ok(state) => state,
+            Err(error) => {
+                errors.log(format!("read-audio-state-{identifier}"), error);
+                continue;
+            }
+        };
+        result.snapshots.push(SessionSnapshot {
+            key: SessionKey {
+                endpoint_id: endpoint_id.clone(),
+                identifier,
+                executable_path,
+            },
+            control,
+            volume,
+            state: audio_state,
+            game_id,
+        });
+    }
+    if complete {
+        result.complete_endpoints.insert(endpoint_id);
+    }
+    Ok(())
+}
+
+fn find_game(path: &str, configs: &[BackgroundMuteGame]) -> Result<Option<String>, String> {
+    for config in configs {
+        if games::same_executable(path, &config.executable_path)? {
+            return Ok(Some(config.game_id.clone()));
+        }
+    }
+    Ok(None)
+}
+
+#[derive(Default)]
+struct GameWindowVisibility {
+    visible: HashSet<String>,
+    uncertain: HashSet<String>,
+}
+
+fn list_game_windows(
+    configs: &[BackgroundMuteGame],
+    windows: &[crate::windows::WindowInfo],
+) -> Result<GameWindowVisibility, String> {
+    let needs_processes = !configs.is_empty()
+        && windows.iter().any(|window| {
+            window.exe_path.is_none()
+                && !matches!(
+                    window.exe_path_error,
+                    Some(ExecutablePathError::ProcessUnavailable)
+                )
+        });
+    let processes = if needs_processes {
+        processes::list_processes().map_err(|error| error.to_string())?
+    } else {
+        Vec::new()
+    };
+    game_window_visibility(configs, windows, &processes, executable_path)
+}
+
+fn game_window_visibility(
+    configs: &[BackgroundMuteGame],
+    windows: &[crate::windows::WindowInfo],
+    processes: &[processes::ProcessInfo],
+    mut process_path: impl FnMut(u32) -> Result<String, ExecutablePathError>,
+) -> Result<GameWindowVisibility, String> {
+    let mut visibility = GameWindowVisibility::default();
+    if configs.is_empty() {
+        return Ok(visibility);
+    }
+    for window in windows {
+        if let Some(path) = window.exe_path.as_deref() {
+            if let Some(game_id) = find_game(path, configs)? {
+                visibility.visible.insert(game_id);
+            }
+        } else if !matches!(
+            window.exe_path_error,
+            Some(ExecutablePathError::ProcessUnavailable)
+        ) {
+            match processes
+                .iter()
+                .find(|process| process.id == window.process_id)
+            {
+                Some(process) if !process.name.is_empty() => {
+                    for config in configs {
+                        if games::executable_name_matches(&config.executable_path, &process.name)? {
+                            visibility.uncertain.insert(config.game_id.clone());
+                        }
+                    }
+                }
+                _ => match process_path(window.process_id) {
+                    Ok(path) => {
+                        if let Some(game_id) = find_game(&path, configs)? {
+                            visibility.visible.insert(game_id);
+                        }
+                    }
+                    Err(ExecutablePathError::ProcessUnavailable) => {}
+                    Err(error) => {
+                        return Err(format!(
+                            "Could not identify window process {}: {error:?}",
+                            window.process_id
+                        ));
+                    }
+                },
+            }
+        }
+    }
+    visibility
+        .uncertain
+        .retain(|game_id| !visibility.visible.contains(game_id));
+    Ok(visibility)
+}
+
+fn foreground_game(
+    configs: &[BackgroundMuteGame],
+    cache: &mut Option<ForegroundProcessCache>,
+    now: Instant,
+) -> Result<Option<String>, String> {
+    let process_id = match foreground_process_id() {
+        Ok(Some(process_id)) => process_id,
+        Ok(None) => {
+            *cache = None;
+            return Err("Foreground window is unavailable".to_owned());
+        }
+        Err(error) => {
+            *cache = None;
+            return Err(error);
+        }
+    };
+    let path = executable_path(process_id);
+    if path.is_ok()
+        || matches!(path, Err(ExecutablePathError::ProcessUnavailable))
+        || cache
+            .as_ref()
+            .is_some_and(|cached| cached.process_id != process_id)
+    {
+        *cache = None;
+    }
+    identify_foreground_game(configs, path, || {
+        cached_foreground_process_name(cache, process_id, now, || {
+            processes::list_processes().map_err(|error| error.to_string())
+        })
+    })
+}
+
+fn cached_foreground_process_name(
+    cache: &mut Option<ForegroundProcessCache>,
+    process_id: u32,
+    now: Instant,
+    list_processes: impl FnOnce() -> Result<Vec<processes::ProcessInfo>, String>,
+) -> Result<String, String> {
+    if let Some(cached) = cache
+        && cached.process_id == process_id
+        && now.saturating_duration_since(cached.checked_at) < SESSION_REFRESH_INTERVAL
+    {
+        return cached.name.clone();
+    }
+    let name = list_processes().and_then(|processes| {
+        processes
+            .into_iter()
+            .find(|process| process.id == process_id && !process.name.is_empty())
+            .map(|process| process.name)
+            .ok_or_else(|| format!("Could not identify foreground process {process_id}"))
+    });
+    *cache = Some(ForegroundProcessCache {
+        process_id,
+        checked_at: now,
+        name: name.clone(),
+    });
+    name
+}
+
+fn identify_foreground_game(
+    configs: &[BackgroundMuteGame],
+    path: Result<String, ExecutablePathError>,
+    process_name: impl FnOnce() -> Result<String, String>,
+) -> Result<Option<String>, String> {
+    match path {
+        Ok(path) => find_game(&path, configs),
+        Err(ExecutablePathError::ProcessUnavailable) => {
+            Err("Foreground process is unavailable".to_owned())
+        }
+        Err(error) => {
+            let name = process_name()?;
+            if name.is_empty() {
+                return Err("Foreground process name is unavailable".to_owned());
+            }
+            for config in configs {
+                if games::executable_name_matches(&config.executable_path, &name)? {
+                    return Err(format!("Could not identify foreground game: {error:?}"));
+                }
+            }
+            Ok(None)
+        }
+    }
+}
+
+fn record_matches_state(record: &AudioRestoreRecord, current: AudioState) -> bool {
+    current.matches(AudioState {
+        volume: record.last_volume,
+        muted: record.last_muted,
+    })
+}
+
+struct ComString(PWSTR);
+
+impl Drop for ComString {
+    fn drop(&mut self) {
+        unsafe {
+            CoTaskMemFree(Some(self.0.0.cast()));
+        }
+    }
+}
+
+fn read_com_string(value: PWSTR) -> Result<String, String> {
+    if value.0.is_null() {
+        return Err("Windows returned an empty audio session identifier".to_owned());
+    }
+    let allocation = ComString(value);
+    let mut length = 0;
+    unsafe {
+        while *allocation.0.0.add(length) != 0 {
+            length += 1;
+        }
+        String::from_utf16(std::slice::from_raw_parts(allocation.0.0, length))
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn fade_value(from: f32, to: f32, elapsed: Duration) -> f32 {
+    let progress = (elapsed.as_secs_f32() / FADE_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+    from + (to - from) * progress
+}
+
+fn state_matches_any(current: AudioState, last: AudioState, pending: Option<AudioState>) -> bool {
+    current.matches(last) || pending.is_some_and(|pending| current.matches(pending))
+}
+
+fn external_change_detected(
+    notified: bool,
+    current: AudioState,
+    last: AudioState,
+    pending: Option<AudioState>,
+) -> bool {
+    notified || !state_matches_any(current, last, pending)
+}
+
+fn should_fade_out(current: AudioState) -> bool {
+    !current.muted && current.volume > VOLUME_EPSILON
+}
+
+fn delay_elapsed(unfocused_since: Option<Instant>, now: Instant, delay_seconds: u8) -> bool {
+    unfocused_since.is_some_and(|since| {
+        now.saturating_duration_since(since) >= Duration::from_secs(delay_seconds.into())
+    })
+}
+
+fn should_suspend_after_external_change(
+    notified: bool,
+    focused: bool,
+    foreground_known: bool,
+) -> bool {
+    notified && (!foreground_known || !focused)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AudioState, AudioWriteGuard, ErrorLog, FADE_DURATION, GameFocus, ManagedSession,
+        PRIMULA_AUDIO_EVENT_CONTEXT, Phase, RecoveryDecision, SessionKey, SessionSnapshot,
+        SessionUpdateContext, SessionsUpdateContext, cached_foreground_process_name, delay_elapsed,
+        external_change_detected, fade_value, game_window_visibility, identify_foreground_game,
+        recovery_decision, remove_missing_sessions, should_fade_out,
+        should_suspend_after_external_change, update_sessions,
+    };
+    use crate::games::BackgroundMuteGame;
+    use crate::games::audio_restore_storage::{AudioRestoreJournal, AudioRestoreRecord};
+    use crate::windows::{ExecutablePathError, WindowInfo, processes::ProcessInfo};
+    use std::collections::{HashMap, HashSet};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Media::Audio::{
+        AUDCLNT_E_DEVICE_INVALIDATED, AudioSessionState, DisconnectReasonDeviceRemoval,
+        IAudioSessionControl_Impl, IAudioSessionControl2, IAudioSessionControl2_Impl,
+        IAudioSessionEvents, ISimpleAudioVolume, ISimpleAudioVolume_Impl,
+    };
+    use windows::core::{BOOL, GUID, HRESULT, PCWSTR, PWSTR, Ref, implement};
+
+    #[implement(IAudioSessionControl2, ISimpleAudioVolume)]
+    struct TestSession {
+        state: Arc<Mutex<AudioState>>,
+        invalid: Arc<AtomicBool>,
+        write_error: Option<HRESULT>,
+        read_count: AtomicUsize,
+        change_on_read: Option<(usize, AudioState)>,
+    }
+
+    impl ISimpleAudioVolume_Impl for TestSession_Impl {
+        fn SetMasterVolume(&self, volume: f32, _: *const GUID) -> windows::core::Result<()> {
+            if let Some(error) = self.write_error {
+                return Err(error.into());
+            }
+            self.state.lock().unwrap().volume = volume;
+            Ok(())
+        }
+
+        fn GetMasterVolume(&self) -> windows::core::Result<f32> {
+            if self.invalid.load(Ordering::Acquire) {
+                return Err(AUDCLNT_E_DEVICE_INVALIDATED.into());
+            }
+            let read_count = self.read_count.fetch_add(1, Ordering::AcqRel) + 1;
+            let mut state = self.state.lock().unwrap();
+            if let Some((change_at, changed)) = self.change_on_read
+                && read_count == change_at
+            {
+                *state = changed;
+            }
+            Ok(state.volume)
+        }
+
+        fn SetMute(&self, muted: BOOL, _: *const GUID) -> windows::core::Result<()> {
+            if let Some(error) = self.write_error {
+                return Err(error.into());
+            }
+            self.state.lock().unwrap().muted = muted.0 != 0;
+            Ok(())
+        }
+
+        fn GetMute(&self) -> windows::core::Result<BOOL> {
+            Ok(BOOL(self.state.lock().unwrap().muted as i32))
+        }
+    }
+
+    impl IAudioSessionControl_Impl for TestSession_Impl {
+        fn GetState(&self) -> windows::core::Result<AudioSessionState> {
+            unimplemented!()
+        }
+        fn GetDisplayName(&self) -> windows::core::Result<PWSTR> {
+            unimplemented!()
+        }
+        fn SetDisplayName(&self, _: &PCWSTR, _: *const GUID) -> windows::core::Result<()> {
+            unimplemented!()
+        }
+        fn GetIconPath(&self) -> windows::core::Result<PWSTR> {
+            unimplemented!()
+        }
+        fn SetIconPath(&self, _: &PCWSTR, _: *const GUID) -> windows::core::Result<()> {
+            unimplemented!()
+        }
+        fn GetGroupingParam(&self) -> windows::core::Result<GUID> {
+            unimplemented!()
+        }
+        fn SetGroupingParam(&self, _: *const GUID, _: *const GUID) -> windows::core::Result<()> {
+            unimplemented!()
+        }
+        fn RegisterAudioSessionNotification(
+            &self,
+            _: Ref<IAudioSessionEvents>,
+        ) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn UnregisterAudioSessionNotification(
+            &self,
+            _: Ref<IAudioSessionEvents>,
+        ) -> windows::core::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl IAudioSessionControl2_Impl for TestSession_Impl {
+        fn GetSessionIdentifier(&self) -> windows::core::Result<PWSTR> {
+            unimplemented!()
+        }
+        fn GetSessionInstanceIdentifier(&self) -> windows::core::Result<PWSTR> {
+            unimplemented!()
+        }
+        fn GetProcessId(&self) -> windows::core::Result<u32> {
+            unimplemented!()
+        }
+        fn IsSystemSoundsSession(&self) -> HRESULT {
+            unimplemented!()
+        }
+        fn SetDuckingPreference(&self, _: BOOL) -> windows::core::Result<()> {
+            unimplemented!()
+        }
+    }
+
+    fn test_snapshot(state: Arc<Mutex<AudioState>>, invalid: Arc<AtomicBool>) -> SessionSnapshot {
+        test_snapshot_with_write_error(state, invalid, None)
+    }
+
+    fn test_snapshot_with_write_error(
+        state: Arc<Mutex<AudioState>>,
+        invalid: Arc<AtomicBool>,
+        write_error: Option<HRESULT>,
+    ) -> SessionSnapshot {
+        test_snapshot_with_read_change(state, invalid, write_error, None)
+    }
+
+    fn test_snapshot_with_read_change(
+        state: Arc<Mutex<AudioState>>,
+        invalid: Arc<AtomicBool>,
+        write_error: Option<HRESULT>,
+        change_on_read: Option<(usize, AudioState)>,
+    ) -> SessionSnapshot {
+        let object = TestSession {
+            state: Arc::clone(&state),
+            invalid,
+            write_error,
+            read_count: AtomicUsize::new(0),
+            change_on_read,
+        };
+        let volume: ISimpleAudioVolume = object.into();
+        use windows::core::Interface;
+        let control: IAudioSessionControl2 = volume.cast().unwrap();
+        SessionSnapshot {
+            key: SessionKey {
+                endpoint_id: "endpoint".into(),
+                identifier: "endpoint::session".into(),
+                executable_path: r"C:\Games\game.exe".into(),
+            },
+            control,
+            volume,
+            state: *state.lock().unwrap(),
+            game_id: Some("game".into()),
+        }
+    }
+
+    fn test_session() -> (ManagedSession, Arc<Mutex<AudioState>>) {
+        let state = Arc::new(Mutex::new(AudioState {
+            volume: 0.8,
+            muted: false,
+        }));
+        let snapshot = test_snapshot(Arc::clone(&state), Arc::new(AtomicBool::new(false)));
+        (
+            ManagedSession::new(snapshot, Some("game".into()), None).unwrap(),
+            state,
+        )
+    }
+
+    fn resumed_session(
+        muted: bool,
+        journal: &mut Option<AudioRestoreJournal>,
+    ) -> (ManagedSession, Arc<Mutex<AudioState>>) {
+        let (mut original, state) = test_session();
+        original.start_fade_out(*state.lock().unwrap(), Instant::now());
+        original
+            .apply_volume(if muted { 0.0 } else { 0.4 }, journal)
+            .unwrap();
+        if muted {
+            original.apply_mute(true, journal).unwrap();
+        }
+        let record = journal.as_ref().unwrap().records().unwrap().remove(0);
+        drop(original);
+        let snapshot = test_snapshot(Arc::clone(&state), Arc::new(AtomicBool::new(false)));
+        let resumed = ManagedSession::new(snapshot, Some("game".into()), Some(&record)).unwrap();
+        (resumed, state)
+    }
+
+    #[test]
+    fn resumed_session_stays_muted_in_background_and_restores_when_focused() {
+        for initially_muted in [true, false] {
+            let mut journal = Some(AudioRestoreJournal::in_memory());
+            let (session, state) = resumed_session(initially_muted, &mut journal);
+            let mut sessions = HashMap::from([(session.key.identifier.clone(), session)]);
+            let configs = [BackgroundMuteGame {
+                game_id: "game".into(),
+                executable_path: r"C:\Games\game.exe".into(),
+                enabled: true,
+                delay_seconds: 30,
+            }];
+            let visible_games = HashSet::from(["game".to_owned()]);
+            let available_sessions = HashSet::from(["endpoint::session".to_owned()]);
+            let now = Instant::now();
+            let game_focus = HashMap::from([(
+                "game".to_owned(),
+                GameFocus {
+                    focused: false,
+                    unfocused_since: Some(now),
+                },
+            )]);
+            let mut errors = ErrorLog::default();
+            for time in [now, now + FADE_DURATION, now + FADE_DURATION * 2] {
+                update_sessions(
+                    &mut sessions,
+                    SessionsUpdateContext {
+                        now: time,
+                        configs: Some(&configs),
+                        visible_games: Some(&visible_games),
+                        uncertain_games: &HashSet::new(),
+                        available_sessions: &available_sessions,
+                        focused_game: None,
+                        foreground_known: true,
+                        game_focus: &game_focus,
+                    },
+                    &mut journal,
+                    &mut errors,
+                );
+            }
+            assert!(state.lock().unwrap().matches(AudioState {
+                volume: 0.0,
+                muted: true,
+            }));
+            assert!(sessions["endpoint::session"].controlled());
+            assert_eq!(journal.as_ref().unwrap().records().unwrap().len(), 1);
+
+            let focused_at = now + FADE_DURATION * 3;
+            for time in [focused_at, focused_at + FADE_DURATION] {
+                update_sessions(
+                    &mut sessions,
+                    SessionsUpdateContext {
+                        now: time,
+                        configs: Some(&configs),
+                        visible_games: Some(&visible_games),
+                        uncertain_games: &HashSet::new(),
+                        available_sessions: &available_sessions,
+                        focused_game: Some("game"),
+                        foreground_known: true,
+                        game_focus: &game_focus,
+                    },
+                    &mut journal,
+                    &mut errors,
+                );
+            }
+            assert!(state.lock().unwrap().matches(AudioState {
+                volume: 0.8,
+                muted: false,
+            }));
+            assert!(!sessions["endpoint::session"].controlled());
+            assert!(journal.unwrap().records().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn resumed_session_restores_when_disabled_or_game_window_disappears() {
+        for window_present in [true, false] {
+            let mut journal = Some(AudioRestoreJournal::in_memory());
+            let (mut session, state) = resumed_session(true, &mut journal);
+            let config = BackgroundMuteGame {
+                game_id: "game".into(),
+                executable_path: r"C:\Games\game.exe".into(),
+                enabled: !window_present,
+                delay_seconds: 0,
+            };
+            let now = Instant::now();
+            for time in [now, now + FADE_DURATION] {
+                session.update(
+                    SessionUpdateContext {
+                        now: time,
+                        config: Some(&config),
+                        focused_game: None,
+                        foreground_known: true,
+                        game_window_present: window_present,
+                        unfocused_since: Some(now),
+                    },
+                    &mut journal,
+                    &mut ErrorLog::default(),
+                );
+            }
+            assert!(state.lock().unwrap().matches(AudioState {
+                volume: 0.8,
+                muted: false,
+            }));
+            assert!(!session.controlled());
+            assert!(journal.unwrap().records().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn resumed_partial_fade_reverses_immediately_for_focused_game() {
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        let (mut session, state) = resumed_session(false, &mut journal);
+        let config = BackgroundMuteGame {
+            game_id: "game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            delay_seconds: 30,
+        };
+        let now = Instant::now();
+        for time in [now, now + FADE_DURATION] {
+            session.update(
+                SessionUpdateContext {
+                    now: time,
+                    config: Some(&config),
+                    focused_game: Some("game"),
+                    foreground_known: true,
+                    game_window_present: true,
+                    unfocused_since: None,
+                },
+                &mut journal,
+                &mut ErrorLog::default(),
+            );
+        }
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.8,
+            muted: false,
+        }));
+        assert!(!session.controlled());
+        assert!(journal.unwrap().records().unwrap().is_empty());
+    }
+
+    #[test]
+    fn resumed_session_does_not_override_external_changes() {
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        let (mut session, state) = resumed_session(true, &mut journal);
+        let config = BackgroundMuteGame {
+            game_id: "game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            delay_seconds: 0,
+        };
+        *state.lock().unwrap() = AudioState {
+            volume: 0.5,
+            muted: false,
+        };
+        session.update(
+            SessionUpdateContext {
+                now: Instant::now(),
+                config: Some(&config),
+                focused_game: None,
+                foreground_known: true,
+                game_window_present: true,
+                unfocused_since: Some(Instant::now()),
+            },
+            &mut journal,
+            &mut ErrorLog::default(),
+        );
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.5,
+            muted: false,
+        }));
+        assert!(!session.controlled());
+        assert!(matches!(session.phase, Phase::ExternallyModified));
+        assert!(journal.unwrap().records().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unavailable_control_information_preserves_muted_session_until_recovery() {
+        for unavailable in 0..3 {
+            let mut journal = Some(AudioRestoreJournal::in_memory());
+            let (session, state) = resumed_session(true, &mut journal);
+            let mut sessions = HashMap::from([(session.key.identifier.clone(), session)]);
+            let configs = [BackgroundMuteGame {
+                game_id: "game".into(),
+                executable_path: r"C:\Games\game.exe".into(),
+                enabled: true,
+                delay_seconds: 0,
+            }];
+            let visible = HashSet::from(["game".to_owned()]);
+            let available = HashSet::from(["endpoint::session".to_owned()]);
+            let focus = HashMap::new();
+            let now = Instant::now();
+            let mut errors = ErrorLog::default();
+            for time in [now, now + FADE_DURATION * 2] {
+                update_sessions(
+                    &mut sessions,
+                    SessionsUpdateContext {
+                        now: time,
+                        configs: (unavailable != 0).then_some(&configs),
+                        visible_games: (unavailable != 1).then_some(&visible),
+                        uncertain_games: &HashSet::new(),
+                        available_sessions: &available,
+                        focused_game: None,
+                        foreground_known: unavailable != 2,
+                        game_focus: &focus,
+                    },
+                    &mut journal,
+                    &mut errors,
+                );
+            }
+            assert!(state.lock().unwrap().matches(AudioState {
+                volume: 0.0,
+                muted: true,
+            }));
+            assert_eq!(journal.as_ref().unwrap().records().unwrap().len(), 1);
+            for time in [now + FADE_DURATION * 3, now + FADE_DURATION * 4] {
+                update_sessions(
+                    &mut sessions,
+                    SessionsUpdateContext {
+                        now: time,
+                        configs: Some(&configs),
+                        visible_games: Some(&visible),
+                        uncertain_games: &HashSet::new(),
+                        available_sessions: &available,
+                        focused_game: Some("game"),
+                        foreground_known: true,
+                        game_focus: &focus,
+                    },
+                    &mut journal,
+                    &mut errors,
+                );
+            }
+            assert!(state.lock().unwrap().matches(AudioState {
+                volume: 0.8,
+                muted: false,
+            }));
+            assert!(journal.unwrap().records().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn paused_fades_resume_from_current_volume_without_jumping() {
+        for fading_in in [false, true] {
+            let mut journal = Some(AudioRestoreJournal::in_memory());
+            let (mut session, state) = resumed_session(false, &mut journal);
+            let config = BackgroundMuteGame {
+                game_id: "game".into(),
+                executable_path: r"C:\Games\game.exe".into(),
+                enabled: true,
+                delay_seconds: 0,
+            };
+            let now = Instant::now();
+            session.phase = if fading_in {
+                Phase::FadingIn {
+                    started: now - FADE_DURATION,
+                    from: 0.0,
+                }
+            } else {
+                Phase::FadingOut {
+                    started: now - FADE_DURATION,
+                    from: 0.8,
+                }
+            };
+            session.pause_for_information(&mut journal, &mut ErrorLog::default());
+            let resumed_at = now + FADE_DURATION * 2;
+            session.update(
+                SessionUpdateContext {
+                    now: resumed_at,
+                    config: Some(&config),
+                    focused_game: fading_in.then_some("game"),
+                    foreground_known: true,
+                    game_window_present: true,
+                    unfocused_since: Some(now),
+                },
+                &mut journal,
+                &mut ErrorLog::default(),
+            );
+            assert!((state.lock().unwrap().volume - 0.4).abs() < 0.0001);
+            session.update(
+                SessionUpdateContext {
+                    now: resumed_at + FADE_DURATION / 2,
+                    config: Some(&config),
+                    focused_game: fading_in.then_some("game"),
+                    foreground_known: true,
+                    game_window_present: true,
+                    unfocused_since: Some(now),
+                },
+                &mut journal,
+                &mut ErrorLog::default(),
+            );
+            let expected = if fading_in { 0.6 } else { 0.2 };
+            assert!((state.lock().unwrap().volume - expected).abs() < 0.0001);
+        }
+    }
+
+    #[test]
+    fn external_change_is_respected_while_control_information_is_unavailable() {
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        let (mut session, state) = resumed_session(true, &mut journal);
+        *state.lock().unwrap() = AudioState {
+            volume: 0.5,
+            muted: false,
+        };
+        session.pause_for_information(&mut journal, &mut ErrorLog::default());
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.5,
+            muted: false,
+        }));
+        assert!(matches!(session.phase, Phase::ExternallyModified));
+        assert!(journal.unwrap().records().unwrap().is_empty());
+    }
+
+    #[test]
+    fn recovery_uses_only_completed_state_and_preserves_manual_review() {
+        let record = AudioRestoreRecord {
+            session_identifier: "endpoint::session".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            game_id: Some("game".into()),
+            original_volume: 0.8,
+            original_muted: false,
+            last_volume: 0.4,
+            last_muted: false,
+            pending_volume: Some(0.0),
+            pending_muted: Some(true),
+            externally_modified: false,
+            manual_review: false,
+        };
+        assert_eq!(
+            recovery_decision(
+                &record,
+                Some(AudioState {
+                    volume: 0.4,
+                    muted: false
+                })
+            ),
+            RecoveryDecision::Resume
+        );
+        assert_eq!(
+            recovery_decision(
+                &record,
+                Some(AudioState {
+                    volume: 0.0,
+                    muted: true
+                })
+            ),
+            RecoveryDecision::ManualReview
+        );
+        assert_eq!(
+            recovery_decision(&record, None),
+            RecoveryDecision::ManualReview
+        );
+        let mut reviewed = record.clone();
+        reviewed.manual_review = true;
+        assert_eq!(
+            recovery_decision(
+                &reviewed,
+                Some(AudioState {
+                    volume: 0.4,
+                    muted: false
+                })
+            ),
+            RecoveryDecision::ManualReview
+        );
+        reviewed.externally_modified = true;
+        assert_eq!(recovery_decision(&reviewed, None), RecoveryDecision::Delete);
+        let mut incomplete = record.clone();
+        incomplete.pending_muted = None;
+        assert_eq!(
+            recovery_decision(
+                &incomplete,
+                Some(AudioState {
+                    volume: 0.4,
+                    muted: false
+                })
+            ),
+            RecoveryDecision::ManualReview
+        );
+        let mut restored = record;
+        restored.last_volume = 0.8;
+        assert_eq!(
+            recovery_decision(
+                &restored,
+                Some(AudioState {
+                    volume: 0.8,
+                    muted: false
+                })
+            ),
+            RecoveryDecision::Delete
+        );
+    }
+
+    #[test]
+    fn invalidated_audio_reads_require_rebinding() {
+        let state = Arc::new(Mutex::new(AudioState {
+            volume: 0.8,
+            muted: false,
+        }));
+        let invalid = Arc::new(AtomicBool::new(false));
+        let snapshot = test_snapshot(state, Arc::clone(&invalid));
+        let session = ManagedSession::new(snapshot, Some("game".into()), None).unwrap();
+        invalid.store(true, Ordering::Release);
+
+        assert_eq!(
+            session.read_state().unwrap_err().code(),
+            AUDCLNT_E_DEVICE_INVALIDATED
+        );
+        assert!(session.disconnected.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn invalidated_audio_writes_require_rebinding() {
+        for mute in [false, true] {
+            let state = Arc::new(Mutex::new(AudioState {
+                volume: 0.8,
+                muted: false,
+            }));
+            let snapshot = test_snapshot_with_write_error(
+                Arc::clone(&state),
+                Arc::new(AtomicBool::new(false)),
+                Some(AUDCLNT_E_DEVICE_INVALIDATED),
+            );
+            let mut session = ManagedSession::new(snapshot, Some("game".into()), None).unwrap();
+            let mut journal = Some(AudioRestoreJournal::in_memory());
+            session.start_fade_out(*state.lock().unwrap(), Instant::now());
+
+            let result = if mute {
+                session.apply_mute(true, &mut journal)
+            } else {
+                session.apply_volume(0.4, &mut journal)
+            };
+
+            assert!(result.is_err());
+            assert!(session.disconnected.load(Ordering::Acquire));
+            assert!(session.controlled());
+            assert_eq!(journal.unwrap().records().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn external_change_during_journal_write_prevents_audio_write() {
+        for mute in [false, true] {
+            let state = Arc::new(Mutex::new(AudioState {
+                volume: 0.8,
+                muted: false,
+            }));
+            let changed = AudioState {
+                volume: 0.6,
+                muted: false,
+            };
+            let snapshot = test_snapshot_with_read_change(
+                Arc::clone(&state),
+                Arc::new(AtomicBool::new(false)),
+                None,
+                Some((2, changed)),
+            );
+            let mut session = ManagedSession::new(snapshot, Some("game".into()), None).unwrap();
+            let mut journal = Some(AudioRestoreJournal::in_memory());
+            session.start_fade_out(*state.lock().unwrap(), Instant::now());
+
+            let result = if mute {
+                session.apply_mute(true, &mut journal)
+            } else {
+                session.apply_volume(0.4, &mut journal)
+            };
+
+            assert!(result.is_err());
+            assert!(state.lock().unwrap().matches(changed));
+            assert!(session.collision.load(Ordering::Acquire));
+            assert!(session.detect_external_change(
+                changed,
+                &mut journal,
+                &mut ErrorLog::default()
+            ));
+            assert!(!session.controlled());
+            assert!(journal.unwrap().records().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn failed_external_cleanup_suspends_only_affected_session_until_retry_succeeds() {
+        let (mut session, state) = test_session();
+        let (mut other, other_state) = test_session();
+        other.key.identifier = "endpoint::other".into();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        let mut errors = ErrorLog::default();
+        session.start_fade_out(*state.lock().unwrap(), Instant::now());
+        session.apply_volume(0.4, &mut journal).unwrap();
+        journal.as_ref().unwrap().execute_batch(
+            "CREATE TRIGGER fail_mark BEFORE UPDATE ON audio_restore_journal
+             WHEN OLD.session_identifier = 'endpoint::session'
+             BEGIN SELECT RAISE(FAIL, 'update failed'); END;
+             CREATE TRIGGER fail_delete BEFORE DELETE ON audio_restore_journal
+             WHEN OLD.session_identifier = 'endpoint::session'
+             BEGIN SELECT RAISE(FAIL, 'delete failed'); END;",
+        );
+        *state.lock().unwrap() = AudioState {
+            volume: 0.6,
+            muted: false,
+        };
+        session.external_change.store(true, Ordering::Release);
+        assert!(session.detect_external_change(*state.lock().unwrap(), &mut journal, &mut errors));
+        assert!(session.cleanup_pending);
+        assert!(session.cleanup_notice);
+        assert!(!session.controlled());
+
+        let config = BackgroundMuteGame {
+            game_id: "game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            delay_seconds: 0,
+        };
+        let now = Instant::now();
+        session.update(
+            SessionUpdateContext {
+                now,
+                config: Some(&config),
+                focused_game: Some("game"),
+                foreground_known: true,
+                game_window_present: true,
+                unfocused_since: None,
+            },
+            &mut journal,
+            &mut errors,
+        );
+        assert!(matches!(session.phase, Phase::ExternallyModified));
+        session.retry_external_cleanup(&mut journal, &mut errors);
+        assert!(session.cleanup_pending);
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.6,
+            muted: false,
+        }));
+
+        other.start_fade_out(*other_state.lock().unwrap(), now);
+        other.apply_volume(0.3, &mut journal).unwrap();
+        assert_eq!(other_state.lock().unwrap().volume, 0.3);
+
+        journal
+            .as_ref()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_mark; DROP TRIGGER fail_delete;");
+        session.retry_external_cleanup(&mut journal, &mut errors);
+        assert!(!session.cleanup_pending);
+        let records = journal.as_ref().unwrap().records().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].session_identifier, "endpoint::other");
+
+        session.update(
+            SessionUpdateContext {
+                now,
+                config: Some(&config),
+                focused_game: Some("game"),
+                foreground_known: true,
+                game_window_present: true,
+                unfocused_since: None,
+            },
+            &mut journal,
+            &mut errors,
+        );
+        session.start_fade_out(*state.lock().unwrap(), now);
+        session.apply_volume(0.2, &mut journal).unwrap();
+        let records = journal.unwrap().records().unwrap();
+        let new_record = records
+            .iter()
+            .find(|record| record.session_identifier == "endpoint::session")
+            .unwrap();
+        assert_eq!(new_record.original_volume, 0.6);
+    }
+
+    #[test]
+    fn pending_external_cleanup_survives_rebind_and_missing_session() {
+        let (mut session, state) = test_session();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        let mut errors = ErrorLog::default();
+        session.start_fade_out(*state.lock().unwrap(), Instant::now());
+        session.apply_volume(0.4, &mut journal).unwrap();
+        journal.as_ref().unwrap().execute_batch(
+            "CREATE TRIGGER fail_delete BEFORE DELETE ON audio_restore_journal
+             BEGIN SELECT RAISE(FAIL, 'delete failed'); END;",
+        );
+        session.external_change.store(true, Ordering::Release);
+        assert!(session.detect_external_change(*state.lock().unwrap(), &mut journal, &mut errors));
+        assert!(journal.as_ref().unwrap().records().unwrap()[0].externally_modified);
+        let replacement = session
+            .rebind(
+                test_snapshot(Arc::clone(&state), Arc::new(AtomicBool::new(false))),
+                &mut journal,
+                &mut errors,
+            )
+            .unwrap();
+        assert!(replacement.cleanup_pending);
+        assert!(replacement.cleanup_notice);
+        let mut sessions = HashMap::from([(replacement.key.identifier.clone(), replacement)]);
+        remove_missing_sessions(
+            &mut sessions,
+            &HashSet::from(["endpoint".to_owned()]),
+            &HashSet::new(),
+            &HashSet::new(),
+            &mut journal,
+            &mut errors,
+        );
+        assert!(sessions["endpoint::session"].cleanup_pending);
+        journal
+            .as_ref()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_delete;");
+        let session = sessions.get_mut("endpoint::session").unwrap();
+        session.retry_external_cleanup(&mut journal, &mut errors);
+        assert!(!session.cleanup_pending);
+        assert!(journal.as_ref().unwrap().records().unwrap().is_empty());
+        session.cleanup_notice = false;
+        remove_missing_sessions(
+            &mut sessions,
+            &HashSet::from(["endpoint".to_owned()]),
+            &HashSet::new(),
+            &HashSet::new(),
+            &mut journal,
+            &mut errors,
+        );
+        assert!(sessions.is_empty());
+    }
+
+    #[test]
+    fn deletion_clears_external_record_even_if_marking_fails() {
+        let (mut session, state) = test_session();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        session.start_fade_out(*state.lock().unwrap(), Instant::now());
+        session.apply_volume(0.4, &mut journal).unwrap();
+        journal.as_ref().unwrap().execute_batch(
+            "CREATE TRIGGER fail_mark BEFORE UPDATE ON audio_restore_journal
+             BEGIN SELECT RAISE(FAIL, 'update failed'); END;",
+        );
+        session.external_change.store(true, Ordering::Release);
+        assert!(session.detect_external_change(
+            *state.lock().unwrap(),
+            &mut journal,
+            &mut ErrorLog::default()
+        ));
+        assert!(!session.cleanup_pending);
+        assert!(!session.cleanup_notice);
+        assert!(journal.unwrap().records().unwrap().is_empty());
+    }
+
+    #[test]
+    fn missing_session_retains_failed_external_cleanup_for_retry() {
+        let (mut session, state) = test_session();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        session.start_fade_out(*state.lock().unwrap(), Instant::now());
+        session.apply_volume(0.4, &mut journal).unwrap();
+        journal.as_ref().unwrap().execute_batch(
+            "CREATE TRIGGER fail_delete BEFORE DELETE ON audio_restore_journal
+             BEGIN SELECT RAISE(FAIL, 'delete failed'); END;",
+        );
+        session.external_change.store(true, Ordering::Release);
+        let mut sessions = HashMap::from([(session.key.identifier.clone(), session)]);
+        remove_missing_sessions(
+            &mut sessions,
+            &HashSet::from(["endpoint".to_owned()]),
+            &HashSet::new(),
+            &HashSet::new(),
+            &mut journal,
+            &mut ErrorLog::default(),
+        );
+        assert!(sessions["endpoint::session"].cleanup_pending);
+        assert!(sessions["endpoint::session"].cleanup_notice);
+    }
+
+    #[test]
+    fn missing_recovery_session_requires_manual_review() {
+        let (mut original, state) = test_session();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        original.start_fade_out(*state.lock().unwrap(), Instant::now());
+        original.apply_volume(0.4, &mut journal).unwrap();
+        let record = journal.as_ref().unwrap().records().unwrap().remove(0);
+        let snapshot = test_snapshot(Arc::clone(&state), Arc::new(AtomicBool::new(false)));
+        let recovery = ManagedSession::new(snapshot, Some("game".into()), Some(&record)).unwrap();
+        let mut sessions = HashMap::from([(recovery.key.identifier.clone(), recovery)]);
+
+        let pending = remove_missing_sessions(
+            &mut sessions,
+            &HashSet::from(["endpoint".to_owned()]),
+            &HashSet::new(),
+            &HashSet::new(),
+            &mut journal,
+            &mut ErrorLog::default(),
+        );
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].session_identifier, "endpoint::session");
+        assert!(sessions.is_empty());
+        assert_eq!(journal.unwrap().records().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn failed_restore_is_retried_before_new_background_mute() {
+        let (mut session, state) = test_session();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        let mut errors = ErrorLog::default();
+        let now = Instant::now();
+        let config = BackgroundMuteGame {
+            game_id: "game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            delay_seconds: 0,
+        };
+        session.start_fade_out(*state.lock().unwrap(), now);
+        session.apply_volume(0.4, &mut journal).unwrap();
+        session.phase = Phase::FadingIn {
+            started: now,
+            from: 0.4,
+        };
+        let saved_journal = journal.take().unwrap();
+        session.update(
+            SessionUpdateContext {
+                now: now + Duration::from_millis(500),
+                config: Some(&config),
+                focused_game: Some("game"),
+                foreground_known: true,
+                game_window_present: true,
+                unfocused_since: None,
+            },
+            &mut journal,
+            &mut errors,
+        );
+        assert!(session.restore_failed);
+        assert!(session.restore_notice);
+        journal = Some(saved_journal);
+        session.update(
+            SessionUpdateContext {
+                now: now + Duration::from_millis(500),
+                config: Some(&config),
+                focused_game: None,
+                foreground_known: true,
+                game_window_present: true,
+                unfocused_since: Some(now),
+            },
+            &mut journal,
+            &mut errors,
+        );
+        assert!(matches!(session.phase, Phase::FadingIn { .. }));
+        assert!((state.lock().unwrap().volume - 0.6).abs() < 0.0001);
+    }
+
+    #[test]
+    fn external_notifications_during_writes_report_collisions() {
+        let (session, _) = test_session();
+        unsafe {
+            session
+                .events
+                .OnSimpleVolumeChanged(0.5, false, std::ptr::null())
+                .unwrap();
+        }
+        assert!(session.external_change.swap(false, Ordering::AcqRel));
+        assert!(!session.collision.load(Ordering::Acquire));
+
+        {
+            let _writing = AudioWriteGuard::new(Arc::clone(&session.writing));
+            unsafe {
+                session
+                    .events
+                    .OnSimpleVolumeChanged(0.5, false, &PRIMULA_AUDIO_EVENT_CONTEXT)
+                    .unwrap();
+            }
+            assert!(!session.external_change.load(Ordering::Acquire));
+            assert!(!session.collision.load(Ordering::Acquire));
+            unsafe {
+                session
+                    .events
+                    .OnSimpleVolumeChanged(0.5, false, std::ptr::null())
+                    .unwrap();
+            }
+        }
+        assert!(session.external_change.load(Ordering::Acquire));
+        assert!(session.collision.load(Ordering::Acquire));
+        assert!(!session.writing.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn disconnected_session_rebinds_and_restores_using_new_interface() {
+        let (mut session, old_state) = test_session();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        session.start_fade_out(*old_state.lock().unwrap(), Instant::now());
+        session.apply_volume(0.0, &mut journal).unwrap();
+        session.apply_mute(true, &mut journal).unwrap();
+        unsafe {
+            session
+                .events
+                .OnSessionDisconnected(DisconnectReasonDeviceRemoval)
+                .unwrap();
+        }
+        assert!(session.disconnected.load(Ordering::Acquire));
+        let new_state = Arc::new(Mutex::new(*old_state.lock().unwrap()));
+        let snapshot = test_snapshot(Arc::clone(&new_state), Arc::new(AtomicBool::new(false)));
+
+        let mut replacement = session
+            .rebind(snapshot, &mut journal, &mut ErrorLog::default())
+            .unwrap();
+        assert!(!replacement.disconnected.load(Ordering::Acquire));
+        assert!(replacement.controlled());
+        replacement.finish_restore(&mut journal).unwrap();
+
+        assert!(new_state.lock().unwrap().matches(AudioState {
+            volume: 0.8,
+            muted: false
+        }));
+        assert!(old_state.lock().unwrap().matches(AudioState {
+            volume: 0.0,
+            muted: true
+        }));
+        assert!(journal.unwrap().records().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rebind_preserves_changed_audio_instead_of_restoring_stale_baseline() {
+        let (mut session, old_state) = test_session();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        session.start_fade_out(*old_state.lock().unwrap(), Instant::now());
+        session.apply_volume(0.0, &mut journal).unwrap();
+        session.apply_mute(true, &mut journal).unwrap();
+        let new_state = Arc::new(Mutex::new(AudioState {
+            volume: 0.42,
+            muted: false,
+        }));
+        let snapshot = test_snapshot(Arc::clone(&new_state), Arc::new(AtomicBool::new(false)));
+
+        let mut replacement = session
+            .rebind(snapshot, &mut journal, &mut ErrorLog::default())
+            .unwrap();
+        missing_window_update(&mut replacement, &mut journal);
+
+        assert!(!replacement.controlled());
+        assert!(new_state.lock().unwrap().matches(AudioState {
+            volume: 0.42,
+            muted: false
+        }));
+        assert!(journal.unwrap().records().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rebind_respects_external_notification_when_values_match() {
+        let (mut session, state) = test_session();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        session.start_fade_out(*state.lock().unwrap(), Instant::now());
+        session.apply_volume(0.4, &mut journal).unwrap();
+        session.external_change.store(true, Ordering::Release);
+        let new_state = Arc::new(Mutex::new(*state.lock().unwrap()));
+        let snapshot = test_snapshot(Arc::clone(&new_state), Arc::new(AtomicBool::new(false)));
+
+        let replacement = session
+            .rebind(snapshot, &mut journal, &mut ErrorLog::default())
+            .unwrap();
+
+        assert!(!replacement.controlled());
+        assert!(new_state.lock().unwrap().matches(AudioState {
+            volume: 0.4,
+            muted: false
+        }));
+        assert!(journal.unwrap().records().unwrap().is_empty());
+    }
+
+    fn missing_window_update(
+        session: &mut ManagedSession,
+        journal: &mut Option<AudioRestoreJournal>,
+    ) {
+        let config = BackgroundMuteGame {
+            game_id: "game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            delay_seconds: 5,
+        };
+        session.update(
+            SessionUpdateContext {
+                now: Instant::now(),
+                config: Some(&config),
+                focused_game: None,
+                foreground_known: true,
+                game_window_present: false,
+                unfocused_since: Some(Instant::now() - Duration::from_secs(30)),
+            },
+            journal,
+            &mut ErrorLog::default(),
+        );
+    }
+
+    #[test]
+    fn failed_recovery_does_not_block_other_sessions() {
+        let recovery_state = Arc::new(Mutex::new(AudioState {
+            volume: 0.4,
+            muted: false,
+        }));
+        let mut snapshot = test_snapshot_with_write_error(
+            Arc::clone(&recovery_state),
+            Arc::new(AtomicBool::new(false)),
+            Some(HRESULT(0x80004005_u32 as i32)),
+        );
+        snapshot.key.identifier = "endpoint::recovering".into();
+        snapshot.game_id = Some("recovering".into());
+        let record = AudioRestoreRecord {
+            session_identifier: snapshot.key.identifier.clone(),
+            executable_path: snapshot.key.executable_path.clone(),
+            game_id: snapshot.game_id.clone(),
+            original_volume: 0.8,
+            original_muted: false,
+            last_volume: 0.4,
+            last_muted: false,
+            pending_volume: None,
+            pending_muted: None,
+            externally_modified: false,
+            manual_review: false,
+        };
+        let mut recovery =
+            ManagedSession::new(snapshot, Some("recovering".into()), Some(&record)).unwrap();
+        let now = Instant::now();
+        recovery.phase = Phase::FadingIn {
+            started: now - FADE_DURATION,
+            from: 0.4,
+        };
+        let (session, state) = test_session();
+        let mut sessions = HashMap::from([
+            (recovery.key.identifier.clone(), recovery),
+            (session.key.identifier.clone(), session),
+        ]);
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        let configs = [BackgroundMuteGame {
+            game_id: "game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            delay_seconds: 0,
+        }];
+        let visible_games = HashSet::from(["game".to_owned(), "recovering".to_owned()]);
+        let available_sessions = HashSet::from([
+            "endpoint::recovering".to_owned(),
+            "endpoint::session".to_owned(),
+        ]);
+        let game_focus = HashMap::from([(
+            "game".to_owned(),
+            GameFocus {
+                focused: false,
+                unfocused_since: Some(now),
+            },
+        )]);
+        let mut errors = ErrorLog::default();
+
+        let halfway = now + FADE_DURATION / 2;
+        for time in [now, halfway, now + FADE_DURATION] {
+            update_sessions(
+                &mut sessions,
+                SessionsUpdateContext {
+                    now: time,
+                    configs: Some(&configs),
+                    visible_games: Some(&visible_games),
+                    uncertain_games: &HashSet::new(),
+                    available_sessions: &available_sessions,
+                    focused_game: None,
+                    foreground_known: true,
+                    game_focus: &game_focus,
+                },
+                &mut journal,
+                &mut errors,
+            );
+            if time == halfway {
+                assert!(state.lock().unwrap().matches(AudioState {
+                    volume: 0.4,
+                    muted: false,
+                }));
+            }
+        }
+
+        assert!(sessions["endpoint::recovering"].resumed_from_journal);
+        assert!(
+            !sessions["endpoint::recovering"]
+                .disconnected
+                .load(Ordering::Acquire)
+        );
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.0,
+            muted: true,
+        }));
+        assert_eq!(journal.as_ref().unwrap().records().unwrap().len(), 2);
+
+        let foreground = now + FADE_DURATION + Duration::from_millis(100);
+        for time in [foreground, foreground + FADE_DURATION] {
+            update_sessions(
+                &mut sessions,
+                SessionsUpdateContext {
+                    now: time,
+                    configs: Some(&configs),
+                    visible_games: Some(&visible_games),
+                    uncertain_games: &HashSet::new(),
+                    available_sessions: &available_sessions,
+                    focused_game: Some("game"),
+                    foreground_known: true,
+                    game_focus: &game_focus,
+                },
+                &mut journal,
+                &mut errors,
+            );
+        }
+
+        assert!(sessions["endpoint::recovering"].resumed_from_journal);
+        assert!(!sessions["endpoint::session"].controlled());
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.8,
+            muted: false,
+        }));
+        assert_eq!(journal.unwrap().records().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn incomplete_enumeration_updates_only_observed_sessions() {
+        let (mut observed, observed_state) = test_session();
+        let (mut unobserved, unobserved_state) = test_session();
+        unobserved.key.identifier = "endpoint::unobserved".into();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        for (session, state) in [
+            (&mut observed, &observed_state),
+            (&mut unobserved, &unobserved_state),
+        ] {
+            session.start_fade_out(*state.lock().unwrap(), Instant::now());
+            session.apply_volume(0.0, &mut journal).unwrap();
+            session.apply_mute(true, &mut journal).unwrap();
+            session.phase = Phase::Muted;
+        }
+        let mut sessions = HashMap::from([
+            (observed.key.identifier.clone(), observed),
+            (unobserved.key.identifier.clone(), unobserved),
+        ]);
+        let configs = [BackgroundMuteGame {
+            game_id: "game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            delay_seconds: 0,
+        }];
+        let available_sessions = HashSet::from(["endpoint::session".to_owned()]);
+        let visible_games = HashSet::from(["game".to_owned()]);
+        let game_focus = HashMap::new();
+        let mut errors = ErrorLog::default();
+        let now = Instant::now();
+        remove_missing_sessions(
+            &mut sessions,
+            &HashSet::new(),
+            &available_sessions,
+            &HashSet::new(),
+            &mut journal,
+            &mut errors,
+        );
+        for time in [now, now + FADE_DURATION] {
+            update_sessions(
+                &mut sessions,
+                SessionsUpdateContext {
+                    now: time,
+                    configs: Some(&configs),
+                    visible_games: Some(&visible_games),
+                    uncertain_games: &HashSet::new(),
+                    available_sessions: &available_sessions,
+                    focused_game: Some("game"),
+                    foreground_known: true,
+                    game_focus: &game_focus,
+                },
+                &mut journal,
+                &mut errors,
+            );
+        }
+
+        assert!(observed_state.lock().unwrap().matches(AudioState {
+            volume: 0.8,
+            muted: false,
+        }));
+        assert!(unobserved_state.lock().unwrap().matches(AudioState {
+            volume: 0.0,
+            muted: true,
+        }));
+        assert!(sessions.contains_key("endpoint::unobserved"));
+        assert_eq!(journal.unwrap().records().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn external_change_in_background_remains_suspended() {
+        let (mut session, state) = test_session();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        let config = BackgroundMuteGame {
+            game_id: "game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            delay_seconds: 0,
+        };
+        let now = Instant::now();
+        session.external_change.store(true, Ordering::Release);
+        for time in [now, now + FADE_DURATION] {
+            session.update(
+                SessionUpdateContext {
+                    now: time,
+                    config: Some(&config),
+                    focused_game: None,
+                    foreground_known: true,
+                    game_window_present: true,
+                    unfocused_since: Some(now),
+                },
+                &mut journal,
+                &mut ErrorLog::default(),
+            );
+        }
+
+        assert!(matches!(session.phase, Phase::ExternallyModified));
+        assert!(!session.controlled());
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.8,
+            muted: false,
+        }));
+    }
+
+    #[test]
+    fn window_disappearance_restores_muted_session_immediately() {
+        let (mut session, state) = test_session();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        session.start_fade_out(*state.lock().unwrap(), Instant::now());
+        session.apply_volume(0.0, &mut journal).unwrap();
+        session.apply_mute(true, &mut journal).unwrap();
+
+        missing_window_update(&mut session, &mut journal);
+
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.8,
+            muted: false
+        }));
+        assert!(!session.controlled());
+        assert!(journal.unwrap().records().unwrap().is_empty());
+    }
+
+    #[test]
+    fn window_disappearance_preserves_external_changes() {
+        let (mut session, state) = test_session();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        session.start_fade_out(*state.lock().unwrap(), Instant::now());
+        session.apply_volume(0.4, &mut journal).unwrap();
+        *state.lock().unwrap() = AudioState {
+            volume: 0.6,
+            muted: false,
+        };
+        session.external_change.store(true, Ordering::Release);
+
+        missing_window_update(&mut session, &mut journal);
+
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.6,
+            muted: false
+        }));
+        assert!(!session.controlled());
+        assert!(journal.unwrap().records().unwrap().is_empty());
+    }
+
+    #[test]
+    fn window_disappearance_prevents_new_mute_after_delay() {
+        let (mut session, state) = test_session();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+
+        missing_window_update(&mut session, &mut journal);
+
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.8,
+            muted: false
+        }));
+        assert!(!session.controlled());
+        assert!(journal.unwrap().records().unwrap().is_empty());
+    }
+
+    #[test]
+    fn window_disappearance_preserves_record_when_restoration_fails() {
+        let (mut session, state) = test_session();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        session.start_fade_out(*state.lock().unwrap(), Instant::now());
+        session.apply_volume(0.0, &mut journal).unwrap();
+        session.apply_mute(true, &mut journal).unwrap();
+        let saved_journal = journal.take().unwrap();
+
+        missing_window_update(&mut session, &mut journal);
+
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.0,
+            muted: true
+        }));
+        assert!(session.controlled());
+        assert_eq!(saved_journal.records().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn missing_sessions_are_restored_only_after_their_endpoint_is_enumerated() {
+        let (mut first, first_state) = test_session();
+        let (mut second, second_state) = test_session();
+        first.key.endpoint_id = "first".into();
+        first.key.identifier = "first::session".into();
+        second.key.endpoint_id = "second".into();
+        second.key.identifier = "second::session".into();
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        for (session, state) in [(&mut first, &first_state), (&mut second, &second_state)] {
+            session.start_fade_out(*state.lock().unwrap(), Instant::now());
+            session.apply_volume(0.0, &mut journal).unwrap();
+            session.apply_mute(true, &mut journal).unwrap();
+        }
+        let mut sessions = HashMap::from([
+            (first.key.identifier.clone(), first),
+            (second.key.identifier.clone(), second),
+        ]);
+        let mut errors = ErrorLog::default();
+        remove_missing_sessions(
+            &mut sessions,
+            &HashSet::from(["first".to_owned()]),
+            &HashSet::new(),
+            &HashSet::new(),
+            &mut journal,
+            &mut errors,
+        );
+        assert!(first_state.lock().unwrap().matches(AudioState {
+            volume: 0.8,
+            muted: false
+        }));
+        assert!(second_state.lock().unwrap().matches(AudioState {
+            volume: 0.0,
+            muted: true
+        }));
+        assert!(sessions.contains_key("second::session"));
+        assert_eq!(journal.as_ref().unwrap().records().unwrap().len(), 1);
+
+        remove_missing_sessions(
+            &mut sessions,
+            &HashSet::from(["second".to_owned()]),
+            &HashSet::from(["second::session".to_owned()]),
+            &HashSet::new(),
+            &mut journal,
+            &mut errors,
+        );
+        assert!(sessions.contains_key("second::session"));
+
+        remove_missing_sessions(
+            &mut sessions,
+            &HashSet::from(["second".to_owned()]),
+            &HashSet::new(),
+            &HashSet::new(),
+            &mut journal,
+            &mut errors,
+        );
+        assert!(second_state.lock().unwrap().matches(AudioState {
+            volume: 0.8,
+            muted: false
+        }));
+        assert!(sessions.is_empty());
+        assert!(journal.unwrap().records().unwrap().is_empty());
+    }
+
+    #[test]
+    fn fade_reverses_from_the_current_volume() {
+        let current = fade_value(0.8, 0.0, Duration::from_millis(400));
+        assert!((current - 0.48).abs() < 0.0001);
+        assert_eq!(fade_value(current, 0.8, Duration::ZERO), current);
+        assert!((fade_value(current, 0.8, FADE_DURATION) - 0.8).abs() < 0.0001);
+    }
+
+    #[test]
+    fn restore_state_matching_requires_volume_and_mute_to_match() {
+        let expected = AudioState {
+            volume: 0.5,
+            muted: true,
+        };
+        assert!(expected.matches(AudioState {
+            volume: 0.50001,
+            muted: true,
+        }));
+        assert!(!expected.matches(AudioState {
+            volume: 0.5,
+            muted: false,
+        }));
+        assert!(!expected.matches(AudioState {
+            volume: 0.51,
+            muted: true,
+        }));
+    }
+
+    #[test]
+    fn pending_delay_only_expires_after_continuous_unfocused_time() {
+        let unfocused_since = Instant::now();
+        assert!(!delay_elapsed(
+            None,
+            unfocused_since + Duration::from_secs(10),
+            5
+        ));
+        assert!(!delay_elapsed(
+            Some(unfocused_since),
+            unfocused_since + Duration::from_millis(4999),
+            5
+        ));
+        assert!(delay_elapsed(
+            Some(unfocused_since),
+            unfocused_since + Duration::from_secs(5),
+            5
+        ));
+    }
+
+    #[test]
+    fn muted_or_zero_volume_sessions_are_not_taken_over() {
+        assert!(should_fade_out(AudioState {
+            volume: 0.5,
+            muted: false,
+        }));
+        assert!(!should_fade_out(AudioState {
+            volume: 0.5,
+            muted: true,
+        }));
+        assert!(!should_fade_out(AudioState {
+            volume: 0.0,
+            muted: false,
+        }));
+    }
+
+    #[test]
+    fn external_notifications_cancel_even_when_values_match() {
+        let state = AudioState {
+            volume: 0.5,
+            muted: false,
+        };
+        assert!(external_change_detected(true, state, state, None));
+        assert!(external_change_detected(
+            false,
+            AudioState {
+                volume: 0.6,
+                muted: false,
+            },
+            state,
+            None
+        ));
+        assert!(!external_change_detected(false, state, state, None));
+    }
+
+    #[test]
+    fn background_external_changes_suspend_until_the_game_is_foreground() {
+        assert!(should_suspend_after_external_change(true, false, true));
+        assert!(should_suspend_after_external_change(true, false, false));
+        assert!(!should_suspend_after_external_change(true, true, true));
+        assert!(!should_suspend_after_external_change(false, false, true));
+    }
+
+    #[test]
+    fn inaccessible_foreground_is_known_only_when_its_name_excludes_registered_games() {
+        let configs = [BackgroundMuteGame {
+            game_id: "game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            delay_seconds: 0,
+        }];
+        assert_eq!(
+            identify_foreground_game(&configs, Err(ExecutablePathError::AccessDenied), || {
+                Ok("unrelated.exe".into())
+            })
+            .unwrap(),
+            None
+        );
+        assert!(
+            identify_foreground_game(&configs, Err(ExecutablePathError::AccessDenied), || {
+                Ok("GAME.EXE".into())
+            })
+            .is_err()
+        );
+        assert!(
+            identify_foreground_game(&configs, Err(ExecutablePathError::AccessDenied), || {
+                Err("process snapshot failed".into())
+            })
+            .is_err()
+        );
+        assert!(
+            identify_foreground_game(&configs, Err(ExecutablePathError::Unknown), || {
+                Ok(String::new())
+            })
+            .is_err()
+        );
+        assert!(
+            identify_foreground_game(
+                &configs,
+                Err(ExecutablePathError::ProcessUnavailable),
+                || {
+                    panic!("An exited process must not be identified by its potentially reused ID")
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(
+            identify_foreground_game(&configs, Ok(r"c:\games\GAME.exe".into()), || {
+                panic!("Known paths should not require process lookup")
+            })
+            .unwrap()
+            .as_deref(),
+            Some("game")
+        );
+    }
+
+    #[test]
+    fn foreground_process_name_lookup_is_bounded_and_retried() {
+        let mut cache = None;
+        let now = Instant::now();
+        let processes = || {
+            Ok(vec![ProcessInfo {
+                id: 1,
+                name: "unrelated.exe".into(),
+            }])
+        };
+        assert_eq!(
+            cached_foreground_process_name(&mut cache, 1, now, processes).unwrap(),
+            "unrelated.exe"
+        );
+        assert_eq!(
+            cached_foreground_process_name(&mut cache, 1, now, || {
+                panic!("A fresh cached name should be reused")
+            })
+            .unwrap(),
+            "unrelated.exe"
+        );
+        assert!(
+            cached_foreground_process_name(&mut cache, 2, now, processes).is_err(),
+            "A different or missing PID must not reuse the cached name"
+        );
+        assert!(
+            cached_foreground_process_name(
+                &mut cache,
+                1,
+                now + super::SESSION_REFRESH_INTERVAL,
+                || { Err("process snapshot failed".into()) }
+            )
+            .is_err()
+        );
+        assert_eq!(
+            cached_foreground_process_name(
+                &mut cache,
+                1,
+                now + super::SESSION_REFRESH_INTERVAL * 2,
+                processes
+            )
+            .unwrap(),
+            "unrelated.exe"
+        );
+    }
+
+    #[test]
+    fn unrelated_inaccessible_foreground_does_not_suspend_background_muting() {
+        let configs = [BackgroundMuteGame {
+            game_id: "game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            delay_seconds: 0,
+        }];
+        let (session, state) = test_session();
+        let mut sessions = HashMap::from([(session.key.identifier.clone(), session)]);
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        let mut errors = ErrorLog::default();
+        let now = Instant::now();
+        let visible = HashSet::from(["game".to_owned()]);
+        let available = HashSet::from(["endpoint::session".to_owned()]);
+        let focus = HashMap::from([(
+            "game".to_owned(),
+            GameFocus {
+                focused: false,
+                unfocused_since: Some(now),
+            },
+        )]);
+        let foreground =
+            identify_foreground_game(&configs, Err(ExecutablePathError::AccessDenied), || {
+                Ok("unrelated.exe".into())
+            });
+        for time in [now, now + FADE_DURATION] {
+            update_sessions(
+                &mut sessions,
+                SessionsUpdateContext {
+                    now: time,
+                    configs: Some(&configs),
+                    visible_games: Some(&visible),
+                    uncertain_games: &HashSet::new(),
+                    available_sessions: &available,
+                    focused_game: foreground.as_ref().ok().and_then(Option::as_deref),
+                    foreground_known: foreground.is_ok(),
+                    game_focus: &focus,
+                },
+                &mut journal,
+                &mut errors,
+            );
+        }
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.0,
+            muted: true,
+        }));
+    }
+
+    #[test]
+    fn games_without_visible_windows_are_not_considered_open() {
+        let configs = [
+            BackgroundMuteGame {
+                game_id: "game".to_owned(),
+                executable_path: r"C:\Games\game.exe".to_owned(),
+                enabled: true,
+                delay_seconds: 5,
+            },
+            BackgroundMuteGame {
+                game_id: "other".to_owned(),
+                executable_path: r"C:\Games\other.exe".to_owned(),
+                enabled: true,
+                delay_seconds: 5,
+            },
+        ];
+        let windows = [WindowInfo {
+            title: "Game".to_owned(),
+            exe_name: Some("game.exe".to_owned()),
+            exe_path: Some(r"c:\games\GAME.exe".to_owned()),
+            exe_path_error: None,
+            last_active: None,
+            process_id: 1,
+            window_id: 1,
+        }];
+
+        let visibility = game_window_visibility(&configs, &windows, &[], |_| {
+            panic!("Known paths should not require process lookup")
+        })
+        .unwrap();
+        assert_eq!(visibility.visible, HashSet::from(["game".to_owned()]));
+        assert!(visibility.uncertain.is_empty());
+    }
+
+    #[test]
+    fn inaccessible_window_only_makes_matching_game_names_uncertain() {
+        let configs = [
+            BackgroundMuteGame {
+                game_id: "game".into(),
+                executable_path: r"C:\Games\game.exe".into(),
+                enabled: true,
+                delay_seconds: 0,
+            },
+            BackgroundMuteGame {
+                game_id: "same-name".into(),
+                executable_path: r"C:\Library\game.exe".into(),
+                enabled: true,
+                delay_seconds: 0,
+            },
+            BackgroundMuteGame {
+                game_id: "other".into(),
+                executable_path: r"C:\Games\other.exe".into(),
+                enabled: true,
+                delay_seconds: 0,
+            },
+        ];
+        let windows = [
+            WindowInfo {
+                title: "Unknown".into(),
+                exe_name: None,
+                exe_path: None,
+                exe_path_error: Some(ExecutablePathError::AccessDenied),
+                last_active: None,
+                process_id: 1,
+                window_id: 1,
+            },
+            WindowInfo {
+                title: "Other".into(),
+                exe_name: Some("other.exe".into()),
+                exe_path: Some(r"C:\Games\other.exe".into()),
+                exe_path_error: None,
+                last_active: None,
+                process_id: 2,
+                window_id: 2,
+            },
+            WindowInfo {
+                title: "Unrelated".into(),
+                exe_name: None,
+                exe_path: None,
+                exe_path_error: Some(ExecutablePathError::AccessDenied),
+                last_active: None,
+                process_id: 3,
+                window_id: 3,
+            },
+        ];
+        let processes = [
+            ProcessInfo {
+                id: 1,
+                name: "GAME.EXE".into(),
+            },
+            ProcessInfo {
+                id: 3,
+                name: "unrelated.exe".into(),
+            },
+        ];
+        let visibility = game_window_visibility(&configs, &windows, &processes, |_| {
+            panic!("Known process names should not require another lookup")
+        })
+        .unwrap();
+        assert_eq!(visibility.visible, HashSet::from(["other".to_owned()]));
+        assert_eq!(
+            visibility.uncertain,
+            HashSet::from(["game".to_owned(), "same-name".to_owned()])
+        );
+    }
+
+    #[test]
+    fn unidentified_window_process_is_rechecked_before_assuming_it_is_absent() {
+        let configs = [BackgroundMuteGame {
+            game_id: "game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            delay_seconds: 0,
+        }];
+        let windows = [WindowInfo {
+            title: "Unknown".into(),
+            exe_name: None,
+            exe_path: None,
+            exe_path_error: Some(ExecutablePathError::AccessDenied),
+            last_active: None,
+            process_id: 1,
+            window_id: 1,
+        }];
+        let visibility =
+            game_window_visibility(&configs, &windows, &[], |_| Ok(r"c:\games\GAME.exe".into()))
+                .unwrap();
+        assert_eq!(visibility.visible, HashSet::from(["game".to_owned()]));
+        assert!(visibility.uncertain.is_empty());
+
+        let exited = game_window_visibility(&configs, &windows, &[], |_| {
+            Err(ExecutablePathError::ProcessUnavailable)
+        })
+        .unwrap();
+        assert!(exited.visible.is_empty());
+        assert!(exited.uncertain.is_empty());
+        assert!(
+            game_window_visibility(&configs, &windows, &[], |_| {
+                Err(ExecutablePathError::AccessDenied)
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn confirmed_window_clears_uncertainty_for_the_same_game() {
+        let configs = [BackgroundMuteGame {
+            game_id: "game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            delay_seconds: 0,
+        }];
+        let windows = [
+            WindowInfo {
+                title: "Unknown".into(),
+                exe_name: None,
+                exe_path: None,
+                exe_path_error: Some(ExecutablePathError::AccessDenied),
+                last_active: None,
+                process_id: 1,
+                window_id: 1,
+            },
+            WindowInfo {
+                title: "Game".into(),
+                exe_name: Some("game.exe".into()),
+                exe_path: Some(r"C:\Games\game.exe".into()),
+                exe_path_error: None,
+                last_active: None,
+                process_id: 2,
+                window_id: 2,
+            },
+        ];
+        let processes = [ProcessInfo {
+            id: 1,
+            name: "game.exe".into(),
+        }];
+        let visibility = game_window_visibility(&configs, &windows, &processes, |_| {
+            panic!("Known process names should not require another lookup")
+        })
+        .unwrap();
+        assert_eq!(visibility.visible, HashSet::from(["game".to_owned()]));
+        assert!(visibility.uncertain.is_empty());
+    }
+
+    #[test]
+    fn uncertain_game_stays_muted_without_blocking_another_game() {
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        let (affected, affected_state) = resumed_session(true, &mut journal);
+        let (mut other, other_state) = test_session();
+        other.key.identifier = "endpoint::other".into();
+        other.game_id = Some("other".into());
+        other.start_fade_out(*other_state.lock().unwrap(), Instant::now());
+        other.apply_volume(0.0, &mut journal).unwrap();
+        other.apply_mute(true, &mut journal).unwrap();
+        other.phase = Phase::Muted;
+        let mut sessions = HashMap::from([
+            (affected.key.identifier.clone(), affected),
+            (other.key.identifier.clone(), other),
+        ]);
+        let configs = [
+            BackgroundMuteGame {
+                game_id: "game".into(),
+                executable_path: r"C:\Games\game.exe".into(),
+                enabled: true,
+                delay_seconds: 0,
+            },
+            BackgroundMuteGame {
+                game_id: "other".into(),
+                executable_path: r"C:\Games\other.exe".into(),
+                enabled: true,
+                delay_seconds: 0,
+            },
+        ];
+        let uncertain = HashSet::from(["game".to_owned()]);
+        let visible = HashSet::from(["other".to_owned()]);
+        let available =
+            HashSet::from(["endpoint::session".to_owned(), "endpoint::other".to_owned()]);
+        let now = Instant::now();
+        let mut errors = ErrorLog::default();
+        let pending = remove_missing_sessions(
+            &mut sessions,
+            &HashSet::from(["endpoint".to_owned()]),
+            &HashSet::from(["endpoint::other".to_owned()]),
+            &uncertain,
+            &mut journal,
+            &mut errors,
+        );
+        assert!(pending.is_empty());
+        assert!(sessions.contains_key("endpoint::session"));
+        for time in [now, now + FADE_DURATION] {
+            update_sessions(
+                &mut sessions,
+                SessionsUpdateContext {
+                    now: time,
+                    configs: Some(&configs),
+                    visible_games: Some(&visible),
+                    uncertain_games: &uncertain,
+                    available_sessions: &available,
+                    focused_game: Some("other"),
+                    foreground_known: true,
+                    game_focus: &HashMap::new(),
+                },
+                &mut journal,
+                &mut errors,
+            );
+        }
+        assert!(affected_state.lock().unwrap().matches(AudioState {
+            volume: 0.0,
+            muted: true,
+        }));
+        assert!(other_state.lock().unwrap().matches(AudioState {
+            volume: 0.8,
+            muted: false,
+        }));
+        assert_eq!(journal.as_ref().unwrap().records().unwrap().len(), 1);
+        let resolved = HashSet::from(["game".to_owned(), "other".to_owned()]);
+        for time in [now + FADE_DURATION * 2, now + FADE_DURATION * 3] {
+            update_sessions(
+                &mut sessions,
+                SessionsUpdateContext {
+                    now: time,
+                    configs: Some(&configs),
+                    visible_games: Some(&resolved),
+                    uncertain_games: &HashSet::new(),
+                    available_sessions: &available,
+                    focused_game: Some("game"),
+                    foreground_known: true,
+                    game_focus: &HashMap::new(),
+                },
+                &mut journal,
+                &mut errors,
+            );
+        }
+        assert!(affected_state.lock().unwrap().matches(AudioState {
+            volume: 0.8,
+            muted: false,
+        }));
+        assert!(journal.unwrap().records().unwrap().is_empty());
+    }
+}

@@ -9,6 +9,8 @@ pub(crate) use win32::executable_path;
 #[cfg(target_os = "windows")]
 pub(crate) use win32::foreground_executable;
 #[cfg(target_os = "windows")]
+pub(crate) use win32::foreground_process_id;
+#[cfg(target_os = "windows")]
 pub(crate) use win32::list_windows as enumerate_windows;
 
 #[derive(serde::Serialize)]

@@ -14,6 +14,21 @@
     "settingsLoadError": "設定を読み込めませんでした。設定ファイルを確認してアプリを再起動してください。",
     "settingsSaveError": "設定を保存できませんでした。"
   },
+  "audio": {
+    "statusError": "音声の通知を取得できませんでした。",
+    "actionError": "音声の処理に失敗しました。再試行してください。",
+    "collision": "{{executableName}}の音量操作が外部の変更と重なった可能性があります。自動操作を中断しました。音量ミキサーを確認してください。",
+    "cleanupFailure": "{{executableName}}の音量復元記録を整理できませんでした。整理できるまで自動操作を停止し、再試行します。整理前に終了すると、再起動時に古い音量に戻る可能性があります。",
+    "manualReview": "{{executableName}}の音量の自動制御を再開できません。音量ミキサーを確認してください。確認後、この復元記録を削除します。",
+    "restoreFailure": "{{executableName}}の音量を復元できませんでした。復元を再試行します。音量ミキサーも確認してください。",
+    "journalFailure": "音量の復元記録を確認できませんでした。確認できるまで自動音量操作を停止し、再試行します。",
+    "informationFailure": "自動消音に必要な設定またはウィンドウ情報を確認できません。該当する音量の自動操作を保留して再試行します。",
+    "confirmAndDelete": "確認して記録を削除",
+    "shutdownTitle": "音量の復元を完了できません",
+    "shutdownDescription": "音量の復元または記録の整理に失敗しました。再試行するか、古い音量が次回復元される可能性を了承して終了してください。",
+    "retry": "再試行",
+    "quitAnyway": "このまま終了"
+  },
   "playtime": {
     "settingsTitle": "プレイ時間",
     "activeOnly": "ウィンドウがアクティブな時のみ計測",

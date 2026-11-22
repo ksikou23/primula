@@ -87,6 +87,14 @@ impl Default for BackgroundMuteSettings {
 }
 
 impl BackgroundMuteSettings {
+    pub(crate) fn enabled(self) -> bool {
+        self.enabled
+    }
+
+    pub(crate) fn delay_seconds(self) -> u8 {
+        self.delay_seconds
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.delay_seconds > 60 {
             return Err("invalid_delay_seconds".to_owned());

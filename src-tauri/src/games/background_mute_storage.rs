@@ -1,8 +1,10 @@
+use std::path::Path;
+
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
-use super::GameBackgroundMuteOverride;
 use super::GameResult as StorageResult;
-use super::storage::{database_path, open_existing_database};
+use super::storage::{database_path, open_audio_database, open_existing_database, read_games};
+use super::{BackgroundMuteGame, Game, GameBackgroundMuteOverride};
 
 fn read_overrides(connection: &Connection) -> StorageResult<Vec<GameBackgroundMuteOverride>> {
     let mut statement = connection.prepare(
@@ -24,6 +26,32 @@ fn read_overrides(connection: &Connection) -> StorageResult<Vec<GameBackgroundMu
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+fn read_audio_games(
+    connection: &Connection,
+    global_enabled: bool,
+    global_delay_seconds: u8,
+) -> StorageResult<Vec<BackgroundMuteGame>> {
+    let mut statement = connection.prepare(
+        "SELECT games.game_id, games.executable_path,
+                COALESCE(enabled.enabled, ?1), COALESCE(delay.delay_seconds, ?2)
+         FROM games
+         LEFT JOIN game_background_mute_enabled_overrides AS enabled
+           ON enabled.game_id = games.game_id
+         LEFT JOIN game_background_mute_delay_overrides AS delay
+           ON delay.game_id = games.game_id
+         ORDER BY games.game_id",
+    )?;
+    let rows = statement.query_map(params![global_enabled, global_delay_seconds], |row| {
+        Ok(BackgroundMuteGame {
+            game_id: row.get(0)?,
+            executable_path: row.get(1)?,
+            enabled: row.get(2)?,
+            delay_seconds: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 pub(super) fn overrides(app: &tauri::AppHandle) -> StorageResult<Vec<GameBackgroundMuteOverride>> {
     let path = database_path(app)?;
     if !path.try_exists()? {
@@ -31,6 +59,31 @@ pub(super) fn overrides(app: &tauri::AppHandle) -> StorageResult<Vec<GameBackgro
     }
     let (connection, _) = open_existing_database(&path)?;
     read_overrides(&connection)
+}
+
+pub(super) fn audio_games(
+    app: &tauri::AppHandle,
+    global_enabled: bool,
+    global_delay_seconds: u8,
+) -> StorageResult<Vec<BackgroundMuteGame>> {
+    let path = database_path(app)?;
+    if !path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let (connection, _) = open_audio_database(&path)?;
+    read_audio_games(&connection, global_enabled, global_delay_seconds)
+}
+
+pub(super) fn audio_game_titles(app: &tauri::AppHandle) -> StorageResult<Vec<Game>> {
+    audio_game_titles_at(&database_path(app)?)
+}
+
+fn audio_game_titles_at(path: &Path) -> StorageResult<Vec<Game>> {
+    if !path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let (connection, _) = open_audio_database(path)?;
+    read_games(&connection)
 }
 
 fn game_exists(transaction: &Transaction<'_>, game_id: &str) -> StorageResult<bool> {
@@ -130,12 +183,29 @@ mod tests {
     fn override_database() -> Connection {
         let db = Connection::open_in_memory().unwrap();
         db.pragma_update(None, "foreign_keys", true).unwrap();
-        db.execute_batch("CREATE TABLE games (game_id TEXT PRIMARY KEY NOT NULL);")
-            .unwrap();
+        db.execute_batch(
+            "CREATE TABLE games (
+                game_id TEXT PRIMARY KEY NOT NULL,
+                executable_path TEXT NOT NULL
+             );",
+        )
+        .unwrap();
         db.execute_batch(BACKGROUND_MUTE_OVERRIDE_SCHEMA).unwrap();
-        db.execute_batch("INSERT INTO games VALUES ('game'), ('other');")
-            .unwrap();
+        db.execute_batch(
+            "INSERT INTO games VALUES
+                ('game', 'C:\\Games\\game.exe'),
+                ('other', 'C:\\Games\\other.exe');",
+        )
+        .unwrap();
         db
+    }
+
+    #[test]
+    fn missing_game_database_has_no_titles_and_is_not_created() {
+        let path =
+            std::env::temp_dir().join(format!("primula-games-{}.sqlite3", uuid::Uuid::new_v4()));
+        assert!(audio_game_titles_at(&path).unwrap().is_empty());
+        assert!(!path.exists());
     }
 
     #[test]
@@ -179,6 +249,42 @@ mod tests {
                 .contains("invalid_delay_seconds")
         );
         assert!(read_overrides(&db).unwrap()[0].delay_seconds.is_none());
+    }
+
+    #[test]
+    fn audio_settings_inherit_each_global_value_independently() {
+        let db = override_database();
+        db.execute(
+            "INSERT INTO game_background_mute_enabled_overrides (game_id, enabled)
+             VALUES ('game', 1)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO game_background_mute_delay_overrides (game_id, delay_seconds)
+             VALUES ('other', 0)",
+            [],
+        )
+        .unwrap();
+
+        let settings = read_audio_games(&db, false, 5).unwrap();
+        assert_eq!(
+            settings,
+            vec![
+                BackgroundMuteGame {
+                    game_id: "game".into(),
+                    executable_path: r"C:\Games\game.exe".into(),
+                    enabled: true,
+                    delay_seconds: 5,
+                },
+                BackgroundMuteGame {
+                    game_id: "other".into(),
+                    executable_path: r"C:\Games\other.exe".into(),
+                    enabled: false,
+                    delay_seconds: 0,
+                },
+            ]
+        );
     }
 
     #[test]

@@ -1,4 +1,6 @@
 #[cfg(target_os = "windows")]
+pub(super) mod audio_restore_storage;
+#[cfg(target_os = "windows")]
 mod background_mute_storage;
 #[cfg(target_os = "windows")]
 mod paths;
@@ -62,6 +64,15 @@ pub(crate) struct GameBackgroundMuteOverride {
     pub(crate) game_id: String,
     pub(crate) enabled: Option<bool>,
     pub(crate) delay_seconds: Option<u8>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BackgroundMuteGame {
+    pub(crate) game_id: String,
+    pub(crate) executable_path: String,
+    pub(crate) enabled: bool,
+    pub(crate) delay_seconds: u8,
 }
 
 #[derive(serde::Serialize)]
@@ -140,10 +151,15 @@ mod storage {
         Ok(app.path().app_data_dir()?.join(DATABASE_NAME))
     }
 
-    fn prepare_connection(
+    fn prepare_connection(connection: Connection) -> StorageResult<(Connection, Arc<AtomicBool>)> {
+        prepare_connection_with_timeout(connection, Duration::from_secs(5))
+    }
+
+    fn prepare_connection_with_timeout(
         mut connection: Connection,
+        timeout: Duration,
     ) -> StorageResult<(Connection, Arc<AtomicBool>)> {
-        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.busy_timeout(timeout)?;
         connection.pragma_update(None, "foreign_keys", true)?;
         let comparison_failed = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&comparison_failed);
@@ -208,6 +224,13 @@ mod storage {
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE,
         )?)
+    }
+
+    pub(super) fn open_audio_database(path: &Path) -> StorageResult<(Connection, Arc<AtomicBool>)> {
+        prepare_connection_with_timeout(
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?,
+            Duration::ZERO,
+        )
     }
 
     pub(super) fn database_exists(app: &tauri::AppHandle) -> StorageResult<bool> {
@@ -456,7 +479,114 @@ mod storage {
         use super::super::playtime_storage::write_playtime;
         use super::super::running::{find_running_games, list_running_at};
         use super::*;
+        use crate::games::audio_restore_storage::{AudioRestoreJournal, AudioRestoreRecord};
         use crate::windows::executable_path;
+
+        #[test]
+        fn game_database_copy_preserves_settings_without_audio_restore_records() {
+            let id = uuid::Uuid::new_v4();
+            let game_path = std::env::temp_dir().join(format!("primula-games-{id}.sqlite3"));
+            let copy_path = std::env::temp_dir().join(format!("primula-games-copy-{id}.sqlite3"));
+            let journal_path = std::env::temp_dir().join(format!("primula-audio-{id}.sqlite3"));
+            let copy_journal_path =
+                std::env::temp_dir().join(format!("primula-audio-copy-{id}.sqlite3"));
+            let (mut game_db, flag) = open_database(&game_path).unwrap();
+            insert_game(&mut game_db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            let game_id = read_games(&game_db).unwrap().remove(0).game_id;
+            game_db.execute(
+                "INSERT INTO game_background_mute_enabled_overrides (game_id, enabled) VALUES (?1, 0)",
+                [&game_id],
+            ).unwrap();
+            game_db.execute(
+                "INSERT INTO game_background_mute_delay_overrides (game_id, delay_seconds) VALUES (?1, 7)",
+                [&game_id],
+            ).unwrap();
+            let record = AudioRestoreRecord {
+                session_identifier: "session".into(),
+                executable_path: r"C:\Games\game.exe".into(),
+                game_id: Some(game_id.clone()),
+                original_volume: 0.8,
+                original_muted: false,
+                last_volume: 0.8,
+                last_muted: false,
+                pending_volume: None,
+                pending_muted: None,
+                externally_modified: false,
+                manual_review: false,
+            };
+            let mut journal = AudioRestoreJournal::open_at(&journal_path).unwrap();
+            game_db.execute_batch("BEGIN IMMEDIATE").unwrap();
+            journal.begin_change(&record, 0.4, false).unwrap();
+            game_db.execute_batch("ROLLBACK").unwrap();
+            let journal_lock = Connection::open(&journal_path).unwrap();
+            journal_lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let (audio_game_db, _) = open_audio_database(&game_path).unwrap();
+            assert_eq!(read_games(&audio_game_db).unwrap()[0].game_id, game_id);
+            drop(audio_game_db);
+            journal_lock.execute_batch("ROLLBACK").unwrap();
+            drop(journal_lock);
+            drop(journal);
+            drop(game_db);
+
+            std::fs::copy(&game_path, &copy_path).unwrap();
+            let (copy, _) = open_existing_database(&copy_path).unwrap();
+            let settings: (bool, u8) = copy
+                .query_row(
+                    "SELECT enabled.enabled, delay.delay_seconds
+                 FROM game_background_mute_enabled_overrides enabled
+                 JOIN game_background_mute_delay_overrides delay ON delay.game_id = enabled.game_id
+                 WHERE enabled.game_id = ?1",
+                    [&game_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(settings, (false, 7));
+            let journal_exists: bool = copy.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audio_restore_journal')",
+                [],
+                |row| row.get(0),
+            ).unwrap();
+            assert!(!journal_exists);
+            assert_eq!(read_games(&copy).unwrap()[0].game_id, game_id);
+            drop(copy);
+
+            let journal = AudioRestoreJournal::open_at(&journal_path).unwrap();
+            assert_eq!(journal.records().unwrap().len(), 1);
+            drop(journal);
+            let copy_journal = AudioRestoreJournal::open_at(&copy_journal_path).unwrap();
+            assert!(copy_journal.records().unwrap().is_empty());
+            drop(copy_journal);
+            std::fs::remove_file(game_path).unwrap();
+            std::fs::remove_file(copy_path).unwrap();
+            std::fs::remove_file(journal_path).unwrap();
+            std::fs::remove_file(copy_journal_path).unwrap();
+        }
+
+        #[test]
+        fn audio_database_does_not_wait_for_another_writer() {
+            let path = std::env::temp_dir().join(format!(
+                "primula-audio-lock-{}.sqlite3",
+                uuid::Uuid::new_v4()
+            ));
+            let (writer, _) = open_database(&path).unwrap();
+            let (audio, _) = open_audio_database(&path).unwrap();
+            writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let start = std::time::Instant::now();
+            let result = audio.execute(
+                "UPDATE game_background_mute_enabled_overrides SET enabled = 1",
+                [],
+            );
+            let elapsed = start.elapsed();
+            writer.execute_batch("ROLLBACK").unwrap();
+            drop(audio);
+            drop(writer);
+            std::fs::remove_file(path).unwrap();
+            assert!(result.is_err());
+            assert!(
+                elapsed < Duration::from_secs(1),
+                "audio write waited {elapsed:?}"
+            );
+        }
 
         #[test]
         fn monitor_detects_registration_and_deletion_without_a_window() {
@@ -1253,6 +1383,25 @@ pub(crate) fn list_running_games(app: &tauri::AppHandle) -> Result<RunningGames,
     }
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn background_mute_games(
+    app: &tauri::AppHandle,
+    global_enabled: bool,
+    global_delay_seconds: u8,
+) -> Result<Vec<BackgroundMuteGame>, String> {
+    background_mute_storage::audio_games(app, global_enabled, global_delay_seconds).map_err(
+        |error| {
+            eprintln!("Failed to retrieve background mute settings: {error}");
+            "database_error".to_owned()
+        },
+    )
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn audio_game_titles(app: &tauri::AppHandle) -> GameResult<Vec<Game>> {
+    background_mute_storage::audio_game_titles(app)
+}
+
 #[tauri::command]
 pub(crate) async fn list_playtime_games(
     app: tauri::AppHandle,
@@ -1361,6 +1510,18 @@ pub(crate) fn same_executable(left: &str, right: &str) -> Result<bool, String> {
         let _ = (left, right);
         Err("unsupported_platform".to_owned())
     }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn executable_name_matches(path: &str, name: &str) -> Result<bool, String> {
+    let executable_name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Registered executable path has no valid file name")?;
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let equal = paths::compare_paths(executable_name, name, &failed) == std::cmp::Ordering::Equal;
+    paths::check_comparison(&failed).map_err(|error| error.to_string())?;
+    Ok(equal)
 }
 
 #[tauri::command]

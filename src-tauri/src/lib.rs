@@ -1,4 +1,7 @@
 #[cfg(target_os = "windows")]
+mod audio;
+mod audio_notices;
+#[cfg(target_os = "windows")]
 mod foreground;
 mod games;
 mod playtime;
@@ -16,10 +19,17 @@ struct Shutdown {
     stopped: Arc<AtomicBool>,
 }
 
+enum ShutdownFailure {
+    Audio(String),
+    Playtime(String),
+    Other(String),
+}
+
 impl Shutdown {
     fn request(
         &mut self,
-        stop: impl FnOnce() -> Result<(), String> + Send + 'static,
+        stop: impl FnOnce() -> Result<(), ShutdownFailure> + Send + 'static,
+        on_error: impl FnOnce(ShutdownFailure) + Send + 'static,
         exit: impl FnOnce() + Send + 'static,
     ) -> std::io::Result<bool> {
         if self.stopped.load(Ordering::Acquire) {
@@ -40,8 +50,8 @@ impl Shutdown {
                         exit();
                     }
                     Err(error) => {
-                        eprintln!("Failed to stop before shutdown: {error}");
                         stopping.store(false, Ordering::Release);
+                        on_error(error);
                     }
                 })
             {
@@ -51,6 +61,21 @@ impl Shutdown {
         }
         Ok(true)
     }
+}
+
+fn stop_before_exit<E>(
+    prepare_audio: impl FnOnce() -> Result<(), E>,
+    stop_running_games: impl FnOnce() -> Result<(), E>,
+    finish_audio: impl FnOnce(),
+    resume_audio: impl FnOnce(),
+) -> Result<(), E> {
+    prepare_audio()?;
+    if let Err(error) = stop_running_games() {
+        resume_audio();
+        return Err(error);
+    }
+    finish_audio();
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -68,8 +93,11 @@ pub fn run() {
             settings::setup(app)?;
             tray::setup(app)?;
             playtime::setup(app)?;
+            audio_notices::setup(app);
             #[cfg(target_os = "windows")]
             foreground::setup(app);
+            #[cfg(target_os = "windows")]
+            audio::setup(app)?;
             running_games::setup(app)?;
             Ok(())
         })
@@ -103,6 +131,11 @@ pub fn run() {
             playtime::get_playtime_status,
             playtime::dismiss_playtime_notice,
             playtime::resolve_playtime_shutdown,
+            audio_notices::get_audio_notices,
+            audio_notices::dismiss_audio_notice,
+            audio_notices::acknowledge_audio_review,
+            audio_notices::get_audio_shutdown_status,
+            audio_notices::resolve_audio_shutdown,
             running_games::get_running_games
         ])
         .build(tauri::generate_context!())
@@ -111,15 +144,56 @@ pub fn run() {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
                 let stop_app = app.clone();
                 let exit_app = app.clone();
+                let error_app = app.clone();
                 match shutdown.request(
                     move || {
-                        let discard = playtime::take_discard_on_exit(&stop_app)?;
-                        match running_games::stop(&stop_app, discard) {
-                            Ok(()) => Ok(()),
-                            Err(error) => {
-                                playtime::shutdown_failed(&stop_app);
-                                Err(error)
-                            }
+                        let discard = playtime::take_discard_on_exit(&stop_app)
+                            .map_err(ShutdownFailure::Other)?;
+                        let force_audio = audio_notices::take_force_exit(&stop_app)
+                            .map_err(ShutdownFailure::Other)?;
+                        stop_before_exit(
+                            || {
+                                #[cfg(target_os = "windows")]
+                                if !force_audio
+                                    && let Err(error) = audio::prepare_shutdown(&stop_app)
+                                {
+                                    return Err(ShutdownFailure::Audio(error));
+                                }
+                                #[cfg(not(target_os = "windows"))]
+                                let _ = force_audio;
+                                Ok(())
+                            },
+                            || match running_games::stop(&stop_app, discard) {
+                                Ok(()) => Ok(()),
+                                Err(error) => Err(ShutdownFailure::Playtime(error)),
+                            },
+                            || {
+                                #[cfg(target_os = "windows")]
+                                if let Err(error) = audio::finish(&stop_app) {
+                                    eprintln!(
+                                        "Failed to stop background audio before shutdown: {error}"
+                                    );
+                                }
+                            },
+                            || {
+                                #[cfg(target_os = "windows")]
+                                if !force_audio && let Err(error) = audio::resume(&stop_app) {
+                                    eprintln!("Failed to resume audio monitoring: {error}");
+                                }
+                            },
+                        )
+                    },
+                    move |error| match error {
+                        ShutdownFailure::Audio(error) => {
+                            eprintln!("Failed to prepare audio shutdown: {error}");
+                            audio_notices::shutdown_failed(&error_app);
+                        }
+                        ShutdownFailure::Playtime(error) => {
+                            eprintln!("Failed to stop running games: {error}");
+                            playtime::shutdown_failed(&error_app);
+                        }
+                        ShutdownFailure::Other(error) => {
+                            eprintln!("Failed to stop before shutdown: {error}");
                         }
                     },
                     move || exit_app.exit(code.unwrap_or(0)),
@@ -138,8 +212,66 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn shutdown_resumes_audio_if_running_games_fails() {
+        let calls = RefCell::new(Vec::new());
+        let failure = stop_before_exit(
+            || {
+                calls.borrow_mut().push("prepare audio");
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("running games");
+                Err("save failed".to_owned())
+            },
+            || calls.borrow_mut().push("finish audio"),
+            || calls.borrow_mut().push("resume audio"),
+        );
+        assert_eq!(failure.unwrap_err(), "save failed");
+        assert_eq!(
+            *calls.borrow(),
+            ["prepare audio", "running games", "resume audio"]
+        );
+
+        calls.borrow_mut().clear();
+        stop_before_exit::<String>(
+            || {
+                calls.borrow_mut().push("prepare audio");
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("running games");
+                Ok(())
+            },
+            || calls.borrow_mut().push("finish audio"),
+            || calls.borrow_mut().push("resume audio"),
+        )
+        .unwrap();
+        assert_eq!(
+            *calls.borrow(),
+            ["prepare audio", "running games", "finish audio"]
+        );
+    }
+
+    #[test]
+    fn failed_audio_preparation_keeps_running_games_active() {
+        let calls = RefCell::new(Vec::new());
+        let result = stop_before_exit(
+            || Err("audio failed".to_owned()),
+            || {
+                calls.borrow_mut().push("running games");
+                Ok(())
+            },
+            || calls.borrow_mut().push("finish"),
+            || calls.borrow_mut().push("resume"),
+        );
+        assert_eq!(result.unwrap_err(), "audio failed");
+        assert!(calls.borrow().is_empty());
+    }
 
     #[test]
     fn shutdown_waits_for_stop_and_coalesces_exit_requests() {
@@ -156,6 +288,7 @@ mod tests {
                         proceed.recv().unwrap();
                         Ok(())
                     },
+                    |_| panic!("unexpected failure"),
                     move || exited.send(()).unwrap(),
                 )
                 .unwrap()
@@ -165,6 +298,7 @@ mod tests {
             shutdown
                 .request(
                     || panic!("stop called twice"),
+                    |_| panic!("unexpected failure"),
                     || panic!("exit called twice")
                 )
                 .unwrap()
@@ -172,6 +306,34 @@ mod tests {
         assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
         release.send(()).unwrap();
         result.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(!shutdown.request(|| Ok(()), || {}).unwrap());
+        assert!(!shutdown.request(|| Ok(()), |_| {}, || {}).unwrap());
+    }
+
+    #[test]
+    fn shutdown_failure_is_reported_after_retry_is_enabled() {
+        let mut shutdown = Shutdown::default();
+        let (reported, received) = mpsc::channel();
+        assert!(
+            shutdown
+                .request(
+                    || Err(ShutdownFailure::Audio("failed".to_owned())),
+                    move |_| reported.send(()).unwrap(),
+                    || panic!("failed shutdown exited"),
+                )
+                .unwrap()
+        );
+        received.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!shutdown.stopping.load(Ordering::Acquire));
+        let (exited, done) = mpsc::channel();
+        assert!(
+            shutdown
+                .request(
+                    || Ok(()),
+                    |_| panic!("unexpected failure"),
+                    move || { exited.send(()).unwrap() }
+                )
+                .unwrap()
+        );
+        done.recv_timeout(Duration::from_secs(2)).unwrap();
     }
 }
