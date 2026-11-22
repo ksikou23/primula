@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { ZoomIn, ZoomOut } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -8,9 +8,10 @@ import type { DailyActivity } from "./PlaytimeHistory";
 
 type Tooltip = { range: ActivityRange; x: number; y: number };
 
-export function ActivityChart({ activities, settings }: {
+export function ActivityChart({ activities, settings, toolbarContent }: {
   activities: DailyActivity[];
   settings: PlaytimeSettings;
+  toolbarContent?: ReactNode;
 }) {
   const { t } = useTranslation();
   const [zoom, setZoom] = useState(1);
@@ -89,16 +90,17 @@ export function ActivityChart({ activities, settings }: {
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" size="sm" disabled={zoom === 1}
           aria-label={t("history.zoomOut")} onClick={() => changeZoom(0.5)}>
           <ZoomOut aria-hidden="true" />
         </Button>
-        <span className="text-sm tabular-nums" aria-live="polite">{zoom}×</span>
+        <span className="w-8 text-center text-sm tabular-nums" aria-live="polite">{zoom}×</span>
         <Button type="button" variant="outline" size="sm" disabled={zoom === 16}
           aria-label={t("history.zoomIn")} onClick={() => changeZoom(2)}>
           <ZoomIn aria-hidden="true" />
         </Button>
+        {toolbarContent && <div className="ml-6 flex items-center gap-2">{toolbarContent}</div>}
       </div>
       <div ref={scrollRef} className="overflow-x-auto" role="region" aria-label={t("history.chart")} tabIndex={0}
         onScroll={() => { setTooltip(null); updateViewport(); }}>

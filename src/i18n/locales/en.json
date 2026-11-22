@@ -65,7 +65,6 @@
     "previousDay": "Previous available date",
     "nextDay": "Next available date",
     "datesLoadError": "Could not load available dates. Retrying.",
-    "savedOnly": "Showing saved records. The selected date updates automatically after saving.",
     "loading": "Loading play records.",
     "empty": "There are no records for this day.",
     "loadError": "Could not load play records.",
