@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ActivityChart } from "./ActivityChart";
 import { localToday, shiftDate } from "./activity";
 import type { PlaytimeSettings } from "./playtime";
+import { historyNeedsUpdate, type PlaytimeSaved } from "./usePlaytimeSaved";
 
 export type DailyActivity = {
   gameId: string;
@@ -23,16 +24,17 @@ type History = {
 type State = { status: "loading" } | { status: "error"; error: unknown } |
   { status: "loaded"; history: History; settings: PlaytimeSettings };
 
-export function PlaytimeHistory({ gameId, onRefresh }: {
+export function PlaytimeHistory({ gameId, saved }: {
   gameId?: string;
-  onRefresh?: () => void;
+  saved: PlaytimeSaved;
 }) {
   const { t } = useTranslation();
   const [date, setDate] = useState<string | null>(null);
   const [today, setToday] = useState(localToday);
   const [dateError, setDateError] = useState(false);
-  const [refresh, setRefresh] = useState(0);
+  const [request, setRequest] = useState<{ date: string | null; version: number }>({ date: null, version: 0 });
   const [state, setState] = useState<State>({ status: "loading" });
+  const lastRevision = useRef(0);
 
   useEffect(() => {
     const timer = window.setInterval(() => setToday(localToday()), 60_000);
@@ -40,14 +42,16 @@ export function PlaytimeHistory({ gameId, onRefresh }: {
   }, []);
 
   useEffect(() => {
+    if (!saved.initialized) return;
     let cancelled = false;
+    setState((current) => current.status === "error" ? { status: "loading" } : current);
     Promise.all([
-      invoke<History>("get_playtime_history", { gameId: gameId ?? null, date }),
+      invoke<History>("get_playtime_history", { gameId: gameId ?? null, date: request.date }),
       invoke<PlaytimeSettings>("get_playtime_settings"),
     ]).then(([history, settings]) => {
       if (!cancelled) {
         setState({ status: "loaded", history, settings });
-        if (date === null) setDate(history.date);
+        if (request.date === null) setDate(history.date);
       }
     }).catch((error: unknown) => {
       if (!cancelled) {
@@ -56,7 +60,24 @@ export function PlaytimeHistory({ gameId, onRefresh }: {
       }
     });
     return () => { cancelled = true; };
-  }, [gameId, date, refresh]);
+  }, [gameId, request, saved.initialized]);
+
+  useEffect(() => {
+    if (lastRevision.current === saved.revision) return;
+    const needsUpdate = historyNeedsUpdate(saved, lastRevision.current, date);
+    lastRevision.current = saved.revision;
+    if (needsUpdate) {
+      setRequest((current) => ({ date, version: current.version + 1 }));
+    }
+  }, [date, saved]);
+
+  useEffect(() => {
+    if (state.status !== "error" || state.error === "not_found" || state.error === "unsupported_platform") return;
+    const timer = window.setTimeout(() => {
+      setRequest((current) => ({ date, version: current.version + 1 }));
+    }, 10_000);
+    return () => window.clearTimeout(timer);
+  }, [date, state]);
 
   const selectedDate = date ?? (state.status === "loaded" ? state.history.date : today);
   const current = state.status === "loaded" && state.history.date === selectedDate ? state : null;
@@ -68,6 +89,9 @@ export function PlaytimeHistory({ gameId, onRefresh }: {
     if (/^\d{4}-\d{2}-\d{2}$/.test(value) && value >= "0001-01-01" && value <= localToday()) {
       setDateError(false);
       setDate(value);
+      if (value !== date) {
+        setRequest((current) => ({ date: value, version: current.version + 1 }));
+      }
     } else {
       setDateError(true);
     }
@@ -85,12 +109,6 @@ export function PlaytimeHistory({ gameId, onRefresh }: {
         <Button type="button" variant="outline" size="sm" aria-label={t("history.nextDay")}
           disabled={selectedDate >= today} onClick={() => selectDate(shiftDate(selectedDate, 1))}>
           <ChevronRight aria-hidden="true" />
-        </Button>
-        <Button type="button" variant="outline" size="sm" onClick={() => {
-          setRefresh((value) => value + 1);
-          onRefresh?.();
-        }}>
-          <RefreshCw aria-hidden="true" />{t("history.refresh")}
         </Button>
       </div>
       {dateError && <p role="alert" className="text-sm text-destructive">{t("history.invalidDate")}</p>}

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 use crate::games::{
     self, ACTIVITY_BITMAP_BYTES, LastPlayedUpdate, PlaytimeMode, PlaytimeUpdate, RunningGames,
@@ -587,7 +587,7 @@ mod tests {
         assert_eq!(tracker.pending[&key].duration, Duration::from_millis(2500));
         assert_eq!(tracker.pending[&key].activity_minutes[0], 1);
         assert_eq!(tracker.last_played.len(), 1);
-        assert!(
+        assert_eq!(
             tracker
                 .flush(|updates, last| {
                     assert_eq!(updates[0].seconds, 2);
@@ -595,15 +595,17 @@ mod tests {
                     assert_eq!(last.len(), 1);
                     Ok(())
                 })
-                .unwrap()
+                .unwrap(),
+            Some(vec!["2026-01-01".to_owned()])
         );
         assert_eq!(tracker.pending[&key].duration, Duration::from_millis(500));
         assert_eq!(tracker.pending[&key].activity_minutes[0], 0);
         assert!(tracker.last_played.is_empty());
-        assert!(
-            !tracker
+        assert_eq!(
+            tracker
                 .flush(|_, _| panic!("fractional time should be retained"))
-                .unwrap()
+                .unwrap(),
+            None
         );
     }
 
@@ -616,18 +618,48 @@ mod tests {
         pending.activity_minutes[0] = 1;
         tracker.pending.insert(key.clone(), pending);
 
-        assert!(
+        assert_eq!(
             tracker
                 .flush(|updates, _| {
                     assert_eq!(updates[0].seconds, 0);
                     assert_eq!(updates[0].activity_minutes[0], 1);
                     Ok(())
                 })
-                .unwrap()
+                .unwrap(),
+            Some(vec!["2026-01-01".to_owned()])
         );
         assert_eq!(tracker.pending[&key].duration, Duration::from_millis(500));
         assert_eq!(tracker.pending[&key].activity_minutes[0], 0);
-        assert!(!tracker.flush(|_, _| panic!("nothing new to save")).unwrap());
+        assert_eq!(
+            tracker.flush(|_, _| panic!("nothing new to save")).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn flush_reports_distinct_saved_dates_and_last_played_only() {
+        let mut tracker = Tracker::new();
+        for (game, date) in [
+            ("a", "2026-01-01"),
+            ("b", "2026-01-01"),
+            ("a", "2026-01-02"),
+        ] {
+            tracker.pending.insert(
+                (game.to_owned(), date.to_owned()),
+                PendingPlaytime {
+                    duration: Duration::from_secs(1),
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(
+            tracker.flush(|_, _| Ok(())).unwrap(),
+            Some(vec!["2026-01-01".to_owned(), "2026-01-02".to_owned()])
+        );
+        tracker
+            .last_played
+            .insert("a".to_owned(), sample(0, 0).wall);
+        assert_eq!(tracker.flush(|_, _| Ok(())).unwrap(), Some(vec![]));
     }
 
     #[test]
@@ -901,7 +933,7 @@ impl Tracker {
     pub(crate) fn save(&mut self, app: &tauri::AppHandle) -> Result<(), String> {
         let result =
             self.flush(|updates, last_played| games::save_playtime(app, updates, last_played));
-        if matches!(result, Ok(false)) {
+        if matches!(result, Ok(None)) {
             return Ok(());
         }
         let shared = app.state::<PlaytimeShared>();
@@ -915,13 +947,18 @@ impl Tracker {
             }
             Err(error) => eprintln!("Failed to update playtime save status: {error}"),
         }
+        if let Ok(Some(ref dates)) = result {
+            if let Err(error) = app.emit("playtime-saved", dates) {
+                eprintln!("Failed to notify playtime save: {error}");
+            }
+        }
         result.map(|_| ())
     }
 
     fn flush(
         &mut self,
         save: impl FnOnce(&[PlaytimeUpdate], &[LastPlayedUpdate]) -> Result<(), String>,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<Vec<String>>, String> {
         let updates: Vec<_> = self
             .pending
             .iter()
@@ -946,9 +983,15 @@ impl Tracker {
             })
             .collect();
         if updates.is_empty() && last_played.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         save(&updates, &last_played)?;
+        let mut dates: Vec<_> = updates
+            .iter()
+            .map(|update| update.local_date.clone())
+            .collect();
+        dates.sort_unstable();
+        dates.dedup();
         for update in updates {
             let key = (update.game_id, update.local_date);
             if let Some(pending) = self.pending.get_mut(&key) {
@@ -959,6 +1002,6 @@ impl Tracker {
         self.pending
             .retain(|_, pending| !pending.duration.is_zero());
         self.last_played.clear();
-        Ok(true)
+        Ok(Some(dates))
     }
 }
