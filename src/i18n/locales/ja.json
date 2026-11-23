@@ -40,8 +40,7 @@
     "exe": "EXEアイコン",
     "priorityDescription": "上から順に画像を取得します。オンライン画像は30日間キャッシュされます。",
     "moveUp": "{{source}}の優先順位を上げる",
-    "moveDown": "{{source}}の優先順位を下げる",
-    "loadError": "サムネイルを取得できませんでした。"
+    "moveDown": "{{source}}の優先順位を下げる"
   },
   "audio": {
     "statusError": "音声の通知を取得できませんでした。",
@@ -134,10 +133,8 @@
     "runningGamesLoading": "起動中のゲームを確認しています。",
     "runningGamesError": "起動中のゲームを取得できませんでした。自動的に再試行します。",
     "runningGamesUnsupported": "起動中のゲームの確認はWindowsでのみ利用できます。",
-    "runningGamesIncomplete": "一部のプロセスを確認できなかったため、起動中のゲームがすべて表示されていない可能性があります。",
-    "foregroundTrackingError": "アクティブウィンドウの監視に失敗しました。使用順に並べ替えられない場合があります。",
-    "latestWindowTitleUpdateError": "最新ウィンドウ名を更新できませんでした。自動的に再試行します。",
     "noRunningGames": "起動中の登録済みゲームはありません。",
+    "noConfirmedRunningGames": "起動を確認できたゲームはありません。",
     "windowListTitle": "ウィンドウ一覧",
     "loadWindows": "更新",
     "autoRefresh": "自動更新（5秒ごと）",

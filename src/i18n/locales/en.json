@@ -40,8 +40,7 @@
     "exe": "Executable icon",
     "priorityDescription": "Sources are tried from top to bottom. Online images are cached for 30 days.",
     "moveUp": "Move {{source}} up",
-    "moveDown": "Move {{source}} down",
-    "loadError": "Could not load thumbnail."
+    "moveDown": "Move {{source}} down"
   },
   "audio": {
     "statusError": "Could not retrieve audio notices.",
@@ -127,10 +126,8 @@
     "runningGamesLoading": "Checking running games.",
     "runningGamesError": "Could not retrieve running games. The app will retry automatically.",
     "runningGamesUnsupported": "Checking running games is only available on Windows.",
-    "runningGamesIncomplete": "Some processes could not be inspected, so not all running games may be shown.",
-    "foregroundTrackingError": "Could not monitor active windows. Lists may not be sorted by recent activity.",
-    "latestWindowTitleUpdateError": "Could not update the latest window titles. The app will retry automatically.",
     "noRunningGames": "No registered games are running.",
+    "noConfirmedRunningGames": "No games could be confirmed as running.",
     "windowListTitle": "Open windows",
     "loadWindows": "Refresh",
     "autoRefresh": "Automatic refresh (every 5 seconds)",

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ImageOff } from "lucide-react";
-import { useTranslation } from "react-i18next";
 import { useSettingsSnapshot } from "@/settings";
 import { requestThumbnail, setThumbnailPriority, type ThumbnailImage, type ThumbnailResult } from "./thumbnailRequests";
 
@@ -13,7 +12,6 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
   revision: string;
   compact?: boolean;
 }) {
-  const { t } = useTranslation();
   const { values } = useSettingsSnapshot();
   const priority = values.thumbnailPriority.join(",");
   const element = useRef<HTMLDivElement>(null);
@@ -21,7 +19,6 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
   const [pageVisible, setPageVisible] = useState(() => document.visibilityState === "visible");
   const [image, setImage] = useState<ThumbnailImage | null>(null);
   const [wideImage, setWideImage] = useState(false);
-  const [error, setError] = useState(false);
 
   useEffect(() => {
     if (!element.current) return;
@@ -40,7 +37,6 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
 
   useEffect(() => {
     setImage(null);
-    setError(false);
   }, [gameId]);
 
   useEffect(() => {
@@ -60,12 +56,10 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
         const result = await request.promise;
         if (!active || !result) return;
         setImage(result.image);
-        setError(result.failed && !result.image);
         timer = setTimeout(refresh, Math.min(result.refreshAfterSeconds * 1000, MAX_TIMER_MS));
       } catch (reason) {
         console.error("Failed to load thumbnail:", reason);
         if (active) {
-          setError(true);
           timer = setTimeout(refresh, ERROR_RETRY_MS);
         }
       } finally {
@@ -81,7 +75,6 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
         if (!active) return;
         if (cached) {
           setImage(cached.image);
-          setError(cached.failed && !cached.image);
           if (!cached.needsRefresh) {
             timer = setTimeout(refresh, Math.min(cached.refreshAfterSeconds * 1000, MAX_TIMER_MS));
             return;
@@ -133,7 +126,6 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
       ) : (
         <ImageOff aria-hidden="true" className="size-8 text-muted-foreground" />
       )}
-      {error && <span className="absolute inset-x-0 bottom-0 bg-background/90 p-2 text-center text-xs text-destructive" role="alert">{t("thumbnail.loadError")}</span>}
     </div>
   );
 }

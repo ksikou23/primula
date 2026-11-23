@@ -13,13 +13,12 @@ type RunningGame = {
 type RunningGamesResult = {
   games: RunningGame[];
   incomplete: boolean;
-  titleUpdateFailed: boolean;
 };
 
 type RunningGamesState =
   | { status: "loading" }
   | { status: "error"; error: string }
-  | { status: "loaded"; result: RunningGamesResult; foregroundTrackingFailed: boolean };
+  | { status: "loaded"; result: RunningGamesResult };
 
 const displayRefreshInterval = 1000;
 
@@ -143,21 +142,6 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string) => v
         </p>
       ) : (
         <>
-          {state.foregroundTrackingFailed && (
-            <p role="alert" className="text-sm text-destructive">
-              {t("home.foregroundTrackingError")}
-            </p>
-          )}
-          {state.result.incomplete && (
-            <p role="alert" className="text-sm text-destructive">
-              {t("home.runningGamesIncomplete")}
-            </p>
-          )}
-          {state.result.titleUpdateFailed && (
-            <p role="alert" className="text-sm text-destructive">
-              {t("home.latestWindowTitleUpdateError")}
-            </p>
-          )}
           {playtimeError && (
             <p role="alert" className="text-sm text-destructive">{t("playtime.statusError")}</p>
           )}
@@ -186,9 +170,11 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string) => v
                 );
               })}
             </ul>
-          ) : !state.result.incomplete ? (
-            <p className="text-sm text-muted-foreground">{t("home.noRunningGames")}</p>
-          ) : null}
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {t(state.result.incomplete ? "home.noConfirmedRunningGames" : "home.noRunningGames")}
+            </p>
+          )}
         </>
       )}
     </section>
