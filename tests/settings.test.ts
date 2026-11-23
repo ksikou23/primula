@@ -87,3 +87,45 @@ test("failed saves remain visible until dismissed and do not block later saves",
   dismissSettingsNotice(notice.id);
   assert.equal(getSettingsNotices().length, 0);
 });
+
+test("changing the sort resets the saved direction without changing it on failure", async () => {
+  let fail = true;
+  const saved = { ...structuredClone(initialSettings), gameSort: "recently_played", gameSortReversed: true };
+  const writes: Array<{ key: string; value: string | boolean }> = [];
+  Object.assign(globalThis, {
+    window: {
+      __TAURI_INTERNALS__: {
+        async invoke(command: string, args?: { setting: { key: string; value: string | boolean } }) {
+          if (command === "get_ui_settings") return structuredClone(saved);
+          if (command === "set_ui_setting" && args) {
+            if (fail) throw new Error("write failed");
+            writes.push(args.setting);
+            if (args.setting.key === "gameSort" && typeof args.setting.value === "string") {
+              saved.gameSort = args.setting.value;
+              saved.gameSortReversed = false;
+            } else if (args.setting.key === "gameSortReversed" && typeof args.setting.value === "boolean") {
+              saved.gameSortReversed = args.setting.value;
+            }
+            return;
+          }
+          throw new Error(`Unexpected command: ${command}`);
+        },
+      },
+    },
+  });
+  await initializeSettings();
+  assert.equal(await setUiSetting("gameSort", "furigana"), false);
+  assert.equal(getUiSettings().gameSortReversed, true);
+  fail = false;
+  assert.equal(await setUiSetting("gameSort", "furigana"), true);
+  assert.equal(getUiSettings().gameSort, "furigana");
+  assert.equal(getUiSettings().gameSortReversed, false);
+  assert.equal(await setUiSetting("gameSortReversed", true), true);
+  assert.deepEqual(writes, [
+    { key: "gameSort", value: "furigana" },
+    { key: "gameSortReversed", value: true },
+  ]);
+  await initializeSettings();
+  assert.equal(getUiSettings().gameSort, "furigana");
+  assert.equal(getUiSettings().gameSortReversed, true);
+});

@@ -4,6 +4,12 @@ import type { LanguagePreference } from "./i18n";
 import type { ThemeMode } from "./theme";
 
 export type ThumbnailSource = "fanza" | "booth" | "dlsite" | "steam" | "exe";
+export type GameSort =
+  | "recently_registered"
+  | "recently_played"
+  | "title_ascending"
+  | "furigana"
+  | "total_playtime_descending";
 
 type UiSettings = {
   language: LanguagePreference;
@@ -12,6 +18,8 @@ type UiSettings = {
   autoRefresh: boolean;
   erogamescapeOnRegistration: boolean;
   thumbnailPriority: ThumbnailSource[];
+  gameSort: GameSort;
+  gameSortReversed: boolean;
   hiddenExecutables: string[];
 };
 
@@ -103,7 +111,14 @@ export function updateUiSetting<K extends keyof UiSettings>(
   const operation = pending.then(async () => {
     const value = await update(snapshot.values[key]);
     await invoke("set_ui_setting", { setting: { key, value } });
-    snapshot = { ...snapshot, values: { ...snapshot.values, [key]: value } };
+    snapshot = {
+      ...snapshot,
+      values: {
+        ...snapshot.values,
+        [key]: value,
+        ...(key === "gameSort" ? { gameSortReversed: false } : {}),
+      },
+    };
     notify();
   });
   pending = operation.then(() => undefined, () => undefined);

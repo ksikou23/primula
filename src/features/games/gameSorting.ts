@@ -1,0 +1,44 @@
+import type { GameSort } from "@/settings";
+
+export type SortableGame = {
+  gameId: string;
+  title: string;
+  furigana: string | null;
+  lastPlayedAt: string | null;
+  totalPlaytimeSeconds: number;
+};
+
+function compareByTitle(left: SortableGame, right: SortableGame, collator: Intl.Collator): number {
+  return collator.compare(left.title, right.title) || left.gameId.localeCompare(right.gameId);
+}
+
+export function sortGames<T extends SortableGame>(games: T[], sort: GameSort, locale: string, reversed: boolean): T[] {
+  if (sort === "recently_registered") return reversed ? [...games].reverse() : [...games];
+  const collator = new Intl.Collator(locale, { numeric: true, sensitivity: "accent" });
+  const furiganaCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "accent" });
+  return [...games].sort((left, right) => {
+    if (sort === "recently_played") {
+      const leftPlayedAt = left.lastPlayedAt;
+      const rightPlayedAt = right.lastPlayedAt;
+      if (leftPlayedAt === null && rightPlayedAt !== null) return 1;
+      if (leftPlayedAt !== null && rightPlayedAt === null) return -1;
+      if (leftPlayedAt !== null && rightPlayedAt !== null && leftPlayedAt !== rightPlayedAt) {
+        // Stored timestamps use a fixed-width UTC format.
+        const difference = leftPlayedAt < rightPlayedAt ? 1 : -1;
+        return reversed ? -difference : difference;
+      }
+    } else if (sort === "total_playtime_descending") {
+      const playtimeDifference = right.totalPlaytimeSeconds - left.totalPlaytimeSeconds;
+      if (playtimeDifference !== 0) return reversed ? -playtimeDifference : playtimeDifference;
+    } else if (sort === "furigana") {
+      const leftReading = left.furigana?.trim() || left.title;
+      const rightReading = right.furigana?.trim() || right.title;
+      const readingDifference = furiganaCollator.compare(leftReading, rightReading);
+      if (readingDifference !== 0) return reversed ? -readingDifference : readingDifference;
+    } else {
+      const titleDifference = compareByTitle(left, right, collator);
+      if (titleDifference !== 0) return reversed ? -titleDifference : titleDifference;
+    }
+    return compareByTitle(left, right, collator);
+  });
+}

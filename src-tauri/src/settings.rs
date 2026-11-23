@@ -37,6 +37,17 @@ pub(crate) enum ThumbnailSource {
     Exe,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GameSort {
+    RecentlyRegistered,
+    #[default]
+    RecentlyPlayed,
+    TitleAscending,
+    Furigana,
+    TotalPlaytimeDescending,
+}
+
 fn valid_thumbnail_priority(sources: &[ThumbnailSource]) -> bool {
     sources.len() == 5
         && sources
@@ -56,6 +67,10 @@ pub(crate) struct UiSettings {
     auto_refresh: bool,
     erogamescape_on_registration: bool,
     thumbnail_priority: Vec<ThumbnailSource>,
+    #[serde(default)]
+    game_sort: GameSort,
+    #[serde(default)]
+    game_sort_reversed: bool,
     hidden_executables: Vec<String>,
 }
 
@@ -74,6 +89,8 @@ impl Default for UiSettings {
                 ThumbnailSource::Steam,
                 ThumbnailSource::Exe,
             ],
+            game_sort: GameSort::default(),
+            game_sort_reversed: false,
             hidden_executables: [
                 "primula.exe",
                 "explorer.exe",
@@ -169,6 +186,8 @@ pub(crate) enum UiSetting {
     AutoRefresh(bool),
     ErogamescapeOnRegistration(bool),
     ThumbnailPriority(Vec<ThumbnailSource>),
+    GameSort(GameSort),
+    GameSortReversed(bool),
     HiddenExecutables(Vec<String>),
 }
 
@@ -331,30 +350,37 @@ pub(crate) fn set_ui_setting(
         }
         _ => false,
     };
-    let update = || state.update(|settings| {
-        match setting {
-            UiSetting::Language(value) => settings.ui.language = value,
-            UiSetting::Theme(value) => settings.ui.theme = value,
-            UiSetting::AccentColor(value) => {
-                if !valid_color(&value) {
-                    return Err("Invalid accent color".to_owned());
+    let update = || {
+        state.update(|settings| {
+            match setting {
+                UiSetting::Language(value) => settings.ui.language = value,
+                UiSetting::Theme(value) => settings.ui.theme = value,
+                UiSetting::AccentColor(value) => {
+                    if !valid_color(&value) {
+                        return Err("Invalid accent color".to_owned());
+                    }
+                    settings.ui.accent_color = value;
                 }
-                settings.ui.accent_color = value;
-            }
-            UiSetting::AutoRefresh(value) => settings.ui.auto_refresh = value,
-            UiSetting::ErogamescapeOnRegistration(value) => {
-                settings.ui.erogamescape_on_registration = value
-            }
-            UiSetting::ThumbnailPriority(value) => {
-                if !valid_thumbnail_priority(&value) {
-                    return Err("Invalid thumbnail priority".to_owned());
+                UiSetting::AutoRefresh(value) => settings.ui.auto_refresh = value,
+                UiSetting::ErogamescapeOnRegistration(value) => {
+                    settings.ui.erogamescape_on_registration = value
                 }
-                settings.ui.thumbnail_priority = value;
+                UiSetting::ThumbnailPriority(value) => {
+                    if !valid_thumbnail_priority(&value) {
+                        return Err("Invalid thumbnail priority".to_owned());
+                    }
+                    settings.ui.thumbnail_priority = value;
+                }
+                UiSetting::GameSort(value) => {
+                    settings.ui.game_sort = value;
+                    settings.ui.game_sort_reversed = false;
+                }
+                UiSetting::GameSortReversed(value) => settings.ui.game_sort_reversed = value,
+                UiSetting::HiddenExecutables(value) => settings.ui.hidden_executables = value,
             }
-            UiSetting::HiddenExecutables(value) => settings.ui.hidden_executables = value,
-        }
-        Ok(())
-    });
+            Ok(())
+        })
+    };
     #[cfg(target_os = "windows")]
     {
         if priority_changed {
@@ -411,6 +437,8 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("thumbnailPriority");
+        old["ui"].as_object_mut().unwrap().remove("gameSort");
+        old["ui"].as_object_mut().unwrap().remove("gameSortReversed");
         std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
 
         let settings = load_settings(&path).unwrap();
@@ -420,6 +448,8 @@ mod tests {
             settings.ui.thumbnail_priority,
             UiSettings::default().thumbnail_priority
         );
+        assert!(matches!(settings.ui.game_sort, GameSort::RecentlyPlayed));
+        assert!(!settings.ui.game_sort_reversed);
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["ui"]["futureValue"], "preserved");
@@ -497,6 +527,8 @@ mod tests {
                 state
                     .update(|settings| {
                         settings.ui.language = Language::Ja;
+                        settings.ui.game_sort = GameSort::Furigana;
+                        settings.ui.game_sort_reversed = true;
                         Ok(())
                     })
                     .unwrap()
@@ -509,6 +541,8 @@ mod tests {
         assert!(contents.ends_with("}\n"));
         assert!(!loaded.tray_enabled);
         assert!(matches!(loaded.ui.language, Language::Ja));
+        assert!(matches!(loaded.ui.game_sort, GameSort::Furigana));
+        assert!(loaded.ui.game_sort_reversed);
         assert_eq!(loaded.ui.accent_color, "#8563d6");
         assert!(loaded.ui.auto_refresh);
         assert!(!loaded.ui.hidden_executables.is_empty());
@@ -605,7 +639,19 @@ mod tests {
         assert!(matches!(setting, UiSetting::AutoRefresh(false)));
         let setting: UiSetting =
             serde_json::from_str(r#"{"key":"erogamescapeOnRegistration","value":false}"#).unwrap();
-        assert!(matches!(setting, UiSetting::ErogamescapeOnRegistration(false)));
+        assert!(matches!(
+            setting,
+            UiSetting::ErogamescapeOnRegistration(false)
+        ));
+        let setting: UiSetting =
+            serde_json::from_str(r#"{"key":"gameSort","value":"recently_played"}"#).unwrap();
+        assert!(matches!(
+            setting,
+            UiSetting::GameSort(GameSort::RecentlyPlayed)
+        ));
+        let setting: UiSetting =
+            serde_json::from_str(r#"{"key":"gameSortReversed","value":true}"#).unwrap();
+        assert!(matches!(setting, UiSetting::GameSortReversed(true)));
         assert!(
             serde_json::from_str::<UiSetting>(r#"{"key":"language","value":"unsupported"}"#)
                 .is_err()

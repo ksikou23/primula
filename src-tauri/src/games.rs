@@ -23,6 +23,16 @@ pub(crate) struct Game {
     registered_at: String,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GameListItem {
+    game_id: String,
+    title: String,
+    furigana: Option<String>,
+    last_played_at: Option<String>,
+    total_playtime_seconds: u64,
+}
+
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RunningGames {
@@ -141,7 +151,7 @@ pub(crate) mod storage {
 
     use super::GameResult as StorageResult;
     use super::paths::{check_comparison, compare_paths, normalize_path};
-    use super::{BACKGROUND_MUTE_OVERRIDE_SCHEMA, Game};
+    use super::{BACKGROUND_MUTE_OVERRIDE_SCHEMA, Game, GameListItem};
     #[cfg(test)]
     use super::{LastPlayedUpdate, PlaytimeUpdate};
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
@@ -393,6 +403,60 @@ CREATE TABLE game_erogamescape_links (
         Ok(games)
     }
 
+    pub(super) fn read_games_for_display(
+        connection: &mut Connection,
+    ) -> StorageResult<Vec<GameListItem>> {
+        let transaction = connection.transaction()?;
+        let games = read_games(&transaction)?;
+        let mut sort_data = std::collections::HashMap::new();
+        {
+            let mut statement = transaction.prepare(
+                "SELECT g.game_id, g.last_played_at, e.furigana,
+                        COALESCE((SELECT SUM(playtime_seconds) FROM daily_playtimes
+                                  WHERE daily_playtimes.game_id = g.game_id), 0)
+                 FROM games g
+                 LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
+                 LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (game_id, last_played_at, furigana, total_playtime_seconds) = row?;
+                sort_data.insert(
+                    game_id,
+                    (
+                        last_played_at,
+                        furigana,
+                        u64::try_from(total_playtime_seconds)?,
+                    ),
+                );
+            }
+        }
+        let display_games = games
+            .into_iter()
+            .map(|game| {
+                let (last_played_at, furigana, total_playtime_seconds) = sort_data
+                    .remove(&game.game_id)
+                    .ok_or("Missing game sort data")?;
+                Ok(GameListItem {
+                    game_id: game.game_id,
+                    title: game.title,
+                    furigana,
+                    last_played_at,
+                    total_playtime_seconds,
+                })
+            })
+            .collect::<StorageResult<Vec<_>>>()?;
+        transaction.commit()?;
+        Ok(display_games)
+    }
+
     pub(super) fn list(app: &tauri::AppHandle) -> StorageResult<Vec<Game>> {
         let path = database_path(app)?;
         if !path.try_exists()? {
@@ -400,6 +464,17 @@ CREATE TABLE game_erogamescape_links (
         }
         let (connection, comparison_failed) = open_existing_database(&path)?;
         let games = read_games(&connection)?;
+        check_comparison(&comparison_failed)?;
+        Ok(games)
+    }
+
+    pub(super) fn list_for_display(app: &tauri::AppHandle) -> StorageResult<Vec<GameListItem>> {
+        let path = database_path(app)?;
+        if !path.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let (mut connection, comparison_failed) = open_existing_database(&path)?;
+        let games = read_games_for_display(&mut connection)?;
         check_comparison(&comparison_failed)?;
         Ok(games)
     }
@@ -539,6 +614,7 @@ CREATE TABLE game_erogamescape_links (
         use super::super::playtime_storage::write_playtime;
         use super::super::running::{find_running_games, list_running_at};
         use super::*;
+        use crate::games::ACTIVITY_BITMAP_BYTES;
         use crate::games::audio_restore_storage::{AudioRestoreJournal, AudioRestoreRecord};
         use crate::windows::executable_path;
 
@@ -1379,6 +1455,43 @@ CREATE TABLE game_erogamescape_links (
         }
 
         #[test]
+        fn lists_sort_metadata_for_playtime_and_erogamescape() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let game_id = insert_game(&mut db, &flag, r"C:\Games\one.exe", "Displayed title")
+                .unwrap()
+                .unwrap();
+            db.execute(
+                "INSERT INTO erogamescape_games (erogamescape_game_id, furigana)
+                 VALUES (1, 'ふりがな')",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO game_erogamescape_links (game_id, erogamescape_game_id)
+                 VALUES (?1, 1)",
+                [&game_id],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE games SET last_played_at = '2026-03-01T12:00:00Z' WHERE game_id = ?1",
+                [&game_id],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds, activity_minutes)
+                 VALUES (?1, '2026-03-01', 123, ?2)",
+                params![game_id, vec![0u8; ACTIVITY_BITMAP_BYTES]],
+            )
+            .unwrap();
+
+            let game = read_games_for_display(&mut db).unwrap().remove(0);
+            assert_eq!(game.title, "Displayed title");
+            assert_eq!(game.furigana.as_deref(), Some("ふりがな"));
+            assert_eq!(game.last_played_at.as_deref(), Some("2026-03-01T12:00:00Z"));
+            assert_eq!(game.total_playtime_seconds, 123);
+        }
+
+        #[test]
         fn finds_registered_window_paths_using_registration_comparison() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             insert_game(&mut db, &flag, r"C:\Games\Å\game.exe", "Game").unwrap();
@@ -1763,10 +1876,10 @@ pub(crate) async fn register_game(
 }
 
 #[tauri::command]
-pub(crate) async fn list_games(app: tauri::AppHandle) -> Result<Vec<Game>, String> {
+pub(crate) async fn list_games(app: tauri::AppHandle) -> Result<Vec<GameListItem>, String> {
     #[cfg(target_os = "windows")]
     {
-        storage::list(&app).map_err(|error| {
+        storage::list_for_display(&app).map_err(|error| {
             eprintln!("Failed to retrieve games: {error}");
             "database_error".to_owned()
         })

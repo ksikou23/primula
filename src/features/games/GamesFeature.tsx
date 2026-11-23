@@ -1,13 +1,21 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { Select } from "@base-ui/react/select";
+import { ArrowDown, ArrowUp, Check, ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { setUiSetting, useSettingsSnapshot } from "@/settings";
 import { GameThumbnail } from "./GameThumbnail";
-import { gameRegistrationEvents } from "./gameRegistrationEvents";
+import { sortGames } from "./gameSorting";
 
 type Game = {
   gameId: string;
   title: string;
+  furigana: string | null;
+  lastPlayedAt: string | null;
+  totalPlaytimeSeconds: number;
 };
 
 type GamesState =
@@ -16,10 +24,37 @@ type GamesState =
   | { status: "loaded"; games: Game[] };
 
 export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { values, saving } = useSettingsSnapshot();
   const [state, setState] = useState<GamesState>({ status: "loading" });
+  const [sortSelection, setSortSelection] = useState(values.gameSort);
+  const [sortReversed, setSortReversed] = useState(values.gameSortReversed);
+  const [sortLocale, setSortLocale] = useState(i18n.resolvedLanguage ?? i18n.language);
   const [thumbnailRevisions, setThumbnailRevisions] = useState<Record<string, number>>({});
   const [thumbnailResync, setThumbnailResync] = useState(0);
+  const refreshGamesRef = useRef<() => void>(() => {});
+  const furiganaDescriptionId = useId();
+
+  const sortOptions = [
+    { value: "recently_registered", label: t("games.sort.recentlyRegistered") },
+    { value: "recently_played", label: t("games.sort.recentlyPlayed") },
+    { value: "title_ascending", label: t("games.sort.titleAscending") },
+    { value: "furigana", label: t("games.sort.furigana") },
+    { value: "total_playtime_descending", label: t("games.sort.totalPlaytime") },
+  ];
+
+  useEffect(() => setSortSelection(values.gameSort), [values.gameSort]);
+  useEffect(() => setSortReversed(values.gameSortReversed), [values.gameSortReversed]);
+
+  const ascending = (sortSelection === "title_ascending" || sortSelection === "furigana") !== sortReversed;
+  const sortSaving = Boolean(saving.gameSort || saving.gameSortReversed);
+
+  const displayedGames = useMemo(
+    () => state.status === "loaded"
+      ? sortGames(state.games, sortSelection, sortLocale, sortReversed)
+      : [],
+    [sortLocale, sortReversed, sortSelection, state],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -27,9 +62,10 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
     let unlisten: UnlistenFn | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let failed = false;
+    let initialLoadStarted = false;
     function disconnect(stop: UnlistenFn) {
       void Promise.resolve().then(stop).catch((error: unknown) => {
-        console.error("Failed to unsubscribe from thumbnail updates:", error);
+        console.error("Failed to unsubscribe from game list updates:", error);
       });
     }
     function loadGames() {
@@ -45,6 +81,7 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
           }
         });
     }
+    refreshGamesRef.current = loadGames;
     async function connect() {
       try {
         const stop = await listen<string[]>("thumbnail-invalidated", ({ payload }) => {
@@ -67,17 +104,49 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
         failed = true;
         retry = setTimeout(() => void connect(), 10_000);
       }
-      if (!cancelled) loadGames();
+      if (!cancelled && !initialLoadStarted) {
+        initialLoadStarted = true;
+        loadGames();
+      }
     }
-    gameRegistrationEvents.addEventListener("change", loadGames);
     void connect();
     return () => {
       cancelled = true;
       if (retry !== undefined) clearTimeout(retry);
       if (unlisten) disconnect(unlisten);
-      gameRegistrationEvents.removeEventListener("change", loadGames);
+      refreshGamesRef.current = () => {};
     };
   }, []);
+
+  function handleSortChange(value: string) {
+    if (
+      value !== "recently_registered" &&
+      value !== "recently_played" &&
+      value !== "title_ascending" &&
+      value !== "furigana" &&
+      value !== "total_playtime_descending"
+    ) return;
+    setSortSelection(value);
+    setSortReversed(false);
+    setSortLocale(i18n.resolvedLanguage ?? i18n.language);
+    refreshGamesRef.current();
+    void setUiSetting("gameSort", value).then((saved) => {
+      if (!saved) {
+        setSortSelection(values.gameSort);
+        setSortReversed(values.gameSortReversed);
+      }
+    });
+  }
+
+  function handleDirectionChange() {
+    const reversed = !sortReversed;
+    setSortReversed(reversed);
+    setSortLocale(i18n.resolvedLanguage ?? i18n.language);
+    refreshGamesRef.current();
+    void setUiSetting("gameSortReversed", reversed).then((saved) => {
+      if (!saved) setSortReversed(values.gameSortReversed);
+    });
+  }
 
   return (
     <section className="mx-auto w-full max-w-6xl space-y-6">
@@ -91,17 +160,62 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
       ) : state.games.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t("games.empty")}</p>
       ) : (
-        <ul className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-          {state.games.map((game) => (
-            <li key={game.gameId}>
-              <button type="button" className="w-full space-y-2 rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"
-                onClick={() => onOpenGame(game.gameId)}>
-                <GameThumbnail gameId={game.gameId} revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`} />
-                <span className="line-clamp-3 break-words font-medium">{game.title}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        <>
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <label htmlFor="games-sort">{t("games.sortBy")}</label>
+            <span id={furiganaDescriptionId} className="sr-only">{t("games.sort.furiganaDescription")}</span>
+            <Select.Root
+              value={sortSelection}
+              disabled={sortSaving}
+              onValueChange={(value) => { if (value !== null) handleSortChange(value); }}
+              items={sortOptions}
+            >
+              <Select.Trigger id="games-sort" className="flex h-10 min-w-48 items-center justify-between gap-2 rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50">
+                <Select.Value />
+                <Select.Icon><ChevronDown aria-hidden="true" className="size-4" /></Select.Icon>
+              </Select.Trigger>
+              <Select.Portal>
+                <Select.Positioner sideOffset={4} align="start" alignItemWithTrigger={false} className="z-50">
+                  <Select.Popup className="min-w-48 rounded-md border border-input bg-popover p-1 text-popover-foreground shadow-md">
+                    {sortOptions.map((option) => {
+                      const item = (
+                        <Select.Item key={option.value} value={option.value}
+                          aria-describedby={option.value === "furigana" ? furiganaDescriptionId : undefined}
+                          className="flex cursor-default items-center justify-between gap-2 rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent">
+                          <Select.ItemText>{option.label}</Select.ItemText>
+                          <Select.ItemIndicator><Check aria-hidden="true" className="size-4" /></Select.ItemIndicator>
+                        </Select.Item>
+                      );
+                      return option.value === "furigana" ? (
+                        <Tooltip key={option.value}>
+                          <TooltipTrigger render={item} />
+                          <TooltipContent side="right" positionerClassName="pointer-events-none">{t("games.sort.furiganaDescription")}</TooltipContent>
+                        </Tooltip>
+                      ) : item;
+                    })}
+                  </Select.Popup>
+                </Select.Positioner>
+              </Select.Portal>
+            </Select.Root>
+            <Button type="button" variant="outline" className="h-10" disabled={sortSaving}
+              onClick={handleDirectionChange}
+              aria-label={t(ascending ? "games.sort.switchToDescending" : "games.sort.switchToAscending")}>
+              {ascending ? <ArrowUp aria-hidden="true" /> : <ArrowDown aria-hidden="true" />}
+              {t(ascending ? "games.sort.ascending" : "games.sort.descending")}
+            </Button>
+          </div>
+          <ul className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+            {displayedGames.map((game) => (
+              <li key={game.gameId}>
+                <button type="button" className="w-full space-y-2 rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"
+                  onClick={() => onOpenGame(game.gameId)}>
+                  <GameThumbnail gameId={game.gameId} revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`} />
+                  <span className="line-clamp-3 break-words font-medium">{game.title}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
     </section>
   );
