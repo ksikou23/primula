@@ -12,6 +12,7 @@ import { PlaytimeNotifications } from "./features/playtime/PlaytimeNotifications
 import { AudioNotifications } from "./features/audio/AudioNotifications";
 import { SettingsNotifications } from "./features/settings/SettingsNotifications";
 import { GameDetailFeature } from "./features/games/GameDetailFeature";
+import { useThumbnailCache } from "./features/games/useThumbnailCache";
 import "./App.css";
 
 type Screen =
@@ -30,6 +31,7 @@ function App() {
   const [screen, setScreen] = useState<Screen>({ type: "feature", feature: "home" });
   const [refreshVersions, setRefreshVersions] = useState({ games: 0, review: 0 });
   const { t } = useTranslation();
+  useThumbnailCache(screen.type === "feature" && screen.feature === "games");
 
   function selectFeature(feature: FeatureId) {
     if (screen.feature === feature && (feature === "games" || feature === "review")) {

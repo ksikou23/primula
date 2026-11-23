@@ -3,14 +3,17 @@ import { invoke } from "@tauri-apps/api/core";
 type RunningGamesSnapshot =
   | { status: "loading" }
   | { status: "error"; error: string }
-  | { status: "loaded"; result: { games: { gameId: string }[] } };
+  | { status: "loaded"; result: { games: { gameId: string }[]; incomplete: boolean } };
 
 export type RunningGamesStatus =
   | { status: "loading" }
   | { status: "error" }
   | { status: "loaded"; gameIds: ReadonlySet<string> };
 
-export function watchRunningGames(onChange: (status: RunningGamesStatus) => void): () => void {
+export function watchRunningGames(
+  onChange: (status: RunningGamesStatus) => void,
+  onSnapshot?: (gameIds: ReadonlySet<string>, incomplete: boolean) => void,
+): () => void {
   let cancelled = false;
   let loading = false;
   let failed = false;
@@ -52,7 +55,9 @@ export function watchRunningGames(onChange: (status: RunningGamesStatus) => void
       update({ status: "loading" });
     } else {
       failed = false;
-      update({ status: "loaded", gameIds: new Set(snapshot.result.games.map((game) => game.gameId)) });
+      const gameIds = new Set(snapshot.result.games.map((game) => game.gameId));
+      onSnapshot?.(gameIds, snapshot.result.incomplete);
+      update({ status: "loaded", gameIds });
     }
   }
 

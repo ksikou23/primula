@@ -104,6 +104,7 @@ test("retries rejected requests and distinguishes loading from an empty result",
     if (calls === 2) return { status: "loading" };
     return { status: "loaded", result: { games: [] } };
   });
+
   const originalError = console.error;
   const errors: unknown[][] = [];
   console.error = (...args) => errors.push(args);
@@ -124,5 +125,29 @@ test("retries rejected requests and distinguishes loading from an empty result",
   } finally {
     stop();
     console.error = originalError;
+  }
+});
+
+test("reports incomplete changes even when confirmed games stay the same", async () => {
+  const snapshots = [
+    { status: "loaded" as const, result: { games: [{ gameId: "a" }], incomplete: true } },
+    { status: "loaded" as const, result: { games: [{ gameId: "a" }], incomplete: false } },
+  ];
+  const env = setup(async () => {
+    const snapshot = snapshots.shift();
+    assert.ok(snapshot);
+    return snapshot;
+  });
+  const states: RunningGamesStatus[] = [];
+  const completeness: boolean[] = [];
+  const stop = watchRunningGames((state) => states.push(state), (_ids, incomplete) => completeness.push(incomplete));
+  try {
+    await settle();
+    env.tick();
+    await settle();
+    assert.equal(states.length, 1);
+    assert.deepEqual(completeness, [true, false]);
+  } finally {
+    stop();
   }
 });

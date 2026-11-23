@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ImageOff } from "lucide-react";
 import { useSettingsSnapshot } from "@/settings";
-import { requestThumbnail, setThumbnailPriority, type ThumbnailImage, type ThumbnailResult } from "./thumbnailRequests";
+import {
+  beginThumbnailCacheRead, peekThumbnail, peekThumbnailLayout, rememberCachedThumbnail, rememberThumbnail,
+  rememberThumbnailLayout, requestThumbnail, setThumbnailPriority, thumbnailCacheDiskReadCurrent,
+  thumbnailCacheReadCurrent, type ThumbnailImage, type ThumbnailResult,
+} from "./thumbnailRequests";
 
 const MAX_TIMER_MS = 24 * 60 * 60 * 1000;
 const ERROR_RETRY_MS = 10 * 60 * 1000;
@@ -17,8 +21,12 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
   const element = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   const [pageVisible, setPageVisible] = useState(() => document.visibilityState === "visible");
-  const [image, setImage] = useState<ThumbnailImage | null>(null);
-  const [wideImage, setWideImage] = useState(false);
+  const [image, setImage] = useState<ThumbnailImage | null>(() => peekThumbnail(gameId, priority));
+  const [imageLayout, setImageLayout] = useState<{ data: string; wide: boolean } | null>(null);
+  const layout = image === null ? undefined : imageLayout?.data === image.data
+    ? imageLayout.wide
+    : peekThumbnailLayout(gameId, priority, image.data);
+  const wideImage = layout ?? false;
 
   useEffect(() => {
     if (!element.current) return;
@@ -36,7 +44,7 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
   }, []);
 
   useEffect(() => {
-    setImage(null);
+    setImage(peekThumbnail(gameId, priority));
   }, [gameId]);
 
   useEffect(() => {
@@ -50,11 +58,17 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let release: (() => void) | undefined;
     async function refresh() {
+      const read = beginThumbnailCacheRead(gameId);
       const request = requestThumbnail(gameId, priority);
       release = request.release;
       try {
         const result = await request.promise;
         if (!active || !result) return;
+        if (!thumbnailCacheReadCurrent(gameId, read)) {
+          void load();
+          return;
+        }
+        rememberThumbnail(gameId, priority, read, result);
         setImage(result.image);
         timer = setTimeout(refresh, Math.min(result.refreshAfterSeconds * 1000, MAX_TIMER_MS));
       } catch (reason) {
@@ -68,12 +82,18 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
       }
     }
     async function load() {
+      const read = beginThumbnailCacheRead(gameId);
       try {
         const cached = await invoke<(ThumbnailResult & { needsRefresh: boolean }) | null>(
           "get_cached_game_thumbnail", { gameId },
         );
         if (!active) return;
+        if (!thumbnailCacheDiskReadCurrent(gameId, read)) {
+          void load();
+          return;
+        }
         if (cached) {
+          rememberCachedThumbnail(gameId, priority, read, cached);
           setImage(cached.image);
           if (!cached.needsRefresh) {
             timer = setTimeout(refresh, Math.min(cached.refreshAfterSeconds * 1000, MAX_TIMER_MS));
@@ -105,13 +125,17 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
     >
       {image ? (
         <img
+          key={image.data}
           src={image.data}
           alt=""
           onLoad={(event) => {
             const { naturalWidth, naturalHeight } = event.currentTarget;
-            setWideImage(naturalWidth >= naturalHeight);
+            const wide = naturalWidth >= naturalHeight;
+            rememberThumbnailLayout(gameId, priority, image.data, wide);
+            setImageLayout({ data: image.data, wide });
           }}
-          className={compact
+          onError={() => setImageLayout({ data: image.data, wide: false })}
+          className={`${image.source !== "fanza" && image.source !== "exe" && layout === undefined ? "invisible " : ""}${compact
             ? image.source === "fanza"
               ? "h-full w-full scale-105 object-cover"
               : image.source === "exe"
@@ -121,7 +145,7 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
               ? "h-full w-full scale-105 object-cover"
               : image.source === "exe"
                 ? "max-h-32 max-w-32"
-                : `rounded-md ${wideImage ? "h-auto w-full" : "h-full w-auto max-w-none"}`}
+                : `rounded-md ${wideImage ? "h-auto w-full" : "h-full w-auto max-w-none"}`}`}
         />
       ) : (
         <ImageOff aria-hidden="true" className="size-8 text-muted-foreground" />

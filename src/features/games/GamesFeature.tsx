@@ -10,6 +10,8 @@ import { setUiSetting, useSettingsSnapshot } from "@/settings";
 import { GameThumbnail } from "./GameThumbnail";
 import { sortGames } from "./gameSorting";
 import { watchRunningGames, type RunningGamesStatus } from "./runningGames";
+import { visibleThumbnailCount } from "./thumbnailTargets";
+import { setVisibleThumbnailTargets } from "./useThumbnailCache";
 
 type Game = {
   gameId: string;
@@ -37,6 +39,7 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
   const [listenerReady, setListenerReady] = useState(false);
   const refreshGamesRef = useRef<() => void>(() => {});
   const initialLoadStarted = useRef(false);
+  const gridRef = useRef<HTMLUListElement>(null);
   const furiganaDescriptionId = useId();
 
   const sortOptions = [
@@ -61,6 +64,30 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
       : [],
     [sortLocale, sortReversed, sortSelection, state],
   );
+
+  useEffect(() => {
+    if (state.status !== "loaded") return;
+    if (displayedGames.length === 0) {
+      setVisibleThumbnailTargets([]);
+      return;
+    }
+    const grid = gridRef.current;
+    if (!grid) return;
+    function measure() {
+      if (!grid || grid.getBoundingClientRect().width <= 0 || window.innerHeight <= 0) return;
+      const tops = Array.from(grid.children, (element) => element.getBoundingClientRect().top + window.scrollY);
+      const count = visibleThumbnailCount(tops, window.innerHeight);
+      setVisibleThumbnailTargets(displayedGames.slice(0, count).map((game) => game.gameId));
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(grid);
+    window.addEventListener("resize", measure);
+    measure();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [displayedGames, state.status]);
 
   useEffect(() => {
     let cancelled = false;
@@ -213,7 +240,7 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
               {t(ascending ? "games.sort.ascending" : "games.sort.descending")}
             </Button>
           </div>
-          <ul className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 @[1384px]:grid-cols-6 @[1616px]:grid-cols-7 @[1848px]:grid-cols-8">
+          <ul ref={gridRef} className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 @[1384px]:grid-cols-6 @[1616px]:grid-cols-7 @[1848px]:grid-cols-8">
             {displayedGames.map((game) => (
               <li key={game.gameId}>
                 <button type="button" className="w-full space-y-2 rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"
