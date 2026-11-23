@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
+import { GameThumbnail } from "../games/GameThumbnail";
 import { formatPlaytime, type PlaytimeSettings, type PlaytimeStatus } from "../playtime/playtime";
 
 type RunningGame = {
@@ -27,6 +29,52 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string) => v
   const [settings, setSettings] = useState<PlaytimeSettings | null>(null);
   const [playtime, setPlaytime] = useState<PlaytimeStatus | null>(null);
   const [playtimeError, setPlaytimeError] = useState(false);
+  const [thumbnailRevisions, setThumbnailRevisions] = useState<Record<string, number>>({});
+  const [thumbnailResync, setThumbnailResync] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: UnlistenFn | undefined;
+    let retry: number | undefined;
+    let failed = false;
+
+    function disconnect(stop: UnlistenFn) {
+      void Promise.resolve().then(stop).catch((error: unknown) => {
+        console.error("Failed to unsubscribe from running game thumbnail updates:", error);
+      });
+    }
+
+    async function connect() {
+      try {
+        const stop = await listen<string[]>("thumbnail-invalidated", ({ payload }) => {
+          if (cancelled) return;
+          setThumbnailRevisions((current) => {
+            const next = { ...current };
+            for (const id of payload) next[id] = (next[id] ?? 0) + 1;
+            return next;
+          });
+        });
+        if (cancelled) {
+          disconnect(stop);
+          return;
+        }
+        unlisten = stop;
+        if (failed) setThumbnailResync((current) => current + 1);
+      } catch (error) {
+        if (cancelled) return;
+        console.error("Failed to subscribe to running game thumbnail updates:", error);
+        failed = true;
+        retry = window.setTimeout(() => void connect(), 10_000);
+      }
+    }
+
+    void connect();
+    return () => {
+      cancelled = true;
+      if (retry !== undefined) window.clearTimeout(retry);
+      if (unlisten) disconnect(unlisten);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -118,15 +166,22 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string) => v
               {state.result.games.map((game) => {
                 const time = playtime?.games.find((item) => item.gameId === game.gameId);
                 return (
-                <li key={game.gameId} className="rounded-lg border border-border bg-card p-4 text-card-foreground">
-                  <button type="button" className="break-words text-left underline-offset-4 hover:underline focus-visible:underline"
-                    onClick={() => onOpenGame(game.gameId)}>{game.title}</button>
-                  {!playtimeError && (time && settings ? (
-                      <div className="mt-1 text-sm text-muted-foreground tabular-nums">
-                        <p>{t("playtime.total", { time: formatPlaytime(time.totalSeconds, settings, t) })}</p>
-                        <p>{t("playtime.session", { time: formatPlaytime(time.sessionSeconds, settings, t) })}</p>
-                      </div>
-                    ) : <p className="mt-1 text-sm text-muted-foreground">{t("playtime.loading")}</p>)}
+                <li key={game.gameId} className="flex items-center gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground">
+                  <GameThumbnail
+                    gameId={game.gameId}
+                    revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`}
+                    compact
+                  />
+                  <div className="min-w-0">
+                    <button type="button" className="break-words text-left underline-offset-4 hover:underline focus-visible:underline"
+                      onClick={() => onOpenGame(game.gameId)}>{game.title}</button>
+                    {!playtimeError && (time && settings ? (
+                        <div className="mt-1 text-sm text-muted-foreground tabular-nums">
+                          <p>{t("playtime.total", { time: formatPlaytime(time.totalSeconds, settings, t) })}</p>
+                          <p>{t("playtime.session", { time: formatPlaytime(time.sessionSeconds, settings, t) })}</p>
+                        </div>
+                      ) : <p className="mt-1 text-sm text-muted-foreground">{t("playtime.loading")}</p>)}
+                  </div>
                 </li>
                 );
               })}

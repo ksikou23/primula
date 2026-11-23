@@ -8,7 +8,11 @@ import { requestThumbnail, setThumbnailPriority, type ThumbnailImage, type Thumb
 const MAX_TIMER_MS = 24 * 60 * 60 * 1000;
 const ERROR_RETRY_MS = 10 * 60 * 1000;
 
-export function GameThumbnail({ gameId, revision }: { gameId: string; revision: string }) {
+export function GameThumbnail({ gameId, revision, compact = false }: {
+  gameId: string;
+  revision: string;
+  compact?: boolean;
+}) {
   const { t } = useTranslation();
   const { values } = useSettingsSnapshot();
   const priority = values.thumbnailPriority.join(",");
@@ -100,7 +104,12 @@ export function GameThumbnail({ gameId, revision }: { gameId: string; revision: 
   }, [gameId, pageVisible, priority, revision]);
 
   return (
-    <div ref={element} className="relative flex aspect-2/3 items-center justify-center overflow-hidden rounded-md bg-muted">
+    <div
+      ref={element}
+      className={compact
+        ? "relative flex h-24 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted"
+        : "relative flex aspect-2/3 items-center justify-center overflow-hidden rounded-md bg-muted"}
+    >
       {image ? (
         <img
           src={image.data}
@@ -109,11 +118,17 @@ export function GameThumbnail({ gameId, revision }: { gameId: string; revision: 
             const { naturalWidth, naturalHeight } = event.currentTarget;
             setWideImage(naturalWidth >= naturalHeight);
           }}
-          className={image.source === "fanza"
-            ? "h-full w-full scale-105 object-cover"
-            : image.source === "exe"
-            ? "max-h-32 max-w-32"
-            : `rounded-md ${wideImage ? "h-auto w-full" : "h-full w-auto max-w-none"}`}
+          className={compact
+            ? image.source === "fanza"
+              ? "h-full w-full scale-105 object-cover"
+              : image.source === "exe"
+                ? "max-h-full max-w-full object-contain"
+                : `rounded-md object-contain ${wideImage ? "h-auto max-h-full w-full" : "h-full w-auto max-w-full"}`
+            : image.source === "fanza"
+              ? "h-full w-full scale-105 object-cover"
+              : image.source === "exe"
+                ? "max-h-32 max-w-32"
+                : `rounded-md ${wideImage ? "h-auto w-full" : "h-full w-auto max-w-none"}`}
         />
       ) : (
         <ImageOff aria-hidden="true" className="size-8 text-muted-foreground" />
