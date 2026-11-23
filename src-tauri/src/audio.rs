@@ -1008,6 +1008,30 @@ struct GameFocus {
     unfocused_since: Option<Instant>,
 }
 
+fn update_game_focus(
+    game_focus: &mut HashMap<String, GameFocus>,
+    visible_games: &HashSet<String>,
+    focused_game: Option<&str>,
+    now: Instant,
+) {
+    game_focus.retain(|game_id, _| visible_games.contains(game_id));
+    for game_id in visible_games {
+        let focused = focused_game == Some(game_id.as_str());
+        game_focus
+            .entry(game_id.clone())
+            .and_modify(|state| {
+                if state.focused != focused {
+                    state.focused = focused;
+                    state.unfocused_since = (!focused).then_some(now);
+                }
+            })
+            .or_insert(GameFocus {
+                focused,
+                unfocused_since: (!focused).then_some(now),
+            });
+    }
+}
+
 struct ForegroundProcessCache {
     process_id: u32,
     checked_at: Instant,
@@ -1642,10 +1666,11 @@ impl AudioEngine {
         };
         let foreground_known = config_available && foreground.is_some();
         let information_available = foreground_known && self.visible_games.is_some();
-        if let (true, Some(visible_games)) = (foreground_known, self.visible_games.clone()) {
-            self.update_game_focus(
-                &configs.games,
-                &visible_games,
+        if let (true, Some(visible_games)) = (foreground_known, self.visible_games.as_ref()) {
+            // Visible game IDs were resolved against the current configuration.
+            update_game_focus(
+                &mut self.game_focus,
+                visible_games,
                 foreground.as_ref().and_then(Option::as_deref),
                 now,
             );
@@ -1700,40 +1725,6 @@ impl AudioEngine {
             &mut self.errors,
         );
         self.report_notices();
-    }
-
-    fn update_game_focus(
-        &mut self,
-        configs: &[BackgroundMuteGame],
-        visible_games: &HashSet<String>,
-        focused_game: Option<&str>,
-        now: Instant,
-    ) {
-        let configured_ids = configs
-            .iter()
-            .filter(|config| visible_games.contains(&config.game_id))
-            .map(|config| config.game_id.as_str())
-            .collect::<HashSet<_>>();
-        self.game_focus
-            .retain(|game_id, _| configured_ids.contains(game_id.as_str()));
-        for config in configs
-            .iter()
-            .filter(|config| visible_games.contains(&config.game_id))
-        {
-            let focused = focused_game == Some(config.game_id.as_str());
-            self.game_focus
-                .entry(config.game_id.clone())
-                .and_modify(|state| {
-                    if state.focused != focused {
-                        state.focused = focused;
-                        state.unfocused_since = (!focused).then_some(now);
-                    }
-                })
-                .or_insert(GameFocus {
-                    focused,
-                    unfocused_since: (!focused).then_some(now),
-                });
-        }
     }
 
     fn sync_session(&mut self, mut snapshot: SessionSnapshot) {
@@ -2458,7 +2449,7 @@ mod tests {
         cached_foreground_process_name, delay_elapsed, external_change_detected, fade_value,
         game_window_visibility, identify_foreground_game, recovery_decision,
         remove_missing_sessions, should_fade_out, should_suspend_after_external_change,
-        update_sessions,
+        update_game_focus, update_sessions,
     };
     use crate::games::BackgroundMuteGame;
     use crate::games::audio_restore_storage::{AudioRestoreJournal, AudioRestoreRecord};
@@ -3939,6 +3930,50 @@ mod tests {
             unfocused_since + Duration::from_secs(5),
             5
         ));
+    }
+
+    #[test]
+    fn focus_updates_preserve_independent_unfocused_times() {
+        let now = Instant::now();
+        let visible = HashSet::from(["first".to_owned(), "second".to_owned()]);
+        let mut focus = HashMap::new();
+
+        update_game_focus(&mut focus, &visible, Some("first"), now);
+        assert!(focus["first"].focused);
+        assert_eq!(focus["first"].unfocused_since, None);
+        assert_eq!(focus["second"].unfocused_since, Some(now));
+
+        let later = now + Duration::from_secs(2);
+        update_game_focus(&mut focus, &visible, Some("first"), later);
+        assert_eq!(focus["second"].unfocused_since, Some(now));
+
+        update_game_focus(&mut focus, &visible, Some("second"), later);
+        assert_eq!(focus["first"].unfocused_since, Some(later));
+        assert!(focus["second"].focused);
+        assert_eq!(focus["second"].unfocused_since, None);
+
+        let last = later + Duration::from_secs(1);
+        update_game_focus(&mut focus, &visible, None, last);
+        assert_eq!(focus["first"].unfocused_since, Some(later));
+        assert_eq!(focus["second"].unfocused_since, Some(last));
+    }
+
+    #[test]
+    fn focus_updates_forget_games_when_their_windows_disappear() {
+        let now = Instant::now();
+        let mut focus = HashMap::new();
+        let mut visible = HashSet::from(["first".to_owned(), "second".to_owned()]);
+        update_game_focus(&mut focus, &visible, None, now);
+
+        visible.remove("first");
+        let later = now + Duration::from_secs(1);
+        update_game_focus(&mut focus, &visible, None, later);
+        assert!(!focus.contains_key("first"));
+        assert_eq!(focus["second"].unfocused_since, Some(now));
+
+        visible.insert("first".to_owned());
+        update_game_focus(&mut focus, &visible, None, later);
+        assert_eq!(focus["first"].unfocused_since, Some(later));
     }
 
     #[test]
