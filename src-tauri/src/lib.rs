@@ -162,7 +162,8 @@ pub fn run() {
             audio_notices::acknowledge_audio_review,
             audio_notices::get_audio_shutdown_status,
             audio_notices::resolve_audio_shutdown,
-            running_games::get_running_games
+            running_games::get_running_games,
+            running_games::get_running_games_snapshot
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

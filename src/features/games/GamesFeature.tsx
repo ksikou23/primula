@@ -9,6 +9,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { setUiSetting, useSettingsSnapshot } from "@/settings";
 import { GameThumbnail } from "./GameThumbnail";
 import { sortGames } from "./gameSorting";
+import { watchRunningGames, type RunningGamesStatus } from "./runningGames";
 
 type Game = {
   gameId: string;
@@ -27,6 +28,7 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
   const { t, i18n } = useTranslation();
   const { values, saving } = useSettingsSnapshot();
   const [state, setState] = useState<GamesState>({ status: "loading" });
+  const [runningGames, setRunningGames] = useState<RunningGamesStatus>({ status: "loading" });
   const [sortSelection, setSortSelection] = useState(values.gameSort);
   const [sortReversed, setSortReversed] = useState(values.gameSortReversed);
   const [sortLocale, setSortLocale] = useState(i18n.resolvedLanguage ?? i18n.language);
@@ -47,6 +49,8 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
 
   useEffect(() => setSortSelection(values.gameSort), [values.gameSort]);
   useEffect(() => setSortReversed(values.gameSortReversed), [values.gameSortReversed]);
+
+  useEffect(() => watchRunningGames(setRunningGames), []);
 
   const ascending = (sortSelection === "title_ascending" || sortSelection === "furigana") !== sortReversed;
   const sortSaving = Boolean(saving.gameSort || saving.gameSortReversed);
@@ -214,7 +218,15 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
               <li key={game.gameId}>
                 <button type="button" className="w-full space-y-2 rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"
                   onClick={() => onOpenGame(game.gameId)}>
-                  <GameThumbnail gameId={game.gameId} revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`} />
+                  <div className="relative">
+                    <GameThumbnail gameId={game.gameId} revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`} />
+                    {runningGames.status === "loaded" && runningGames.gameIds.has(game.gameId) && (
+                      <span className="pointer-events-none absolute top-2 left-2 flex items-center gap-1 rounded-md bg-black/80 px-2 py-1 text-xs font-medium text-white">
+                        <span aria-hidden="true" className="text-green-400">●</span>
+                        {t("games.running")}
+                      </span>
+                    )}
+                  </div>
                   <span className="line-clamp-3 break-words font-medium">{game.title}</span>
                 </button>
               </li>

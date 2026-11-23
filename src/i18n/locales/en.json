@@ -179,6 +179,7 @@
     "empty": "No games have been registered.",
     "loadError": "Could not load games. Check the database and reopen the game list.",
     "unsupportedPlatform": "The game list is only available on Windows.",
+    "running": "Running",
     "sortBy": "Sort by",
     "sort": {
       "recentlyRegistered": "Registration date",

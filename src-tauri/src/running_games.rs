@@ -29,6 +29,15 @@ pub(crate) struct RunningGamesMonitor {
     worker: MonitorWorker,
 }
 
+impl RunningGamesMonitor {
+    fn snapshot(&self) -> Result<RunningGamesState, String> {
+        self.state
+            .lock()
+            .map(|snapshot| snapshot.clone())
+            .map_err(|error| error.to_string())
+    }
+}
+
 pub(crate) enum MonitorCommand {
     Refresh,
     #[cfg(test)]
@@ -229,15 +238,18 @@ pub(crate) fn stop(app: &tauri::AppHandle, discard: bool) -> Result<(), String> 
 }
 
 #[tauri::command]
+pub(crate) fn get_running_games_snapshot(
+    monitor: State<'_, RunningGamesMonitor>,
+) -> Result<RunningGamesState, String> {
+    monitor.snapshot()
+}
+
+#[tauri::command]
 pub(crate) fn get_running_games(
     app: tauri::AppHandle,
     monitor: State<'_, RunningGamesMonitor>,
 ) -> Result<RunningGamesState, String> {
-    let state = monitor
-        .state
-        .lock()
-        .map(|snapshot| snapshot.clone())
-        .map_err(|error| error.to_string())?;
+    let state = monitor.snapshot()?;
     #[cfg(target_os = "windows")]
     {
         if let RunningGamesState::Loaded { mut result, .. } = state {

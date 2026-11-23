@@ -186,6 +186,7 @@
     "empty": "登録されたゲームはありません。",
     "loadError": "ゲーム一覧を読み込めませんでした。データベースを確認して、再度一覧を開いてください。",
     "unsupportedPlatform": "ゲーム一覧はWindowsでのみ利用できます。",
+    "running": "起動中",
     "sortBy": "並び替え",
     "sort": {
       "recentlyRegistered": "登録日時",

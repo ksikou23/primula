@@ -1,0 +1,70 @@
+import { invoke } from "@tauri-apps/api/core";
+
+type RunningGamesSnapshot =
+  | { status: "loading" }
+  | { status: "error"; error: string }
+  | { status: "loaded"; result: { games: { gameId: string }[] } };
+
+export type RunningGamesStatus =
+  | { status: "loading" }
+  | { status: "error" }
+  | { status: "loaded"; gameIds: ReadonlySet<string> };
+
+export function watchRunningGames(onChange: (status: RunningGamesStatus) => void): () => void {
+  let cancelled = false;
+  let loading = false;
+  let failed = false;
+  let current: RunningGamesStatus = { status: "loading" };
+
+  function update(next: RunningGamesStatus) {
+    if (current.status === next.status) {
+      if (current.status !== "loaded" || next.status !== "loaded") return;
+      const currentIds = current.gameIds;
+      if (current.gameIds.size === next.gameIds.size &&
+        [...next.gameIds].every((id) => currentIds.has(id))) return;
+    }
+    current = next;
+    onChange(next);
+  }
+
+  function reportFailure(error: unknown) {
+    if (!failed) console.error("Failed to retrieve running games for game list:", error);
+    failed = true;
+    update({ status: "error" });
+  }
+
+  async function refresh() {
+    if (cancelled || loading) return;
+    loading = true;
+    let snapshot: RunningGamesSnapshot;
+    try {
+      snapshot = await invoke<RunningGamesSnapshot>("get_running_games_snapshot");
+    } catch (error) {
+      if (!cancelled) reportFailure(error);
+      return;
+    } finally {
+      loading = false;
+    }
+    if (cancelled) return;
+    if (snapshot.status === "error") {
+      reportFailure(snapshot.error);
+    } else if (snapshot.status === "loading") {
+      update({ status: "loading" });
+    } else {
+      failed = false;
+      update({ status: "loaded", gameIds: new Set(snapshot.result.games.map((game) => game.gameId)) });
+    }
+  }
+
+  void refresh();
+  const timer = window.setInterval(() => void refresh(), 1000);
+  function onVisibilityChange() {
+    if (document.visibilityState === "visible") void refresh();
+  }
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  return () => {
+    cancelled = true;
+    window.clearInterval(timer);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+  };
+}
