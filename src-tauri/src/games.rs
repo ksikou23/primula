@@ -1329,6 +1329,30 @@ CREATE TABLE game_erogamescape_links (
         }
 
         #[test]
+        fn saves_last_played_without_creating_playtime_history() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let id = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
+                .unwrap()
+                .unwrap();
+            write_playtime(
+                &mut db,
+                &[],
+                &[LastPlayedUpdate {
+                    game_id: id,
+                    timestamp: "2026-01-02 03:04:05".to_owned(),
+                }],
+            )
+            .unwrap();
+            let game = read_games_for_display(&mut db).unwrap().remove(0);
+            assert_eq!(game.last_played_at.as_deref(), Some("2026-01-02 03:04:05"));
+            assert_eq!(game.total_playtime_seconds, 0);
+            let count: i64 = db
+                .query_row("SELECT COUNT(*) FROM daily_playtimes", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(count, 0);
+        }
+
+        #[test]
         fn activity_survives_reopening_and_merges_later_updates() {
             let path =
                 std::env::temp_dir().join(format!("primula-test-{}.sqlite3", uuid::Uuid::new_v4()));

@@ -218,6 +218,7 @@ fn foreground_executable() -> Result<Option<String>, String> {
 #[derive(Default)]
 struct GameSession {
     running: bool,
+    last_confirmed_running: bool,
     countable: Option<bool>,
     elapsed: Duration,
     last_running: Option<DateTime<Utc>>,
@@ -227,6 +228,7 @@ struct Observation {
     game_id: String,
     total_seconds: u64,
     running: bool,
+    running_known: bool,
     countable: Option<bool>,
 }
 
@@ -286,6 +288,7 @@ mod tests {
             game_id: id.to_owned(),
             total_seconds: 0,
             running,
+            running_known: true,
             countable,
         }
     }
@@ -338,9 +341,12 @@ mod tests {
     fn last_played_does_not_advance_for_an_inactive_game() {
         let mut tracker = Tracker::new();
         let inactive = [observation("game", true, Some(false))];
-        tracker.advance(sample(0, 0), &inactive);
+        let (_, started) = tracker.advance(sample(0, 0), &inactive);
+        assert!(started);
+        assert_eq!(tracker.last_played["game"], sample(0, 0).wall);
         tracker.advance(sample(5, 5), &inactive);
-        assert!(!tracker.last_played.contains_key("game"));
+        assert_eq!(tracker.last_played["game"], sample(0, 0).wall);
+        assert!(tracker.pending.is_empty());
 
         let active = [observation("game", true, Some(true))];
         tracker.advance(sample(10, 10), &active);
@@ -349,6 +355,54 @@ mod tests {
         tracker.advance(sample(20, 20), &inactive);
         tracker.advance(sample(25, 25), &inactive);
         assert_eq!(tracker.last_played["game"], sample(15, 15).wall);
+    }
+
+    #[test]
+    fn records_confirmed_launches_independently_of_foreground_detection() {
+        let mut tracker = Tracker::new();
+        let unknown_foreground = [observation("game", true, None)];
+        let mut unknown_process = observation("game", false, None);
+        unknown_process.running_known = false;
+        let (_, uncertain) = tracker.advance(sample(-5, 0), &[unknown_process]);
+        assert!(!uncertain);
+        assert!(tracker.last_played.is_empty());
+
+        let (_, started) = tracker.advance(sample(0, 0), &unknown_foreground);
+        assert!(started);
+        assert_eq!(tracker.last_played["game"], sample(0, 0).wall);
+        assert!(tracker.pending.is_empty());
+        assert!(tracker.flush(|_, _| Err("write failed".into())).is_err());
+        assert_eq!(tracker.last_played["game"], sample(0, 0).wall);
+        tracker
+            .flush(|updates, last_played| {
+                assert!(updates.is_empty());
+                assert_eq!(last_played.len(), 1);
+                assert_eq!(
+                    last_played[0].timestamp,
+                    sample(0, 0).wall.format("%Y-%m-%d %H:%M:%S").to_string()
+                );
+                Ok(())
+            })
+            .unwrap();
+
+        let (_, started_again) = tracker.advance(sample(5, 5), &unknown_foreground);
+        assert!(!started_again);
+        assert!(tracker.last_played.is_empty());
+
+        let mut unknown_process = observation("game", false, None);
+        unknown_process.running_known = false;
+        tracker.advance(sample(10, 10), &[unknown_process]);
+        let (_, recovered) = tracker.advance(sample(15, 15), &unknown_foreground);
+        assert!(!recovered);
+        assert!(tracker.last_played.is_empty());
+
+        tracker.advance(sample(20, 20), &[observation("game", true, Some(false))]);
+        assert!(tracker.last_played.is_empty());
+        tracker.advance(sample(25, 25), &[observation("game", false, Some(false))]);
+        let (_, restarted) = tracker.advance(sample(30, 30), &unknown_foreground);
+        assert!(restarted);
+        assert_eq!(tracker.last_played["game"], sample(30, 30).wall);
+        assert!(tracker.pending.is_empty());
     }
 
     #[test]
@@ -841,6 +895,7 @@ impl Tracker {
                 game_id: game.game_id.clone(),
                 total_seconds: game.total_seconds,
                 running: is_running,
+                running_known: !uncertain.contains(game.game_id.as_str()),
                 countable,
             });
         }
@@ -877,12 +932,16 @@ impl Tracker {
             let previous_running = session.running;
             let previous_countable = session.countable;
             let previous_last_running = session.last_running;
+            if game.running_known {
+                if game.running && !session.last_confirmed_running {
+                    self.last_played.insert(game.game_id.clone(), now.wall);
+                    save_now = true;
+                }
+                session.last_confirmed_running = game.running;
+            }
             if game.countable.is_some() {
                 if game.running && !previous_running {
                     session.elapsed = Duration::ZERO;
-                    if game.countable == Some(true) {
-                        self.last_played.insert(game.game_id.clone(), now.wall);
-                    }
                     save_now = true;
                 } else if !game.running && previous_running {
                     save_now = true;

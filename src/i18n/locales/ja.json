@@ -192,7 +192,7 @@
     "sortBy": "並び替え",
     "sort": {
       "recentlyRegistered": "登録日時",
-      "recentlyPlayed": "最終プレイ日時",
+      "recentlyPlayed": "最近の利用",
       "titleAscending": "タイトル順",
       "furigana": "フリガナ順",
       "furiganaDescription": "ErogameScapeのフリガナを使用し、ない場合は表示中のタイトルを使用します。",

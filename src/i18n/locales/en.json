@@ -185,7 +185,7 @@
     "sortBy": "Sort by",
     "sort": {
       "recentlyRegistered": "Registration date",
-      "recentlyPlayed": "Last played",
+      "recentlyPlayed": "Recently used",
       "titleAscending": "Title",
       "furigana": "Furigana",
       "furiganaDescription": "Uses ErogameScape furigana when available; otherwise uses the displayed title.",
