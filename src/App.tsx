@@ -28,7 +28,16 @@ function featureLabelKey(id: FeatureId) {
 
 function App() {
   const [screen, setScreen] = useState<Screen>({ type: "feature", feature: "home" });
+  const [refreshVersions, setRefreshVersions] = useState({ games: 0, review: 0 });
   const { t } = useTranslation();
+
+  function selectFeature(feature: FeatureId) {
+    if (screen.feature === feature && (feature === "games" || feature === "review")) {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      setRefreshVersions((current) => ({ ...current, [feature]: current[feature] + 1 }));
+    }
+    setScreen({ type: "feature", feature });
+  }
 
   useEffect(() => {
     invoke("set_tray_menu_text", {
@@ -44,7 +53,7 @@ function App() {
       <SidebarProvider>
         <Sidebar
           activeFeature={screen.feature}
-          onFeatureSelect={(feature) => setScreen({ type: "feature", feature })}
+          onFeatureSelect={selectFeature}
         />
 
         <SidebarInset className="main-content">
@@ -62,7 +71,9 @@ function App() {
             const FeatureComponent = feature.component;
 
             return screen.feature === feature.id ? (
-              <FeatureComponent key={feature.id} onOpenGame={(gameId) => setScreen({
+              <FeatureComponent key={feature.id === "games" || feature.id === "review"
+                ? `${feature.id}-${refreshVersions[feature.id]}`
+                : feature.id} onOpenGame={(gameId) => setScreen({
                 type: "gameDetail",
                 feature: screen.feature,
                 gameId,

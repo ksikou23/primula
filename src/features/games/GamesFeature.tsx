@@ -32,7 +32,9 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
   const [sortLocale, setSortLocale] = useState(i18n.resolvedLanguage ?? i18n.language);
   const [thumbnailRevisions, setThumbnailRevisions] = useState<Record<string, number>>({});
   const [thumbnailResync, setThumbnailResync] = useState(0);
+  const [listenerReady, setListenerReady] = useState(false);
   const refreshGamesRef = useRef<() => void>(() => {});
+  const initialLoadStarted = useRef(false);
   const furiganaDescriptionId = useId();
 
   const sortOptions = [
@@ -62,7 +64,6 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
     let unlisten: UnlistenFn | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let failed = false;
-    let initialLoadStarted = false;
     function disconnect(stop: UnlistenFn) {
       void Promise.resolve().then(stop).catch((error: unknown) => {
         console.error("Failed to unsubscribe from game list updates:", error);
@@ -104,10 +105,7 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
         failed = true;
         retry = setTimeout(() => void connect(), 10_000);
       }
-      if (!cancelled && !initialLoadStarted) {
-        initialLoadStarted = true;
-        loadGames();
-      }
+      if (!cancelled) setListenerReady(true);
     }
     void connect();
     return () => {
@@ -117,6 +115,13 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
       refreshGamesRef.current = () => {};
     };
   }, []);
+
+  useEffect(() => {
+    if (listenerReady && !sortSaving && !initialLoadStarted.current) {
+      initialLoadStarted.current = true;
+      refreshGamesRef.current();
+    }
+  }, [listenerReady, sortSaving]);
 
   function handleSortChange(value: string) {
     if (
