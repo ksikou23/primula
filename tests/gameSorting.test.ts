@@ -3,11 +3,26 @@ import test from "node:test";
 import { sortGames, type SortableGame } from "../src/features/games/gameSorting.ts";
 
 const games: SortableGame[] = [
-  { gameId: "never", title: "おやすみ", furigana: null, lastPlayedAt: null, totalPlaytimeSeconds: 0 },
-  { gameId: "older", title: "作品B", furigana: "さくひんびー", lastPlayedAt: "2025-01-01 00:00:00", totalPlaytimeSeconds: 600 },
-  { gameId: "newer", title: "作品A", furigana: "あくひんえー", lastPlayedAt: "2025-02-01 00:00:00", totalPlaytimeSeconds: 1200 },
-  { gameId: "more", title: "作品C", furigana: "かくひんしー", lastPlayedAt: null, totalPlaytimeSeconds: 1800 },
+  { gameId: "never", title: "おやすみ", furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 0 },
+  { gameId: "older", title: "作品B", furigana: "さくひんびー", releaseDate: null, lastPlayedAt: "2025-01-01 00:00:00", totalPlaytimeSeconds: 600 },
+  { gameId: "newer", title: "作品A", furigana: "あくひんえー", releaseDate: null, lastPlayedAt: "2025-02-01 00:00:00", totalPlaytimeSeconds: 1200 },
+  { gameId: "more", title: "作品C", furigana: "かくひんしー", releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 1800 },
 ];
+
+test("sorts release dates in both directions while keeping unknown dates last and ties by title", () => {
+  const releases = [
+    { ...games[0], gameId: "unknown-b", title: "B" },
+    { ...games[0], gameId: "old", title: "Old", releaseDate: "2020-01-01" },
+    { ...games[0], gameId: "same-b", title: "B", releaseDate: "2026-04-01" },
+    { ...games[0], gameId: "future", title: "Future", releaseDate: "2040-01-01" },
+    { ...games[0], gameId: "unknown-a", title: "A" },
+    { ...games[0], gameId: "same-a", title: "A", releaseDate: "2026-04-01" },
+  ];
+  assert.deepEqual(sortGames(releases, "release_date_descending", "en", false).map((game) => game.gameId),
+    ["future", "same-a", "same-b", "old", "unknown-a", "unknown-b"]);
+  assert.deepEqual(sortGames(releases, "release_date_descending", "en", true).map((game) => game.gameId),
+    ["old", "same-a", "same-b", "future", "unknown-a", "unknown-b"]);
+});
 
 test("sorts recent playtime first and leaves never-played games at the end", () => {
   assert.deepEqual(

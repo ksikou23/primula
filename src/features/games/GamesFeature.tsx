@@ -17,6 +17,7 @@ type Game = {
   gameId: string;
   title: string;
   furigana: string | null;
+  releaseDate: string | null;
   lastPlayedAt: string | null;
   totalPlaytimeSeconds: number;
 };
@@ -47,6 +48,7 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
     { value: "recently_played", label: t("games.sort.recentlyPlayed") },
     { value: "title_ascending", label: t("games.sort.titleAscending") },
     { value: "furigana", label: t("games.sort.furigana") },
+    { value: "release_date_descending", label: t("games.sort.releaseDate") },
     { value: "total_playtime_descending", label: t("games.sort.totalPlaytime") },
   ];
 
@@ -160,6 +162,7 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
       value !== "recently_played" &&
       value !== "title_ascending" &&
       value !== "furigana" &&
+      value !== "release_date_descending" &&
       value !== "total_playtime_descending"
     ) return;
     setSortSelection(value);

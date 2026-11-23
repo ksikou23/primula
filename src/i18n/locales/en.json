@@ -187,6 +187,7 @@
       "titleAscending": "Title",
       "furigana": "Furigana",
       "furiganaDescription": "Uses ErogameScape furigana when available; otherwise uses the displayed title.",
+      "releaseDate": "Release date",
       "totalPlaytime": "Total playtime",
       "ascending": "Ascending",
       "descending": "Descending",

@@ -9,6 +9,7 @@ export type GameSort =
   | "recently_played"
   | "title_ascending"
   | "furigana"
+  | "release_date_descending"
   | "total_playtime_descending";
 
 type UiSettings = {

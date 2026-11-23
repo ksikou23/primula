@@ -194,6 +194,7 @@
       "titleAscending": "タイトル順",
       "furigana": "フリガナ順",
       "furiganaDescription": "ErogameScapeのフリガナを使用し、ない場合は表示中のタイトルを使用します。",
+      "releaseDate": "発売日",
       "totalPlaytime": "総プレイ時間",
       "ascending": "昇順",
       "descending": "降順",

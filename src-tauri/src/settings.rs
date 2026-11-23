@@ -45,6 +45,7 @@ pub(crate) enum GameSort {
     RecentlyPlayed,
     TitleAscending,
     Furigana,
+    ReleaseDateDescending,
     TotalPlaytimeDescending,
 }
 
@@ -649,6 +650,27 @@ mod tests {
             setting,
             UiSetting::GameSort(GameSort::RecentlyPlayed)
         ));
+        let setting: UiSetting =
+            serde_json::from_str(r#"{"key":"gameSort","value":"release_date_descending"}"#)
+                .unwrap();
+        assert!(matches!(
+            setting,
+            UiSetting::GameSort(GameSort::ReleaseDateDescending)
+        ));
+        assert_eq!(
+            serde_json::to_value(GameSort::ReleaseDateDescending).unwrap(),
+            "release_date_descending"
+        );
+        let mut saved = AppSettings::default();
+        saved.ui.game_sort = GameSort::ReleaseDateDescending;
+        saved.ui.game_sort_reversed = true;
+        let restored: AppSettings =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(matches!(
+            restored.ui.game_sort,
+            GameSort::ReleaseDateDescending
+        ));
+        assert!(restored.ui.game_sort_reversed);
         let setting: UiSetting =
             serde_json::from_str(r#"{"key":"gameSortReversed","value":true}"#).unwrap();
         assert!(matches!(setting, UiSetting::GameSortReversed(true)));

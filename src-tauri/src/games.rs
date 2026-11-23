@@ -29,6 +29,7 @@ pub(crate) struct GameListItem {
     game_id: String,
     title: String,
     furigana: Option<String>,
+    release_date: Option<String>,
     last_played_at: Option<String>,
     total_playtime_seconds: u64,
 }
@@ -411,7 +412,7 @@ CREATE TABLE game_erogamescape_links (
         let mut sort_data = std::collections::HashMap::new();
         {
             let mut statement = transaction.prepare(
-                "SELECT g.game_id, g.last_played_at, e.furigana,
+                "SELECT g.game_id, g.last_played_at, e.furigana, e.release_date,
                         COALESCE((SELECT SUM(playtime_seconds) FROM daily_playtimes
                                   WHERE daily_playtimes.game_id = g.game_id), 0)
                  FROM games g
@@ -423,16 +424,19 @@ CREATE TABLE game_erogamescape_links (
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<String>>(2)?,
-                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, i64>(4)?,
                 ))
             })?;
             for row in rows {
-                let (game_id, last_played_at, furigana, total_playtime_seconds) = row?;
+                let (game_id, last_played_at, furigana, release_date, total_playtime_seconds) =
+                    row?;
                 sort_data.insert(
                     game_id,
                     (
                         last_played_at,
                         furigana,
+                        release_date,
                         u64::try_from(total_playtime_seconds)?,
                     ),
                 );
@@ -441,13 +445,14 @@ CREATE TABLE game_erogamescape_links (
         let display_games = games
             .into_iter()
             .map(|game| {
-                let (last_played_at, furigana, total_playtime_seconds) = sort_data
+                let (last_played_at, furigana, release_date, total_playtime_seconds) = sort_data
                     .remove(&game.game_id)
                     .ok_or("Missing game sort data")?;
                 Ok(GameListItem {
                     game_id: game.game_id,
                     title: game.title,
                     furigana,
+                    release_date,
                     last_played_at,
                     total_playtime_seconds,
                 })
@@ -1485,8 +1490,8 @@ CREATE TABLE game_erogamescape_links (
                 .unwrap()
                 .unwrap();
             db.execute(
-                "INSERT INTO erogamescape_games (erogamescape_game_id, furigana)
-                 VALUES (1, 'ふりがな')",
+                "INSERT INTO erogamescape_games (erogamescape_game_id, furigana, release_date)
+                 VALUES (1, 'ふりがな', '2026-04-15')",
                 [],
             )
             .unwrap();
@@ -1511,8 +1516,32 @@ CREATE TABLE game_erogamescape_links (
             let game = read_games_for_display(&mut db).unwrap().remove(0);
             assert_eq!(game.title, "Displayed title");
             assert_eq!(game.furigana.as_deref(), Some("ふりがな"));
+            assert_eq!(game.release_date.as_deref(), Some("2026-04-15"));
             assert_eq!(game.last_played_at.as_deref(), Some("2026-03-01T12:00:00Z"));
             assert_eq!(game.total_playtime_seconds, 123);
+            assert_eq!(
+                serde_json::to_value(game).unwrap()["releaseDate"],
+                "2026-04-15"
+            );
+
+            db.execute(
+                "UPDATE erogamescape_games SET release_date = NULL WHERE erogamescape_game_id = 1",
+                [],
+            )
+            .unwrap();
+            assert_eq!(
+                read_games_for_display(&mut db).unwrap()[0].release_date,
+                None
+            );
+            db.execute(
+                "DELETE FROM game_erogamescape_links WHERE game_id = ?1",
+                [&game_id],
+            )
+            .unwrap();
+            assert_eq!(
+                read_games_for_display(&mut db).unwrap()[0].release_date,
+                None
+            );
         }
 
         #[test]

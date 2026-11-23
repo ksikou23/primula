@@ -4,6 +4,7 @@ export type SortableGame = {
   gameId: string;
   title: string;
   furigana: string | null;
+  releaseDate: string | null;
   lastPlayedAt: string | null;
   totalPlaytimeSeconds: number;
 };
@@ -25,6 +26,15 @@ export function sortGames<T extends SortableGame>(games: T[], sort: GameSort, lo
       if (leftPlayedAt !== null && rightPlayedAt !== null && leftPlayedAt !== rightPlayedAt) {
         // Stored timestamps use a fixed-width UTC format.
         const difference = leftPlayedAt < rightPlayedAt ? 1 : -1;
+        return reversed ? -difference : difference;
+      }
+    } else if (sort === "release_date_descending") {
+      const leftDate = left.releaseDate;
+      const rightDate = right.releaseDate;
+      if (leftDate === null && rightDate !== null) return 1;
+      if (leftDate !== null && rightDate === null) return -1;
+      if (leftDate !== null && rightDate !== null && leftDate !== rightDate) {
+        const difference = leftDate < rightDate ? 1 : -1;
         return reversed ? -difference : difference;
       }
     } else if (sort === "total_playtime_descending") {
