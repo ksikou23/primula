@@ -32,9 +32,9 @@ export function useWindowIcons(
       }
       const entry: IconEntry = { url: null };
       icons.current.set(exePath, entry);
-      invoke<number[]>("window_executable_icon", { exePath })
+      invoke<number[] | null>("window_executable_icon", { exePath })
         .then((bytes) => {
-          if (icons.current.get(exePath) !== entry) {
+          if (icons.current.get(exePath) !== entry || bytes === null) {
             return;
           }
           entry.url = URL.createObjectURL(

@@ -54,7 +54,7 @@ pub(crate) async fn list_windows(app: tauri::AppHandle) -> Result<Vec<WindowInfo
 }
 
 #[tauri::command]
-pub(crate) async fn window_executable_icon(exe_path: String) -> Result<Vec<u8>, String> {
+pub(crate) async fn window_executable_icon(exe_path: String) -> Result<Option<Vec<u8>>, String> {
     #[cfg(target_os = "windows")]
     {
         icons::executable_icon(&exe_path).map_err(|error| {
