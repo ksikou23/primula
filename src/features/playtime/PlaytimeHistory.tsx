@@ -25,9 +25,10 @@ type State = { status: "loading" } | { status: "error"; error: unknown } |
 type DatesState = { status: "loading" } | { status: "error"; error: unknown } |
   { status: "loaded"; dates: string[]; today: string; gameId: string | undefined; revision: number };
 
-export function PlaytimeHistory({ gameId, saved }: {
+export function PlaytimeHistory({ gameId, saved, preserveCenterOnResize = false }: {
   gameId?: string;
   saved: PlaytimeSaved;
+  preserveCenterOnResize?: boolean;
 }) {
   const { t } = useTranslation();
   const [date, setDate] = useState<string | null>(null);
@@ -155,6 +156,7 @@ export function PlaytimeHistory({ gameId, saved }: {
         <p role="alert" className="text-sm text-destructive">{t("history.datesLoadError")}</p>}
       {current && current.history.activities.length > 0 ? (
         <ActivityChart key={selectedDate} activities={current.history.activities} settings={current.settings}
+          preserveCenterOnResize={preserveCenterOnResize}
           toolbarContent={<PlaytimeHistoryDateSelector selectedDate={selectedDate} dates={dates} today={today}
             onSelectDate={selectDate} />} />
       ) : (

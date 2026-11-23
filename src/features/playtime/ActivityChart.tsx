@@ -2,16 +2,17 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ZoomIn, ZoomOut } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { activityRanges, activityTicks, centeredScrollLeft, formatMinute, visibleAxisRange, type ActivityRange } from "./activity";
+import { activityRanges, activityTicks, centeredScrollLeft, formatMinute, resizedScrollLeft, visibleAxisRange, type ActivityRange } from "./activity";
 import { formatPlaytime, type PlaytimeSettings } from "./playtime";
 import type { DailyActivity } from "./PlaytimeHistory";
 
 type Tooltip = { range: ActivityRange; x: number; y: number };
 
-export function ActivityChart({ activities, settings, toolbarContent }: {
+export function ActivityChart({ activities, settings, toolbarContent, preserveCenterOnResize = false }: {
   activities: DailyActivity[];
   settings: PlaytimeSettings;
   toolbarContent?: ReactNode;
+  preserveCenterOnResize?: boolean;
 }) {
   const { t } = useTranslation();
   const [zoom, setZoom] = useState(1);
@@ -19,6 +20,7 @@ export function ActivityChart({ activities, settings, toolbarContent }: {
   const [viewport, setViewport] = useState<{ left: number; width: number; axisWidth: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const axisRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<{ left: number; width: number; axisWidth: number } | null>(null);
   const zoomCenterRef = useRef<number | null>(null);
   const rows = useMemo(() => activities.map((activity) => ({
     ...activity,
@@ -31,9 +33,17 @@ export function ActivityChart({ activities, settings, toolbarContent }: {
     const scroll = scrollRef.current;
     const axis = axisRef.current;
     if (!scroll || !axis) return;
-    const next = { left: scroll.scrollLeft, width: scroll.clientWidth, axisWidth: axis.getBoundingClientRect().width };
+    const width = scroll.clientWidth;
+    const axisWidth = axis.getBoundingClientRect().width;
+    if (!width || !axisWidth) return;
+    const previous = viewportRef.current;
+    if (preserveCenterOnResize && previous && previous.width !== width) {
+      scroll.scrollLeft = resizedScrollLeft(previous, width, axisWidth);
+    }
+    const next = { left: scroll.scrollLeft, width, axisWidth };
+    viewportRef.current = next;
     setViewport((current) => current && current.left === next.left && current.width === next.width && current.axisWidth === next.axisWidth ? current : next);
-  }, []);
+  }, [preserveCenterOnResize]);
 
   useLayoutEffect(() => {
     const scroll = scrollRef.current;

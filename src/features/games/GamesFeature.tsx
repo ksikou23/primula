@@ -154,7 +154,7 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
   }
 
   return (
-    <section className="mx-auto w-full max-w-6xl space-y-6">
+    <section className="@container mx-auto w-full max-w-[1856px] space-y-6">
       <h1 className="text-2xl font-semibold tracking-tight">{t("games.title")}</h1>
       {state.status === "loading" ? (
         <p role="status" className="text-sm text-muted-foreground">{t("games.loading")}</p>
@@ -209,7 +209,7 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
               {t(ascending ? "games.sort.ascending" : "games.sort.descending")}
             </Button>
           </div>
-          <ul className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          <ul className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 @[1384px]:grid-cols-6 @[1616px]:grid-cols-7 @[1848px]:grid-cols-8">
             {displayedGames.map((game) => (
               <li key={game.gameId}>
                 <button type="button" className="w-full space-y-2 rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"

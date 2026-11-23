@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activityRanges, activityTicks, adjacentHistoryDates, availableHistoryDates, centeredScrollLeft, formatMinute, localDateString, parseLocalDate, visibleAxisRange } from "../src/features/playtime/activity.ts";
+import { activityRanges, activityTicks, adjacentHistoryDates, availableHistoryDates, centeredScrollLeft, formatMinute, localDateString, parseLocalDate, resizedScrollLeft, visibleAxisRange } from "../src/features/playtime/activity.ts";
 
 test("decodes and merges recorded minutes including both day boundaries", () => {
   const bytes = Array<number>(180).fill(0);
@@ -65,4 +65,11 @@ test("keeps the viewed center while zooming and clamps the day boundaries", () =
   assert.equal(centeredScrollLeft(0, 768, 3072), 0);
   assert.equal(centeredScrollLeft(1, 768, 3072), 2304);
   assert.equal(centeredScrollLeft(0.75, 768, 768), 0);
+});
+
+test("keeps the viewed center while resizing and clamps the day boundaries", () => {
+  assert.equal(resizedScrollLeft({ left: 500, width: 500, axisWidth: 2000 }, 750, 3000), 750);
+  assert.equal(resizedScrollLeft({ left: 750, width: 750, axisWidth: 3000 }, 500, 2000), 500);
+  assert.equal(resizedScrollLeft({ left: 0, width: 500, axisWidth: 2000 }, 750, 750), 0);
+  assert.equal(resizedScrollLeft({ left: 1500, width: 500, axisWidth: 2000 }, 750, 750), 0);
 });

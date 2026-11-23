@@ -39,6 +39,15 @@ export function centeredScrollLeft(center: number, width: number, axisWidth: num
   return Math.min(Math.max(0, axisWidth - width), Math.max(0, center * axisWidth - width / 2));
 }
 
+export function resizedScrollLeft(
+  previous: { left: number; width: number; axisWidth: number },
+  width: number,
+  axisWidth: number,
+): number {
+  const range = visibleAxisRange(previous.left, previous.width, previous.axisWidth);
+  return centeredScrollLeft((range.left + range.right) / 2 / previous.axisWidth, width, axisWidth);
+}
+
 export function localToday(): string {
   return localDateString(new Date());
 }
