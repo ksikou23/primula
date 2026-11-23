@@ -439,7 +439,10 @@ mod tests {
             .unwrap()
             .remove("thumbnailPriority");
         old["ui"].as_object_mut().unwrap().remove("gameSort");
-        old["ui"].as_object_mut().unwrap().remove("gameSortReversed");
+        old["ui"]
+            .as_object_mut()
+            .unwrap()
+            .remove("gameSortReversed");
         std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
 
         let settings = load_settings(&path).unwrap();

@@ -279,8 +279,7 @@ CREATE TABLE game_erogamescape_links (
     pub(crate) fn open_existing_database_read_only(path: &Path) -> StorageResult<Connection> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        let version: i64 =
-            connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version != SCHEMA_VERSION {
             drop(connection);
             let (migrated, _) = open_existing_database(path)?;
@@ -1113,15 +1112,26 @@ CREATE TABLE game_erogamescape_links (
             .unwrap();
             let (db, _) = prepare_connection(db).unwrap();
             assert_eq!(
-                db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(),
+                db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                    .unwrap(),
                 7
             );
             assert_eq!(
-                db.query_row("SELECT playtime_seconds FROM daily_playtimes WHERE game_id = 'game'", [], |row| row.get::<_, i64>(0)).unwrap(),
+                db.query_row(
+                    "SELECT playtime_seconds FROM daily_playtimes WHERE game_id = 'game'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
                 123
             );
             assert_eq!(
-                db.query_row("SELECT COUNT(*) FROM games WHERE game_id = 'game'", [], |row| row.get::<_, i64>(0)).unwrap(),
+                db.query_row(
+                    "SELECT COUNT(*) FROM games WHERE game_id = 'game'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
                 1
             );
             assert_eq!(
@@ -1174,7 +1184,9 @@ CREATE TABLE game_erogamescape_links (
 
             let reader = open_existing_database_read_only(&path).unwrap();
             assert_eq!(
-                reader.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(),
+                reader
+                    .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                    .unwrap(),
                 SCHEMA_VERSION
             );
             assert!(reader.is_readonly("main").unwrap());
@@ -1603,8 +1615,16 @@ CREATE TABLE game_erogamescape_links (
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             let path = normalize_path(r"C:\Games\Å\game.exe").unwrap();
             let equivalent = normalize_path(r"c:/games/å/other/../GAME.exe").unwrap();
-            assert!(insert_game(&mut db, &flag, &path, "Original").unwrap().is_some());
-            assert!(insert_game(&mut db, &flag, &equivalent, "Duplicate").unwrap().is_none());
+            assert!(
+                insert_game(&mut db, &flag, &path, "Original")
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(
+                insert_game(&mut db, &flag, &equivalent, "Duplicate")
+                    .unwrap()
+                    .is_none()
+            );
             assert!(db.execute(
                 "INSERT INTO games (game_id, executable_path, registered_window_title) VALUES ('other', ?1, 'Other')",
                 [&equivalent]
@@ -1649,7 +1669,10 @@ CREATE TABLE game_erogamescape_links (
                     .map(|worker| worker.join().unwrap())
                     .collect::<Vec<_>>()
             });
-            assert_eq!(results.iter().filter(|inserted| inserted.is_some()).count(), 1);
+            assert_eq!(
+                results.iter().filter(|inserted| inserted.is_some()).count(),
+                1
+            );
             let (db, _) = open_database(&path).unwrap();
             let (game_id, count): (String, i64) = db
                 .query_row("SELECT game_id, COUNT(*) FROM games", [], |row| {
