@@ -685,6 +685,10 @@ pub(crate) struct LinkInfo {
     search_title: String,
     linked_title: Option<String>,
     linked_id: Option<i64>,
+    linked_brand: Option<String>,
+    linked_release_date: Option<String>,
+    linked_model: Option<String>,
+    linked_erogame: Option<bool>,
 }
 
 #[tauri::command]
@@ -700,10 +704,12 @@ fn read_link_info(connection: &Connection, game_id: &str) -> Result<LinkInfo, St
     connection
         .query_row(
             "SELECT g.user_title, e.game_name, g.registered_window_title,
-                g.latest_window_title, e.erogamescape_game_id
+                g.latest_window_title, e.erogamescape_game_id, b.brand_name,
+                e.release_date, e.model, e.erogame
          FROM games g
          LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
          LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
+         LEFT JOIN erogamescape_brands b ON b.erogamescape_brand_id = e.erogamescape_brand_id
          WHERE g.game_id = ?1",
             [game_id],
             |row| {
@@ -721,6 +727,10 @@ fn read_link_info(connection: &Connection, game_id: &str) -> Result<LinkInfo, St
                     .unwrap_or_default(),
                     linked_title: linked,
                     linked_id: row.get(4)?,
+                    linked_brand: row.get(5)?,
+                    linked_release_date: row.get(6)?,
+                    linked_model: row.get(7)?,
+                    linked_erogame: row.get(8)?,
                 })
             },
         )
@@ -930,12 +940,19 @@ mod tests {
         let connection = Connection::open_in_memory().unwrap();
         connection.execute_batch(
             "CREATE TABLE games (game_id TEXT, user_title TEXT, registered_window_title TEXT, latest_window_title TEXT);
-             CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, game_name TEXT);
+             CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, game_name TEXT, erogamescape_brand_id INTEGER, release_date TEXT, model TEXT, erogame INTEGER);
+             CREATE TABLE erogamescape_brands (erogamescape_brand_id INTEGER, brand_name TEXT);
              CREATE TABLE game_erogamescape_links (game_id TEXT, erogamescape_game_id INTEGER);
              INSERT INTO games VALUES ('local', ' User ', ' Registered ', ' Latest ');
-             INSERT INTO erogamescape_games VALUES (1, '　Linked (Edition)　');
+             INSERT INTO erogamescape_games VALUES (1, '　Linked (Edition)　', 2, '2020-01-02', 'PC', 0);
+             INSERT INTO erogamescape_brands VALUES (2, 'Brand');
              INSERT INTO game_erogamescape_links VALUES ('local', 1);",
         ).unwrap();
+        let info = read_link_info(&connection, "local").unwrap();
+        assert_eq!(info.linked_brand.as_deref(), Some("Brand"));
+        assert_eq!(info.linked_release_date.as_deref(), Some("2020-01-02"));
+        assert_eq!(info.linked_model.as_deref(), Some("PC"));
+        assert_eq!(info.linked_erogame, Some(false));
         assert_eq!(
             read_link_info(&connection, "local").unwrap().search_title,
             "Linked (Edition)"
@@ -968,6 +985,16 @@ mod tests {
             read_link_info(&connection, "local").unwrap().search_title,
             ""
         );
+        connection
+            .execute(
+                "DELETE FROM game_erogamescape_links WHERE game_id = 'local'",
+                [],
+            )
+            .unwrap();
+        let unlinked = read_link_info(&connection, "local").unwrap();
+        assert_eq!(unlinked.linked_id, None);
+        assert_eq!(unlinked.linked_brand, None);
+        assert_eq!(unlinked.linked_erogame, None);
         assert_eq!(
             read_link_info(&connection, "missing").err().as_deref(),
             Some("not_found")

@@ -24,6 +24,8 @@
     "loading": "取得中です。",
     "operationError": "ErogameScapeの情報を取得または保存できませんでした。",
     "noResults": "該当するゲームがありませんでした。",
+    "linked": "紐づけ中",
+    "unknownType": "区分不明",
     "showMore": "さらに表示",
     "onRegistration": "ゲーム登録時に紐づけを確認",
     "update": "情報を一括更新",

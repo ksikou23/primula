@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { displaySearchResults, linkedMetadataChanged, type LinkInfo, type SearchResult } from "../src/features/games/erogamescapeResults.ts";
+
+const info: LinkInfo = {
+  searchTitle: "Saved",
+  linkedTitle: "Saved",
+  linkedId: 5,
+  linkedBrand: "Brand",
+  linkedReleaseDate: "2020-01-02",
+  linkedModel: "PC",
+  linkedErogame: false,
+};
+
+function result(id: number): SearchResult {
+  return { id, title: `Title ${id}`, label: null, brand: "", releaseDate: "" };
+}
+
+test("pins the matching search result without duplicates and preserves other results", () => {
+  const found = Array.from({ length: 102 }, (_, index) => result(index + 1));
+  const { linked, others } = displaySearchResults(info, found, "Unknown", false);
+  assert.equal(linked, found[4]);
+  assert.equal(others.length, 101);
+  assert.deepEqual(others.map((item) => item.id), found.filter((item) => item.id !== 5).map((item) => item.id));
+});
+
+test("uses saved metadata when linked data changes after the search", () => {
+  const found = [result(5), result(6)];
+  const updated = { ...info, linkedTitle: "Updated", linkedBrand: "Updated brand" };
+  assert.equal(linkedMetadataChanged(info, updated), true);
+  assert.deepEqual(displaySearchResults(updated, found, "Unknown", true), {
+    linked: { id: 5, title: "Updated", label: "(非18禁)", brand: "Updated brand", releaseDate: "2020-01-02" },
+    others: [found[1]],
+  });
+  assert.equal(linkedMetadataChanged(info, { ...info, searchTitle: "Other" }), false);
+});
+
+test("uses saved metadata when linked game is absent, including loading and zero results", () => {
+  const expected = { id: 5, title: "Saved", label: "(非18禁)", brand: "Brand", releaseDate: "2020-01-02" };
+  for (const found of [null, [], [result(9)]]) {
+    const displayed = displaySearchResults(info, found, "Unknown", false);
+    assert.deepEqual(displayed.linked, expected);
+    assert.deepEqual(displayed.others, found ?? []);
+  }
+});
+
+test("distinguishes known, absent and unknown platform labels", () => {
+  const cases: Array<[Partial<LinkInfo>, string | null]> = [
+    [{ linkedModel: "PS5", linkedErogame: true }, "(PS5)"],
+    [{ linkedModel: "PS4", linkedErogame: null }, "(PS4)"],
+    [{ linkedModel: "PC", linkedErogame: true }, null],
+    [{ linkedModel: "PC", linkedErogame: false }, "(非18禁)"],
+    [{ linkedModel: "PC", linkedErogame: null }, "Unknown"],
+    [{ linkedModel: null }, "Unknown"],
+  ];
+  for (const [changes, expected] of cases) {
+    assert.equal(displaySearchResults({ ...info, ...changes }, [], "Unknown", false).linked?.label, expected);
+  }
+  assert.equal(displaySearchResults({ ...info, linkedTitle: "　" }, [], "Unknown", false).linked?.title, "5");
+});
+
+test("leaves results unchanged when no game is linked", () => {
+  const found = [result(5), result(6)];
+  assert.deepEqual(displaySearchResults({ ...info, linkedId: null }, found, "Unknown", false), { linked: null, others: found });
+  assert.deepEqual(displaySearchResults(null, found, "Unknown", false), { linked: null, others: found });
+});

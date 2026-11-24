@@ -24,6 +24,8 @@
     "loading": "Loading.",
     "operationError": "Could not retrieve or save ErogameScape information.",
     "noResults": "No games found.",
+    "linked": "Linked",
+    "unknownType": "Type unknown",
     "showMore": "Show more",
     "onRegistration": "Offer linking when registering a game",
     "update": "Update information",
