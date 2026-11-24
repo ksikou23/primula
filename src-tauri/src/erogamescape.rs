@@ -7,7 +7,7 @@ use base64::Engine;
 use reqwest::blocking::Client;
 use reqwest::{Method, Url};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use scraper::{Html, Selector};
+use scraper::{ElementRef, Html, Selector};
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 
@@ -186,6 +186,7 @@ fn selector(value: &str) -> Selector {
 pub(crate) struct SearchResult {
     id: i64,
     title: String,
+    label: Option<String>,
     brand: String,
     release_date: String,
 }
@@ -250,11 +251,20 @@ fn parse_search(html: &str, query: &str) -> Result<Vec<SearchResult>, String> {
         if title.is_empty() {
             return Err("Missing game title".into());
         }
+        let label = link
+            .next_siblings()
+            .find_map(ElementRef::wrap)
+            .filter(|element| element.value().name() == "span")
+            .map(|element| element.text().collect::<String>().trim().to_owned());
+        if label.as_deref() == Some("") {
+            return Err("Empty game label".into());
+        }
         let brand = cells[1].text().collect::<String>().trim().to_owned();
         let release_date = cells[2].text().collect::<String>().trim().to_owned();
         results.push(SearchResult {
             id,
             title,
+            label,
             brand,
             release_date,
         });
@@ -887,12 +897,22 @@ mod tests {
         url.query_pairs_mut()
             .append_pair("category", "game")
             .append_pair("word_category", "name")
-            .append_pair("word", "あああ")
+            .append_pair("word", "CLANNAD")
             .append_pair("mode", "normal");
         let search = state
             .request(url, Method::GET, None, Priority::User)
             .unwrap();
-        assert!(!parse_search(&search, "あああ").unwrap().is_empty());
+        let results = parse_search(&search, "CLANNAD").unwrap();
+        assert!(
+            results
+                .iter()
+                .any(|game| game.label.as_deref() == Some("(PS4)"))
+        );
+        assert!(
+            results
+                .iter()
+                .any(|game| game.label.as_deref() == Some("(非18禁)"))
+        );
         let games = parse_games(
             state
                 .fetch_rows("gamelist", &GAME_COLUMNS, &[3454], Priority::User)
@@ -976,6 +996,25 @@ mod tests {
             let invalid_html = html.replace("before_game.php?game=456#ad", invalid);
             assert!(parse_search(&invalid_html, "game").is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn search_extracts_game_labels_without_tooltip_text() {
+        let html = r#"<div id="result"><table>
+            <tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th></tr>
+            <tr><td><a href="game.php?game=1">Title (Edition)</a>
+                <span style="font-weight:bold;">(PS5)</span><div class="tooltip"><span>OHP</span></div></td>
+                <td>Brand</td><td>2020-01-02</td><td></td><td></td><td></td></tr>
+            <tr><td><a href="before_game.php?game=2">Title</a><span class="bold">(非18禁)</span></td>
+                <td>Brand</td><td>2020-01-02</td><td></td><td></td><td></td></tr>
+            <tr><td><a href="game.php?game=3">Title</a><div class="tooltip"><span>(PS4)</span></div><span>(Other)</span></td>
+                <td>Brand</td><td>2020-01-02</td><td></td><td></td><td></td></tr>
+            </table></div>"#;
+        let games = parse_search(html, "Title").unwrap();
+        assert_eq!(games[0].title, "Title (Edition)");
+        assert_eq!(games[0].label.as_deref(), Some("(PS5)"));
+        assert_eq!(games[1].label.as_deref(), Some("(非18禁)"));
+        assert_eq!(games[2].label, None);
     }
 
     #[test]

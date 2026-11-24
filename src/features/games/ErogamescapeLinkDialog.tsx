@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 type LinkInfo = { searchTitle: string; linkedTitle: string | null; linkedId: number | null };
-type Result = { id: number; title: string; brand: string; releaseDate: string };
+type Result = { id: number; title: string; label: string | null; brand: string; releaseDate: string };
 
 export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
   gameId: string;
@@ -89,7 +89,7 @@ export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
                 {results.slice(0, visible).map((result) => (
                   <li key={result.id}>
                     <button type="button" disabled={busy} onClick={() => void choose(result.id)} className="w-full rounded-lg border border-border p-3 text-left hover:bg-muted disabled:opacity-50">
-                      <span className="block font-medium">{result.title}</span>
+                      <span className="block font-medium">{result.title}{result.label && ` ${result.label}`}</span>
                       <span className="text-sm text-muted-foreground">{result.brand} {result.releaseDate}</span>
                     </button>
                   </li>
