@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
 import { ErogamescapeLinkDialog } from "./ErogamescapeLinkDialog";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
@@ -29,7 +30,7 @@ export function ErogamescapeLink({ gameId }: { gameId: string }) {
 
   async function unlink() {
     try {
-      await invoke("unlink_erogamescape", { gameId });
+      await trackErogamescapeOperation(() => invoke("unlink_erogamescape", { gameId }));
       setRevision((value) => value + 1);
     } catch (reason) {
       console.error("Failed to unlink ErogameScape:", reason);

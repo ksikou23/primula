@@ -5,6 +5,7 @@ import { Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { isSettingSaving, trackSettingsSave, useSettingsSnapshot } from "@/settings";
+import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
 import { GameBackgroundMuteSettings, type GameBackgroundMuteOverride } from "./GameBackgroundMuteSettings";
 import { GamePlaytimeMode } from "./GamePlaytimeMode";
 import { gameRegistrationEvents } from "./gameRegistrationEvents";
@@ -84,7 +85,7 @@ export function GameSettings({ gameId, title, onDeleted }: {
     setDeleting(true);
     setDeleteError(null);
     try {
-      await invoke("delete_game", { gameId });
+      await trackErogamescapeOperation(() => invoke("delete_game", { gameId }));
       gameRegistrationEvents.dispatchEvent(new Event("change"));
       setConfirm(false);
       onDeleted();

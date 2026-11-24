@@ -4,6 +4,7 @@ import { Switch } from "@base-ui/react/switch";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import { setUiSetting, useSettingsSnapshot } from "@/settings";
+import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
 import { Button } from "@/components/ui/button";
 import { gameRegistrationEvents } from "../games/gameRegistrationEvents";
 import { ErogamescapeLinkDialog } from "../games/ErogamescapeLinkDialog";
@@ -87,10 +88,10 @@ export function WindowFeature() {
     setRegistering(true);
     setRegistrationMessage(null);
     try {
-      const gameId = await invoke<string>("register_game", {
+      const gameId = await trackErogamescapeOperation(() => invoke<string>("register_game", {
         exePath: windowInfo.exePath,
         title: windowInfo.title,
-      });
+      }));
       setRegistrationMessage("registered");
       gameRegistrationEvents.dispatchEvent(new Event("change"));
       if (values.erogamescapeOnRegistration) setLinkGameId(gameId);

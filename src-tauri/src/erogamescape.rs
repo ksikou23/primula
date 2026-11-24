@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -45,7 +44,6 @@ impl RequestGate {
         &self,
         host: &str,
         priority: Priority,
-        cancelled: &AtomicBool,
         request: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         let gate = {
@@ -58,9 +56,6 @@ impl RequestGate {
             gate.changed.notify_all();
         }
         loop {
-            if priority == Priority::Background && cancelled.load(Ordering::Acquire) {
-                return Err("cancelled".into());
-            }
             let remaining = state.last.map_or(Duration::ZERO, |(last, previous)| {
                 let interval = if previous == Priority::User && priority == Priority::User {
                     Duration::from_secs(2)
@@ -103,8 +98,7 @@ impl RequestGate {
 pub(crate) struct ErogamescapeState {
     client: Client,
     gate: RequestGate,
-    update_running: Mutex<bool>,
-    cancel_update: AtomicBool,
+    pub(crate) coordinator: crate::bulk_update::Coordinator,
 }
 
 pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -120,8 +114,7 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             ))
             .build()?,
         gate: RequestGate::default(),
-        update_running: Mutex::new(false),
-        cancel_update: AtomicBool::new(false),
+        coordinator: crate::bulk_update::Coordinator::default(),
     });
     Ok(())
 }
@@ -136,23 +129,22 @@ impl ErogamescapeState {
     ) -> Result<String, String> {
         for _ in 0..=10 {
             let host = url.host_str().ok_or("URL has no host")?.to_owned();
-            let (status, location, body) =
-                self.gate.run(&host, priority, &self.cancel_update, || {
-                    let mut request = self.client.request(method.clone(), url.clone());
-                    if method == Method::POST {
-                        request = request.form(&[("sql", sql.ok_or("Missing SQL")?)]);
-                    }
-                    let response = request.send().map_err(|e| e.to_string())?;
-                    let status = response.status();
-                    let location = response
-                        .headers()
-                        .get(reqwest::header::LOCATION)
-                        .map(|value| value.to_str().map(str::to_owned))
-                        .transpose()
-                        .map_err(|e| e.to_string())?;
-                    let body = response.bytes().map_err(|e| e.to_string())?;
-                    Ok((status, location, body))
-                })?;
+            let (status, location, body) = self.gate.run(&host, priority, || {
+                let mut request = self.client.request(method.clone(), url.clone());
+                if method == Method::POST {
+                    request = request.form(&[("sql", sql.ok_or("Missing SQL")?)]);
+                }
+                let response = request.send().map_err(|e| e.to_string())?;
+                let status = response.status();
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .map(|value| value.to_str().map(str::to_owned))
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
+                let body = response.bytes().map_err(|e| e.to_string())?;
+                Ok((status, location, body))
+            })?;
             if status.is_redirection() {
                 let location = location.ok_or("Redirect missing location")?;
                 let next = url.join(&location).map_err(|e| e.to_string())?;
@@ -742,6 +734,8 @@ pub(crate) async fn unlink_erogamescape(
     app: tauri::AppHandle,
     game_id: String,
 ) -> Result<(), String> {
+    let state = app.state::<ErogamescapeState>();
+    let _operation = state.coordinator.begin_operation()?;
     thumbnail::with_invalidated_cache(&app, Some(&game_id), || {
         let connection = database(&app)?;
         connection
@@ -753,7 +747,7 @@ pub(crate) async fn unlink_erogamescape(
         Ok(())
     })?;
     notify_game_titles_changed(&app);
-    thumbnail::refresh_in_background(app, game_id);
+    thumbnail::refresh_in_background(app.clone(), game_id);
     Ok(())
 }
 
@@ -791,7 +785,10 @@ pub(crate) async fn link_erogamescape(
     game_id: String,
     id: i64,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || link_game(&app, &game_id, id))
+    let state = app.state::<ErogamescapeState>();
+    let _operation = state.coordinator.begin_operation()?;
+    let task_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || link_game(&task_app, &game_id, id))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| {
@@ -809,32 +806,26 @@ fn update_all(app: &tauri::AppHandle) -> Result<(), String> {
     let mut connection = database(app)?;
     update_batches(
         &mut connection,
-        &state.cancel_update,
-        &state.update_running,
         |table, columns, ids| state.fetch_rows(table, columns, ids, Priority::Background),
         |connection, games, brands| {
             commit_games_with_thumbnails(app, connection, games, brands, None)
         },
+        |stage, completed, total| state.coordinator.progress(stage, completed, total),
     )
 }
 
 fn update_batches(
     connection: &mut Connection,
-    cancelled: &AtomicBool,
-    commit_lock: &Mutex<bool>,
     mut fetch: impl FnMut(&str, &[&str], &[i64]) -> Result<Vec<Vec<String>>, String>,
     mut commit_games: impl FnMut(&mut Connection, &[RemoteGame], &[Brand]) -> Result<(), String>,
+    mut progress: impl FnMut(&'static str, usize, usize) -> Result<(), String>,
 ) -> Result<(), String> {
     let game_ids = read_ids(connection, "erogamescape_games", "erogamescape_game_id")?;
     let brand_ids = read_ids(connection, "erogamescape_brands", "erogamescape_brand_id")?;
+    let mut completed = 0;
+    progress("games", completed, game_ids.len())?;
     for ids in game_ids.chunks(BATCH_SIZE) {
-        if cancelled.load(Ordering::Acquire) {
-            return Err("cancelled".into());
-        }
         let games = parse_games(fetch("gamelist", &GAME_COLUMNS, ids)?)?;
-        if cancelled.load(Ordering::Acquire) {
-            return Err("cancelled".into());
-        }
         let missing = missing_brand_ids(connection, &games)?;
         let brands = if missing.is_empty() {
             Vec::new()
@@ -845,66 +836,75 @@ fn update_batches(
             }
             brands
         };
-        {
-            let _running = commit_lock.lock().map_err(|e| e.to_string())?;
-            if cancelled.load(Ordering::Acquire) {
-                return Err("cancelled".into());
-            }
-            commit_games(connection, &games, &brands)?;
-        }
+        commit_games(connection, &games, &brands)?;
+        completed += games.len();
+        progress("games", completed, game_ids.len())?;
     }
+    completed = 0;
+    progress("brands", completed, brand_ids.len())?;
     for ids in brand_ids.chunks(BATCH_SIZE) {
-        if cancelled.load(Ordering::Acquire) {
-            return Err("cancelled".into());
-        }
         let brands = parse_brands(fetch("brandlist", &BRAND_COLUMNS, ids)?)?;
         {
-            let _running = commit_lock.lock().map_err(|e| e.to_string())?;
-            if cancelled.load(Ordering::Acquire) {
-                return Err("cancelled".into());
-            }
             let transaction = connection.transaction().map_err(|e| e.to_string())?;
             for brand in &brands {
                 save_brand(&transaction, brand)?;
             }
             transaction.commit().map_err(|e| e.to_string())?;
         }
+        completed += brands.len();
+        progress("brands", completed, brand_ids.len())?;
     }
     Ok(())
 }
 
 #[tauri::command]
-pub(crate) async fn update_erogamescape(app: tauri::AppHandle) -> Result<(), String> {
+pub(crate) async fn update_erogamescape(
+    app: tauri::AppHandle,
+    generation: u64,
+) -> Result<(), String> {
     let state = app.state::<ErogamescapeState>();
-    {
-        let mut running = state.update_running.lock().map_err(|e| e.to_string())?;
-        if *running {
-            return Err("already_running".into());
-        }
-        state.cancel_update.store(false, Ordering::Release);
-        *running = true;
-    }
+    state.coordinator.begin_update(generation)?;
     let task_app = app.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || update_all(&task_app)).await;
-    *state.update_running.lock().map_err(|e| e.to_string())? = false;
-    result.map_err(|e| e.to_string())?.map_err(|e| {
-        if e != "cancelled" {
-            eprintln!("ErogameScape update failed: {e}");
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = task_app.state::<ErogamescapeState>();
+        struct Completion<'a>(&'a crate::bulk_update::Coordinator, bool);
+        impl Drop for Completion<'_> {
+            fn drop(&mut self) {
+                if self.1 {
+                    if let Err(error) = self.0.finish_update(false) {
+                        eprintln!("Failed to record update failure: {error}");
+                    }
+                }
+            }
         }
+        let mut completion = Completion(&state.coordinator, true);
+        let result = update_all(&task_app);
+        state.coordinator.finish_update(result.is_ok())?;
+        completion.1 = false;
+        notify_game_titles_changed(&task_app);
+        result
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|e| {
+        eprintln!("ErogameScape update failed: {e}");
         e
     })
 }
 
 #[tauri::command]
-pub(crate) fn cancel_erogamescape_update(
+pub(crate) fn resolve_erogamescape_update_start(
     state: State<'_, ErogamescapeState>,
-) -> Result<(), String> {
-    let running = state.update_running.lock().map_err(|e| e.to_string())?;
-    if !*running {
-        return Err("not_running".into());
-    }
-    state.cancel_update.store(true, Ordering::Release);
-    Ok(())
+    generation: u64,
+) -> Result<bool, String> {
+    state.coordinator.resolve_update_start(generation)
+}
+
+#[tauri::command]
+pub(crate) fn get_erogamescape_update_status(
+    state: State<'_, ErogamescapeState>,
+) -> Result<crate::bulk_update::UpdateStatus, String> {
+    state.coordinator.status()
 }
 
 #[cfg(test)]
@@ -985,8 +985,7 @@ mod tests {
                 .build()
                 .unwrap(),
             gate: RequestGate::default(),
-            update_running: Mutex::new(false),
-            cancel_update: AtomicBool::new(false),
+            coordinator: crate::bulk_update::Coordinator::default(),
         };
         let mut url = Url::parse(BASE).unwrap().join("kensaku.php").unwrap();
         url.query_pairs_mut()
@@ -1246,8 +1245,6 @@ mod tests {
             .unwrap();
         let result = update_batches(
             &mut connection,
-            &AtomicBool::new(false),
-            &Mutex::new(true),
             |_, _, _| {
                 let mut first = vec![String::new(); GAME_COLUMNS.len()];
                 first[0] = "1".into();
@@ -1261,6 +1258,7 @@ mod tests {
             |connection, games, brands| {
                 commit_game_changes(connection, games, brands, None, |_| Ok(())).map(|_| ())
             },
+            |_, _, _| Ok(()),
         );
         assert_eq!(result, Err("Invalid erogame value".into()));
         for (id, expected) in [(1, ("PC", false)), (2, ("PS4", true))] {
@@ -1449,13 +1447,10 @@ mod tests {
             }
             tx.commit().unwrap();
         }
-        let cancelled = AtomicBool::new(false);
-        let lock = Mutex::new(true);
         let mut calls = Vec::new();
+        let mut progress = Vec::new();
         let result = update_batches(
             &mut connection,
-            &cancelled,
-            &lock,
             |table, _, ids| {
                 calls.push((table.to_owned(), ids.len()));
                 if calls.len() == 2 {
@@ -1471,9 +1466,14 @@ mod tests {
             |connection, games, brands| {
                 commit_game_changes(connection, games, brands, None, |_| Ok(())).map(|_| ())
             },
+            |stage, completed, total| {
+                progress.push((stage, completed, total));
+                Ok(())
+            },
         );
         assert_eq!(result, Err("failed".into()));
         assert_eq!(calls, [("gamelist".into(), 1000), ("gamelist".into(), 1)]);
+        assert_eq!(progress, [("games", 0, 1001), ("games", 1, 1001)]);
         for (id, expected) in [
             (1, ("updated", "PS5", true)),
             (2, ("old", "PC", false)),
@@ -1491,22 +1491,20 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_before_new_brand_fetch_does_not_save_partial_batch() {
+    fn failed_new_brand_fetch_does_not_save_partial_batch() {
         let mut connection = test_database();
         connection.execute(
                 "INSERT INTO erogamescape_games (erogamescape_game_id, game_name) VALUES (1, 'old')",
                 [],
             ).unwrap();
-        let cancelled = AtomicBool::new(false);
-        let lock = Mutex::new(true);
         let mut calls = 0;
         let result = update_batches(
             &mut connection,
-            &cancelled,
-            &lock,
             |_, _, _| {
                 calls += 1;
-                cancelled.store(true, Ordering::Release);
+                if calls == 2 {
+                    return Err("brand fetch failed".into());
+                }
                 let mut row = vec![String::new(); GAME_COLUMNS.len()];
                 row[0] = "1".into();
                 row[1] = "2".into();
@@ -1516,9 +1514,10 @@ mod tests {
             |connection, games, brands| {
                 commit_game_changes(connection, games, brands, None, |_| Ok(())).map(|_| ())
             },
+            |_, _, _| Ok(()),
         );
-        assert_eq!(result, Err("cancelled".into()));
-        assert_eq!(calls, 1);
+        assert_eq!(result, Err("brand fetch failed".into()));
+        assert_eq!(calls, 2);
         assert_eq!(
             connection
                 .query_row(
@@ -1546,8 +1545,6 @@ mod tests {
         let mut calls = Vec::new();
         update_batches(
             &mut connection,
-            &AtomicBool::new(false),
-            &Mutex::new(true),
             |table, _, ids| {
                 calls.push((table.to_owned(), ids.to_vec()));
                 if table == "gamelist" {
@@ -1568,6 +1565,7 @@ mod tests {
             |connection, games, brands| {
                 commit_game_changes(connection, games, brands, None, |_| Ok(())).map(|_| ())
             },
+            |_, _, _| Ok(()),
         )
         .unwrap();
         assert_eq!(
@@ -1602,14 +1600,12 @@ mod tests {
             .lock()
             .unwrap()
             .insert("test".into(), Arc::clone(&host));
-        let cancelled = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = std::sync::mpsc::channel();
         let background = {
             let gate = Arc::clone(&gate);
-            let cancelled = Arc::clone(&cancelled);
             let sender = sender.clone();
             std::thread::spawn(move || {
-                gate.run("test", Priority::Background, &cancelled, || {
+                gate.run("test", Priority::Background, || {
                     sender.send("background").unwrap();
                     Ok(())
                 })
@@ -1617,9 +1613,8 @@ mod tests {
         };
         let user = {
             let gate = Arc::clone(&gate);
-            let cancelled = Arc::clone(&cancelled);
             std::thread::spawn(move || {
-                gate.run("test", Priority::User, &cancelled, || {
+                gate.run("test", Priority::User, || {
                     sender.send("user").unwrap();
                     Ok(())
                 })
@@ -1641,10 +1636,14 @@ mod tests {
             receiver.recv_timeout(Duration::from_secs(2)).unwrap(),
             "user"
         );
-        cancelled.store(true, Ordering::Release);
-        host.changed.notify_all();
         assert_eq!(user.join().unwrap(), Ok(()));
-        assert_eq!(background.join().unwrap(), Err("cancelled".into()));
+        host.state.lock().unwrap().last = None;
+        host.changed.notify_all();
+        assert_eq!(
+            receiver.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "background"
+        );
+        assert_eq!(background.join().unwrap(), Ok(()));
     }
 
     #[test]
@@ -1667,8 +1666,7 @@ mod tests {
             ));
             gate.hosts.lock().unwrap().insert("test".into(), host);
             let start = Instant::now();
-            gate.run("test", next, &AtomicBool::new(false), || Ok(()))
-                .unwrap();
+            gate.run("test", next, || Ok(())).unwrap();
             assert!(start.elapsed() >= Duration::from_millis(120));
         }
     }

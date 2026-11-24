@@ -27,12 +27,20 @@
     "showMore": "Show more",
     "onRegistration": "Offer linking when registering a game",
     "update": "Update information",
-    "cancelError": "Could not request cancellation.",
+    "pendingOperation": "Updates are available after the current game operation finishes.",
+    "pendingOperationError": "A game registration, deletion, or linking operation failed.",
+    "startError": "Could not start the update. Please retry.",
+    "startTimeout": "Could not confirm whether the update started. Please retry.",
+    "statusError": "Could not retrieve update status. Please retry.",
+    "progress": {
+      "preparing": "Preparing the update.",
+      "games": "Games saved: {{completed}} / {{total}}",
+      "brands": "Brands saved: {{completed}} / {{total}}"
+    },
     "updateStatus": {
       "running": "Updating information.",
       "success": "Information updated.",
-      "cancelled": "Update cancelled.",
-      "failed": "Could not update information."
+      "failed": "Could not update information. Previously saved changes remain."
     }
   },
   "thumbnail": {

@@ -27,12 +27,20 @@
     "showMore": "さらに表示",
     "onRegistration": "ゲーム登録時に紐づけを確認",
     "update": "情報を一括更新",
-    "cancelError": "更新の中止を要求できませんでした。",
+    "pendingOperation": "実行中のゲーム操作が完了すると更新できます。",
+    "pendingOperationError": "ゲームの登録・削除または紐づけ操作に失敗しました。",
+    "startError": "更新を開始できませんでした。再試行してください。",
+    "startTimeout": "更新の開始状態を確認できません。再試行してください。",
+    "statusError": "更新状態を取得できません。再試行してください。",
+    "progress": {
+      "preparing": "更新を準備中です。",
+      "games": "作品を保存中: {{completed}} / {{total}} 件",
+      "brands": "ブランドを保存中: {{completed}} / {{total}} 件"
+    },
     "updateStatus": {
       "running": "情報を更新中です。",
       "success": "情報の更新が完了しました。",
-      "cancelled": "情報の更新を中止しました。",
-      "failed": "情報の更新に失敗しました。"
+      "failed": "情報の更新に失敗しました。保存済みの変更は残っています。"
     }
   },
   "thumbnail": {

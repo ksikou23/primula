@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
+import { Button } from "@/components/ui/button";
 import { GameThumbnail } from "../games/GameThumbnail";
 import { formatPlaytime, type PlaytimeSettings, type PlaytimeStatus } from "../playtime/playtime";
 
@@ -28,6 +29,7 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string) => v
   const [settings, setSettings] = useState<PlaytimeSettings | null>(null);
   const [playtime, setPlaytime] = useState<PlaytimeStatus | null>(null);
   const [playtimeError, setPlaytimeError] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [thumbnailRevisions, setThumbnailRevisions] = useState<Record<string, number>>({});
   const [thumbnailResync, setThumbnailResync] = useState(0);
 
@@ -78,12 +80,17 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string) => v
   useEffect(() => {
     let cancelled = false;
     let loading = false;
+    let needsRefresh = true;
     async function load() {
       if (loading) {
         return;
       }
       loading = true;
       try {
+        if (needsRefresh) {
+          await invoke("refresh_running_games_for_update");
+          needsRefresh = false;
+        }
         const result = await invoke<RunningGamesState>("get_running_games");
         if (!cancelled) {
           setState(result);
@@ -106,8 +113,12 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string) => v
         }
       } catch (error) {
         if (!cancelled) {
-          console.error("Failed to retrieve running games:", error);
-          setState({ status: "error", error: "running_games_error" });
+          if (error === "unsupported_platform") {
+            needsRefresh = false;
+          } else {
+            console.error("Failed to retrieve running games:", error);
+          }
+          setState({ status: "error", error: error === "unsupported_platform" ? error : "running_games_error" });
         }
       } finally {
         loading = false;
@@ -127,7 +138,7 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string) => v
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, []);
+  }, [retry]);
 
   return (
     <section className="space-y-4">
@@ -137,9 +148,12 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string) => v
           {t("home.runningGamesLoading")}
         </p>
       ) : state.status === "error" ? (
-        <p role="alert" className="text-sm text-destructive">
-          {t(state.error === "unsupported_platform" ? "home.runningGamesUnsupported" : "home.runningGamesError")}
-        </p>
+        <div className="space-y-2">
+          <p role="alert" className="text-sm text-destructive">
+            {t(state.error === "unsupported_platform" ? "home.runningGamesUnsupported" : "home.runningGamesError")}
+          </p>
+          {state.error !== "unsupported_platform" && <Button type="button" variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>{t("audio.retry")}</Button>}
+        </div>
       ) : (
         <>
           {playtimeError && (

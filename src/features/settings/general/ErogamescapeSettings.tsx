@@ -1,52 +1,13 @@
-import { useState, useSyncExternalStore } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { Switch } from "@base-ui/react/switch";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { setUiSetting, useSettingsSnapshot } from "@/settings";
-
-type UpdateStatus = "idle" | "running" | "success" | "cancelled" | "failed";
-let status: UpdateStatus = "idle";
-const listeners = new Set<() => void>();
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
-function setStatus(value: UpdateStatus) {
-  status = value;
-  for (const listener of listeners) listener();
-}
-
-async function update() {
-  if (status === "running") return;
-  setStatus("running");
-  try {
-    await invoke("update_erogamescape");
-    setStatus("success");
-  } catch (error) {
-    if (error === "cancelled") setStatus("cancelled");
-    else {
-      console.error("ErogameScape update failed:", error);
-      setStatus("failed");
-    }
-  }
-}
+import { startErogamescapeUpdate, useErogamescapeUpdate } from "./erogamescapeUpdate";
 
 export function ErogamescapeSettings() {
   const { t } = useTranslation();
-  const updateStatus = useSyncExternalStore(subscribe, () => status);
+  const { update, ready, starting, pending, startError } = useErogamescapeUpdate();
   const { values, saving } = useSettingsSnapshot();
-  const [cancelError, setCancelError] = useState(false);
-
-  async function cancel() {
-    try {
-      await invoke("cancel_erogamescape_update");
-      setCancelError(false);
-    } catch (error) {
-      console.error("Could not cancel ErogameScape update:", error);
-      setCancelError(true);
-    }
-  }
 
   return (
     <section className="space-y-4 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm">
@@ -60,11 +21,11 @@ export function ErogamescapeSettings() {
         </Switch.Root>
       </div>
       <div className="flex gap-2">
-        <Button type="button" disabled={updateStatus === "running"} onClick={() => { setCancelError(false); void update(); }}>{t("erogamescape.update")}</Button>
-        {updateStatus === "running" && <Button type="button" variant="outline" onClick={() => void cancel()}>{t("common.cancel")}</Button>}
+        <Button type="button" disabled={!ready || starting || pending > 0 || update.status === "running"} onClick={startErogamescapeUpdate}>{t("erogamescape.update")}</Button>
       </div>
-      {updateStatus !== "idle" && <p role={updateStatus === "failed" ? "alert" : "status"} className={updateStatus === "failed" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{t(`erogamescape.updateStatus.${updateStatus}`)}</p>}
-      {cancelError && updateStatus === "running" && <p role="alert" className="text-sm text-destructive">{t("erogamescape.cancelError")}</p>}
+      {pending > 0 && <p role="status" className="text-sm text-muted-foreground">{t("erogamescape.pendingOperation")}</p>}
+      {!startError && update.status !== "idle" && <p role={update.status === "failed" ? "alert" : "status"} className={update.status === "failed" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{t(`erogamescape.updateStatus.${update.status}`)}</p>}
+      {startError && <p role="alert" className="text-sm text-destructive">{t("erogamescape.startError")}</p>}
     </section>
   );
 }

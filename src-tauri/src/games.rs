@@ -2188,6 +2188,9 @@ pub(crate) async fn register_game(
 ) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
+        use tauri::Manager;
+        let state = app.state::<crate::erogamescape::ErogamescapeState>();
+        let _operation = state.coordinator.begin_operation()?;
         let id = storage::register(&app, &exe_path, &title)?;
         crate::running_games::request_refresh(&app);
         Ok(id)
@@ -2281,6 +2284,9 @@ pub(crate) async fn registered_window_paths(
 pub(crate) async fn delete_game(app: tauri::AppHandle, game_id: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
+        use tauri::Manager;
+        let state = app.state::<crate::erogamescape::ErogamescapeState>();
+        let _operation = state.coordinator.begin_operation()?;
         crate::erogamescape::thumbnail::with_cache_changes(&app, |cache| {
             cache.remove(&game_id).map_err(|error| {
                 eprintln!("Failed to remove game thumbnail: {error}");

@@ -2,6 +2,8 @@
 mod audio;
 mod audio_notices;
 #[cfg(target_os = "windows")]
+mod bulk_update;
+#[cfg(target_os = "windows")]
 mod erogamescape;
 #[cfg(target_os = "windows")]
 mod foreground;
@@ -14,6 +16,26 @@ mod windows;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "windows")]
+use tauri::Manager;
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn get_erogamescape_update_status() -> serde_json::Value {
+    serde_json::json!({
+        "status": "idle",
+        "stage": "preparing",
+        "completed": 0,
+        "total": 0,
+        "generation": 0
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn resolve_erogamescape_update_start() -> bool {
+    true
+}
 
 #[derive(Default)]
 struct Shutdown {
@@ -145,7 +167,13 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             erogamescape::update_erogamescape,
             #[cfg(target_os = "windows")]
-            erogamescape::cancel_erogamescape_update,
+            erogamescape::resolve_erogamescape_update_start,
+            #[cfg(not(target_os = "windows"))]
+            resolve_erogamescape_update_start,
+            #[cfg(target_os = "windows")]
+            erogamescape::get_erogamescape_update_status,
+            #[cfg(not(target_os = "windows"))]
+            get_erogamescape_update_status,
             #[cfg(target_os = "windows")]
             erogamescape::thumbnail::get_game_thumbnail,
             #[cfg(target_os = "windows")]
@@ -162,6 +190,7 @@ pub fn run() {
             audio_notices::acknowledge_audio_review,
             audio_notices::get_audio_shutdown_status,
             audio_notices::resolve_audio_shutdown,
+            running_games::refresh_running_games_for_update,
             running_games::get_running_games,
             running_games::get_running_games_snapshot
         ])
@@ -169,6 +198,26 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(move |app, event| {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                #[cfg(target_os = "windows")]
+                if !shutdown.stopped.load(Ordering::Acquire) {
+                    match app
+                        .state::<erogamescape::ErogamescapeState>()
+                        .coordinator
+                        .begin_exit()
+                    {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            api.prevent_exit();
+                            tray::show_window(app);
+                            return;
+                        }
+                        Err(error) => {
+                            api.prevent_exit();
+                            eprintln!("Failed to coordinate shutdown: {error}");
+                            return;
+                        }
+                    }
+                }
                 let stop_app = app.clone();
                 let exit_app = app.clone();
                 let error_app = app.clone();
@@ -210,17 +259,27 @@ pub fn run() {
                             },
                         )
                     },
-                    move |error| match error {
-                        ShutdownFailure::Audio(error) => {
-                            eprintln!("Failed to prepare audio shutdown: {error}");
-                            audio_notices::shutdown_failed(&error_app);
+                    move |error| {
+                        #[cfg(target_os = "windows")]
+                        if let Err(error) = error_app
+                            .state::<erogamescape::ErogamescapeState>()
+                            .coordinator
+                            .exit_failed()
+                        {
+                            eprintln!("Failed to reset shutdown state: {error}");
                         }
-                        ShutdownFailure::Playtime(error) => {
-                            eprintln!("Failed to stop running games: {error}");
-                            playtime::shutdown_failed(&error_app);
-                        }
-                        ShutdownFailure::Other(error) => {
-                            eprintln!("Failed to stop before shutdown: {error}");
+                        match error {
+                            ShutdownFailure::Audio(error) => {
+                                eprintln!("Failed to prepare audio shutdown: {error}");
+                                audio_notices::shutdown_failed(&error_app);
+                            }
+                            ShutdownFailure::Playtime(error) => {
+                                eprintln!("Failed to stop running games: {error}");
+                                playtime::shutdown_failed(&error_app);
+                            }
+                            ShutdownFailure::Other(error) => {
+                                eprintln!("Failed to stop before shutdown: {error}");
+                            }
                         }
                     },
                     move || {
@@ -233,6 +292,14 @@ pub fn run() {
                     Ok(true) => api.prevent_exit(),
                     Err(error) => {
                         api.prevent_exit();
+                        #[cfg(target_os = "windows")]
+                        if let Err(error) = app
+                            .state::<erogamescape::ErogamescapeState>()
+                            .coordinator
+                            .exit_failed()
+                        {
+                            eprintln!("Failed to reset shutdown state: {error}");
+                        }
                         eprintln!("Failed to start shutdown: {error}");
                     }
                 }

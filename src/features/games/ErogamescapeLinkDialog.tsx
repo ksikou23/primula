@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
 
 type LinkInfo = { searchTitle: string; linkedTitle: string | null; linkedId: number | null };
 type Result = { id: number; title: string; label: string | null; brand: string; releaseDate: string };
@@ -101,7 +102,7 @@ export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
     setLinking(true);
     setError(false);
     try {
-      await invoke("link_erogamescape", { gameId, id });
+      await trackErogamescapeOperation(() => invoke("link_erogamescape", { gameId, id }));
       onChanged?.();
       onClose();
     } catch (reason) {

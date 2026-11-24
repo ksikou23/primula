@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
+import { Button } from "@/components/ui/button";
 import {
   SidebarInset,
   SidebarProvider,
@@ -13,6 +14,10 @@ import { AudioNotifications } from "./features/audio/AudioNotifications";
 import { SettingsNotifications } from "./features/settings/SettingsNotifications";
 import { GameDetailFeature } from "./features/games/GameDetailFeature";
 import { useThumbnailCache } from "./features/games/useThumbnailCache";
+import { ErogamescapeUpdateDialog } from "./features/settings/general/ErogamescapeUpdateDialog";
+import {
+  dismissOperationError, refreshErogamescapeUpdateStatus, useErogamescapeUpdate,
+} from "./features/settings/general/erogamescapeUpdate";
 import "./App.css";
 
 type Screen =
@@ -31,7 +36,15 @@ function App() {
   const [screen, setScreen] = useState<Screen>({ type: "feature", feature: "home" });
   const [refreshVersions, setRefreshVersions] = useState({ games: 0, review: 0 });
   const { t } = useTranslation();
+  const update = useErogamescapeUpdate();
   useThumbnailCache(screen.type === "feature" && screen.feature === "games");
+
+  useEffect(() => {
+    if (update.ready && !update.starting && update.update.status !== "running") return;
+    void refreshErogamescapeUpdateStatus();
+    const timer = window.setInterval(() => void refreshErogamescapeUpdateStatus(), 1000);
+    return () => window.clearInterval(timer);
+  }, [update.ready, update.starting, update.update.status]);
 
   function selectFeature(feature: FeatureId) {
     if (screen.feature === feature && (feature === "games" || feature === "review")) {
@@ -62,6 +75,10 @@ function App() {
           <PlaytimeNotifications />
           <AudioNotifications />
           <SettingsNotifications />
+          {update.operationError && <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
+            <span>{t("erogamescape.pendingOperationError")}</span>
+            <Button type="button" variant="outline" size="sm" onClick={dismissOperationError}>{t("common.close")}</Button>
+          </div>}
           {screen.type === "gameDetail" ? (
             <GameDetailFeature
               key={screen.gameId}
@@ -85,6 +102,7 @@ function App() {
           })}
         </SidebarInset>
       </SidebarProvider>
+      <ErogamescapeUpdateDialog />
     </TooltipProvider>
   );
 }

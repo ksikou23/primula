@@ -40,6 +40,7 @@ impl RunningGamesMonitor {
 
 pub(crate) enum MonitorCommand {
     Refresh,
+    RefreshAndReply(mpsc::Sender<()>),
     #[cfg(test)]
     Stop,
     Shutdown {
@@ -139,8 +140,14 @@ fn run_monitor_with_shutdown(
     mut refresh: impl FnMut(),
     mut shutdown: impl FnMut(bool) -> Result<(), String>,
 ) {
+    let mut replies: Vec<mpsc::Sender<()>> = Vec::new();
     loop {
         refresh();
+        for reply in replies.drain(..) {
+            if let Err(error) = reply.send(()) {
+                eprintln!("Failed to report running games refresh: {error}");
+            }
+        }
         match receiver.recv_timeout(interval) {
             #[cfg(test)]
             Ok(MonitorCommand::Stop) => break,
@@ -154,25 +161,31 @@ fn run_monitor_with_shutdown(
                     break;
                 }
             }
-            Ok(MonitorCommand::Refresh) => loop {
-                match receiver.try_recv() {
-                    Ok(MonitorCommand::Refresh) => {}
-                    #[cfg(test)]
-                    Ok(MonitorCommand::Stop) => return,
-                    Err(mpsc::TryRecvError::Disconnected) => return,
-                    Ok(MonitorCommand::Shutdown { discard, reply }) => {
-                        let result = shutdown(discard);
-                        let stopped = result.is_ok();
-                        if let Err(error) = reply.send(result) {
-                            eprintln!("Failed to report monitor shutdown result: {error}");
-                        }
-                        if stopped {
-                            return;
-                        }
-                    }
-                    Err(mpsc::TryRecvError::Empty) => break,
+            Ok(command @ (MonitorCommand::Refresh | MonitorCommand::RefreshAndReply(_))) => {
+                if let MonitorCommand::RefreshAndReply(reply) = command {
+                    replies.push(reply);
                 }
-            },
+                loop {
+                    match receiver.try_recv() {
+                        Ok(MonitorCommand::Refresh) => {}
+                        Ok(MonitorCommand::RefreshAndReply(reply)) => replies.push(reply),
+                        #[cfg(test)]
+                        Ok(MonitorCommand::Stop) => return,
+                        Err(mpsc::TryRecvError::Disconnected) => return,
+                        Ok(MonitorCommand::Shutdown { discard, reply }) => {
+                            let result = shutdown(discard);
+                            let stopped = result.is_ok();
+                            if let Err(error) = reply.send(result) {
+                                eprintln!("Failed to report monitor shutdown result: {error}");
+                            }
+                            if stopped {
+                                return;
+                            }
+                        }
+                        Err(mpsc::TryRecvError::Empty) => break,
+                    }
+                }
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
@@ -238,6 +251,27 @@ pub(crate) fn stop(app: &tauri::AppHandle, discard: bool) -> Result<(), String> 
 }
 
 #[tauri::command]
+pub(crate) async fn refresh_running_games_for_update(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let monitor = app.state::<RunningGamesMonitor>();
+        let (reply, result) = mpsc::channel();
+        monitor
+            .worker
+            .sender
+            .send(MonitorCommand::RefreshAndReply(reply))
+            .map_err(|error| error.to_string())?;
+        result.recv().map_err(|error| error.to_string())?;
+        match monitor.snapshot()? {
+            RunningGamesState::Loaded { .. } => Ok(()),
+            RunningGamesState::Error { error } => Err(error),
+            RunningGamesState::Loading => Err("Running games refresh did not complete".into()),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub(crate) fn get_running_games_snapshot(
     monitor: State<'_, RunningGamesMonitor>,
 ) -> Result<RunningGamesState, String> {
@@ -285,6 +319,29 @@ mod tests {
         assert_eq!(results.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
         sender.send(MonitorCommand::Refresh).unwrap();
         assert_eq!(results.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
+        drop(sender);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn requested_refresh_is_acknowledged_after_completion() {
+        let (sender, receiver) = mpsc::channel();
+        let (started, observed) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            run_monitor(receiver, Duration::from_secs(60), || {
+                started.send(()).unwrap();
+                proceed.recv().unwrap();
+            });
+        });
+        observed.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (reply, result) = mpsc::channel();
+        sender.send(MonitorCommand::RefreshAndReply(reply)).unwrap();
+        release.send(()).unwrap();
+        observed.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(result.recv_timeout(Duration::from_millis(50)).is_err());
+        release.send(()).unwrap();
+        result.recv_timeout(Duration::from_secs(2)).unwrap();
         drop(sender);
         worker.join().unwrap();
     }
