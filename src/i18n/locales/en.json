@@ -19,6 +19,8 @@
     "linkDescription": "Select a game, or close without linking.",
     "link": "Search and link",
     "unlink": "Unlink",
+    "unlinkConfirmationTitle": "Unlink game",
+    "unlinkConfirmation": "Unlink from \"{{title}}\"? The game and saved information will not be deleted.",
     "searchTitle": "Game title",
     "search": "Search",
     "loading": "Loading.",

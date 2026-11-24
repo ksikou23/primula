@@ -19,6 +19,8 @@
     "linkDescription": "ゲームを選択してください。紐づけずに閉じることもできます。",
     "link": "検索・紐づけ",
     "unlink": "紐づけ解除",
+    "unlinkConfirmationTitle": "紐づけを解除",
+    "unlinkConfirmation": "「{{title}}」との紐づけを解除しますか？ ゲームや保存済みの情報は削除されません。",
     "searchTitle": "ゲーム名",
     "search": "検索",
     "loading": "取得中です。",

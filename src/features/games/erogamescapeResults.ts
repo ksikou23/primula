@@ -16,6 +16,10 @@ export type SearchResult = {
   releaseDate: string;
 };
 
+export function retainUnlinkedResult(result: SearchResult | null, others: SearchResult[]) {
+  return result ? others.filter((item) => item.id !== result.id) : others;
+}
+
 export function linkedMetadataChanged(previous: LinkInfo, next: LinkInfo) {
   return previous.linkedId !== next.linkedId ||
     previous.linkedTitle !== next.linkedTitle ||

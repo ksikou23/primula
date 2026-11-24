@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { displaySearchResults, linkedMetadataChanged, type LinkInfo, type SearchResult } from "../src/features/games/erogamescapeResults.ts";
+import { displaySearchResults, linkedMetadataChanged, retainUnlinkedResult, type LinkInfo, type SearchResult } from "../src/features/games/erogamescapeResults.ts";
 
 const info: LinkInfo = {
   searchTitle: "Saved",
@@ -63,4 +63,17 @@ test("leaves results unchanged when no game is linked", () => {
   const found = [result(5), result(6)];
   assert.deepEqual(displaySearchResults({ ...info, linkedId: null }, found, "Unknown", false), { linked: null, others: found });
   assert.deepEqual(displaySearchResults(null, found, "Unknown", false), { linked: null, others: found });
+});
+
+test("keeps the unlinked result first without duplicates or changing other results", () => {
+  const found = Array.from({ length: 102 }, (_, index) => result(index + 1));
+  for (const retained of [found[4], result(200)]) {
+    const others = retainUnlinkedResult(retained, found);
+    assert.deepEqual([retained, ...others].map((item) => item.id), [
+      retained.id,
+      ...found.filter((item) => item.id !== retained.id).map((item) => item.id),
+    ]);
+    assert.equal([retained, ...others.slice(0, 100)].length, 101);
+  }
+  assert.equal(retainUnlinkedResult(null, found), found);
 });

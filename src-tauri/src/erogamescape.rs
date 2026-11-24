@@ -743,21 +743,29 @@ fn read_link_info(connection: &Connection, game_id: &str) -> Result<LinkInfo, St
 pub(crate) async fn unlink_erogamescape(
     app: tauri::AppHandle,
     game_id: String,
+    expected_id: i64,
 ) -> Result<(), String> {
     let state = app.state::<ErogamescapeState>();
     let _operation = state.coordinator.begin_operation()?;
     thumbnail::with_invalidated_cache(&app, Some(&game_id), || {
         let connection = database(&app)?;
-        connection
-            .execute(
-                "DELETE FROM game_erogamescape_links WHERE game_id = ?1",
-                [&game_id],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        unlink_game(&connection, &game_id, expected_id)
     })?;
     notify_game_titles_changed(&app);
     thumbnail::refresh_in_background(app.clone(), game_id);
+    Ok(())
+}
+
+fn unlink_game(connection: &Connection, game_id: &str, expected_id: i64) -> Result<(), String> {
+    let deleted = connection
+        .execute(
+            "DELETE FROM game_erogamescape_links WHERE game_id = ?1 AND erogamescape_game_id = ?2",
+            params![game_id, expected_id],
+        )
+        .map_err(|error| error.to_string())?;
+    if deleted == 0 {
+        return Err("link_changed".into());
+    }
     Ok(())
 }
 
@@ -1385,12 +1393,25 @@ mod tests {
             .unwrap();
             tx.commit().unwrap();
         }
-        connection
-            .execute(
-                "DELETE FROM game_erogamescape_links WHERE game_id = 'local'",
-                [],
-            )
-            .unwrap();
+        assert_eq!(
+            unlink_game(&connection, "local", 6),
+            Err("link_changed".into())
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT erogamescape_game_id FROM game_erogamescape_links WHERE game_id = 'local'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap(),
+            5
+        );
+        unlink_game(&connection, "local", 5).unwrap();
+        assert_eq!(
+            unlink_game(&connection, "local", 5),
+            Err("link_changed".into())
+        );
         assert_eq!(
             read_ids(&connection, "erogamescape_games", "erogamescape_game_id").unwrap(),
             vec![5]

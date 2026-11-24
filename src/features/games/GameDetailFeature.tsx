@@ -26,6 +26,7 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
   const [gameRetry, setGameRetry] = useState(0);
   const [totalRetry, setTotalRetry] = useState(0);
   const [game, setGame] = useState<GameState>({ status: "loading" });
+  const [loadedGameId, setLoadedGameId] = useState<string | null>(null);
   const [deleted, setDeleted] = useState(false);
   const [total, setTotal] = useState<TotalState>({ status: "loading" });
 
@@ -34,7 +35,10 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
     let cancelled = false;
     setGame((current) => current.status === "error" ? { status: "loading" } : current);
     invoke<{ title: string | null; executablePath: string; registeredAt: string }>("get_game", { gameId }).then((value) => {
-      if (!cancelled) setGame({ status: "loaded", ...value });
+      if (!cancelled) {
+        setGame({ status: "loaded", ...value });
+        setLoadedGameId(gameId);
+      }
     }).catch((error: unknown) => {
       if (!cancelled) {
         console.error("Failed to load game details:", error);
@@ -105,7 +109,7 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
       ) : total.status === "error" ? (
         <p role="alert" className="text-sm text-destructive">{t("history.totalLoadError")}</p>
       ) : null}
-      {game.status === "loaded" && <ErogamescapeLink gameId={gameId} />}
+      {loadedGameId === gameId && <div hidden={game.status !== "loaded"}><ErogamescapeLink gameId={gameId} /></div>}
       <PlaytimeHistory gameId={gameId} saved={saved} />
       </>}
     </section>
