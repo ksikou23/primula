@@ -4,9 +4,52 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 type LinkInfo = { searchTitle: string; linkedTitle: string | null; linkedId: number | null };
 type Result = { id: number; title: string; label: string | null; brand: string; releaseDate: string };
+
+function SearchResultItem({ result, busy, onChoose }: {
+  result: Result;
+  busy: boolean;
+  onChoose: (id: number) => void;
+}) {
+  const titleRef = useRef<HTMLSpanElement>(null);
+  const brandRef = useRef<HTMLSpanElement>(null);
+  const [truncated, setTruncated] = useState({ title: false, brand: false });
+
+  return (
+    <Tooltip open={truncated.title || truncated.brand} onOpenChange={(open) => {
+      const title = titleRef.current;
+      const brand = brandRef.current;
+      setTruncated({
+        title: open && title !== null && title.scrollHeight > title.clientHeight,
+        brand: open && brand !== null && brand.scrollWidth > brand.clientWidth,
+      });
+    }}>
+      <TooltipTrigger render={
+        <button type="button" disabled={busy} onClick={() => onChoose(result.id)} className="col-span-3 grid w-full grid-cols-subgrid rounded-lg border border-border p-3 text-left hover:bg-muted disabled:opacity-50">
+          <span ref={titleRef} className="col-span-3 line-clamp-2 break-words font-medium">{result.title}</span>
+          <span className="col-span-3 grid grid-cols-subgrid text-sm text-muted-foreground">
+            {result.brand && <span ref={brandRef} className="col-start-1 min-w-0 truncate @max-[400px]:col-span-3">{result.brand}</span>}
+            {(result.releaseDate || result.label) && (
+              <>
+                <span className="col-start-2 whitespace-nowrap">{result.releaseDate}</span>
+                <span className="col-start-3 whitespace-nowrap">{result.label}</span>
+              </>
+            )}
+          </span>
+        </button>
+      } />
+      <TooltipContent positionerClassName="z-[60]">
+        <span className="flex min-w-0 flex-col gap-1 break-words">
+          {truncated.title && <span>{result.title}</span>}
+          {truncated.brand && <span>{result.brand}</span>}
+        </span>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
   gameId: string;
@@ -84,14 +127,11 @@ export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
           {error && <p role="alert" className="text-sm text-destructive">{t("erogamescape.operationError")}</p>}
           {results?.length === 0 && <p className="text-sm">{t("erogamescape.noResults")}</p>}
           {results && results.length > 0 && (
-            <div className="min-h-0 overflow-y-auto">
-              <ul className="space-y-2">
+            <div className="@container min-h-0 overflow-y-auto">
+              <ul className="grid min-w-0 grid-cols-[minmax(0,1fr)_max-content_max-content] gap-x-4 gap-y-2">
                 {results.slice(0, visible).map((result) => (
-                  <li key={result.id}>
-                    <button type="button" disabled={busy} onClick={() => void choose(result.id)} className="w-full rounded-lg border border-border p-3 text-left hover:bg-muted disabled:opacity-50">
-                      <span className="block font-medium">{result.title}{result.label && ` ${result.label}`}</span>
-                      <span className="text-sm text-muted-foreground">{result.brand} {result.releaseDate}</span>
-                    </button>
+                  <li key={result.id} className="col-span-3 grid grid-cols-subgrid">
+                    <SearchResultItem result={result} busy={busy} onChoose={(id) => void choose(id)} />
                   </li>
                 ))}
               </ul>
