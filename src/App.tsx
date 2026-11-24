@@ -12,7 +12,7 @@ import { featureRegistry, type FeatureId } from "./features/featureRegistry";
 import { PlaytimeNotifications } from "./features/playtime/PlaytimeNotifications";
 import { AudioNotifications } from "./features/audio/AudioNotifications";
 import { SettingsNotifications } from "./features/settings/SettingsNotifications";
-import { GameDetailFeature } from "./features/games/GameDetailFeature";
+import { GameDetailFeature, type GameDetails } from "./features/games/GameDetailFeature";
 import { useThumbnailCache } from "./features/games/useThumbnailCache";
 import { ErogamescapeUpdateDialog } from "./features/settings/general/ErogamescapeUpdateDialog";
 import {
@@ -22,7 +22,7 @@ import "./App.css";
 
 type Screen =
   | { type: "feature"; feature: FeatureId }
-  | { type: "gameDetail"; feature: FeatureId; gameId: string; returnTo: Screen };
+  | { type: "gameDetail"; feature: FeatureId; gameId: string; initialGame?: GameDetails; returnTo: Screen };
 
 function featureLabelKey(id: FeatureId) {
   const feature = featureRegistry.find((item) => item.id === id);
@@ -83,6 +83,7 @@ function App() {
             <GameDetailFeature
               key={screen.gameId}
               gameId={screen.gameId}
+              initialGame={screen.initialGame}
               backLabel={t("history.backTo", { destination: t(featureLabelKey(screen.returnTo.feature)) })}
               onBack={() => setScreen(screen.returnTo)}
             />
@@ -92,10 +93,11 @@ function App() {
             return screen.feature === feature.id ? (
               <FeatureComponent key={feature.id === "games" || feature.id === "review"
                 ? `${feature.id}-${refreshVersions[feature.id]}`
-                : feature.id} onOpenGame={(gameId) => setScreen({
+                : feature.id} onOpenGame={(gameId, initialGame?: GameDetails) => setScreen({
                 type: "gameDetail",
                 feature: screen.feature,
                 gameId,
+                initialGame,
                 returnTo: screen,
               })} />
             ) : null;

@@ -1,8 +1,9 @@
 import { useTranslation } from "react-i18next";
 import { WindowFeature } from "../window/WindowFeature";
 import { RunningGames } from "./RunningGames";
+import type { GameDetails } from "../games/GameDetailFeature";
 
-export function HomeFeature({ onOpenGame }: { onOpenGame: (gameId: string) => void }) {
+export function HomeFeature({ onOpenGame }: { onOpenGame: (gameId: string, initialGame?: GameDetails) => void }) {
   const { t } = useTranslation();
 
   return (

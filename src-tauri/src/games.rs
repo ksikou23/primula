@@ -20,6 +20,7 @@ pub(crate) struct Game {
     pub(crate) game_id: String,
     pub(crate) title: Option<String>,
     pub(crate) executable_path: String,
+    linked_id: Option<i64>,
     registered_at: String,
 }
 
@@ -28,6 +29,8 @@ pub(crate) struct Game {
 pub(crate) struct GameListItem {
     game_id: String,
     title: Option<String>,
+    executable_path: String,
+    linked_id: Option<i64>,
     furigana: Option<String>,
     release_date: Option<String>,
     last_played_at: Option<String>,
@@ -380,7 +383,8 @@ CREATE TABLE game_erogamescape_links (
     pub(super) fn read_games(connection: &Connection) -> StorageResult<Vec<Game>> {
         let mut statement = connection.prepare(
             "SELECT g.game_id, g.user_title, e.game_name, g.registered_window_title,
-                    g.latest_window_title, g.executable_path, g.registered_at
+                    g.latest_window_title, g.executable_path, g.registered_at,
+                    e.erogamescape_game_id
              FROM games g
              LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
              LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
@@ -395,6 +399,7 @@ CREATE TABLE game_erogamescape_links (
                 row.get::<_, Option<String>>(4)?,
                 row.get::<_, String>(5)?,
                 row.get::<_, String>(6)?,
+                row.get::<_, Option<i64>>(7)?,
             ))
         })?;
         let mut games = Vec::new();
@@ -407,6 +412,7 @@ CREATE TABLE game_erogamescape_links (
                 latest_title,
                 executable_path,
                 registered_at,
+                linked_id,
             ) = row?;
             let title = super::select_title(&[
                 user_title.as_deref(),
@@ -418,6 +424,7 @@ CREATE TABLE game_erogamescape_links (
                 game_id,
                 title,
                 executable_path,
+                linked_id,
                 registered_at,
             });
         }
@@ -471,6 +478,8 @@ CREATE TABLE game_erogamescape_links (
                 Ok(GameListItem {
                     game_id: game.game_id,
                     title: game.title,
+                    executable_path: game.executable_path,
+                    linked_id: game.linked_id,
                     furigana,
                     release_date,
                     last_played_at,
@@ -1513,6 +1522,52 @@ CREATE TABLE game_erogamescape_links (
         }
 
         #[test]
+        fn game_list_includes_executable_path_for_details() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+
+            let game = read_games_for_display(&mut db).unwrap().remove(0);
+            let json = serde_json::to_value(game).unwrap();
+            assert_eq!(json["title"], "Game");
+            assert_eq!(json["executablePath"], r"C:\Games\game.exe");
+        }
+
+        #[test]
+        fn game_and_list_include_linked_erogamescape_id() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let game_id = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(&read_games(&db).unwrap()[0]).unwrap()["linkedId"],
+                serde_json::Value::Null
+            );
+            assert_eq!(
+                serde_json::to_value(&read_games_for_display(&mut db).unwrap()[0]).unwrap()["linkedId"],
+                serde_json::Value::Null
+            );
+
+            db.execute(
+                "INSERT INTO erogamescape_games (erogamescape_game_id) VALUES (123)",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO game_erogamescape_links (game_id, erogamescape_game_id) VALUES (?1, 123)",
+                [&game_id],
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(&read_games(&db).unwrap()[0]).unwrap()["linkedId"],
+                123
+            );
+            assert_eq!(
+                serde_json::to_value(&read_games_for_display(&mut db).unwrap()[0]).unwrap()["linkedId"],
+                123
+            );
+        }
+
+        #[test]
         fn saves_last_played_without_creating_playtime_history() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             let id = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
@@ -1628,6 +1683,7 @@ CREATE TABLE game_erogamescape_links (
                 game_id: "game-id".to_owned(),
                 title: Some("Game".to_owned()),
                 executable_path: r"C:\Games\game.exe".to_owned(),
+                linked_id: None,
                 registered_at: "2026-01-01 00:00:00".to_owned(),
             };
             let value = serde_json::to_value(game).unwrap();

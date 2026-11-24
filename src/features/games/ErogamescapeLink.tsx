@@ -7,24 +7,39 @@ import { Button } from "@/components/ui/button";
 import { erogamescapeGameUrl, type LinkInfo } from "./erogamescapeResults";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
-export function ErogamescapeLink({ gameId, revision }: { gameId: string; revision: number }) {
+export function ErogamescapeLink({ gameId, revision, initialLinkedId }: {
+  gameId: string;
+  revision: number;
+  initialLinkedId?: number | null;
+}) {
   const { t } = useTranslation();
   const titleChanges = useGameTitlesChanged();
-  const [info, setInfo] = useState<LinkInfo | null>(null);
+  const [info, setInfo] = useState<Pick<LinkInfo, "linkedId" | "linkedTitle"> | null>(
+    () => initialLinkedId === undefined ? null : { linkedId: initialLinkedId, linkedTitle: null },
+  );
   const [infoError, setInfoError] = useState(false);
-  const [infoLoading, setInfoLoading] = useState(true);
+  const [infoLoading, setInfoLoading] = useState(initialLinkedId === undefined);
   const [openError, setOpenError] = useState(false);
   const [retry, setRetry] = useState(0);
   const infoSequence = useRef(0);
+  const initialPending = useRef(initialLinkedId !== undefined);
+  const previousRevision = useRef(revision);
+  const previousTitleRevision = useRef(titleChanges.revision);
 
   useEffect(() => {
     if (!titleChanges.initialized) return;
     let active = true;
     const request = ++infoSequence.current;
-    setInfoLoading(true);
+    if (previousRevision.current !== revision || previousTitleRevision.current !== titleChanges.revision) {
+      initialPending.current = false;
+    }
+    previousRevision.current = revision;
+    previousTitleRevision.current = titleChanges.revision;
+    if (!initialPending.current) setInfoLoading(true);
     function fail(reason: unknown) {
       if (!active || request !== infoSequence.current) return;
       console.error("Failed to load ErogameScape link:", reason);
+      initialPending.current = false;
       setInfoError(true);
       setInfoLoading(false);
     }
@@ -35,6 +50,7 @@ export function ErogamescapeLink({ gameId, revision }: { gameId: string; revisio
     invoke<LinkInfo>("get_erogamescape_link", { gameId }).then((value) => {
       if (!active || request !== infoSequence.current) return;
       window.clearTimeout(timer);
+      initialPending.current = false;
       setInfo(value);
       setInfoError(false);
       setInfoLoading(false);

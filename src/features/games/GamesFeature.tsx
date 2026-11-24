@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { setUiSetting, useSettingsSnapshot } from "@/settings";
 import { GameThumbnail } from "./GameThumbnail";
+import type { GameDetails } from "./GameDetailFeature";
 import { sortGames } from "./gameSorting";
 import { watchRunningGames, type RunningGamesStatus } from "./runningGames";
 import { visibleThumbnailCount } from "./thumbnailTargets";
@@ -17,6 +18,8 @@ import { useGameTitlesChanged } from "./useGameTitlesChanged";
 type Game = {
   gameId: string;
   title: string | null;
+  executablePath: string;
+  linkedId: number | null;
   furigana: string | null;
   releaseDate: string | null;
   lastPlayedAt: string | null;
@@ -28,7 +31,7 @@ type GamesState =
   | { status: "error"; unsupported: boolean }
   | { status: "loaded"; games: Game[] };
 
-export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => void }) {
+export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string, initialGame?: GameDetails) => void }) {
   const { t, i18n } = useTranslation();
   const titleChanges = useGameTitlesChanged();
   const { values, saving } = useSettingsSnapshot();
@@ -247,7 +250,9 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
             {displayedGames.map((game) => (
               <li key={game.gameId}>
                 <button type="button" className="w-full space-y-2 rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"
-                  onClick={() => onOpenGame(game.gameId)}>
+                  onClick={() => onOpenGame(game.gameId, {
+                    title: game.title, executablePath: game.executablePath, linkedId: game.linkedId,
+                  })}>
                   <div className="relative">
                     <GameThumbnail gameId={game.gameId} revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`} />
                     {runningGames.status === "loaded" && runningGames.gameIds.has(game.gameId) && (

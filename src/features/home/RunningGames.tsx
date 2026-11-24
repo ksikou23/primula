@@ -4,11 +4,14 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { GameThumbnail } from "../games/GameThumbnail";
+import type { GameDetails } from "../games/GameDetailFeature";
 import { formatPlaytime, type PlaytimeSettings, type PlaytimeStatus } from "../playtime/playtime";
 
 type RunningGame = {
   gameId: string;
   title: string | null;
+  executablePath: string;
+  linkedId: number | null;
 };
 
 type RunningGamesResult = {
@@ -23,7 +26,7 @@ type RunningGamesState =
 
 const displayRefreshInterval = 1000;
 
-export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string) => void }) {
+export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, initialGame?: GameDetails) => void }) {
   const { t } = useTranslation();
   const [state, setState] = useState<RunningGamesState>({ status: "loading" });
   const [settings, setSettings] = useState<PlaytimeSettings | null>(null);
@@ -172,7 +175,9 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string) => v
                   />
                   <div className="min-w-0">
                     <button type="button" className="break-words text-left underline-offset-4 hover:underline focus-visible:underline"
-                      onClick={() => onOpenGame(game.gameId)}>{game.title ?? t("games.unknownTitle")}</button>
+                      onClick={() => onOpenGame(game.gameId, {
+                        title: game.title, executablePath: game.executablePath, linkedId: game.linkedId,
+                      })}>{game.title ?? t("games.unknownTitle")}</button>
                     {!playtimeError && (time && settings ? (
                         <div className="mt-1 text-sm text-muted-foreground tabular-nums">
                           <p>{t("playtime.total", { time: formatPlaytime(time.totalSeconds, settings, t) })}</p>
