@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { sortGames, type SortableGame } from "../src/features/games/gameSorting.ts";
+import { prioritizeRunningGames, sortGames, type SortableGame } from "../src/features/games/gameSorting.ts";
 
 const games: SortableGame[] = [
   { gameId: "never", title: "おやすみ", furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 0 },
@@ -8,6 +8,16 @@ const games: SortableGame[] = [
   { gameId: "newer", title: "作品A", furigana: "あくひんえー", releaseDate: null, lastPlayedAt: "2025-02-01 00:00:00", totalPlaytimeSeconds: 1200 },
   { gameId: "more", title: "作品C", furigana: "かくひんしー", releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 1800 },
 ];
+
+test("prioritizes running games while preserving the selected sort in both groups", () => {
+  for (const reversed of [false, true]) {
+    const sorted = sortGames(games, "recently_registered", "ja", reversed);
+    const running = new Set(["older", "more"]);
+    assert.deepEqual(prioritizeRunningGames(sorted, running).map((game) => game.gameId),
+      reversed ? ["more", "older", "newer", "never"] : ["older", "more", "never", "newer"]);
+    assert.deepEqual(prioritizeRunningGames(sorted, new Set()), sorted);
+  }
+});
 
 test("sorts release dates in both directions while keeping unknown dates last and ties by title", () => {
   const releases = [

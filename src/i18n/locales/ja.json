@@ -206,6 +206,7 @@
     "loadError": "ゲーム一覧を読み込めませんでした。データベースを確認して、再度一覧を開いてください。",
     "unsupportedPlatform": "ゲーム一覧はWindowsでのみ利用できます。",
     "running": "起動中",
+    "prioritizeRunning": "起動中を優先",
     "openDetails": "{{title}}の詳細を開く",
     "launchOrShow": "{{title}}を起動または前面に表示",
     "launchOrShowLabel": "ゲームを起動 / 前面に表示",

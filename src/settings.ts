@@ -21,6 +21,7 @@ type UiSettings = {
   thumbnailPriority: ThumbnailSource[];
   gameSort: GameSort;
   gameSortReversed: boolean;
+  prioritizeRunningGames: boolean;
   hiddenExecutables: string[];
 };
 

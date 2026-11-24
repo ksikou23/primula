@@ -199,6 +199,7 @@
     "loadError": "Could not load games. Check the database and reopen the game list.",
     "unsupportedPlatform": "The game list is only available on Windows.",
     "running": "Running",
+    "prioritizeRunning": "Prioritize running",
     "openDetails": "Open details for {{title}}",
     "launchOrShow": "Launch or show {{title}}",
     "launchOrShowLabel": "Launch or show game",

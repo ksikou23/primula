@@ -4,7 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { useSettingsSnapshot } from "@/settings";
 import { sortGames, type SortableGame } from "./gameSorting";
-import { watchRunningGames } from "./runningGames";
+import { updateRetainedRunningGames, watchRunningGames } from "./runningGames";
 import {
   invalidateThumbnailCache, prefetchThumbnails, setThumbnailCachePriority, setThumbnailCacheTargets,
 } from "./thumbnailRequests";
@@ -34,7 +34,8 @@ export function useThumbnailCache(listVisible: boolean) {
     prefetchThumbnails();
   }, [priority]);
 
-  useEffect(() => watchRunningGames(() => {}, (ids, incomplete) => {
+  useEffect(() => watchRunningGames(() => {}, (ids, incomplete, uncertainIds) => {
+    updateRetainedRunningGames(ids, uncertainIds);
     running.update(ids, incomplete);
     updateTargets();
   }), []);

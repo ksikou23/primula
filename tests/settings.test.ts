@@ -15,6 +15,7 @@ const initialSettings = {
   theme: "auto",
   accentColor: "#8563d6",
   autoRefresh: true,
+  prioritizeRunningGames: false,
   hiddenExecutables: [] as string[],
 };
 
@@ -44,6 +45,7 @@ test("queued updates use the latest saved value and retain saving state", async 
       },
     },
   });
+
   await initializeSettings();
   const one = updateUiSetting("hiddenExecutables", (current) => [...current, "one.exe"]);
   await started;
@@ -55,6 +57,37 @@ test("queued updates use the latest saved value and retain saving state", async 
   assert.deepEqual(saved.hiddenExecutables, ["one.exe", "two.exe"]);
   assert.deepEqual(getUiSettings().hiddenExecutables, saved.hiddenExecutables);
   assert.equal(isSettingSaving("hiddenExecutables"), false);
+});
+
+test("running priority stays unchanged on save failure and survives reload after success", async () => {
+  let fail = true;
+  const saved = structuredClone(initialSettings);
+  Object.assign(globalThis, {
+    window: {
+      __TAURI_INTERNALS__: {
+        async invoke(command: string, args?: { setting: { key: string; value: boolean } }) {
+          if (command === "get_ui_settings") return structuredClone(saved);
+          if (command === "set_ui_setting" && args?.setting.key === "prioritizeRunningGames") {
+            if (fail) throw new Error("write failed");
+            saved.prioritizeRunningGames = args.setting.value;
+            return;
+          }
+          throw new Error(`Unexpected command: ${command}`);
+        },
+      },
+    },
+  });
+  await initializeSettings();
+  assert.equal(await setUiSetting("prioritizeRunningGames", true), false);
+  assert.equal(getUiSettings().prioritizeRunningGames, false);
+  assert.equal(getSettingsNotices().at(-1)?.message, "common.settingsSaveError");
+  fail = false;
+  assert.equal(await setUiSetting("prioritizeRunningGames", true), true);
+  await initializeSettings();
+  assert.equal(getUiSettings().prioritizeRunningGames, true);
+  const notice = getSettingsNotices().at(-1);
+  assert.ok(notice);
+  dismissSettingsNotice(notice.id);
 });
 
 test("failed saves remain visible until dismissed and do not block later saves", async () => {

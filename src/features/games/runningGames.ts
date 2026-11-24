@@ -1,18 +1,40 @@
 import { invoke } from "@tauri-apps/api/core";
+import { useSyncExternalStore } from "react";
 
 type RunningGamesSnapshot =
   | { status: "loading" }
   | { status: "error"; error: string }
-  | { status: "loaded"; result: { games: { gameId: string }[]; incomplete: boolean } };
+  | { status: "loaded"; result: { games: { gameId: string }[]; incomplete: boolean; uncertainGameIds: string[] } };
 
 export type RunningGamesStatus =
   | { status: "loading" }
   | { status: "error" }
   | { status: "loaded"; gameIds: ReadonlySet<string> };
 
+let retainedRunningGames: ReadonlySet<string> = new Set();
+const retainedListeners = new Set<() => void>();
+
+export function updateRetainedRunningGames(confirmed: ReadonlySet<string>, uncertain: ReadonlySet<string>) {
+  const next = new Set([...confirmed, ...[...retainedRunningGames].filter((id) => uncertain.has(id))]);
+  if (next.size === retainedRunningGames.size && [...next].every((id) => retainedRunningGames.has(id))) return;
+  retainedRunningGames = next;
+  for (const listener of retainedListeners) listener();
+}
+
+export function getRetainedRunningGames(): ReadonlySet<string> {
+  return retainedRunningGames;
+}
+
+export function useRetainedRunningGames(): ReadonlySet<string> {
+  return useSyncExternalStore((listener) => {
+    retainedListeners.add(listener);
+    return () => { retainedListeners.delete(listener); };
+  }, getRetainedRunningGames);
+}
+
 export function watchRunningGames(
   onChange: (status: RunningGamesStatus) => void,
-  onSnapshot?: (gameIds: ReadonlySet<string>, incomplete: boolean) => void,
+  onSnapshot?: (gameIds: ReadonlySet<string>, incomplete: boolean, uncertainGameIds: ReadonlySet<string>) => void,
 ): () => void {
   let cancelled = false;
   let loading = false;
@@ -56,7 +78,7 @@ export function watchRunningGames(
     } else {
       failed = false;
       const gameIds = new Set(snapshot.result.games.map((game) => game.gameId));
-      onSnapshot?.(gameIds, snapshot.result.incomplete);
+      onSnapshot?.(gameIds, snapshot.result.incomplete, new Set(snapshot.result.uncertainGameIds));
       update({ status: "loaded", gameIds });
     }
   }

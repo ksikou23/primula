@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Select } from "@base-ui/react/select";
+import { Switch } from "@base-ui/react/switch";
 import { ArrowDown, ArrowUp, Check, ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -9,8 +10,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { setUiSetting, useSettingsSnapshot } from "@/settings";
 import { GameCover } from "./GameCover";
 import type { GameDetails } from "./GameDetailFeature";
-import { sortGames } from "./gameSorting";
-import { watchRunningGames, type RunningGamesStatus } from "./runningGames";
+import { prioritizeRunningGames, sortGames } from "./gameSorting";
+import { useRetainedRunningGames, watchRunningGames, type RunningGamesStatus } from "./runningGames";
 import { visibleThumbnailCount } from "./thumbnailTargets";
 import { setVisibleThumbnailTargets } from "./useThumbnailCache";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
@@ -37,6 +38,7 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string, init
   const { values, saving } = useSettingsSnapshot();
   const [state, setState] = useState<GamesState>({ status: "loading" });
   const [runningGames, setRunningGames] = useState<RunningGamesStatus>({ status: "loading" });
+  const retainedRunningGames = useRetainedRunningGames();
   const [sortSelection, setSortSelection] = useState(values.gameSort);
   const [sortReversed, setSortReversed] = useState(values.gameSortReversed);
   const [sortLocale, setSortLocale] = useState(i18n.resolvedLanguage ?? i18n.language);
@@ -46,6 +48,7 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string, init
   const refreshGamesRef = useRef<() => void>(() => {});
   const gridRef = useRef<HTMLUListElement>(null);
   const furiganaDescriptionId = useId();
+  const prioritizeRunningId = useId();
 
   const sortOptions = [
     { value: "recently_registered", label: t("games.sort.recentlyRegistered") },
@@ -65,10 +68,12 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string, init
   const sortSaving = Boolean(saving.gameSort || saving.gameSortReversed);
 
   const displayedGames = useMemo(
-    () => state.status === "loaded"
-      ? sortGames(state.games, sortSelection, sortLocale, sortReversed, i18n.getFixedT(sortLocale)("games.unknownTitle"))
-      : [],
-    [i18n, sortLocale, sortReversed, sortSelection, state],
+    () => {
+      if (state.status !== "loaded") return [];
+      const sorted = sortGames(state.games, sortSelection, sortLocale, sortReversed, i18n.getFixedT(sortLocale)("games.unknownTitle"));
+      return values.prioritizeRunningGames ? prioritizeRunningGames(sorted, retainedRunningGames) : sorted;
+    },
+    [i18n, retainedRunningGames, sortLocale, sortReversed, sortSelection, state, values.prioritizeRunningGames],
   );
 
   useEffect(() => {
@@ -245,6 +250,15 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string, init
               {ascending ? <ArrowUp aria-hidden="true" /> : <ArrowDown aria-hidden="true" />}
               {t(ascending ? "games.sort.ascending" : "games.sort.descending")}
             </Button>
+            <div className="flex items-center gap-2">
+              <Switch.Root id={prioritizeRunningId} checked={values.prioritizeRunningGames}
+                disabled={Boolean(saving.prioritizeRunningGames)}
+                onCheckedChange={(value) => void setUiSetting("prioritizeRunningGames", value)}
+                className="inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-input p-0.5 outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-primary">
+                <Switch.Thumb className="size-4 rounded-full bg-white shadow-sm transition-transform data-checked:translate-x-4" />
+              </Switch.Root>
+              <label htmlFor={prioritizeRunningId} className="cursor-pointer text-sm font-medium">{t("games.prioritizeRunning")}</label>
+            </div>
           </div>
           <ul ref={gridRef} className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 @[1384px]:grid-cols-6 @[1616px]:grid-cols-7 @[1848px]:grid-cols-8">
             {displayedGames.map((game) => (

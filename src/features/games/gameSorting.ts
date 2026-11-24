@@ -9,6 +9,10 @@ export type SortableGame = {
   totalPlaytimeSeconds: number;
 };
 
+export function prioritizeRunningGames<T extends { gameId: string }>(games: T[], running: ReadonlySet<string>): T[] {
+  return [...games.filter((game) => running.has(game.gameId)), ...games.filter((game) => !running.has(game.gameId))];
+}
+
 function compareByTitle(left: SortableGame, right: SortableGame, collator: Intl.Collator, unknownTitle: string): number {
   return collator.compare(left.title ?? unknownTitle, right.title ?? unknownTitle) || left.gameId.localeCompare(right.gameId);
 }

@@ -72,6 +72,7 @@ pub(crate) struct UiSettings {
     game_sort: GameSort,
     #[serde(default)]
     game_sort_reversed: bool,
+    prioritize_running_games: bool,
     hidden_executables: Vec<String>,
 }
 
@@ -92,6 +93,7 @@ impl Default for UiSettings {
             ],
             game_sort: GameSort::default(),
             game_sort_reversed: false,
+            prioritize_running_games: false,
             hidden_executables: [
                 "primula.exe",
                 "explorer.exe",
@@ -189,6 +191,7 @@ pub(crate) enum UiSetting {
     ThumbnailPriority(Vec<ThumbnailSource>),
     GameSort(GameSort),
     GameSortReversed(bool),
+    PrioritizeRunningGames(bool),
     HiddenExecutables(Vec<String>),
 }
 
@@ -377,6 +380,9 @@ pub(crate) fn set_ui_setting(
                     settings.ui.game_sort_reversed = false;
                 }
                 UiSetting::GameSortReversed(value) => settings.ui.game_sort_reversed = value,
+                UiSetting::PrioritizeRunningGames(value) => {
+                    settings.ui.prioritize_running_games = value
+                }
                 UiSetting::HiddenExecutables(value) => settings.ui.hidden_executables = value,
             }
             Ok(())
@@ -533,6 +539,7 @@ mod tests {
                         settings.ui.language = Language::Ja;
                         settings.ui.game_sort = GameSort::Furigana;
                         settings.ui.game_sort_reversed = true;
+                        settings.ui.prioritize_running_games = true;
                         Ok(())
                     })
                     .unwrap()
@@ -547,6 +554,7 @@ mod tests {
         assert!(matches!(loaded.ui.language, Language::Ja));
         assert!(matches!(loaded.ui.game_sort, GameSort::Furigana));
         assert!(loaded.ui.game_sort_reversed);
+        assert!(loaded.ui.prioritize_running_games);
         assert_eq!(loaded.ui.accent_color, "#8563d6");
         assert!(loaded.ui.auto_refresh);
         assert!(!loaded.ui.hidden_executables.is_empty());
@@ -677,6 +685,9 @@ mod tests {
         let setting: UiSetting =
             serde_json::from_str(r#"{"key":"gameSortReversed","value":true}"#).unwrap();
         assert!(matches!(setting, UiSetting::GameSortReversed(true)));
+        let setting: UiSetting =
+            serde_json::from_str(r#"{"key":"prioritizeRunningGames","value":true}"#).unwrap();
+        assert!(matches!(setting, UiSetting::PrioritizeRunningGames(true)));
         assert!(
             serde_json::from_str::<UiSetting>(r#"{"key":"language","value":"unsupported"}"#)
                 .is_err()

@@ -47,8 +47,25 @@ pub(crate) struct RunningGames {
     title_update_failed: bool,
     #[serde(skip)]
     pub(crate) titles_changed: bool,
-    #[serde(skip)]
     pub(crate) uncertain_game_ids: Vec<String>,
+}
+
+#[cfg(test)]
+mod running_games_serialization_tests {
+    use super::RunningGames;
+
+    #[test]
+    fn exposes_uncertain_game_ids_in_snapshots() {
+        let snapshot = RunningGames {
+            games: vec![],
+            incomplete: true,
+            title_update_failed: false,
+            titles_changed: false,
+            uncertain_game_ids: vec!["game-a".to_owned()],
+        };
+        let serialized = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(serialized["uncertainGameIds"], serde_json::json!(["game-a"]));
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
