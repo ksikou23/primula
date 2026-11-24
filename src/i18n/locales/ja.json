@@ -44,6 +44,7 @@
     "inUse": "このブランドを使用しているゲームがあります。先にゲームの設定を変更してください。",
     "deleteError": "ブランドを削除できませんでした。",
     "gameBrand": "ブランド",
+    "openBrandPage": "「{{name}}」をErogameScapeで開く（ID: {{id}}）",
     "automatic": "（自動）",
     "manualLocal": "（ローカルブランドを手動設定）",
     "manualErogamescape": "（ErogameScapeブランドを手動設定）",

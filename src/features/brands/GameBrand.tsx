@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useGameTitlesChanged } from "../games/useGameTitlesChanged";
 import { useErogamescapeUpdate } from "../settings/general/erogamescapeUpdate";
-import { BrandName } from "./BrandName";
+import { BrandLink, BrandName } from "./BrandName";
 import { brandKey, sortBrands, type BrandSelection, type BrandSnapshot } from "./brands";
 
 export function GameBrand({ gameId, revision }: { gameId: string; revision: number }) {
@@ -66,6 +66,7 @@ export function GameBrand({ gameId, revision }: { gameId: string; revision: numb
       <div className="flex flex-wrap items-center gap-2">
         <span>{t("brands.gameBrand")}:</span>
         {effective ? <BrandName brand={effective} /> : <span>{t(effectiveKey ? "brands.notFound" : "brands.unassigned")}</span>}
+        {effective && <BrandLink key={brandKey(effective)} brand={effective} />}
         <span className="text-muted-foreground">{t(game.selection.kind === "auto" ? "brands.automatic"
           : game.selection.kind === "local" ? "brands.manualLocal" : "brands.manualErogamescape")}</span>
         <Button type="button" variant="outline" size="sm" onClick={() => { setSaveError(false); setOpen(true); }}>{t("brands.change")}</Button>
@@ -81,10 +82,13 @@ export function GameBrand({ gameId, revision }: { gameId: string; revision: numb
               <Button type="button" variant="outline" disabled={saving} className="w-full justify-between" onClick={() => void choose({ kind: "auto" })}>
                 {t("brands.automaticOption")}{game.selection.kind === "auto" && <Check aria-label={t("brands.selected")} />}
               </Button>
-              {sorted.map((brand) => <Button key={brandKey(brand)} type="button" variant="outline" disabled={saving}
-                className="h-auto min-h-9 w-full justify-between whitespace-normal" onClick={() => void choose({ kind: brand.kind, id: brand.id })}>
-                <BrandName brand={brand} />{brandKey(game.selection) === brandKey(brand) && <Check aria-label={t("brands.selected")} />}
-              </Button>)}
+              {sorted.map((brand) => <div key={brandKey(brand)} className="flex min-h-9 items-center gap-2 rounded-lg border border-border bg-background pr-2">
+                <Button type="button" variant="ghost" disabled={saving}
+                  className="h-auto min-h-9 min-w-0 flex-1 justify-between whitespace-normal" onClick={() => void choose({ kind: brand.kind, id: brand.id })}>
+                  <BrandName brand={brand} />{brandKey(game.selection) === brandKey(brand) && <Check aria-label={t("brands.selected")} />}
+                </Button>
+                <BrandLink brand={brand} disabled={saving} />
+              </div>)}
             </div>
             <div className="flex justify-end"><Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(false)}>{t("common.close")}</Button></div>
           </Dialog.Popup>

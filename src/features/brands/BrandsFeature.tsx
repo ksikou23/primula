@@ -11,7 +11,7 @@ import { GamesFeature } from "../games/GamesFeature";
 import { useGameTitlesChanged } from "../games/useGameTitlesChanged";
 import { setVisibleThumbnailTargets } from "../games/useThumbnailCache";
 import { useErogamescapeUpdate } from "../settings/general/erogamescapeUpdate";
-import { BrandName } from "./BrandName";
+import { BrandLink, BrandName } from "./BrandName";
 import { brandKey, sortBrands, type Brand, type BrandSnapshot } from "./brands";
 
 type Game = GameDetails & { gameId: string };
@@ -122,7 +122,10 @@ export function BrandsFeature({ onOpenGame, selectedBrand, onSelectBrand }: {
     </div> : !data ? <p role="status" className="text-sm text-muted-foreground">{t("brands.loading")}</p> : selectedBrand !== null ? <>
       <Button type="button" variant="outline" size="sm" onClick={() => onSelectBrand(null)}><ArrowLeft aria-hidden="true" />{t("brands.back")}</Button>
       {selectedBrand === "unassigned" ? <h2 className="text-xl font-semibold">{t("brands.unassigned")}</h2>
-        : current ? <h2 className="text-xl font-semibold"><BrandName brand={current} /></h2>
+        : current ? <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-xl font-semibold"><BrandName brand={current} /></h2>
+          <BrandLink key={brandKey(current)} brand={current} />
+        </div>
         : <p role="alert" className="text-sm text-destructive">{t("brands.notFound")}</p>}
       {(selectedBrand === "unassigned" || current) && <GamesFeature onOpenGame={onOpenGame} gameIds={selectedGameIds} />}
     </> : <>
@@ -130,10 +133,12 @@ export function BrandsFeature({ onOpenGame, selectedBrand, onSelectBrand }: {
       {brands.length === 0 && (grouped.get("unassigned")?.length ?? 0) === 0 && <p className="text-sm text-muted-foreground">{t("brands.empty")}</p>}
       <ul className="space-y-2">
         {brands.map((brand) => <li key={brandKey(brand)} className="flex items-center gap-2 rounded-lg border border-border p-2">
-          <button type="button" className="min-w-0 flex-1 rounded-md p-1 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+          <button type="button" className="min-w-0 rounded-md p-1 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
             onClick={() => onSelectBrand(brandKey(brand))}>
-            <BrandName brand={brand} /> <span className="text-sm text-muted-foreground">({grouped.get(brandKey(brand))?.length ?? 0})</span>
+            <BrandName brand={brand} />
           </button>
+          <BrandLink brand={brand} />
+          <span className="flex-1 text-sm text-muted-foreground">({grouped.get(brandKey(brand))?.length ?? 0})</span>
           {brand.kind === "local" && <>
             <Button type="button" variant="outline" size="icon" aria-label={t("brands.edit", { name: brand.name })} onClick={() => edit(brand)}><Pencil aria-hidden="true" /></Button>
             <Button type="button" variant="outline" size="icon" aria-label={t("brands.delete", { name: brand.name })} onClick={() => { setDeleteError(null); setDeleting(brand); }}><Trash2 aria-hidden="true" /></Button>

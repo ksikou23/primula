@@ -44,6 +44,7 @@
     "inUse": "Games use this brand. Change their settings before deleting it.",
     "deleteError": "Could not delete the brand.",
     "gameBrand": "Brand",
+    "openBrandPage": "Open \"{{name}}\" on ErogameScape (ID: {{id}})",
     "automatic": "(automatic)",
     "manualLocal": "(local brand, manually set)",
     "manualErogamescape": "(ErogameScape brand, manually set)",
