@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export function useDelayedNotice(active: boolean, key?: number): boolean {
+export function useDelayedNotice(active: boolean, key?: number, delay = 3000): boolean {
   const [visible, setVisible] = useState<{ key: number | undefined } | null>(null);
 
   useEffect(() => {
@@ -8,9 +8,9 @@ export function useDelayedNotice(active: boolean, key?: number): boolean {
       setVisible(null);
       return;
     }
-    const timer = setTimeout(() => setVisible({ key }), 3000);
+    const timer = setTimeout(() => setVisible({ key }), delay);
     return () => clearTimeout(timer);
-  }, [active, key]);
+  }, [active, key, delay]);
 
   return active && visible !== null && visible.key === key;
 }

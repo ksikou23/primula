@@ -8,10 +8,12 @@ import type { DailyActivity } from "./PlaytimeHistory";
 
 type Tooltip = { range: ActivityRange; x: number; y: number };
 
-export function ActivityChart({ activities, settings, toolbarContent, preserveCenterOnResize = false, showGameTitles = true }: {
-  activities: DailyActivity[];
-  settings: PlaytimeSettings;
+export function ActivityChart({ date, activities, settings, toolbarContent, children, preserveCenterOnResize = false, showGameTitles = true }: {
+  date: string;
+  activities: DailyActivity[] | null;
+  settings: PlaytimeSettings | null;
   toolbarContent?: ReactNode;
+  children?: ReactNode;
   preserveCenterOnResize?: boolean;
   showGameTitles?: boolean;
 }) {
@@ -23,10 +25,11 @@ export function ActivityChart({ activities, settings, toolbarContent, preserveCe
   const axisRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<{ left: number; width: number; axisWidth: number } | null>(null);
   const zoomCenterRef = useRef<number | null>(null);
-  const rows = useMemo(() => activities.map((activity) => ({
+  const rows = useMemo(() => (activities ?? []).map((activity) => ({
     ...activity,
     ranges: activityRanges(activity.activityMinutes),
   })), [activities]);
+  const hasChart = activities !== null && settings !== null;
   const ticks = activityTicks(zoom);
   const visibleRange = viewport && visibleAxisRange(viewport.left, viewport.width, viewport.axisWidth);
 
@@ -47,6 +50,14 @@ export function ActivityChart({ activities, settings, toolbarContent, preserveCe
   }, [preserveCenterOnResize]);
 
   useLayoutEffect(() => {
+    setZoom(1);
+    setTooltip(null);
+    setViewport(null);
+    viewportRef.current = null;
+    zoomCenterRef.current = null;
+  }, [date, hasChart]);
+
+  useLayoutEffect(() => {
     const scroll = scrollRef.current;
     const axis = axisRef.current;
     if (!scroll || !axis) return;
@@ -59,7 +70,7 @@ export function ActivityChart({ activities, settings, toolbarContent, preserveCe
     observer.observe(scroll);
     observer.observe(axis);
     return () => observer.disconnect();
-  }, [zoom, updateViewport]);
+  }, [date, hasChart, zoom, updateViewport]);
 
   useEffect(() => {
     const scroll = scrollRef.current;
@@ -77,7 +88,7 @@ export function ActivityChart({ activities, settings, toolbarContent, preserveCe
     };
     scroll.addEventListener("wheel", onWheel, { passive: false });
     return () => scroll.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [date, hasChart]);
 
   function changeZoom(factor: number) {
     const scroll = scrollRef.current;
@@ -102,18 +113,20 @@ export function ActivityChart({ activities, settings, toolbarContent, preserveCe
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={zoom === 1}
-          aria-label={t("history.zoomOut")} onClick={() => changeZoom(0.5)}>
-          <ZoomOut aria-hidden="true" />
-        </Button>
-        <span className="w-8 text-center text-sm tabular-nums" aria-live="polite">{zoom}×</span>
-        <Button type="button" variant="outline" size="sm" disabled={zoom === 16}
-          aria-label={t("history.zoomIn")} onClick={() => changeZoom(2)}>
-          <ZoomIn aria-hidden="true" />
-        </Button>
+        <div className={`flex items-center gap-2 ${hasChart ? "" : "invisible"}`}>
+          <Button type="button" variant="outline" size="sm" disabled={zoom === 1}
+            aria-label={t("history.zoomOut")} onClick={() => changeZoom(0.5)}>
+            <ZoomOut aria-hidden="true" />
+          </Button>
+          <span className="w-8 text-center text-sm tabular-nums" aria-live="polite">{zoom}×</span>
+          <Button type="button" variant="outline" size="sm" disabled={zoom === 16}
+            aria-label={t("history.zoomIn")} onClick={() => changeZoom(2)}>
+            <ZoomIn aria-hidden="true" />
+          </Button>
+        </div>
         {toolbarContent && <div className="ml-6 flex items-center gap-2">{toolbarContent}</div>}
       </div>
-      <div ref={scrollRef} className="overflow-x-auto" role="region" aria-label={t("history.chart")} tabIndex={0}
+      {hasChart ? <div ref={scrollRef} className="overflow-x-auto" role="region" aria-label={t("history.chart")} tabIndex={0}
         onScroll={() => { setTooltip(null); updateViewport(); }}>
         <div style={{ width: `${zoom * 100}%` }}>
           <div ref={axisRef} className="relative h-6 text-xs text-muted-foreground tabular-nums">
@@ -158,8 +171,8 @@ export function ActivityChart({ activities, settings, toolbarContent, preserveCe
             </div>
           ))}
         </div>
-      </div>
-      {tooltip && (
+      </div> : children}
+      {hasChart && tooltip && (
         <div role="tooltip" className="pointer-events-none fixed z-50 rounded-md bg-foreground px-3 py-1.5 text-xs text-background shadow-md"
           style={{ left: Math.max(0, Math.min(tooltip.x + 12, window.innerWidth - 180)), top: Math.max(0, tooltip.y - 36) }}>
           {t("history.recordedRange", { start: formatMinute(tooltip.range.start), end: formatMinute(tooltip.range.end) })}

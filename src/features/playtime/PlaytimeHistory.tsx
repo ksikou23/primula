@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
+import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { ActivityChart } from "./ActivityChart";
 import { PlaytimeHistoryDateSelector } from "./PlaytimeHistoryDateSelector";
 import { availableHistoryDates, localToday } from "./activity";
@@ -37,7 +38,9 @@ export function PlaytimeHistory({ gameId, saved, preserveCenterOnResize = false 
   const [today, setToday] = useState(localToday);
   const [datesState, setDatesState] = useState<DatesState>({ status: "loading" });
   const [datesRetry, setDatesRetry] = useState(0);
-  const [request, setRequest] = useState<{ date: string | null; version: number }>({ date: null, version: 0 });
+  const [request, setRequest] = useState<{ date: string | null; version: number; dateChange: boolean }>({
+    date: null, version: 0, dateChange: false,
+  });
   const [state, setState] = useState<State>({ status: "loading" });
   const selectedDateRef = useRef(date);
   const lastRevision = useRef(0);
@@ -119,14 +122,16 @@ export function PlaytimeHistory({ gameId, saved, preserveCenterOnResize = false 
     const needsUpdate = historyNeedsUpdate(saved, lastRevision.current, date);
     lastRevision.current = saved.revision;
     if (needsUpdate) {
-      setRequest((current) => ({ date, version: current.version + 1 }));
+      setRequest((current) => ({
+        date, version: current.version + 1, dateChange: current.dateChange && current.date === date,
+      }));
     }
   }, [date, saved]);
 
   useEffect(() => {
     if (state.status !== "error" || state.error === "not_found" || state.error === "unsupported_platform") return;
     const timer = window.setTimeout(() => {
-      setRequest((current) => ({ date, version: current.version + 1 }));
+      setRequest((current) => ({ date, version: current.version + 1, dateChange: false }));
     }, 10_000);
     return () => window.clearTimeout(timer);
   }, [date, state]);
@@ -140,7 +145,7 @@ export function PlaytimeHistory({ gameId, saved, preserveCenterOnResize = false 
       datesState.today !== today || datesState.gameId !== gameId || datesState.revision !== saved.revision) return;
     if (date === rolloverFrom.current && !datesState.dates.includes(date)) {
       setDate(today);
-      setRequest((current) => ({ date: today, version: current.version + 1 }));
+      setRequest((current) => ({ date: today, version: current.version + 1, dateChange: false }));
     }
     rolloverFrom.current = null;
   }, [date, datesState, gameId, saved.revision, today]);
@@ -149,12 +154,14 @@ export function PlaytimeHistory({ gameId, saved, preserveCenterOnResize = false 
   const current = state.status === "loaded" && state.history.date === selectedDate ? state : null;
   const dates = datesState.status === "loaded" && datesState.today === today && datesState.gameId === gameId
     ? datesState.dates : [];
+  const delayLoading = request.dateChange && !current && state.status !== "error";
+  const showDelayedLoading = useDelayedNotice(delayLoading, request.version, 1000);
 
   function selectDate(value: string) {
     if (!dates.includes(value) || value > localToday()) return;
     setDate(value);
     if (value !== date) {
-      setRequest((current) => ({ date: value, version: current.version + 1 }));
+      setRequest((current) => ({ date: value, version: current.version + 1, dateChange: true }));
     }
   }
 
@@ -162,30 +169,24 @@ export function PlaytimeHistory({ gameId, saved, preserveCenterOnResize = false 
     <div className="space-y-6">
       {datesState.status === "error" && datesState.error !== "unsupported_platform" &&
         <p role="alert" className="text-sm text-destructive">{t("history.datesLoadError")}</p>}
-      {current && current.history.activities.length > 0 ? (
-        <ActivityChart key={selectedDate} activities={current.history.activities} settings={current.settings}
-          preserveCenterOnResize={preserveCenterOnResize}
-          showGameTitles={gameId === undefined}
-          toolbarContent={<PlaytimeHistoryDateSelector selectedDate={selectedDate} dates={dates} today={today}
-            onSelectDate={selectDate} />} />
-      ) : (
-        <>
-          <div className="flex flex-wrap items-center gap-2">
-            <PlaytimeHistoryDateSelector selectedDate={selectedDate} dates={dates} today={today}
-              onSelectDate={selectDate} />
-          </div>
+      <ActivityChart date={selectedDate}
+        activities={current && current.history.activities.length > 0 ? current.history.activities : null}
+        settings={current && current.history.activities.length > 0 ? current.settings : null}
+        preserveCenterOnResize={preserveCenterOnResize}
+        showGameTitles={gameId === undefined}
+        toolbarContent={<PlaytimeHistoryDateSelector selectedDate={selectedDate} dates={dates} today={today}
+          onSelectDate={selectDate} />}>
           {state.status === "error" ? (
             <p role="alert" className="text-sm text-destructive">
               {t(state.error === "not_found" ? "history.gameNotFound" :
                 state.error === "unsupported_platform" ? "history.unsupportedPlatform" : "history.loadError")}
             </p>
-          ) : !current ? (
+          ) : !current && (!delayLoading || showDelayedLoading) ? (
             <p role="status" className="text-sm text-muted-foreground">{t("history.loading")}</p>
-          ) : (
+          ) : current ? (
             <p className="text-sm text-muted-foreground">{t("history.empty")}</p>
-          )}
-        </>
-      )}
+          ) : null}
+      </ActivityChart>
     </div>
   );
 }
