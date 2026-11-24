@@ -258,6 +258,8 @@
       "title": "一般",
       "appInformation": "アプリ情報",
       "version": "バージョン",
+      "openSettingsFolder": "設定フォルダーを開く",
+      "openSettingsFolderError": "設定フォルダーを開けませんでした。",
       "tray": {
         "title": "トレイに常駐する",
         "description": "ウィンドウを閉じても、トレイに常駐してアプリを実行し続けます。\n今後プレイ記録を取るために、オンにしておくことをおすすめします。",

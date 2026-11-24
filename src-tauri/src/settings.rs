@@ -334,6 +334,16 @@ pub(crate) fn get_ui_settings(state: State<'_, SettingsState>) -> Result<UiSetti
 }
 
 #[tauri::command]
+pub(crate) fn open_settings_folder(state: State<'_, SettingsState>) -> Result<(), String> {
+    let folder = state
+        .path
+        .parent()
+        .ok_or_else(|| "Missing settings directory".to_owned())?;
+    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    tauri_plugin_opener::open_path(folder, None::<&str>).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub(crate) fn get_default_hidden_executables() -> Vec<String> {
     UiSettings::default().hidden_executables
 }

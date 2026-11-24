@@ -5,6 +5,7 @@ import "./index.css";
 import i18n, { initializeLanguage } from "./i18n";
 import { initializeSettings } from "./settings";
 import { initializeTheme } from "./theme";
+import { SettingsFolderButton } from "./features/settings/general/SettingsFolderButton";
 
 const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
 
@@ -22,7 +23,10 @@ async function start() {
     );
   } catch (error) {
     console.error("Failed to load settings:", error);
-    root.render(<p role="alert">{i18n.t("common.settingsLoadError")}</p>);
+    root.render(<div className="space-y-4 p-4">
+      <p role="alert">{i18n.t("common.settingsLoadError")}</p>
+      <SettingsFolderButton />
+    </div>);
   }
 }
 

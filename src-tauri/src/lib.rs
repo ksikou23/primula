@@ -134,6 +134,7 @@ pub fn run() {
         .on_window_event(tray::on_window_event)
         .invoke_handler(tauri::generate_handler![
             settings::get_ui_settings,
+            settings::open_settings_folder,
             settings::set_ui_setting,
             settings::get_background_mute_settings,
             settings::set_background_mute_settings,
