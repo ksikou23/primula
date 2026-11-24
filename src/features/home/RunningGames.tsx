@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { GameThumbnail } from "../games/GameThumbnail";
-import type { GameDetails } from "../games/GameDetailFeature";
+import type { InitialGameDetails } from "../games/GameDetailFeature";
 import { formatPlaytime, type PlaytimeSettings, type PlaytimeStatus } from "../playtime/playtime";
 
 type RunningGame = {
@@ -27,7 +27,7 @@ type RunningGamesState =
 
 const displayRefreshInterval = 1000;
 
-export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, initialGame?: GameDetails) => void }) {
+export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => void }) {
   const { t } = useTranslation();
   const [state, setState] = useState<RunningGamesState>({ status: "loading" });
   const [settings, setSettings] = useState<PlaytimeSettings | null>(null);
@@ -221,7 +221,7 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, init
                   <div className="min-w-0 flex-1">
                     <button type="button" className="break-words text-left underline-offset-4 hover:underline focus-visible:underline"
                       onClick={() => onOpenGame(game.gameId, {
-                        title: game.title, executablePath: game.executablePath, linkedId: game.linkedId,
+                        title: game.title, executablePath: game.executablePath, linkedId: game.linkedId, initialRunning: true,
                       })}>{game.title ?? t("games.unknownTitle")}</button>
                     {!playtimeError && (time && settings ? (
                         <div className="mt-1 text-sm text-muted-foreground tabular-nums">

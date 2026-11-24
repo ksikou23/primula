@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { setUiSetting, useSettingsSnapshot } from "@/settings";
 import { GameCover } from "./GameCover";
-import type { GameDetails } from "./GameDetailFeature";
+import type { InitialGameDetails } from "./GameDetailFeature";
 import { prioritizeRunningGames, sortGames } from "./gameSorting";
 import { useRetainedRunningGames, watchRunningGames, type RunningGamesStatus } from "./runningGames";
 import { visibleThumbnailCount } from "./thumbnailTargets";
@@ -33,7 +33,7 @@ type GamesState =
   | { status: "loaded"; games: Game[] };
 
 export function GamesFeature({ onOpenGame, gameIds }: {
-  onOpenGame: (gameId: string, initialGame?: GameDetails) => void;
+  onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => void;
   gameIds?: ReadonlySet<string>;
 }) {
   const { t, i18n } = useTranslation();
@@ -268,22 +268,21 @@ export function GamesFeature({ onOpenGame, gameIds }: {
             </div>
           </div>
           <ul ref={gridRef} className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 @[1384px]:grid-cols-6 @[1616px]:grid-cols-7 @[1848px]:grid-cols-8">
-            {displayedGames.map((game) => (
-              <li key={game.gameId}>
+            {displayedGames.map((game) => {
+              const initialRunning = runningGames.status === "loaded" ? runningGames.gameIds.has(game.gameId) : undefined;
+              const openGame = () => onOpenGame(game.gameId, {
+                title: game.title, executablePath: game.executablePath, linkedId: game.linkedId, initialRunning,
+              });
+              return <li key={game.gameId}>
                 <GameCover gameId={game.gameId} title={game.title}
                   revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`}
-                  running={runningGames.status === "loaded" && runningGames.gameIds.has(game.gameId)}
-                  onOpen={() => onOpenGame(game.gameId, {
-                    title: game.title, executablePath: game.executablePath, linkedId: game.linkedId,
-                  })} />
+                  running={initialRunning === true} onOpen={openGame} />
                 <button type="button" className="mt-2 w-full rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"
-                  onClick={() => onOpenGame(game.gameId, {
-                    title: game.title, executablePath: game.executablePath, linkedId: game.linkedId,
-                  })}>
+                  onClick={openGame}>
                   <span className="line-clamp-3 break-words font-medium">{game.title ?? t("games.unknownTitle")}</span>
                 </button>
-              </li>
-            ))}
+              </li>;
+            })}
           </ul>
         </>
       )}

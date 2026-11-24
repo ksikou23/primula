@@ -123,6 +123,32 @@ it("updates the detail thumbnail badge only for the confirmed running game", asy
   }
 });
 
+it.each([true, false])("uses initial running state %s until the first update", async (initialRunning) => {
+  let update!: (status: RunningGamesStatus) => void;
+  mocks.watchRunningGames.mockImplementation((onChange) => { update = onChange; return () => {}; });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<GameDetailFeature gameId="game-1"
+      initialGame={{ title: "Game", executablePath: "C:\\game.exe", linkedId: null, initialRunning }}
+      backLabel="Back" onBack={() => {}} onOpenBrand={() => {}} />));
+    const badge = () => container.textContent?.includes("games.running");
+    expect(badge()).toBe(initialRunning);
+    await act(async () => update({ status: "loaded", gameIds: new Set(initialRunning ? [] : ["game-1"]) }));
+    expect(badge()).toBe(!initialRunning);
+    await act(async () => update({ status: "error" }));
+    expect(badge()).toBe(false);
+    await act(async () => update({ status: "loading" }));
+    expect(badge()).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    mocks.watchRunningGames.mockReset().mockImplementation(() => () => {});
+  }
+});
+
 it("shows the full title on hover or keyboard focus only when truncated", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   let measureTitle!: () => void;

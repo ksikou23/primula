@@ -19,7 +19,7 @@ import { useGameLaunch } from "./useGameLaunch";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
 export type GameDetails = { title: string | null; executablePath: string; linkedId: number | null };
-export type InitialGameDetails = GameDetails & { initialBrand?: InitialGameBrand };
+export type InitialGameDetails = GameDetails & { initialBrand?: InitialGameBrand; initialRunning?: boolean };
 type GameState = { status: "loading" } | { status: "error"; error: unknown } |
   ({ status: "loaded" } & GameDetails);
 type TotalState = { status: "loading" } | { status: "error"; error: unknown } |
@@ -77,7 +77,10 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
   const [linkRevision, setLinkRevision] = useState(0);
   const [brandDialogOpen, setBrandDialogOpen] = useState(false);
   const [thumbnailRevision, setThumbnailRevision] = useState(0);
-  const [runningGames, setRunningGames] = useState<RunningGamesStatus>({ status: "loading" });
+  const [runningGames, setRunningGames] = useState<RunningGamesStatus>(() =>
+    initialGame?.initialRunning === undefined ? { status: "loading" } :
+      { status: "loaded", gameIds: new Set(initialGame.initialRunning ? [gameId] : []) },
+  );
   const showSavedError = useDelayedNotice(saved.error);
   const showGame = lastGame?.gameId === gameId &&
     (game.status === "loaded" || (game.status === "loading" && initialGame !== undefined));

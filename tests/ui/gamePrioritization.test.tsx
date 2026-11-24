@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { GamesFeature } from "../../src/features/games/GamesFeature";
+import type { RunningGamesStatus } from "../../src/features/games/runningGames";
 
 const mocks = vi.hoisted(() => {
   const t = (key: string) => key;
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => {
     t,
     values: { gameSort: "recently_registered", gameSortReversed: false, prioritizeRunningGames: false },
     retained: new Set(["b"]),
+    updateRunning: (_status: RunningGamesStatus) => {},
   };
 });
 
@@ -26,13 +28,18 @@ vi.mock("@/settings", () => ({
 }));
 vi.mock("../../src/features/games/runningGames", () => ({
   useRetainedRunningGames: () => mocks.retained,
-  watchRunningGames: () => () => {},
+  watchRunningGames: (callback: (status: RunningGamesStatus) => void) => {
+    mocks.updateRunning = callback;
+    return () => {};
+  },
 }));
 vi.mock("../../src/features/games/useThumbnailCache", () => ({ setVisibleThumbnailTargets: () => {} }));
 vi.mock("../../src/features/games/useGameTitlesChanged", () => ({
   useGameTitlesChanged: () => ({ initialized: true, revision: 0 }),
 }));
-vi.mock("../../src/features/games/GameCover", () => ({ GameCover: () => null }));
+vi.mock("../../src/features/games/GameCover", () => ({ GameCover: ({ gameId, onOpen }: {
+  gameId: string; onOpen: () => void;
+}) => <button aria-label={`cover-${gameId}`} onClick={onOpen} /> }));
 
 it("saves the toggle and applies the running-first order without changing the selected sort", async () => {
   const games = ["a", "b", "c"].map((gameId) => ({
@@ -43,6 +50,7 @@ it("saves the toggle and applies the running-first order without changing the se
     if (command === "list_games") return games;
     throw new Error(`Unexpected command: ${command}`);
   });
+
   mocks.setUiSetting.mockImplementation(async (_key: string, value: boolean) => {
     mocks.values.prioritizeRunningGames = value;
     return true;
@@ -71,5 +79,49 @@ it("saves the toggle and applies the running-first order without changing the se
     mocks.invoke.mockReset();
     mocks.setUiSetting.mockReset();
     mocks.values.prioritizeRunningGames = false;
+  }
+});
+
+it("passes confirmed running state from both cover and title, leaving unknown state unset", async () => {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "list_games") return ["a", "b"].map((gameId) => ({
+      gameId, title: gameId, executablePath: `${gameId}.exe`, linkedId: null,
+      furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 0,
+    }));
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, {
+    IS_REACT_ACT_ENVIRONMENT: true,
+    ResizeObserver: class { observe() {} disconnect() {} },
+  });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const openGame = vi.fn();
+  const title = (name: string) => Array.from(container.querySelectorAll("button")).find((button) => button.textContent === name)!;
+  try {
+    await act(async () => root.render(<GamesFeature onOpenGame={openGame} />));
+    await act(async () => { title("a").click(); });
+    expect(openGame).toHaveBeenLastCalledWith("a", {
+      title: "a", executablePath: "a.exe", linkedId: null, initialRunning: undefined,
+    });
+    await act(async () => mocks.updateRunning({ status: "loaded", gameIds: new Set(["b"]) }));
+    await act(async () => { title("a").click(); });
+    expect(openGame).toHaveBeenLastCalledWith("a", {
+      title: "a", executablePath: "a.exe", linkedId: null, initialRunning: false,
+    });
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="cover-b"]')!.click(); });
+    expect(openGame).toHaveBeenLastCalledWith("b", {
+      title: "b", executablePath: "b.exe", linkedId: null, initialRunning: true,
+    });
+    await act(async () => mocks.updateRunning({ status: "error" }));
+    await act(async () => { title("b").click(); });
+    expect(openGame).toHaveBeenLastCalledWith("b", {
+      title: "b", executablePath: "b.exe", linkedId: null, initialRunning: undefined,
+    });
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    mocks.invoke.mockReset();
   }
 });

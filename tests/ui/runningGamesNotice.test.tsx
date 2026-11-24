@@ -65,8 +65,14 @@ it("shows a running game without launching it and retains an error if it exits",
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
+  const openGame = vi.fn();
   try {
-    await act(async () => root.render(<RunningGames onOpenGame={() => {}} />));
+    await act(async () => root.render(<RunningGames onOpenGame={openGame} />));
+    const title = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Game")!;
+    await act(async () => { title.click(); });
+    expect(openGame).toHaveBeenCalledWith("game-1", {
+      title: "Game", executablePath: "C:\\game.exe", linkedId: null, initialRunning: true,
+    });
     const show = container.querySelector<HTMLButtonElement>('[aria-label="home.showGame"]')!;
     await act(async () => { show.click(); show.click(); });
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "show_running_game")).toHaveLength(1);
