@@ -159,6 +159,29 @@ pub(crate) struct LastPlayedUpdate {
     pub(crate) timestamp: String,
 }
 
+pub(crate) struct GameDatabaseInitialization(Result<(), String>);
+
+pub(crate) fn setup_database(app: &mut tauri::App) {
+    use tauri::Manager;
+    #[cfg(target_os = "windows")]
+    let result = storage::database_path(app.handle())
+        .and_then(|path| storage::initialize_database_at(&path))
+        .map_err(|error| {
+            eprintln!("Failed to initialize game database: {error}");
+            error.to_string()
+        });
+    #[cfg(not(target_os = "windows"))]
+    let result = Ok(());
+    app.manage(GameDatabaseInitialization(result));
+}
+
+#[tauri::command]
+pub(crate) fn check_game_database(
+    state: tauri::State<'_, GameDatabaseInitialization>,
+) -> Result<(), String> {
+    state.0.clone()
+}
+
 #[cfg(target_os = "windows")]
 const BACKGROUND_MUTE_OVERRIDE_SCHEMA: &str = "
 CREATE TABLE game_background_mute_enabled_overrides (
@@ -309,6 +332,12 @@ CREATE TABLE game_erogamescape_links (
         prepare_connection(Connection::open(path)?)
     }
 
+    pub(super) fn initialize_database_at(path: &Path) -> StorageResult<()> {
+        std::fs::create_dir_all(path.parent().ok_or("Missing database directory")?)?;
+        open_database(path)?;
+        Ok(())
+    }
+
     pub(crate) fn open_existing_database(
         path: &Path,
     ) -> StorageResult<(Connection, Arc<AtomicBool>)> {
@@ -385,8 +414,7 @@ CREATE TABLE game_erogamescape_links (
         })?;
         let result = (|| -> StorageResult<Option<String>> {
             let database = database_path(app)?;
-            std::fs::create_dir_all(database.parent().ok_or("Missing database directory")?)?;
-            let (mut connection, comparison_failed) = open_database(&database)?;
+            let (mut connection, comparison_failed) = open_existing_database(&database)?;
             insert_game(&mut connection, &comparison_failed, &path, title)
         })();
         match result {
@@ -684,6 +712,37 @@ CREATE TABLE game_erogamescape_links (
         use crate::games::ACTIVITY_BITMAP_BYTES;
         use crate::games::audio_restore_storage::{AudioRestoreJournal, AudioRestoreRecord};
         use crate::windows::executable_path;
+
+        #[test]
+        fn startup_initializes_game_database_and_preserves_existing_games() {
+            let directory =
+                std::env::temp_dir().join(format!("primula-startup-{}", uuid::Uuid::new_v4()));
+            let path = directory.join("primula.sqlite3");
+            initialize_database_at(&path).unwrap();
+            let (mut connection, comparison_failed) = open_existing_database(&path).unwrap();
+            let game_id =
+                insert_game(&mut connection, &comparison_failed, r"C:\Games\game.exe", "Game")
+                    .unwrap()
+                    .unwrap();
+            drop(connection);
+            initialize_database_at(&path).unwrap();
+            let (connection, _) = open_existing_database(&path).unwrap();
+            assert_eq!(read_games(&connection).unwrap()[0].game_id, game_id);
+            drop(connection);
+            std::fs::remove_file(path).unwrap();
+            std::fs::remove_dir(directory).unwrap();
+        }
+
+        #[test]
+        fn startup_reports_invalid_database_without_replacing_it() {
+            let path =
+                std::env::temp_dir().join(format!("primula-invalid-{}.sqlite3", uuid::Uuid::new_v4()));
+            let original = b"invalid database";
+            std::fs::write(&path, original).unwrap();
+            assert!(initialize_database_at(&path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            std::fs::remove_file(path).unwrap();
+        }
 
         #[test]
         fn game_database_copy_preserves_settings_without_audio_restore_records() {

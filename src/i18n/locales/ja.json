@@ -12,6 +12,7 @@
     "close": "閉じる",
     "cancel": "キャンセル",
     "settingsLoadError": "設定を読み込めませんでした。設定ファイルを確認してアプリを再起動してください。",
+    "databaseLoadError": "ゲームデータベースを開けませんでした。データベースを確認してアプリを再起動してください。",
     "settingsSaveError": "設定を保存できませんでした。"
   },
   "erogamescape": {

@@ -115,6 +115,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             settings::setup(app)?;
+            games::setup_database(app);
             #[cfg(target_os = "windows")]
             erogamescape::setup(app)?;
             #[cfg(target_os = "windows")]
@@ -144,6 +145,7 @@ pub fn run() {
             tray::set_tray_menu_text,
             windows::list_windows,
             windows::window_executable_icon,
+            games::check_game_database,
             games::register_game,
             games::list_games,
             games::get_game,

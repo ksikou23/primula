@@ -12,6 +12,7 @@
     "close": "Close",
     "cancel": "Cancel",
     "settingsLoadError": "Could not load settings. Check the settings file and restart the app.",
+    "databaseLoadError": "Could not open the game database. Check the database and restart the app.",
     "settingsSaveError": "Could not save settings."
   },
   "erogamescape": {
