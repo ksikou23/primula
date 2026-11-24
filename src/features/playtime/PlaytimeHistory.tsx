@@ -6,10 +6,11 @@ import { PlaytimeHistoryDateSelector } from "./PlaytimeHistoryDateSelector";
 import { availableHistoryDates, localToday } from "./activity";
 import type { PlaytimeSettings } from "./playtime";
 import { historyNeedsUpdate, type PlaytimeSaved } from "./usePlaytimeSaved";
+import { useGameTitlesChanged } from "../games/useGameTitlesChanged";
 
 export type DailyActivity = {
   gameId: string;
-  title: string;
+  title: string | null;
   playtimeSeconds: number;
   activityMinutes: number[];
 };
@@ -31,15 +32,21 @@ export function PlaytimeHistory({ gameId, saved, preserveCenterOnResize = false 
   preserveCenterOnResize?: boolean;
 }) {
   const { t } = useTranslation();
+  const titleChanges = useGameTitlesChanged();
   const [date, setDate] = useState<string | null>(null);
   const [today, setToday] = useState(localToday);
   const [datesState, setDatesState] = useState<DatesState>({ status: "loading" });
   const [datesRetry, setDatesRetry] = useState(0);
   const [request, setRequest] = useState<{ date: string | null; version: number }>({ date: null, version: 0 });
   const [state, setState] = useState<State>({ status: "loading" });
+  const selectedDateRef = useRef(date);
   const lastRevision = useRef(0);
   const previousToday = useRef(today);
   const rolloverFrom = useRef<string | null>(null);
+
+  useEffect(() => {
+    selectedDateRef.current = date;
+  }, [date]);
 
   useEffect(() => {
     let midnightTimer: number;
@@ -86,16 +93,17 @@ export function PlaytimeHistory({ gameId, saved, preserveCenterOnResize = false 
   }, [datesState]);
 
   useEffect(() => {
-    if (!saved.initialized) return;
+    if (!saved.initialized || !titleChanges.initialized) return;
     let cancelled = false;
+    const requestedDate = request.date ?? selectedDateRef.current;
     setState((current) => current.status === "error" ? { status: "loading" } : current);
     Promise.all([
-      invoke<History>("get_playtime_history", { gameId: gameId ?? null, date: request.date }),
+      invoke<History>("get_playtime_history", { gameId: gameId ?? null, date: requestedDate }),
       invoke<PlaytimeSettings>("get_playtime_settings"),
     ]).then(([history, settings]) => {
       if (!cancelled) {
         setState({ status: "loaded", history, settings });
-        if (request.date === null) setDate(history.date);
+        if (requestedDate === null) setDate(history.date);
       }
     }).catch((error: unknown) => {
       if (!cancelled) {
@@ -104,7 +112,7 @@ export function PlaytimeHistory({ gameId, saved, preserveCenterOnResize = false 
       }
     });
     return () => { cancelled = true; };
-  }, [gameId, request, saved.initialized]);
+  }, [gameId, request, saved.initialized, titleChanges.initialized, titleChanges.revision]);
 
   useEffect(() => {
     if (lastRevision.current === saved.revision) return;

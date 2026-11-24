@@ -8,9 +8,10 @@ import { formatPlaytime, type PlaytimeSettings } from "../playtime/playtime";
 import { usePlaytimeSaved } from "../playtime/usePlaytimeSaved";
 import { ErogamescapeLink } from "./ErogamescapeLink";
 import { GameSettings } from "./GameSettings";
+import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
 type GameState = { status: "loading" } | { status: "error"; error: unknown } |
-  { status: "loaded"; title: string; executablePath: string; registeredAt: string };
+  { status: "loaded"; title: string | null; executablePath: string; registeredAt: string };
 type TotalState = { status: "loading" } | { status: "error"; error: unknown } |
   { status: "loaded"; seconds: number; settings: PlaytimeSettings };
 
@@ -20,6 +21,7 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
   onBack: () => void;
 }) {
   const { t } = useTranslation();
+  const titleChanges = useGameTitlesChanged();
   const saved = usePlaytimeSaved();
   const [gameRetry, setGameRetry] = useState(0);
   const [totalRetry, setTotalRetry] = useState(0);
@@ -28,10 +30,10 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
   const [total, setTotal] = useState<TotalState>({ status: "loading" });
 
   useEffect(() => {
-    if (deleted) return;
+    if (deleted || !titleChanges.initialized) return;
     let cancelled = false;
     setGame((current) => current.status === "error" ? { status: "loading" } : current);
-    invoke<{ title: string; executablePath: string; registeredAt: string }>("get_game", { gameId }).then((value) => {
+    invoke<{ title: string | null; executablePath: string; registeredAt: string }>("get_game", { gameId }).then((value) => {
       if (!cancelled) setGame({ status: "loaded", ...value });
     }).catch((error: unknown) => {
       if (!cancelled) {
@@ -40,7 +42,7 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
       }
     });
     return () => { cancelled = true; };
-  }, [gameId, gameRetry, deleted]);
+  }, [gameId, gameRetry, deleted, titleChanges.initialized, titleChanges.revision]);
 
   useEffect(() => {
     if (deleted || !saved.initialized) return;
@@ -79,14 +81,14 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
         {backLabel}
       </Button>
       <h1 className="break-words text-2xl font-semibold tracking-tight">
-        {game.status === "loaded" ? game.title : t("history.gameDetails")}
+        {game.status === "loaded" ? game.title ?? t("games.unknownTitle") : t("history.gameDetails")}
       </h1>
       {deleted && <p role="status" className="text-sm">{t("games.deleted")}</p>}
       {!deleted && game.status === "loaded" && (
         <>
           <p className="break-all text-sm text-muted-foreground">{game.executablePath}</p>
           <p className="text-sm text-muted-foreground">{t("games.registeredAt", { date: game.registeredAt })}</p>
-          <GameSettings gameId={gameId} title={game.title} onDeleted={() => setDeleted(true)} />
+          <GameSettings gameId={gameId} title={game.title ?? t("games.unknownTitle")} onDeleted={() => setDeleted(true)} />
         </>
       )}
       {!deleted && <>

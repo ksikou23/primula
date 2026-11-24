@@ -110,7 +110,7 @@ export function useThumbnailCache(listVisible: boolean) {
       const current = ++requestId;
       invoke<SortableGame[]>("list_games").then((result) => {
         if (cancelled || current !== requestId) return;
-        games = sortGames(result, values.gameSort, locale, values.gameSortReversed);
+        games = sortGames(result, values.gameSort, locale, values.gameSortReversed, i18n.getFixedT(locale)("games.unknownTitle"));
         updateEstimate();
       }).catch((error: unknown) => {
         if (!cancelled && current === requestId && error !== "unsupported_platform") {
@@ -127,5 +127,5 @@ export function useThumbnailCache(listVisible: boolean) {
       window.clearInterval(timer);
       window.removeEventListener("resize", updateEstimate);
     };
-  }, [listVisible, values.gameSort, values.gameSortReversed, locale]);
+  }, [listVisible, values.gameSort, values.gameSortReversed, locale, i18n]);
 }

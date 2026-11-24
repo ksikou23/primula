@@ -78,6 +78,18 @@ test("sorts titles by the active locale", () => {
   );
 });
 
+test("sorts missing titles using their translated display text", () => {
+  const items = [
+    { ...games[0], gameId: "missing", title: null },
+    { ...games[0], gameId: "real", title: "Unknown title" },
+    { ...games[0], gameId: "middle", title: "Middle" },
+  ];
+  assert.deepEqual(sortGames(items, "title_ascending", "en", false, "Unknown title").map((game) => game.gameId),
+    ["middle", "missing", "real"]);
+  assert.deepEqual(sortGames(items, "furigana", "en", false, "Unknown title").map((game) => game.gameId),
+    ["middle", "missing", "real"]);
+});
+
 test("title order distinguishes voiced and semi-voiced kana in both directions", () => {
   const titles = ["ぱ", "ば", "は", "が", "か"].map((title, index) => ({
     ...games[0],

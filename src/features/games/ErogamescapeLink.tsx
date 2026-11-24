@@ -3,17 +3,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { ErogamescapeLinkDialog } from "./ErogamescapeLinkDialog";
+import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
 type LinkInfo = { linkedTitle: string | null; linkedId: number | null };
 
 export function ErogamescapeLink({ gameId }: { gameId: string }) {
   const { t } = useTranslation();
+  const titleChanges = useGameTitlesChanged();
   const [info, setInfo] = useState<LinkInfo | null>(null);
   const [error, setError] = useState(false);
   const [open, setOpen] = useState(false);
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {
+    if (!titleChanges.initialized) return;
     let active = true;
     invoke<LinkInfo>("get_erogamescape_link", { gameId }).then((value) => {
       if (active) { setInfo(value); setError(false); }
@@ -22,7 +25,7 @@ export function ErogamescapeLink({ gameId }: { gameId: string }) {
       if (active) setError(true);
     });
     return () => { active = false; };
-  }, [gameId, revision]);
+  }, [gameId, revision, titleChanges.initialized, titleChanges.revision]);
 
   async function unlink() {
     try {

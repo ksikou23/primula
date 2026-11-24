@@ -1054,6 +1054,64 @@ struct PendingReview {
     marked: bool,
     reported: bool,
     acknowledged: bool,
+    next_title_retry: Option<Instant>,
+}
+
+impl PendingReview {
+    fn report(
+        &mut self,
+        now: Instant,
+        notices: &AudioNotices,
+        load_title: impl FnOnce(&str) -> Result<Option<String>, String>,
+        errors: &mut ErrorLog,
+    ) {
+        if self.acknowledged || (self.reported && self.next_title_retry.is_none()) {
+            return;
+        }
+        let retry_due = self.next_title_retry.is_none_or(|retry| now >= retry);
+        if self.reported && !retry_due {
+            return;
+        }
+        let title = if retry_due {
+            match self.record.game_id.as_deref() {
+                Some(game_id) => match load_title(game_id) {
+                    Ok(title) => {
+                        self.next_title_retry = None;
+                        title
+                    }
+                    Err(error) => {
+                        errors.log("read-audio-game-titles", error);
+                        self.next_title_retry = Some(now + CLEANUP_RETRY_INTERVAL);
+                        None
+                    }
+                },
+                None => None,
+            }
+        } else {
+            None
+        };
+        if self.reported {
+            if let Some(title) = title {
+                if let Err(error) = notices.update_manual_review_title(
+                    &self.record.executable_path,
+                    &self.record.session_identifier,
+                    &title,
+                ) {
+                    errors.log("update-audio-review-title", error);
+                    self.next_title_retry = Some(now + CLEANUP_RETRY_INTERVAL);
+                }
+            }
+        } else {
+            match notices.report_manual_review(
+                &self.record.executable_path,
+                &self.record.session_identifier,
+                title.as_deref(),
+            ) {
+                Ok(()) => self.reported = true,
+                Err(error) => errors.log("report-audio-review", error),
+            }
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1190,7 +1248,6 @@ struct AudioEngine {
     pending_reviews: HashMap<String, PendingReview>,
     pending_record_deletions: HashMap<String, AudioRestoreRecord>,
     reviewed_sessions: HashSet<String>,
-    game_titles: HashMap<String, String>,
     startup_recovery_complete: bool,
     information_failure_reported: bool,
     next_startup_retry: Instant,
@@ -1215,7 +1272,6 @@ impl AudioEngine {
             pending_reviews: HashMap::new(),
             pending_record_deletions: HashMap::new(),
             reviewed_sessions: HashSet::new(),
-            game_titles: HashMap::new(),
             startup_recovery_complete: false,
             information_failure_reported: false,
             next_startup_retry: Instant::now(),
@@ -1258,23 +1314,14 @@ impl AudioEngine {
                 }
             }
         }
+        let now = Instant::now();
         for review in self.pending_reviews.values_mut() {
-            if !review.reported {
-                let title = review
-                    .record
-                    .game_id
-                    .as_ref()
-                    .and_then(|id| self.game_titles.get(id))
-                    .map(String::as_str);
-                match notices.report_manual_review(
-                    &review.record.executable_path,
-                    &review.record.session_identifier,
-                    title,
-                ) {
-                    Ok(()) => review.reported = true,
-                    Err(error) => self.errors.log("report-audio-review", error),
-                }
-            }
+            review.report(
+                now,
+                &notices,
+                |game_id| games::audio_game_title(&self.app, game_id).map_err(|e| e.to_string()),
+                &mut self.errors,
+            );
         }
     }
 
@@ -1282,18 +1329,6 @@ impl AudioEngine {
         let identifier = record.session_identifier.clone();
         if self.pending_reviews.contains_key(&identifier) {
             return;
-        }
-        if record
-            .game_id
-            .as_ref()
-            .is_some_and(|id| !self.game_titles.contains_key(id))
-        {
-            match games::audio_game_titles(&self.app) {
-                Ok(games) => self
-                    .game_titles
-                    .extend(games.into_iter().map(|game| (game.game_id, game.title))),
-                Err(error) => self.errors.log("read-audio-game-titles", error),
-            }
         }
         let marked = if record.manual_review {
             true
@@ -1328,6 +1363,7 @@ impl AudioEngine {
                 record,
                 reported: false,
                 acknowledged: false,
+                next_title_retry: None,
             },
         );
     }
@@ -1507,15 +1543,6 @@ impl AudioEngine {
             }
             None => return,
         };
-        match games::audio_game_titles(&self.app) {
-            Ok(games) => {
-                self.game_titles = games
-                    .into_iter()
-                    .map(|game| (game.game_id, game.title))
-                    .collect();
-            }
-            Err(error) => self.errors.log("read-audio-game-titles", error),
-        }
         if records.is_empty() {
             self.startup_recovery_complete = true;
             return;
@@ -2444,13 +2471,14 @@ fn should_suspend_after_external_change(
 mod tests {
     use super::{
         AudioGames, AudioState, AudioWriteGuard, ErrorLog, FADE_DURATION, GameFocus,
-        ManagedSession, PRIMULA_AUDIO_EVENT_CONTEXT, Phase, RecoveryDecision, SessionKey,
-        SessionSnapshot, SessionUpdateContext, SessionsUpdateContext,
+        ManagedSession, PRIMULA_AUDIO_EVENT_CONTEXT, PendingReview, Phase, RecoveryDecision,
+        SessionKey, SessionSnapshot, SessionUpdateContext, SessionsUpdateContext,
         cached_foreground_process_name, delay_elapsed, external_change_detected, fade_value,
         game_window_visibility, identify_foreground_game, recovery_decision,
         remove_missing_sessions, should_fade_out, should_suspend_after_external_change,
         update_game_focus, update_sessions,
     };
+    use crate::audio_notices::AudioNotices;
     use crate::games::BackgroundMuteGame;
     use crate::games::audio_restore_storage::{AudioRestoreJournal, AudioRestoreRecord};
     use crate::windows::{ExecutablePathError, WindowInfo, processes::ProcessInfo};
@@ -2464,6 +2492,101 @@ mod tests {
         IAudioSessionEvents, ISimpleAudioVolume, ISimpleAudioVolume_Impl,
     };
     use windows::core::{BOOL, GUID, HRESULT, PCWSTR, PWSTR, Ref, implement};
+
+    fn pending_review() -> PendingReview {
+        PendingReview {
+            record: AudioRestoreRecord {
+                session_identifier: "endpoint::session".into(),
+                executable_path: r"C:\Games\game.exe".into(),
+                game_id: Some("game".into()),
+                original_volume: 0.8,
+                original_muted: false,
+                last_volume: 0.8,
+                last_muted: false,
+                pending_volume: None,
+                pending_muted: None,
+                externally_modified: false,
+                manual_review: true,
+            },
+            marked: true,
+            reported: false,
+            acknowledged: false,
+            next_title_retry: None,
+        }
+    }
+
+    #[test]
+    fn manual_review_retries_failed_title_without_replacing_the_notice() {
+        let notices = AudioNotices::default();
+        let mut review = pending_review();
+        let mut errors = ErrorLog::default();
+        let now = Instant::now();
+        review.report(
+            now,
+            &notices,
+            |_| Err("database locked".into()),
+            &mut errors,
+        );
+        let initial = serde_json::to_value(notices.list().unwrap()).unwrap();
+        assert_eq!(initial[0]["executableName"], "game.exe");
+        review.report(now, &notices, |_| panic!("Retry is not due"), &mut errors);
+        review.report(
+            now + Duration::from_secs(1),
+            &notices,
+            |_| Ok(Some("Updated title".into())),
+            &mut errors,
+        );
+        let updated = serde_json::to_value(notices.list().unwrap()).unwrap();
+        assert_eq!(updated[0]["id"], initial[0]["id"]);
+        assert_eq!(updated[0]["executableName"], "Updated title");
+        review.report(
+            now + Duration::from_secs(2),
+            &notices,
+            |_| panic!("Resolved titles are not refreshed"),
+            &mut errors,
+        );
+    }
+
+    #[test]
+    fn manual_review_does_not_recreate_a_closed_notice_or_retry_unknown_titles() {
+        let notices = AudioNotices::default();
+        let mut review = pending_review();
+        let mut errors = ErrorLog::default();
+        let now = Instant::now();
+        review.report(
+            now,
+            &notices,
+            |_| Err("database locked".into()),
+            &mut errors,
+        );
+        notices
+            .clear_manual_review(
+                &review.record.executable_path,
+                &review.record.session_identifier,
+            )
+            .unwrap();
+        review.acknowledged = true;
+        review.report(
+            now + Duration::from_secs(1),
+            &notices,
+            |_| panic!("Closed notice must not retry"),
+            &mut errors,
+        );
+        assert!(notices.list().unwrap().is_empty());
+
+        let mut unknown = pending_review();
+        unknown.report(now, &notices, |_| Ok(None), &mut errors);
+        unknown.report(
+            now + Duration::from_secs(1),
+            &notices,
+            |_| panic!("Unknown title must not retry"),
+            &mut errors,
+        );
+        assert_eq!(
+            serde_json::to_value(notices.list().unwrap()).unwrap()[0]["executableName"],
+            "game.exe"
+        );
+    }
 
     #[implement(IAudioSessionControl2, ISimpleAudioVolume)]
     struct TestSession {

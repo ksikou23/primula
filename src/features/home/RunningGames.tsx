@@ -7,7 +7,7 @@ import { formatPlaytime, type PlaytimeSettings, type PlaytimeStatus } from "../p
 
 type RunningGame = {
   gameId: string;
-  title: string;
+  title: string | null;
 };
 
 type RunningGamesResult = {
@@ -158,7 +158,7 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string) => v
                   />
                   <div className="min-w-0">
                     <button type="button" className="break-words text-left underline-offset-4 hover:underline focus-visible:underline"
-                      onClick={() => onOpenGame(game.gameId)}>{game.title}</button>
+                      onClick={() => onOpenGame(game.gameId)}>{game.title ?? t("games.unknownTitle")}</button>
                     {!playtimeError && (time && settings ? (
                         <div className="mt-1 text-sm text-muted-foreground tabular-nums">
                           <p>{t("playtime.total", { time: formatPlaytime(time.totalSeconds, settings, t) })}</p>

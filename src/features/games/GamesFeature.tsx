@@ -12,10 +12,11 @@ import { sortGames } from "./gameSorting";
 import { watchRunningGames, type RunningGamesStatus } from "./runningGames";
 import { visibleThumbnailCount } from "./thumbnailTargets";
 import { setVisibleThumbnailTargets } from "./useThumbnailCache";
+import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
 type Game = {
   gameId: string;
-  title: string;
+  title: string | null;
   furigana: string | null;
   releaseDate: string | null;
   lastPlayedAt: string | null;
@@ -29,6 +30,7 @@ type GamesState =
 
 export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => void }) {
   const { t, i18n } = useTranslation();
+  const titleChanges = useGameTitlesChanged();
   const { values, saving } = useSettingsSnapshot();
   const [state, setState] = useState<GamesState>({ status: "loading" });
   const [runningGames, setRunningGames] = useState<RunningGamesStatus>({ status: "loading" });
@@ -39,7 +41,6 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
   const [thumbnailResync, setThumbnailResync] = useState(0);
   const [listenerReady, setListenerReady] = useState(false);
   const refreshGamesRef = useRef<() => void>(() => {});
-  const initialLoadStarted = useRef(false);
   const gridRef = useRef<HTMLUListElement>(null);
   const furiganaDescriptionId = useId();
 
@@ -62,9 +63,9 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
 
   const displayedGames = useMemo(
     () => state.status === "loaded"
-      ? sortGames(state.games, sortSelection, sortLocale, sortReversed)
+      ? sortGames(state.games, sortSelection, sortLocale, sortReversed, i18n.getFixedT(sortLocale)("games.unknownTitle"))
       : [],
-    [sortLocale, sortReversed, sortSelection, state],
+    [i18n, sortLocale, sortReversed, sortSelection, state],
   );
 
   useEffect(() => {
@@ -150,11 +151,10 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
   }, []);
 
   useEffect(() => {
-    if (listenerReady && !sortSaving && !initialLoadStarted.current) {
-      initialLoadStarted.current = true;
+    if (listenerReady && titleChanges.initialized && !sortSaving) {
       refreshGamesRef.current();
     }
-  }, [listenerReady, sortSaving]);
+  }, [listenerReady, sortSaving, titleChanges.initialized, titleChanges.revision]);
 
   function handleSortChange(value: string) {
     if (
@@ -257,7 +257,7 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string) => v
                       </span>
                     )}
                   </div>
-                  <span className="line-clamp-3 break-words font-medium">{game.title}</span>
+                  <span className="line-clamp-3 break-words font-medium">{game.title ?? t("games.unknownTitle")}</span>
                 </button>
               </li>
             ))}

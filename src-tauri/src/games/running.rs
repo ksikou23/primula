@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
+use tauri::Emitter;
 
 use super::paths::{ExecutableIndex, check_comparison, compare_paths, normalize_path};
 use super::storage::{database_path, open_existing_database, read_games, update_latest_titles};
@@ -65,12 +66,19 @@ pub(super) fn find_running_games(
             .collect(),
         incomplete,
         title_update_failed: false,
+        titles_changed: false,
         uncertain_game_ids,
     })
 }
 
 pub(super) fn list_running(app: &tauri::AppHandle) -> GameResult<RunningGames> {
-    list_running_at(&database_path(app)?)
+    let result = list_running_at(&database_path(app)?)?;
+    if result.titles_changed {
+        if let Err(error) = app.emit("game-titles-changed", ()) {
+            eprintln!("Failed to notify game title changes: {error}");
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn list_running_at(path: &Path) -> GameResult<RunningGames> {
@@ -79,6 +87,7 @@ pub(super) fn list_running_at(path: &Path) -> GameResult<RunningGames> {
             games: Vec::new(),
             incomplete: false,
             title_update_failed: false,
+            titles_changed: false,
             uncertain_game_ids: Vec::new(),
         });
     }
@@ -91,13 +100,14 @@ pub(super) fn list_running_at(path: &Path) -> GameResult<RunningGames> {
             games,
             incomplete: false,
             title_update_failed: false,
+            titles_changed: false,
             uncertain_game_ids: Vec::new(),
         });
     }
     let processes = processes::list_processes()?;
     let mut running = find_running_games(games, &processes, executable_path)?;
     if !running.games.is_empty() {
-        let result = (|| -> GameResult<bool> {
+        let result = (|| -> GameResult<(bool, bool)> {
             let windows = enumerate_windows().map_err(std::io::Error::other)?;
             let (mut connection, comparison_failed) = open_existing_database(path)?;
             update_latest_titles(
@@ -109,11 +119,13 @@ pub(super) fn list_running_at(path: &Path) -> GameResult<RunningGames> {
             )
         })();
         match result {
-            Ok(true) => {
-                eprintln!("Could not inspect some windows for running games");
-                running.title_update_failed = true;
+            Ok((incomplete, titles_changed)) => {
+                if incomplete {
+                    eprintln!("Could not inspect some windows for running games");
+                    running.title_update_failed = true;
+                }
+                running.titles_changed = titles_changed;
             }
-            Ok(false) => {}
             Err(error) => {
                 eprintln!("Failed to update latest window titles: {error}");
                 running.title_update_failed = true;

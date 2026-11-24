@@ -18,7 +18,7 @@ type GameResult<T> = Result<T, Box<dyn std::error::Error>>;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Game {
     pub(crate) game_id: String,
-    pub(crate) title: String,
+    pub(crate) title: Option<String>,
     pub(crate) executable_path: String,
     registered_at: String,
 }
@@ -27,7 +27,7 @@ pub(crate) struct Game {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GameListItem {
     game_id: String,
-    title: String,
+    title: Option<String>,
     furigana: Option<String>,
     release_date: Option<String>,
     last_played_at: Option<String>,
@@ -40,6 +40,8 @@ pub(crate) struct RunningGames {
     pub(crate) games: Vec<Game>,
     pub(crate) incomplete: bool,
     title_update_failed: bool,
+    #[serde(skip)]
+    pub(crate) titles_changed: bool,
     #[serde(skip)]
     pub(crate) uncertain_game_ids: Vec<String>,
 }
@@ -92,7 +94,7 @@ pub(crate) struct BackgroundMuteGame {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DailyActivity {
     game_id: String,
-    title: String,
+    title: Option<String>,
     playtime_seconds: u64,
     activity_minutes: Vec<u8>,
 }
@@ -108,11 +110,20 @@ pub(crate) struct PlaytimeHistory {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HistoryGame {
-    title: String,
+    title: Option<String>,
     total_seconds: u64,
 }
 
 pub(crate) const ACTIVITY_BITMAP_BYTES: usize = 180;
+
+pub(crate) fn select_title(candidates: &[Option<&str>]) -> Option<String> {
+    candidates
+        .iter()
+        .flatten()
+        .map(|title| title.trim())
+        .find(|title| !title.is_empty())
+        .map(str::to_owned)
+}
 
 pub(crate) struct PlaytimeUpdate {
     pub(crate) game_id: String,
@@ -359,18 +370,22 @@ CREATE TABLE game_erogamescape_links (
 
     pub(super) fn read_games(connection: &Connection) -> StorageResult<Vec<Game>> {
         let mut statement = connection.prepare(
-            "SELECT game_id, user_title, registered_window_title, latest_window_title,
-                    executable_path, registered_at
-             FROM games ORDER BY registered_at DESC, rowid DESC",
+            "SELECT g.game_id, g.user_title, e.game_name, g.registered_window_title,
+                    g.latest_window_title, g.executable_path, g.registered_at
+             FROM games g
+             LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
+             LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
+             ORDER BY g.registered_at DESC, g.rowid DESC",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, Option<String>>(1)?,
-                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(2)?,
                 row.get::<_, Option<String>>(3)?,
-                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(4)?,
                 row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
             ))
         })?;
         let mut games = Vec::new();
@@ -378,21 +393,18 @@ CREATE TABLE game_erogamescape_links (
             let (
                 game_id,
                 user_title,
+                erogamescape_title,
                 registered_title,
                 latest_title,
                 executable_path,
                 registered_at,
             ) = row?;
-            let title = [
+            let title = super::select_title(&[
                 user_title.as_deref(),
-                Some(&registered_title),
+                erogamescape_title.as_deref(),
+                registered_title.as_deref(),
                 latest_title.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .find(|title| !title.trim().is_empty())
-            .ok_or("Game has no title")?
-            .to_owned();
+            ]);
             games.push(Game {
                 game_id,
                 title,
@@ -498,7 +510,7 @@ CREATE TABLE game_erogamescape_links (
         games: &[Game],
         windows: &[WindowInfo],
         processes: &[processes::ProcessInfo],
-    ) -> StorageResult<bool> {
+    ) -> StorageResult<(bool, bool)> {
         let paths = windows
             .iter()
             .filter_map(|window| window.exe_path.as_ref().map(|path| (path, &window.title)))
@@ -545,20 +557,34 @@ CREATE TABLE game_erogamescape_links (
         }
         check_comparison(comparison_failed)?;
         if updates.is_empty() {
-            return Ok(incomplete);
+            return Ok((incomplete, false));
         }
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut updated = false;
         for (game, title) in updates {
-            transaction.execute(
+            updated |= transaction.execute(
                 "UPDATE games SET latest_window_title = ?1
                  WHERE game_id = ?2 AND executable_path = ?3
                  AND (latest_window_title IS NULL OR latest_window_title != ?1)",
                 params![title, game.game_id, game.executable_path],
-            )?;
+            )? > 0;
         }
         check_comparison(comparison_failed)?;
+        let titles_changed = if updated {
+            let current: std::collections::HashMap<_, _> = read_games(&transaction)?
+                .into_iter()
+                .map(|game| (game.game_id, game.title))
+                .collect();
+            games.iter().any(|game| {
+                current
+                    .get(&game.game_id)
+                    .is_some_and(|title| title != &game.title)
+            })
+        } else {
+            false
+        };
         transaction.commit()?;
-        Ok(incomplete)
+        Ok((incomplete, titles_changed))
     }
 
     fn remove_game(
@@ -852,7 +878,10 @@ CREATE TABLE game_erogamescape_links (
                 update_latest_titles(&mut db, &flag, &running.games, &windows, &processes).unwrap();
                 assert_eq!(titles(&db, path).1, "Latest");
             }
-            assert_eq!(read_games(&db).unwrap()[1].title, "Original");
+            assert_eq!(
+                read_games(&db).unwrap()[1].title.as_deref(),
+                Some("Original")
+            );
         }
 
         #[test]
@@ -877,6 +906,30 @@ CREATE TABLE game_erogamescape_links (
                 })
                 .unwrap();
             assert_eq!(latest, "Original");
+        }
+
+        #[test]
+        fn latest_window_changes_report_only_effective_title_changes() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let id = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Registered")
+                .unwrap()
+                .unwrap();
+            let windows = [window("Latest", Some(r"C:\Games\game.exe"))];
+            let games = read_games(&db).unwrap();
+            assert!(
+                !update_latest_titles(&mut db, &flag, &games, &windows, &[])
+                    .unwrap()
+                    .1
+            );
+            db.execute("UPDATE games SET registered_window_title = '　', latest_window_title = NULL WHERE game_id = ?1", [&id]).unwrap();
+            let games = read_games(&db).unwrap();
+            assert_eq!(games[0].title, None);
+            assert!(
+                update_latest_titles(&mut db, &flag, &games, &windows, &[])
+                    .unwrap()
+                    .1
+            );
+            assert_eq!(read_games(&db).unwrap()[0].title.as_deref(), Some("Latest"));
         }
 
         #[test]
@@ -908,7 +961,11 @@ CREATE TABLE game_erogamescape_links (
                     ..window("Unknown", None)
                 },
             ];
-            assert!(update_latest_titles(&mut db, &flag, &games, &windows, &processes).unwrap());
+            assert!(
+                update_latest_titles(&mut db, &flag, &games, &windows, &processes)
+                    .unwrap()
+                    .0
+            );
             let latest = |db: &Connection, path: &str| {
                 db.query_row(
                     "SELECT latest_window_title FROM games WHERE executable_path = ?1",
@@ -920,7 +977,11 @@ CREATE TABLE game_erogamescape_links (
             assert_eq!(latest(&db, r"C:\Games\game.exe"), "Original");
             assert_eq!(latest(&db, r"C:\Games\other.exe"), "Other latest");
             windows[2].exe_path_error = Some(ExecutablePathError::ProcessUnavailable);
-            assert!(!update_latest_titles(&mut db, &flag, &games, &windows, &processes).unwrap());
+            assert!(
+                !update_latest_titles(&mut db, &flag, &games, &windows, &processes)
+                    .unwrap()
+                    .0
+            );
             assert_eq!(latest(&db, r"C:\Games\game.exe"), "Latest");
         }
 
@@ -956,7 +1017,7 @@ CREATE TABLE game_erogamescape_links (
             })
             .unwrap();
             assert_eq!(result.games.len(), 1);
-            assert_eq!(result.games[0].title, "Game");
+            assert_eq!(result.games[0].title.as_deref(), Some("Game"));
             assert!(result.incomplete);
         }
 
@@ -1017,7 +1078,7 @@ CREATE TABLE game_erogamescape_links (
             )
             .unwrap();
             assert_eq!(result.games.len(), 1);
-            assert_eq!(result.games[0].title, "Current process");
+            assert_eq!(result.games[0].title.as_deref(), Some("Current process"));
         }
 
         #[test]
@@ -1200,8 +1261,14 @@ CREATE TABLE game_erogamescape_links (
             insert_game(&mut db, &flag, r"C:\Games\one.exe", "One").unwrap();
             insert_game(&mut db, &flag, r"C:\Games\two.exe", "Two").unwrap();
             let games = read_games(&db).unwrap();
-            let first = games.iter().find(|game| game.title == "One").unwrap();
-            let second = games.iter().find(|game| game.title == "Two").unwrap();
+            let first = games
+                .iter()
+                .find(|game| game.title.as_deref() == Some("One"))
+                .unwrap();
+            let second = games
+                .iter()
+                .find(|game| game.title.as_deref() == Some("Two"))
+                .unwrap();
 
             db.execute(
                 "INSERT INTO game_playtime_mode_overrides (game_id, mode)
@@ -1459,7 +1526,7 @@ CREATE TABLE game_erogamescape_links (
         fn serializes_game_identifier_as_game_id() {
             let game = Game {
                 game_id: "game-id".to_owned(),
-                title: "Game".to_owned(),
+                title: Some("Game".to_owned()),
                 executable_path: r"C:\Games\game.exe".to_owned(),
                 registered_at: "2026-01-01 00:00:00".to_owned(),
             };
@@ -1482,8 +1549,8 @@ CREATE TABLE game_erogamescape_links (
             .unwrap();
             let games = read_games(&db).unwrap();
             assert_eq!(games.len(), 2);
-            assert_eq!(games[0].title, "Second");
-            assert_eq!(games[1].title, "Preferred");
+            assert_eq!(games[0].title.as_deref(), Some("Second"));
+            assert_eq!(games[1].title.as_deref(), Some("Preferred"));
             assert_eq!(games[1].executable_path, r"C:\Games\one.exe");
             assert!(!games[1].game_id.is_empty());
             assert!(!games[1].registered_at.is_empty());
@@ -1492,7 +1559,83 @@ CREATE TABLE game_erogamescape_links (
                 [r"C:\Games\one.exe"],
             )
             .unwrap();
-            assert_eq!(read_games(&db).unwrap()[1].title, "Original");
+            assert_eq!(
+                read_games(&db).unwrap()[1].title.as_deref(),
+                Some("Original")
+            );
+        }
+
+        #[test]
+        fn linked_titles_are_trimmed_and_missing_titles_do_not_block_other_games() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let game_id = insert_game(&mut db, &flag, r"C:\Games\one.exe", " Registered ")
+                .unwrap()
+                .unwrap();
+            let other_id = insert_game(&mut db, &flag, r"C:\Games\two.exe", "タイトル不明")
+                .unwrap()
+                .unwrap();
+            db.execute("INSERT INTO erogamescape_games (erogamescape_game_id, game_name) VALUES (1, '　Linked　')", []).unwrap();
+            db.execute(
+                "INSERT INTO game_erogamescape_links VALUES (?1, 1)",
+                [&game_id],
+            )
+            .unwrap();
+            let title = |db: &Connection| {
+                read_games(db)
+                    .unwrap()
+                    .into_iter()
+                    .find(|game| game.game_id == game_id)
+                    .unwrap()
+                    .title
+            };
+            assert_eq!(title(&db).as_deref(), Some("Linked"));
+            db.execute(
+                "UPDATE games SET user_title = '  User  ' WHERE game_id = ?1",
+                [&game_id],
+            )
+            .unwrap();
+            assert_eq!(title(&db).as_deref(), Some("User"));
+            db.execute("UPDATE games SET user_title = '　', registered_window_title = '　', latest_window_title = ' Latest ' WHERE game_id = ?1", [&game_id]).unwrap();
+            db.execute(
+                "UPDATE erogamescape_games SET game_name = '　' WHERE erogamescape_game_id = 1",
+                [],
+            )
+            .unwrap();
+            assert_eq!(title(&db).as_deref(), Some("Latest"));
+            db.execute(
+                "UPDATE games SET latest_window_title = '　' WHERE game_id = ?1",
+                [&game_id],
+            )
+            .unwrap();
+            let games = read_games(&db).unwrap();
+            assert_eq!(
+                games
+                    .iter()
+                    .find(|game| game.game_id == game_id)
+                    .unwrap()
+                    .title,
+                None
+            );
+            assert_eq!(
+                games
+                    .iter()
+                    .find(|game| game.game_id == other_id)
+                    .unwrap()
+                    .title
+                    .as_deref(),
+                Some("タイトル不明")
+            );
+            let running = find_running_games(
+                games,
+                &[processes::ProcessInfo {
+                    id: 1,
+                    name: "one.exe".into(),
+                }],
+                |_| Ok(r"C:\Games\one.exe".into()),
+            )
+            .unwrap();
+            assert_eq!(running.games.len(), 1);
+            assert_eq!(running.games[0].title, None);
         }
 
         #[test]
@@ -1526,7 +1669,7 @@ CREATE TABLE game_erogamescape_links (
             .unwrap();
 
             let game = read_games_for_display(&mut db).unwrap().remove(0);
-            assert_eq!(game.title, "Displayed title");
+            assert_eq!(game.title.as_deref(), Some("Displayed title"));
             assert_eq!(game.furigana.as_deref(), Some("ふりがな"));
             assert_eq!(game.release_date.as_deref(), Some("2026-04-15"));
             assert_eq!(game.last_played_at.as_deref(), Some("2026-03-01T12:00:00Z"));
@@ -1578,7 +1721,10 @@ CREATE TABLE game_erogamescape_links (
             insert_game(&mut db, &flag, path, "One").unwrap();
             insert_game(&mut db, &flag, r"C:\Games\two.exe", "Two").unwrap();
             let games = read_games(&db).unwrap();
-            let first = games.iter().find(|game| game.title == "One").unwrap();
+            let first = games
+                .iter()
+                .find(|game| game.title.as_deref() == Some("One"))
+                .unwrap();
             assert!(remove_game(&mut db, &flag, &first.game_id).unwrap());
             assert!(!remove_game(&mut db, &flag, &first.game_id).unwrap());
             assert_eq!(read_games(&db).unwrap().len(), 1);
@@ -1684,7 +1830,7 @@ CREATE TABLE game_erogamescape_links (
             let games = read_games(&db).unwrap();
             assert_eq!(games.len(), 1);
             assert_eq!(games[0].game_id, game_id);
-            assert_eq!(games[0].title, "Game");
+            assert_eq!(games[0].title.as_deref(), Some("Game"));
             drop(db);
             std::fs::remove_file(path).unwrap();
         }
@@ -1721,8 +1867,11 @@ pub(crate) fn background_mute_games(
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn audio_game_titles(app: &tauri::AppHandle) -> GameResult<Vec<Game>> {
-    background_mute_storage::audio_game_titles(app)
+pub(crate) fn audio_game_title(
+    app: &tauri::AppHandle,
+    game_id: &str,
+) -> GameResult<Option<String>> {
+    background_mute_storage::audio_game_title(app, game_id)
 }
 
 #[tauri::command]

@@ -435,6 +435,8 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE games (game_id TEXT, user_title TEXT, registered_window_title TEXT,
              latest_window_title TEXT, executable_path TEXT, registered_at TEXT);
+             CREATE TABLE game_erogamescape_links (game_id TEXT, erogamescape_game_id INTEGER);
+             CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, game_name TEXT);
              CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER, activity_minutes BLOB);
              INSERT INTO games VALUES ('a', NULL, 'Alpha', NULL, 'a.exe', '2026-01-01');
              INSERT INTO games VALUES ('z', NULL, 'Zeta', NULL, 'z.exe', '2026-01-01');
@@ -459,11 +461,36 @@ mod tests {
     }
 
     #[test]
+    fn history_keeps_games_without_titles() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE games (game_id TEXT, user_title TEXT, registered_window_title TEXT,
+             latest_window_title TEXT, executable_path TEXT, registered_at TEXT);
+             CREATE TABLE game_erogamescape_links (game_id TEXT, erogamescape_game_id INTEGER);
+             CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, game_name TEXT);
+             CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER, activity_minutes BLOB);
+             INSERT INTO games VALUES ('missing', NULL, '　', NULL, 'a.exe', '2026-01-01');
+             INSERT INTO games VALUES ('other', NULL, 'Other', NULL, 'b.exe', '2026-01-01');
+             INSERT INTO daily_playtimes VALUES ('missing', '2026-01-01', 10, zeroblob(180));
+             INSERT INTO daily_playtimes VALUES ('other', '2026-01-01', 20, zeroblob(180));",
+        ).unwrap();
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let history = read_history(&mut db, None, None, today).unwrap();
+        assert_eq!(history.activities.len(), 2);
+        assert_eq!(history.activities[1].title, None);
+        let history = read_history(&mut db, Some("missing"), None, today).unwrap();
+        assert_eq!(history.game.unwrap().title, None);
+        assert_eq!(history.activities[0].title, None);
+    }
+
+    #[test]
     fn history_uses_saved_records_for_latest_date_and_totals() {
         let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE games (game_id TEXT, user_title TEXT, registered_window_title TEXT,
              latest_window_title TEXT, executable_path TEXT, registered_at TEXT);
+             CREATE TABLE game_erogamescape_links (game_id TEXT, erogamescape_game_id INTEGER);
+             CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, game_name TEXT);
              CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER, activity_minutes BLOB);
              INSERT INTO games VALUES ('a', NULL, 'Alpha', NULL, 'a.exe', '2026-01-01');
              INSERT INTO games VALUES ('b', NULL, 'Beta', NULL, 'b.exe', '2026-01-01');
@@ -485,7 +512,7 @@ mod tests {
         let all = read_history(&mut db, None, None, today).unwrap();
         assert_eq!(all.date, "2026-01-03");
         assert_eq!(all.activities.len(), 1);
-        assert_eq!(all.activities[0].title, "Beta");
+        assert_eq!(all.activities[0].title.as_deref(), Some("Beta"));
         let game = read_history(&mut db, Some("a"), None, today).unwrap();
         assert_eq!(game.date, "2026-01-02");
         assert_eq!(game.game.unwrap().total_seconds, 70);

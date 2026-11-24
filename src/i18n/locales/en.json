@@ -175,6 +175,7 @@
   },
   "games": {
     "title": "Games",
+    "unknownTitle": "Unknown title",
     "loading": "Loading games.",
     "empty": "No games have been registered.",
     "loadError": "Could not load games. Check the database and reopen the game list.",

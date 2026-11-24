@@ -89,6 +89,24 @@ impl AudioNotices {
     }
 
     #[cfg(target_os = "windows")]
+    pub(crate) fn update_manual_review_title(
+        &self,
+        executable_path: &str,
+        session_identifier: &str,
+        title: &str,
+    ) -> Result<(), String> {
+        let mut state = self.0.lock().map_err(|error| error.to_string())?;
+        if let Some(notice) = state.notices.iter_mut().find(|notice| {
+            notice.kind == AudioNoticeKind::ManualReview
+                && notice.executable_path == executable_path
+                && notice.session_identifier.as_deref() == Some(session_identifier)
+        }) {
+            notice.executable_name = title.to_owned();
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
     pub(crate) fn clear_manual_review(
         &self,
         executable_path: &str,
@@ -140,7 +158,7 @@ impl AudioNotices {
         Ok(())
     }
 
-    fn list(&self) -> Result<Vec<AudioNotice>, String> {
+    pub(crate) fn list(&self) -> Result<Vec<AudioNotice>, String> {
         Ok(self
             .0
             .lock()

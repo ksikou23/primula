@@ -134,13 +134,13 @@ export function ActivityChart({ activities, settings, toolbarContent, preserveCe
             <div key={row.gameId} className="mb-4">
               <div className="sticky left-0 flex w-fit max-w-full flex-col text-sm"
                 style={{ maxWidth: viewport ? `${viewport.width}px` : "100%" }}>
-                <span className="min-w-0 truncate font-medium" title={row.title}>{row.title}</span>
+                <span className="min-w-0 truncate font-medium" title={row.title ?? t("games.unknownTitle")}>{row.title ?? t("games.unknownTitle")}</span>
                 <span className="text-muted-foreground">{t("history.dailyTotal", {
                   time: formatPlaytime(row.playtimeSeconds, settings, t),
                 })}</span>
               </div>
               <svg className="mt-1 block h-7 w-full rounded-sm ring-1 ring-border" viewBox="0 0 1440 28" preserveAspectRatio="none"
-                role="img" aria-label={t("history.chartFor", { title: row.title })}
+                role="img" aria-label={t("history.chartFor", { title: row.title ?? t("games.unknownTitle") })}
                 onPointerMove={(event) => showTooltip(event, row.ranges)}
                 onPointerLeave={() => setTooltip(null)}>
                 <rect width="1440" height="28" rx="2" className="fill-muted" />

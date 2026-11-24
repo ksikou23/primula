@@ -4,7 +4,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use super::GameResult as StorageResult;
 use super::storage::{database_path, open_audio_database, open_existing_database, read_games};
-use super::{BackgroundMuteGame, Game, GameBackgroundMuteOverride};
+use super::{BackgroundMuteGame, GameBackgroundMuteOverride};
 
 fn read_overrides(connection: &Connection) -> StorageResult<Vec<GameBackgroundMuteOverride>> {
     let mut statement = connection.prepare(
@@ -74,16 +74,22 @@ pub(super) fn audio_games(
     read_audio_games(&connection, global_enabled, global_delay_seconds)
 }
 
-pub(super) fn audio_game_titles(app: &tauri::AppHandle) -> StorageResult<Vec<Game>> {
-    audio_game_titles_at(&database_path(app)?)
+pub(super) fn audio_game_title(
+    app: &tauri::AppHandle,
+    game_id: &str,
+) -> StorageResult<Option<String>> {
+    audio_game_title_at(&database_path(app)?, game_id)
 }
 
-fn audio_game_titles_at(path: &Path) -> StorageResult<Vec<Game>> {
+fn audio_game_title_at(path: &Path, game_id: &str) -> StorageResult<Option<String>> {
     if !path.try_exists()? {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let (connection, _) = open_audio_database(path)?;
-    read_games(&connection)
+    Ok(read_games(&connection)?
+        .into_iter()
+        .find(|game| game.game_id == game_id)
+        .and_then(|game| game.title))
 }
 
 fn game_exists(transaction: &Transaction<'_>, game_id: &str) -> StorageResult<bool> {
@@ -204,8 +210,65 @@ mod tests {
     fn missing_game_database_has_no_titles_and_is_not_created() {
         let path =
             std::env::temp_dir().join(format!("primula-games-{}.sqlite3", uuid::Uuid::new_v4()));
-        assert!(audio_game_titles_at(&path).unwrap().is_empty());
+        assert!(audio_game_title_at(&path, "game").unwrap().is_none());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn audio_game_title_reflects_link_changes_and_missing_titles() {
+        let path =
+            std::env::temp_dir().join(format!("primula-games-{}.sqlite3", uuid::Uuid::new_v4()));
+        drop(Connection::open(&path).unwrap());
+        let (db, _) = open_audio_database(&path).unwrap();
+        db.execute_batch(
+            "INSERT INTO games (game_id, executable_path, registered_window_title)
+             VALUES ('game', 'C:\\Games\\game.exe', 'Registered');
+             INSERT INTO erogamescape_games (erogamescape_game_id, game_name) VALUES (1, 'Linked');",
+        ).unwrap();
+        assert_eq!(
+            audio_game_title_at(&path, "game").unwrap().as_deref(),
+            Some("Registered")
+        );
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(audio_game_title_at(&path, "game").is_err());
+        db.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(
+            audio_game_title_at(&path, "game").unwrap().as_deref(),
+            Some("Registered")
+        );
+        db.execute("INSERT INTO game_erogamescape_links VALUES ('game', 1)", [])
+            .unwrap();
+        assert_eq!(
+            audio_game_title_at(&path, "game").unwrap().as_deref(),
+            Some("Linked")
+        );
+        db.execute(
+            "UPDATE erogamescape_games SET game_name = 'Updated' WHERE erogamescape_game_id = 1",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            audio_game_title_at(&path, "game").unwrap().as_deref(),
+            Some("Updated")
+        );
+        db.execute(
+            "DELETE FROM game_erogamescape_links WHERE game_id = 'game'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            audio_game_title_at(&path, "game").unwrap().as_deref(),
+            Some("Registered")
+        );
+        db.execute(
+            "UPDATE games SET registered_window_title = '　' WHERE game_id = 'game'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(audio_game_title_at(&path, "game").unwrap(), None);
+        assert_eq!(audio_game_title_at(&path, "missing").unwrap(), None);
+        drop(db);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

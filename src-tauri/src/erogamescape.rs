@@ -637,6 +637,7 @@ fn commit_games_with_thumbnails(
             Ok(())
         })
     })?;
+    notify_game_titles_changed(app);
     if !affected.is_empty() {
         if let Err(error) = app.emit("thumbnail-invalidated", &affected) {
             eprintln!("Failed to notify thumbnail invalidation: {error}");
@@ -646,6 +647,12 @@ fn commit_games_with_thumbnails(
         thumbnail::refresh_in_background(app.clone(), game_id);
     }
     Ok(())
+}
+
+fn notify_game_titles_changed(app: &tauri::AppHandle) {
+    if let Err(error) = app.emit("game-titles-changed", ()) {
+        eprintln!("Failed to notify game title changes: {error}");
+    }
 }
 
 fn missing_brand_ids(connection: &Connection, games: &[RemoteGame]) -> Result<Vec<i64>, String> {
@@ -680,16 +687,40 @@ pub(crate) async fn get_erogamescape_link(
     game_id: String,
 ) -> Result<LinkInfo, String> {
     let connection = database(&app)?;
-    connection.query_row(
-        "SELECT COALESCE(CASE WHEN TRIM(g.latest_window_title) != '' THEN g.latest_window_title END,
-                         CASE WHEN TRIM(g.registered_window_title) != '' THEN g.registered_window_title END, ''),
-                e.game_name, e.erogamescape_game_id
+    read_link_info(&connection, &game_id)
+}
+
+fn read_link_info(connection: &Connection, game_id: &str) -> Result<LinkInfo, String> {
+    connection
+        .query_row(
+            "SELECT g.user_title, e.game_name, g.registered_window_title,
+                g.latest_window_title, e.erogamescape_game_id
          FROM games g
          LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
          LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
          WHERE g.game_id = ?1",
-        [game_id], |row| Ok(LinkInfo { search_title: row.get(0)?, linked_title: row.get(1)?, linked_id: row.get(2)? }),
-    ).optional().map_err(|e| e.to_string())?.ok_or_else(|| "not_found".into())
+            [game_id],
+            |row| {
+                let user: Option<String> = row.get(0)?;
+                let linked: Option<String> = row.get(1)?;
+                let registered: Option<String> = row.get(2)?;
+                let latest: Option<String> = row.get(3)?;
+                Ok(LinkInfo {
+                    search_title: crate::games::select_title(&[
+                        linked.as_deref(),
+                        user.as_deref(),
+                        registered.as_deref(),
+                        latest.as_deref(),
+                    ])
+                    .unwrap_or_default(),
+                    linked_title: linked,
+                    linked_id: row.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "not_found".into())
 }
 
 #[tauri::command]
@@ -707,6 +738,7 @@ pub(crate) async fn unlink_erogamescape(
             .map_err(|e| e.to_string())?;
         Ok(())
     })?;
+    notify_game_titles_changed(&app);
     thumbnail::refresh_in_background(app, game_id);
     Ok(())
 }
@@ -877,6 +909,55 @@ mod tests {
             .execute_batch(crate::games::storage::EROGAMESCAPE_SCHEMA)
             .unwrap();
         connection
+    }
+
+    #[test]
+    fn search_title_uses_link_user_registered_then_latest_without_placeholder() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(
+            "CREATE TABLE games (game_id TEXT, user_title TEXT, registered_window_title TEXT, latest_window_title TEXT);
+             CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, game_name TEXT);
+             CREATE TABLE game_erogamescape_links (game_id TEXT, erogamescape_game_id INTEGER);
+             INSERT INTO games VALUES ('local', ' User ', ' Registered ', ' Latest ');
+             INSERT INTO erogamescape_games VALUES (1, '　Linked (Edition)　');
+             INSERT INTO game_erogamescape_links VALUES ('local', 1);",
+        ).unwrap();
+        assert_eq!(
+            read_link_info(&connection, "local").unwrap().search_title,
+            "Linked (Edition)"
+        );
+        connection
+            .execute("UPDATE erogamescape_games SET game_name = '　'", [])
+            .unwrap();
+        assert_eq!(
+            read_link_info(&connection, "local").unwrap().search_title,
+            "User"
+        );
+        connection
+            .execute("UPDATE games SET user_title = '　'", [])
+            .unwrap();
+        assert_eq!(
+            read_link_info(&connection, "local").unwrap().search_title,
+            "Registered"
+        );
+        connection
+            .execute("UPDATE games SET registered_window_title = '　'", [])
+            .unwrap();
+        assert_eq!(
+            read_link_info(&connection, "local").unwrap().search_title,
+            "Latest"
+        );
+        connection
+            .execute("UPDATE games SET latest_window_title = '　'", [])
+            .unwrap();
+        assert_eq!(
+            read_link_info(&connection, "local").unwrap().search_title,
+            ""
+        );
+        assert_eq!(
+            read_link_info(&connection, "missing").err().as_deref(),
+            Some("not_found")
+        );
     }
 
     #[test]
