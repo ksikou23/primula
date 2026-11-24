@@ -176,7 +176,7 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
 
   return (
     <section className="mx-auto w-full max-w-3xl space-y-6">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex min-h-8 items-start justify-between gap-4">
         <Button type="button" variant="outline" size="sm" onClick={onBack}>
           <ArrowLeft aria-hidden="true" />
           {backLabel}
@@ -223,13 +223,15 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
         </p>
       )}
       {showSavedError && <p role="alert" className="text-sm text-destructive">{t("history.autoUpdateError")}</p>}
-      {total.status === "loaded" ? (
-        <p className="text-sm text-muted-foreground">
-          {t("playtime.total", { time: formatPlaytime(total.seconds, total.settings, t) })}
-        </p>
-      ) : total.status === "error" ? (
-        <p role="alert" className="text-sm text-destructive">{t("history.totalLoadError")}</p>
-      ) : null}
+      <div className="min-h-5 text-sm">
+        {total.status === "loaded" ? (
+          <p className="text-muted-foreground">
+            {t("playtime.total", { time: formatPlaytime(total.seconds, total.settings, t) })}
+          </p>
+        ) : total.status === "error" ? (
+          <p role="alert" className="text-destructive">{t("history.totalLoadError")}</p>
+        ) : null}
+      </div>
       <PlaytimeHistory gameId={gameId} saved={saved} />
       </>}
     </section>
