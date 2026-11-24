@@ -8,11 +8,12 @@ import type { DailyActivity } from "./PlaytimeHistory";
 
 type Tooltip = { range: ActivityRange; x: number; y: number };
 
-export function ActivityChart({ activities, settings, toolbarContent, preserveCenterOnResize = false }: {
+export function ActivityChart({ activities, settings, toolbarContent, preserveCenterOnResize = false, showGameTitles = true }: {
   activities: DailyActivity[];
   settings: PlaytimeSettings;
   toolbarContent?: ReactNode;
   preserveCenterOnResize?: boolean;
+  showGameTitles?: boolean;
 }) {
   const { t } = useTranslation();
   const [zoom, setZoom] = useState(1);
@@ -134,7 +135,7 @@ export function ActivityChart({ activities, settings, toolbarContent, preserveCe
             <div key={row.gameId} className="mb-4">
               <div className="sticky left-0 flex w-fit max-w-full flex-col text-sm"
                 style={{ maxWidth: viewport ? `${viewport.width}px` : "100%" }}>
-                <span className="min-w-0 truncate font-medium" title={row.title ?? t("games.unknownTitle")}>{row.title ?? t("games.unknownTitle")}</span>
+                {showGameTitles && <span className="min-w-0 truncate font-medium" title={row.title ?? t("games.unknownTitle")}>{row.title ?? t("games.unknownTitle")}</span>}
                 <span className="text-muted-foreground">{t("history.dailyTotal", {
                   time: formatPlaytime(row.playtimeSeconds, settings, t),
                 })}</span>

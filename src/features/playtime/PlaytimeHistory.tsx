@@ -165,6 +165,7 @@ export function PlaytimeHistory({ gameId, saved, preserveCenterOnResize = false 
       {current && current.history.activities.length > 0 ? (
         <ActivityChart key={selectedDate} activities={current.history.activities} settings={current.settings}
           preserveCenterOnResize={preserveCenterOnResize}
+          showGameTitles={gameId === undefined}
           toolbarContent={<PlaytimeHistoryDateSelector selectedDate={selectedDate} dates={dates} today={today}
             onSelectDate={selectDate} />} />
       ) : (
