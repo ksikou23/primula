@@ -169,7 +169,7 @@ pub(crate) mod storage {
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 7;
+    const SCHEMA_VERSION: i64 = 8;
 
     pub(crate) const EROGAMESCAPE_SCHEMA: &str = "
 CREATE TABLE erogamescape_brands (
@@ -193,6 +193,8 @@ CREATE TABLE erogamescape_games (
     booth_subdomain TEXT,
     booth_id TEXT,
     vndb_id TEXT,
+    model TEXT,
+    erogame INTEGER CHECK (erogame IN (0, 1)),
     FOREIGN KEY (erogamescape_brand_id) REFERENCES erogamescape_brands(erogamescape_brand_id)
 );
 CREATE TABLE game_erogamescape_links (
@@ -256,16 +258,23 @@ CREATE TABLE game_erogamescape_links (
                 )?;
                 transaction.execute_batch(BACKGROUND_MUTE_OVERRIDE_SCHEMA)?;
                 transaction.execute_batch(EROGAMESCAPE_SCHEMA)?;
-                transaction.execute_batch("PRAGMA user_version = 7;")?;
+                transaction.execute_batch("PRAGMA user_version = 8;")?;
             }
             5 => {
                 transaction.execute_batch(BACKGROUND_MUTE_OVERRIDE_SCHEMA)?;
                 transaction.execute_batch(EROGAMESCAPE_SCHEMA)?;
-                transaction.execute_batch("PRAGMA user_version = 7;")?;
+                transaction.execute_batch("PRAGMA user_version = 8;")?;
             }
             6 => {
                 transaction.execute_batch(EROGAMESCAPE_SCHEMA)?;
-                transaction.execute_batch("PRAGMA user_version = 7;")?;
+                transaction.execute_batch("PRAGMA user_version = 8;")?;
+            }
+            7 => {
+                transaction.execute_batch(
+                    "ALTER TABLE erogamescape_games ADD COLUMN model TEXT;
+                     ALTER TABLE erogamescape_games ADD COLUMN erogame INTEGER CHECK (erogame IN (0, 1));
+                     PRAGMA user_version = 8;",
+                )?;
             }
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
@@ -1141,7 +1150,7 @@ CREATE TABLE game_erogamescape_links (
                     row.get(0)
                 })
                 .unwrap();
-            assert_eq!(version, 7);
+            assert_eq!(version, SCHEMA_VERSION);
             assert_eq!(game_id, "game");
             assert_eq!(playtime_seconds, 123);
             assert_eq!(
@@ -1175,7 +1184,7 @@ CREATE TABLE game_erogamescape_links (
             assert_eq!(
                 db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
                     .unwrap(),
-                7
+                SCHEMA_VERSION
             );
             assert_eq!(
                 db.query_row(
@@ -1203,6 +1212,87 @@ CREATE TABLE game_erogamescape_links (
                 ).unwrap(),
                 3
             );
+        }
+
+        #[test]
+        fn migrates_schema_seven_and_preserves_games_history_and_links() {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(
+                "CREATE TABLE games (game_id TEXT PRIMARY KEY NOT NULL);
+                 CREATE TABLE daily_playtimes (game_id TEXT, playtime_seconds INTEGER);
+                 CREATE TABLE erogamescape_brands (erogamescape_brand_id INTEGER PRIMARY KEY, brand_name TEXT);
+                 CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER PRIMARY KEY, game_name TEXT);
+                 CREATE TABLE game_erogamescape_links (game_id TEXT, erogamescape_game_id INTEGER);
+                 INSERT INTO games VALUES ('game');
+                 INSERT INTO daily_playtimes VALUES ('game', 123);
+                 INSERT INTO erogamescape_brands VALUES (2, 'Brand');
+                 INSERT INTO erogamescape_games VALUES (5, 'Title');
+                 INSERT INTO game_erogamescape_links VALUES ('game', 5);
+                 PRAGMA user_version = 7;",
+            )
+            .unwrap();
+
+            let (db, _) = prepare_connection(db).unwrap();
+            assert_eq!(
+                db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                SCHEMA_VERSION
+            );
+            let data: (String, i64, String, String, Option<String>, Option<bool>) = db
+                .query_row(
+                    "SELECT g.game_id, p.playtime_seconds, e.game_name, b.brand_name, e.model, e.erogame
+                     FROM games g JOIN daily_playtimes p ON p.game_id = g.game_id
+                     JOIN game_erogamescape_links l ON l.game_id = g.game_id
+                     JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
+                     JOIN erogamescape_brands b ON b.erogamescape_brand_id = 2",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                data,
+                (
+                    "game".into(),
+                    123,
+                    "Title".into(),
+                    "Brand".into(),
+                    None,
+                    None
+                )
+            );
+        }
+
+        #[test]
+        fn failed_schema_seven_migration_rolls_back() {
+            let path =
+                std::env::temp_dir().join(format!("primula-test-{}.sqlite3", uuid::Uuid::new_v4()));
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER PRIMARY KEY, erogame INTEGER);
+                 INSERT INTO erogamescape_games VALUES (5, 1);
+                 PRAGMA user_version = 7;",
+            )
+            .unwrap();
+            assert!(prepare_connection(db).is_err());
+
+            let db = Connection::open(&path).unwrap();
+            assert_eq!(
+                db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                7
+            );
+            assert_eq!(
+                db.query_row(
+                    "SELECT erogame FROM erogamescape_games WHERE erogamescape_game_id = 5",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+                1
+            );
+            assert!(db.prepare("SELECT model FROM erogamescape_games").is_err());
+            drop(db);
+            std::fs::remove_file(path).unwrap();
         }
 
         #[test]
@@ -1238,7 +1328,9 @@ CREATE TABLE game_erogamescape_links (
             let db = Connection::open(&path).unwrap();
             db.execute_batch(
                 "CREATE TABLE games (game_id TEXT PRIMARY KEY NOT NULL);
-                 PRAGMA user_version = 6;",
+                 CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER PRIMARY KEY);
+                 INSERT INTO erogamescape_games VALUES (5);
+                 PRAGMA user_version = 7;",
             )
             .unwrap();
             drop(db);
@@ -1251,6 +1343,14 @@ CREATE TABLE game_erogamescape_links (
                 SCHEMA_VERSION
             );
             assert!(reader.is_readonly("main").unwrap());
+            let metadata: (Option<String>, Option<bool>) = reader
+                .query_row(
+                    "SELECT model, erogame FROM erogamescape_games WHERE erogamescape_game_id = 5",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(metadata, (None, None));
             drop(reader);
             std::fs::remove_file(path).unwrap();
         }

@@ -275,7 +275,7 @@ fn parse_search(html: &str, query: &str) -> Result<Vec<SearchResult>, String> {
     Ok(results)
 }
 
-const GAME_COLUMNS: [&str; 14] = [
+const GAME_COLUMNS: [&str; 16] = [
     "id",
     "brandname",
     "gamename",
@@ -290,6 +290,8 @@ const GAME_COLUMNS: [&str; 14] = [
     "booth_sub_domain",
     "booth_item_id",
     "vndb",
+    "model",
+    "erogame",
 ];
 const BRAND_COLUMNS: [&str; 4] = ["id", "brandname", "brandfurigana", "kind"];
 
@@ -452,6 +454,8 @@ struct RemoteGame {
     id: i64,
     brand_id: Option<i64>,
     fields: Vec<Option<String>>,
+    model: Option<String>,
+    erogame: Option<bool>,
 }
 
 fn optional(value: &str) -> Option<String> {
@@ -485,7 +489,7 @@ fn parse_games(rows: Vec<Vec<String>>) -> Result<Vec<RemoteGame>, String> {
             if brand_id.is_some_and(|id| id <= 0) {
                 return Err("Invalid brand ID".into());
             }
-            let mut fields: Vec<_> = row[2..].iter().map(|value| optional(value)).collect();
+            let mut fields: Vec<_> = row[2..14].iter().map(|value| optional(value)).collect();
             if fields[2].as_deref() == Some("2050-01-01") {
                 fields[2] = None;
             } else if let Some(date) = &fields[2] {
@@ -494,10 +498,18 @@ fn parse_games(rows: Vec<Vec<String>>) -> Result<Vec<RemoteGame>, String> {
             if fields[10].as_deref() == Some("0") {
                 fields[10] = None;
             }
+            let erogame = match row[15].as_str() {
+                "" => None,
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => return Err("Invalid erogame value".into()),
+            };
             Ok(RemoteGame {
                 id,
                 brand_id,
                 fields,
+                model: optional(&row[14]),
+                erogame,
             })
         })
         .collect()
@@ -537,18 +549,20 @@ fn save_game(connection: &Connection, game: &RemoteGame) -> Result<(), String> {
     connection.execute(
         "INSERT INTO erogamescape_games
          (erogamescape_game_id, erogamescape_brand_id, game_name, furigana, release_date,
-          dlsite_domain, dlsite_id, fanza_genre, fanza_subgenre, fanza_id, steam_id, booth_subdomain, booth_id, vndb_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+          dlsite_domain, dlsite_id, fanza_genre, fanza_subgenre, fanza_id, steam_id, booth_subdomain, booth_id, vndb_id,
+          model, erogame)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(erogamescape_game_id) DO UPDATE SET
          erogamescape_brand_id = excluded.erogamescape_brand_id, game_name = excluded.game_name,
          furigana = excluded.furigana, release_date = excluded.release_date,
          dlsite_domain = excluded.dlsite_domain, dlsite_id = excluded.dlsite_id,
          fanza_genre = excluded.fanza_genre, fanza_subgenre = excluded.fanza_subgenre,
          fanza_id = excluded.fanza_id, steam_id = excluded.steam_id,
-         booth_subdomain = excluded.booth_subdomain, booth_id = excluded.booth_id, vndb_id = excluded.vndb_id",
+         booth_subdomain = excluded.booth_subdomain, booth_id = excluded.booth_id, vndb_id = excluded.vndb_id,
+         model = excluded.model, erogame = excluded.erogame",
         params![game.id, game.brand_id, game.fields[0], game.fields[1], game.fields[2],
             game.fields[3], game.fields[4], game.fields[5], game.fields[6], game.fields[7],
-            game.fields[8], game.fields[9], game.fields[10], game.fields[11]],
+            game.fields[8], game.fields[9], game.fields[10], game.fields[11], game.model, game.erogame],
     ).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -1002,6 +1016,8 @@ mod tests {
         .unwrap();
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].fields[0].as_deref(), Some("CLANNAD"));
+        assert_eq!(games[0].model.as_deref(), Some("PC"));
+        assert_eq!(games[0].erogame, Some(false));
         let brands = parse_brands(
             state
                 .fetch_rows(
@@ -1195,6 +1211,71 @@ mod tests {
     }
 
     #[test]
+    fn game_model_and_erogame_are_saved_and_updated() {
+        let connection = test_database();
+        let mut row = vec![String::new(); GAME_COLUMNS.len()];
+        row[0] = "5".into();
+        for (model, erogame, expected) in [
+            ("PS5", "true", (Some("PS5"), Some(true))),
+            ("PC", "false", (Some("PC"), Some(false))),
+            ("", "", (None, None)),
+        ] {
+            row[14] = model.into();
+            row[15] = erogame.into();
+            let game = parse_games(vec![row.clone()]).unwrap().remove(0);
+            save_game(&connection, &game).unwrap();
+            let stored: (Option<String>, Option<bool>) = connection
+                .query_row(
+                    "SELECT model, erogame FROM erogamescape_games WHERE erogamescape_game_id = 5",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!((stored.0.as_deref(), stored.1), expected);
+        }
+    }
+
+    #[test]
+    fn invalid_erogame_rejects_batch_without_overwriting_saved_data() {
+        let mut connection = test_database();
+        connection
+            .execute_batch(
+                "INSERT INTO erogamescape_games (erogamescape_game_id, model, erogame)
+             VALUES (1, 'PC', 0), (2, 'PS4', 1);",
+            )
+            .unwrap();
+        let result = update_batches(
+            &mut connection,
+            &AtomicBool::new(false),
+            &Mutex::new(true),
+            |_, _, _| {
+                let mut first = vec![String::new(); GAME_COLUMNS.len()];
+                first[0] = "1".into();
+                first[14] = "PS5".into();
+                first[15] = "true".into();
+                let mut second = first.clone();
+                second[0] = "2".into();
+                second[15] = "invalid".into();
+                Ok(vec![first, second])
+            },
+            |connection, games, brands| {
+                commit_game_changes(connection, games, brands, None, |_| Ok(())).map(|_| ())
+            },
+        );
+        assert_eq!(result, Err("Invalid erogame value".into()));
+        for (id, expected) in [(1, ("PC", false)), (2, ("PS4", true))] {
+            let stored: (String, bool) = connection
+                .query_row(
+                    "SELECT model, erogame FROM erogamescape_games WHERE erogamescape_game_id = ?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!((stored.0.as_str(), stored.1), expected);
+        }
+    }
+
+    #[test]
     fn booth_id_zero_is_saved_as_null_and_other_ids_are_preserved() {
         let connection = test_database();
         let mut row = vec![String::new(); GAME_COLUMNS.len()];
@@ -1361,7 +1442,8 @@ mod tests {
             let tx = connection.transaction().unwrap();
             for id in 1..=1001 {
                 tx.execute(
-                        "INSERT INTO erogamescape_games (erogamescape_game_id, game_name) VALUES (?1, 'old')",
+                        "INSERT INTO erogamescape_games (erogamescape_game_id, game_name, model, erogame)
+                         VALUES (?1, 'old', 'PC', 0)",
                         [id],
                     ).unwrap();
             }
@@ -1382,6 +1464,8 @@ mod tests {
                 let mut row = vec![String::new(); GAME_COLUMNS.len()];
                 row[0] = ids[0].to_string();
                 row[2] = "updated".into();
+                row[14] = "PS5".into();
+                row[15] = "true".into();
                 Ok(vec![row])
             },
             |connection, games, brands| {
@@ -1390,15 +1474,19 @@ mod tests {
         );
         assert_eq!(result, Err("failed".into()));
         assert_eq!(calls, [("gamelist".into(), 1000), ("gamelist".into(), 1)]);
-        for (id, expected) in [(1, "updated"), (2, "old"), (1001, "old")] {
-            let name: String = connection
+        for (id, expected) in [
+            (1, ("updated", "PS5", true)),
+            (2, ("old", "PC", false)),
+            (1001, ("old", "PC", false)),
+        ] {
+            let stored: (String, String, bool) = connection
                 .query_row(
-                    "SELECT game_name FROM erogamescape_games WHERE erogamescape_game_id = ?1",
+                    "SELECT game_name, model, erogame FROM erogamescape_games WHERE erogamescape_game_id = ?1",
                     [id],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .unwrap();
-            assert_eq!(name, expected);
+            assert_eq!((stored.0.as_str(), stored.1.as_str(), stored.2), expected);
         }
     }
 
