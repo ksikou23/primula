@@ -115,6 +115,79 @@ it("shows brand, executable path, and game and brand links in order", async () =
   }
 });
 
+it("shows an initial brand while loading fresh data but waits for the dialog choices", async () => {
+  let resolveBrands!: (snapshot: BrandSnapshot) => void;
+  mocks.invoke.mockImplementation((command: string) => {
+    if (command === "get_game") return Promise.resolve(game);
+    if (command === "get_brands") return new Promise<BrandSnapshot>((resolve) => { resolveBrands = resolve; });
+    if (command === "get_erogamescape_link") return Promise.resolve({ linkedId: 123, linkedTitle: "Game Title" });
+    if (command === "list_playtime_games" || command === "list_game_background_mute_overrides") return Promise.resolve([]);
+    if (command === "get_background_mute_settings") return Promise.resolve({ delaySeconds: 0 });
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const openBrand = vi.fn();
+  try {
+    await act(async () => root.render(<GameDetailFeature gameId="game"
+      initialGame={{ ...game, initialBrand: { status: "assigned", brand: snapshot().brands[0] } }}
+      backLabel="Back" onBack={() => {}} onOpenBrand={openBrand} />));
+    const brandRow = container.querySelector("h1")!.nextElementSibling!;
+    expect(brandRow.textContent).toContain("Remote Brand");
+    await act(async () => { brandRow.querySelector<HTMLButtonElement>("button")!.click(); });
+    expect(openBrand).toHaveBeenCalledWith("erogamescape:10");
+    expect(container.querySelector('[aria-label="brands.openBrandPage"]')).not.toBeNull();
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="games.changeSettings"]')!.click(); });
+    const change = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      .find((item) => item.textContent === "brands.changeBrand")!;
+    await act(async () => { change.click(); });
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("brands.loading");
+    expect(dialog.textContent).not.toContain("Remote Brand");
+    const fresh = snapshot();
+    fresh.games[0].selection = { kind: "local", id: "local-1" };
+    fresh.games[0].effective = { kind: "local", id: "local-1" };
+    await act(async () => resolveBrands(fresh));
+    expect(brandRow.textContent).toContain("Local Brand");
+    expect(container.querySelector('[aria-label="brands.openBrandPage"]')).toBeNull();
+    expect(dialog.textContent).toContain("Local Brand");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("replaces initial unassigned data with a visible error if brand loading fails", async () => {
+  let rejectBrands!: (error: Error) => void;
+  mocks.invoke.mockImplementation((command: string) => {
+    if (command === "get_game") return Promise.resolve(game);
+    if (command === "get_brands") return new Promise<BrandSnapshot>((_, reject) => { rejectBrands = reject; });
+    if (command === "get_erogamescape_link") return Promise.resolve({ linkedId: 123, linkedTitle: "Game Title" });
+    if (command === "list_playtime_games" || command === "list_game_background_mute_overrides") return Promise.resolve([]);
+    if (command === "get_background_mute_settings") return Promise.resolve({ delaySeconds: 0 });
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<GameDetailFeature gameId="game"
+      initialGame={{ ...game, initialBrand: { status: "unassigned" } }}
+      backLabel="Back" onBack={() => {}} onOpenBrand={() => {}} />));
+    expect(container.textContent).toContain("brands.unassigned");
+    await act(async () => rejectBrands(new Error("load failed")));
+    expect(container.textContent).toContain("brands.loadError");
+    expect(container.textContent).not.toContain("brands.unassigned");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("keeps the path and game link available when brand loading fails", async () => {
   let brandLoadFailed = true;
   mocks.invoke.mockImplementation(async (command: string) => {

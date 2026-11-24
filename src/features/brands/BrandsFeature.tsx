@@ -6,19 +6,19 @@ import { ArrowLeft, Pencil, Plus, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { GameDetails } from "../games/GameDetailFeature";
+import type { GameDetails, InitialGameDetails } from "../games/GameDetailFeature";
 import { GamesFeature } from "../games/GamesFeature";
 import { useGameTitlesChanged } from "../games/useGameTitlesChanged";
 import { setVisibleThumbnailTargets } from "../games/useThumbnailCache";
 import { useErogamescapeUpdate } from "../settings/general/erogamescapeUpdate";
 import { BrandLink, BrandName } from "./BrandName";
-import { brandKey, sortBrands, type Brand, type BrandSnapshot } from "./brands";
+import { brandKey, gameBrandFromSnapshot, sortBrands, type Brand, type BrandSnapshot } from "./brands";
 
 type Game = GameDetails & { gameId: string };
 type Data = { brands: BrandSnapshot; games: Game[] };
 
 export function BrandsFeature({ onOpenGame, selectedBrand, onSelectBrand }: {
-  onOpenGame: (gameId: string, initialGame?: GameDetails) => void;
+  onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => void;
   selectedBrand: string | null;
   onSelectBrand: (key: string | null) => void;
 }) {
@@ -127,7 +127,8 @@ export function BrandsFeature({ onOpenGame, selectedBrand, onSelectBrand }: {
           <BrandLink key={brandKey(current)} brand={current} />
         </div>
         : <p role="alert" className="text-sm text-destructive">{t("brands.notFound")}</p>}
-      {(selectedBrand === "unassigned" || current) && <GamesFeature onOpenGame={onOpenGame} gameIds={selectedGameIds} />}
+      {(selectedBrand === "unassigned" || current) && <GamesFeature onOpenGame={(gameId, initialGame) => onOpenGame(gameId,
+        initialGame && { ...initialGame, initialBrand: gameBrandFromSnapshot(data.brands, gameId) })} gameIds={selectedGameIds} />}
     </> : <>
       <Button type="button" onClick={() => edit("new")}><Plus aria-hidden="true" />{t("brands.add")}</Button>
       {brands.length === 0 && (grouped.get("unassigned")?.length ?? 0) === 0 && <p className="text-sm text-muted-foreground">{t("brands.empty")}</p>}

@@ -7,14 +7,15 @@ import { Button } from "@/components/ui/button";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
 import { useErogamescapeUpdate } from "../settings/general/erogamescapeUpdate";
 import { BrandLink, BrandName } from "../brands/BrandName";
-import { brandKey, sortBrands, type BrandSelection, type BrandSnapshot } from "../brands/brands";
+import { brandKey, gameBrandFromSnapshot, sortBrands, type BrandSelection, type BrandSnapshot, type InitialGameBrand } from "../brands/brands";
 import { ErogamescapeLink } from "./ErogamescapeLink";
 
-export function GameMetadata({ gameId, revision, executablePath, initialLinkedId, brandDialogOpen, onBrandDialogOpenChange, onOpenBrand }: {
+export function GameMetadata({ gameId, revision, executablePath, initialLinkedId, initialBrand, brandDialogOpen, onBrandDialogOpenChange, onOpenBrand }: {
   gameId: string;
   revision: number;
   executablePath: string;
   initialLinkedId: number | null;
+  initialBrand?: InitialGameBrand;
   brandDialogOpen: boolean;
   onBrandDialogOpenChange: (open: boolean) => void;
   onOpenBrand: (key: string) => void;
@@ -23,6 +24,7 @@ export function GameMetadata({ gameId, revision, executablePath, initialLinkedId
   const titles = useGameTitlesChanged();
   const { update } = useErogamescapeUpdate();
   const [snapshot, setSnapshot] = useState<BrandSnapshot | null>(null);
+  const [initial] = useState(initialBrand);
   const [error, setError] = useState(false);
   const [saveError, setSaveError] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -63,20 +65,20 @@ export function GameMetadata({ gameId, revision, executablePath, initialLinkedId
   }
 
   const game = snapshot?.games.find((item) => item.gameId === gameId);
-  const effectiveKey = game?.effective ? brandKey(game.effective) : null;
-  const effective = effectiveKey ? snapshot?.brands.find((item) => brandKey(item) === effectiveKey) : null;
+  const displayedBrand = error ? undefined : snapshot ? gameBrandFromSnapshot(snapshot, gameId) : initial;
+  const effective = displayedBrand?.status === "assigned" ? displayedBrand.brand : null;
   const sorted = sortBrands(snapshot?.brands ?? [], i18n.resolvedLanguage ?? i18n.language, t("brands.unknownName"));
 
   return <>
     <div className="space-y-1 text-sm">
       {error ? <div role="alert" className="text-destructive">
         {t("brands.loadError")} <Button type="button" variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>{t("audio.retry")}</Button>
-      </div> : !game ? <p className="text-muted-foreground">{t("brands.loading")}</p> :
+      </div> : !displayedBrand ? <p className="text-muted-foreground">{t("brands.loading")}</p> :
         <div className="flex flex-wrap items-center gap-2">
           <span>{t("brands.gameBrand")}:</span>
           {effective ? <button type="button" className="min-w-0 max-w-full rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring"
             onClick={() => onOpenBrand(brandKey(effective))}><BrandName brand={effective} nameClassName="underline underline-offset-4" /></button>
-            : <span>{t(effectiveKey ? "brands.notFound" : "brands.unassigned")}</span>}
+            : <span>{t(displayedBrand.status === "not_found" ? "brands.notFound" : "brands.unassigned")}</span>}
         </div>}
       <Dialog.Root open={brandDialogOpen} onOpenChange={(value) => {
         if (!saving) {

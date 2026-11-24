@@ -142,7 +142,9 @@ it("lists local and used remote brands, groups unassigned games and opens a game
     expect(openGame).not.toHaveBeenCalled();
     const game = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Game Two")!;
     await act(async () => { game.click(); });
-    expect(openGame).toHaveBeenCalledWith("two", { title: "Game Two", executablePath: "two.exe", linkedId: null });
+    expect(openGame).toHaveBeenCalledWith("two", {
+      title: "Game Two", executablePath: "two.exe", linkedId: null, initialBrand: { status: "unassigned" },
+    });
   } finally {
     await act(async () => root.unmount());
     container.remove();

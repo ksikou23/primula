@@ -9,6 +9,7 @@ import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { PlaytimeHistory } from "../playtime/PlaytimeHistory";
 import { formatPlaytime, type PlaytimeSettings } from "../playtime/playtime";
 import { usePlaytimeSaved } from "../playtime/usePlaytimeSaved";
+import type { InitialGameBrand } from "../brands/brands";
 import { GameSettings } from "./GameSettings";
 import { GameMetadata } from "./GameMetadata";
 import { GameRunningBadge } from "./GameRunningBadge";
@@ -18,6 +19,7 @@ import { useGameLaunch } from "./useGameLaunch";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
 export type GameDetails = { title: string | null; executablePath: string; linkedId: number | null };
+export type InitialGameDetails = GameDetails & { initialBrand?: InitialGameBrand };
 type GameState = { status: "loading" } | { status: "error"; error: unknown } |
   ({ status: "loaded" } & GameDetails);
 type TotalState = { status: "loading" } | { status: "error"; error: unknown } |
@@ -55,7 +57,7 @@ function GameDetailTitle({ title }: { title: string }) {
 
 export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOpenBrand }: {
   gameId: string;
-  initialGame?: GameDetails;
+  initialGame?: InitialGameDetails;
   backLabel: string;
   onBack: () => void;
   onOpenBrand: (key: string) => void;
@@ -67,7 +69,7 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
   const [gameRetry, setGameRetry] = useState(0);
   const [totalRetry, setTotalRetry] = useState(0);
   const [game, setGame] = useState<GameState>({ status: "loading" });
-  const [lastGame, setLastGame] = useState<(GameDetails & { gameId: string }) | null>(
+  const [lastGame, setLastGame] = useState<(GameDetails & { gameId: string; initialBrand?: InitialGameBrand }) | null>(
     () => initialGame ? { ...initialGame, gameId } : null,
   );
   const [deleted, setDeleted] = useState(false);
@@ -197,6 +199,7 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
               <GameDetailTitle title={lastGame.title ?? t("games.unknownTitle")} />
               {showGame && <GameMetadata gameId={gameId} revision={linkRevision}
                 executablePath={lastGame.executablePath} initialLinkedId={lastGame.linkedId}
+                initialBrand={lastGame.initialBrand}
                 brandDialogOpen={brandDialogOpen} onBrandDialogOpenChange={setBrandDialogOpen}
                 onOpenBrand={onOpenBrand} />}
               <div className="space-y-1">

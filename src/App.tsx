@@ -12,8 +12,10 @@ import { featureRegistry, type FeatureId } from "./features/featureRegistry";
 import { PlaytimeNotifications } from "./features/playtime/PlaytimeNotifications";
 import { AudioNotifications } from "./features/audio/AudioNotifications";
 import { SettingsNotifications } from "./features/settings/SettingsNotifications";
-import { GameDetailFeature, type GameDetails } from "./features/games/GameDetailFeature";
+import { GameDetailFeature, type InitialGameDetails } from "./features/games/GameDetailFeature";
+import { gameBrandFromSnapshot, type BrandSnapshot } from "./features/brands/brands";
 import { useThumbnailCache } from "./features/games/useThumbnailCache";
+import { useGameTitlesChanged } from "./features/games/useGameTitlesChanged";
 import { ErogamescapeUpdateDialog } from "./features/settings/general/ErogamescapeUpdateDialog";
 import {
   dismissOperationError, refreshErogamescapeUpdateStatus, useErogamescapeUpdate,
@@ -22,7 +24,7 @@ import "./App.css";
 
 type Screen =
   | { type: "feature"; feature: FeatureId }
-  | { type: "gameDetail"; feature: FeatureId; gameId: string; initialGame?: GameDetails; returnTo: Screen };
+  | { type: "gameDetail"; feature: FeatureId; gameId: string; initialGame?: InitialGameDetails; returnTo: Screen };
 
 function featureLabelKey(id: FeatureId) {
   const feature = featureRegistry.find((item) => item.id === id);
@@ -38,8 +40,26 @@ function App() {
   const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
   const { t } = useTranslation();
   const update = useErogamescapeUpdate();
+  const titleChanges = useGameTitlesChanged();
+  const [brandPrefetch, setBrandPrefetch] = useState<{
+    screen: Screen; titleRevision: number; generation: number; status: typeof update.update.status; snapshot: BrandSnapshot;
+  } | null>(null);
   useThumbnailCache(screen.type === "feature" &&
     (screen.feature === "games" || (screen.feature === "brands" && selectedBrand !== null)));
+
+  useEffect(() => {
+    if (screen.type !== "feature" || !["home", "games"].includes(screen.feature) || !titleChanges.initialized) return;
+    let active = true;
+    invoke<BrandSnapshot>("get_brands").then((snapshot) => {
+      if (active) setBrandPrefetch({
+        screen, titleRevision: titleChanges.revision,
+        generation: update.update.generation, status: update.update.status, snapshot,
+      });
+    }).catch((error: unknown) => {
+      if (active) console.error("Failed to prefetch game brands:", error);
+    });
+    return () => { active = false; };
+  }, [screen, titleChanges.initialized, titleChanges.revision, update.update.generation, update.update.status]);
 
   useEffect(() => {
     if (update.ready && !update.starting && update.update.status !== "running") return;
@@ -87,7 +107,10 @@ function App() {
               gameId={screen.gameId}
               initialGame={screen.initialGame}
               backLabel={t("history.backTo", { destination: t(featureLabelKey(screen.returnTo.feature)) })}
-              onBack={() => setScreen(screen.returnTo)}
+              onBack={() => {
+                setBrandPrefetch(null);
+                setScreen(screen.returnTo);
+              }}
               onOpenBrand={(key) => {
                 setSelectedBrand(key);
                 setScreen({ type: "feature", feature: "brands" });
@@ -99,13 +122,22 @@ function App() {
             const props = {
               selectedBrand,
               onSelectBrand: setSelectedBrand,
-              onOpenGame: (gameId: string, initialGame?: GameDetails) => setScreen({
-                type: "gameDetail",
-                feature: screen.feature,
-                gameId,
-                initialGame,
-                returnTo: screen,
-              }),
+              onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => {
+                const prefetched = brandPrefetch?.screen === screen &&
+                  brandPrefetch.titleRevision === titleChanges.revision &&
+                  brandPrefetch.generation === update.update.generation &&
+                  brandPrefetch.status === update.update.status ? brandPrefetch.snapshot : null;
+                setScreen({
+                  type: "gameDetail",
+                  feature: screen.feature,
+                  gameId,
+                  initialGame: initialGame && {
+                    ...initialGame,
+                    initialBrand: initialGame.initialBrand ?? (prefetched ? gameBrandFromSnapshot(prefetched, gameId) : undefined),
+                  },
+                  returnTo: screen,
+                });
+              },
             };
             return screen.feature === feature.id ? (
               <FeatureComponent key={feature.id === "games" || feature.id === "review"
