@@ -29,6 +29,7 @@
     "openGamePageError": "Could not open the ErogameScape page.",
     "noResults": "No games found.",
     "linked": "Linked",
+    "notLinked": "ErogameScape: Not linked",
     "unknownType": "Type unknown",
     "showMore": "Show more",
     "onRegistration": "Offer linking when registering a game",
@@ -209,7 +210,7 @@
       "switchToAscending": "Descending, switch to ascending",
       "switchToDescending": "Ascending, switch to descending"
     },
-    "registeredAt": "Registered: {{date}} (UTC)",
+    "changeSettings": "Change game settings",
     "delete": "Delete",
     "deleteGame": "Delete {{title}}",
     "deleteConfirmationTitle": "Delete game",

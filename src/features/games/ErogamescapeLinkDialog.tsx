@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
-import { displaySearchResults, linkedMetadataChanged, retainUnlinkedResult, type LinkInfo, type SearchResult } from "./erogamescapeResults";
+import { displaySearchResults, erogamescapeGameUrl, linkedMetadataChanged, retainUnlinkedResult, type LinkInfo, type SearchResult } from "./erogamescapeResults";
 import { ErogamescapeUnlink } from "./ErogamescapeUnlink";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
@@ -27,7 +27,7 @@ function SearchResultItem({ result, linked, busy, onChoose }: {
   async function openGamePage() {
     setOpenError(false);
     try {
-      await openUrl(`https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/game.php?game=${result.id}`);
+      await openUrl(erogamescapeGameUrl(result.id));
     } catch (reason) {
       console.error("Failed to open ErogameScape game page:", reason);
       setOpenError(true);

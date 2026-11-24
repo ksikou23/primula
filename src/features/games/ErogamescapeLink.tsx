@@ -1,26 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { ExternalLink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { ErogamescapeLinkDialog } from "./ErogamescapeLinkDialog";
-import { ErogamescapeUnlink } from "./ErogamescapeUnlink";
-import type { LinkInfo } from "./erogamescapeResults";
+import { erogamescapeGameUrl, type LinkInfo } from "./erogamescapeResults";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
-export function ErogamescapeLink({ gameId }: { gameId: string }) {
+export function ErogamescapeLink({ gameId, revision }: { gameId: string; revision: number }) {
   const { t } = useTranslation();
   const titleChanges = useGameTitlesChanged();
   const [info, setInfo] = useState<LinkInfo | null>(null);
-  const [error, setError] = useState(false);
   const [infoError, setInfoError] = useState(false);
   const [infoLoading, setInfoLoading] = useState(true);
-  const [unlinking, setUnlinking] = useState(false);
-  const [open, setOpen] = useState(false);
-  const [revision, setRevision] = useState(0);
+  const [openError, setOpenError] = useState(false);
+  const [retry, setRetry] = useState(0);
   const infoSequence = useRef(0);
 
   useEffect(() => {
-    if (!titleChanges.initialized || unlinking) return;
+    if (!titleChanges.initialized) return;
     let active = true;
     const request = ++infoSequence.current;
     setInfoLoading(true);
@@ -45,36 +43,37 @@ export function ErogamescapeLink({ gameId }: { gameId: string }) {
       fail(reason);
     });
     return () => { active = false; window.clearTimeout(timer); };
-  }, [gameId, revision, titleChanges.initialized, titleChanges.revision, unlinking]);
+  }, [gameId, revision, retry, titleChanges.initialized, titleChanges.revision]);
+
+  const linkedId = info?.linkedId;
+
+  useEffect(() => {
+    setOpenError(false);
+  }, [linkedId]);
+
+  async function openGamePage(id: number) {
+    setOpenError(false);
+    try {
+      await openUrl(erogamescapeGameUrl(id));
+    } catch (reason) {
+      console.error("Failed to open ErogameScape game page:", reason);
+      setOpenError(true);
+    }
+  }
 
   return (
-    <section className="space-y-2 rounded-xl border border-foreground/30 bg-card p-4">
-      <h2 className="font-semibold">ErogameScape</h2>
-      {info?.linkedId != null && <p className="text-sm">{info.linkedTitle ?? info.linkedId}</p>}
-      {(error || infoError) && <p role="alert" className="text-sm text-destructive">{t("erogamescape.operationError")}</p>}
-      {infoError && <Button type="button" variant="outline" disabled={infoLoading || unlinking} onClick={() => { setError(false); setRevision((value) => value + 1); }}>{t("audio.retry")}</Button>}
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" disabled={unlinking} onClick={() => { setError(false); setOpen(true); }}>{t("erogamescape.link")}</Button>
-        {info?.linkedId != null && <ErogamescapeUnlink gameId={gameId} linkedId={info.linkedId} title={info.linkedTitle?.trim() || String(info.linkedId)}
-          disabled={unlinking || infoLoading || infoError}
-          onStart={() => {
-            infoSequence.current += 1;
-            setUnlinking(true);
-            setError(false);
-          }}
-          onSettled={(next, failed) => {
-            if (next) {
-              setInfo(next);
-              setInfoError(false);
-            } else {
-              setInfoError(true);
-            }
-            setInfoLoading(false);
-            setError(failed);
-            setUnlinking(false);
-          }} />}
-      </div>
-      {open && <ErogamescapeLinkDialog gameId={gameId} onClose={() => setOpen(false)} onChanged={() => setRevision((value) => value + 1)} />}
-    </section>
+    <div className="space-y-1 text-sm">
+      {infoLoading ? <p className="text-muted-foreground">{t("erogamescape.loading")}</p>
+        : infoError ? <p role="alert" className="text-destructive">{t("erogamescape.operationError")}</p>
+        : linkedId != null ? (
+          <button type="button" onClick={() => void openGamePage(linkedId)}
+            aria-label={t("erogamescape.openGamePage", { title: info?.linkedTitle?.trim() || String(linkedId), id: linkedId })}
+            className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring">
+            ErogameScape ID: {linkedId} <ExternalLink aria-hidden="true" className="size-3.5" />
+          </button>
+        ) : <p className="text-muted-foreground">{t("erogamescape.notLinked")}</p>}
+      {infoError && <Button type="button" variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>{t("audio.retry")}</Button>}
+      {openError && <p role="alert" className="text-destructive">{t("erogamescape.openGamePageError")}</p>}
+    </div>
   );
 }

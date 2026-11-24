@@ -643,16 +643,21 @@ fn commit_games_with_thumbnails(
             Ok(())
         })
     })?;
+    let affected: Vec<_> = affected.into_iter().collect();
     notify_game_titles_changed(app);
-    if !affected.is_empty() {
-        if let Err(error) = app.emit("thumbnail-invalidated", &affected) {
-            eprintln!("Failed to notify thumbnail invalidation: {error}");
-        }
-    }
+    notify_thumbnail_invalidated(app, &affected);
     for game_id in affected {
         thumbnail::refresh_in_background(app.clone(), game_id);
     }
     Ok(())
+}
+
+fn notify_thumbnail_invalidated(app: &tauri::AppHandle, game_ids: &[String]) {
+    if !game_ids.is_empty() {
+        if let Err(error) = app.emit("thumbnail-invalidated", game_ids) {
+            eprintln!("Failed to notify thumbnail invalidation: {error}");
+        }
+    }
 }
 
 fn notify_game_titles_changed(app: &tauri::AppHandle) {
@@ -752,6 +757,7 @@ pub(crate) async fn unlink_erogamescape(
         unlink_game(&connection, &game_id, expected_id)
     })?;
     notify_game_titles_changed(&app);
+    notify_thumbnail_invalidated(&app, std::slice::from_ref(&game_id));
     thumbnail::refresh_in_background(app.clone(), game_id);
     Ok(())
 }

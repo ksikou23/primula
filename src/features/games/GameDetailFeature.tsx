@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ArrowLeft } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -8,10 +9,12 @@ import { formatPlaytime, type PlaytimeSettings } from "../playtime/playtime";
 import { usePlaytimeSaved } from "../playtime/usePlaytimeSaved";
 import { ErogamescapeLink } from "./ErogamescapeLink";
 import { GameSettings } from "./GameSettings";
+import { GameThumbnail } from "./GameThumbnail";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
+type GameDetails = { title: string | null; executablePath: string };
 type GameState = { status: "loading" } | { status: "error"; error: unknown } |
-  { status: "loaded"; title: string | null; executablePath: string; registeredAt: string };
+  ({ status: "loaded" } & GameDetails);
 type TotalState = { status: "loading" } | { status: "error"; error: unknown } |
   { status: "loaded"; seconds: number; settings: PlaytimeSettings };
 
@@ -26,18 +29,60 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
   const [gameRetry, setGameRetry] = useState(0);
   const [totalRetry, setTotalRetry] = useState(0);
   const [game, setGame] = useState<GameState>({ status: "loading" });
-  const [loadedGameId, setLoadedGameId] = useState<string | null>(null);
+  const [lastGame, setLastGame] = useState<(GameDetails & { gameId: string }) | null>(null);
   const [deleted, setDeleted] = useState(false);
   const [total, setTotal] = useState<TotalState>({ status: "loading" });
+  const [linkRevision, setLinkRevision] = useState(0);
+  const [thumbnailRevision, setThumbnailRevision] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: UnlistenFn | undefined;
+    let retry: number | undefined;
+    let failed = false;
+
+    async function connect() {
+      try {
+        const stop = await listen<string[]>("thumbnail-invalidated", ({ payload }) => {
+          if (!cancelled && payload.includes(gameId)) setThumbnailRevision((value) => value + 1);
+        });
+        if (cancelled) {
+          void Promise.resolve().then(stop).catch((error: unknown) => {
+            console.error("Failed to unsubscribe from game thumbnail updates:", error);
+          });
+          return;
+        }
+        unlisten = stop;
+        if (failed) setThumbnailRevision((value) => value + 1);
+      } catch (error) {
+        if (cancelled) return;
+        console.error("Failed to subscribe to game thumbnail updates:", error);
+        failed = true;
+        retry = window.setTimeout(() => void connect(), 10_000);
+      }
+    }
+
+    void connect();
+    return () => {
+      cancelled = true;
+      if (retry !== undefined) window.clearTimeout(retry);
+      if (unlisten) {
+        const stop = unlisten;
+        void Promise.resolve().then(stop).catch((error: unknown) => {
+          console.error("Failed to unsubscribe from game thumbnail updates:", error);
+        });
+      }
+    };
+  }, [gameId]);
 
   useEffect(() => {
     if (deleted || !titleChanges.initialized) return;
     let cancelled = false;
     setGame((current) => current.status === "error" ? { status: "loading" } : current);
-    invoke<{ title: string | null; executablePath: string; registeredAt: string }>("get_game", { gameId }).then((value) => {
+    invoke<GameDetails>("get_game", { gameId }).then((value) => {
       if (!cancelled) {
         setGame({ status: "loaded", ...value });
-        setLoadedGameId(gameId);
+        setLastGame({ ...value, gameId });
       }
     }).catch((error: unknown) => {
       if (!cancelled) {
@@ -80,21 +125,34 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
 
   return (
     <section className="mx-auto w-full max-w-3xl space-y-6">
-      <Button type="button" variant="outline" size="sm" onClick={onBack}>
-        <ArrowLeft aria-hidden="true" />
-        {backLabel}
-      </Button>
-      <h1 className="break-words text-2xl font-semibold tracking-tight">
-        {game.status === "loaded" ? game.title ?? t("games.unknownTitle") : t("history.gameDetails")}
-      </h1>
+      <div className="flex items-start justify-between gap-4">
+        <Button type="button" variant="outline" size="sm" onClick={onBack}>
+          <ArrowLeft aria-hidden="true" />
+          {backLabel}
+        </Button>
+        {!deleted && lastGame?.gameId === gameId && <div hidden={game.status !== "loaded"}>
+          <GameSettings gameId={gameId} title={lastGame.title ?? t("games.unknownTitle")}
+            onDeleted={() => setDeleted(true)} onLinkChanged={() => setLinkRevision((value) => value + 1)} />
+        </div>}
+      </div>
       {deleted && <p role="status" className="text-sm">{t("games.deleted")}</p>}
-      {!deleted && game.status === "loaded" && (
-        <>
-          <p className="break-all text-sm text-muted-foreground">{game.executablePath}</p>
-          <p className="text-sm text-muted-foreground">{t("games.registeredAt", { date: game.registeredAt })}</p>
-          <GameSettings gameId={gameId} title={game.title ?? t("games.unknownTitle")} onDeleted={() => setDeleted(true)} />
-        </>
+      {!deleted && lastGame?.gameId === gameId && (
+        <div hidden={game.status !== "loaded"}>
+          <div className="flex flex-wrap items-start gap-4">
+            <div className="w-32 shrink-0">
+              <GameThumbnail gameId={gameId} revision={String(thumbnailRevision)} />
+            </div>
+            <div className="min-w-0 flex-1 basis-40 space-y-3">
+              <h1 className="break-words text-2xl font-semibold tracking-tight">{lastGame.title ?? t("games.unknownTitle")}</h1>
+              <p className="break-all text-sm text-muted-foreground">{lastGame.executablePath}</p>
+              <ErogamescapeLink gameId={gameId} revision={linkRevision} />
+            </div>
+          </div>
+        </div>
       )}
+      {(deleted || game.status !== "loaded") && <h1 className="break-words text-2xl font-semibold tracking-tight">
+        {deleted && lastGame?.gameId === gameId ? lastGame.title ?? t("games.unknownTitle") : t("history.gameDetails")}
+      </h1>}
       {!deleted && <>
       {game.status === "error" && (
         <p role="alert" className="text-sm text-destructive">
@@ -109,7 +167,6 @@ export function GameDetailFeature({ gameId, backLabel, onBack }: {
       ) : total.status === "error" ? (
         <p role="alert" className="text-sm text-destructive">{t("history.totalLoadError")}</p>
       ) : null}
-      {loadedGameId === gameId && <div hidden={game.status !== "loaded"}><ErogamescapeLink gameId={gameId} /></div>}
       <PlaytimeHistory gameId={gameId} saved={saved} />
       </>}
     </section>

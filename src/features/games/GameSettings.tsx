@@ -1,20 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
+import { Dialog } from "@base-ui/react/dialog";
+import { Menu } from "@base-ui/react/menu";
 import { invoke } from "@tauri-apps/api/core";
-import { Trash2 } from "lucide-react";
+import { Ellipsis } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { isSettingSaving, trackSettingsSave, useSettingsSnapshot } from "@/settings";
 import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
-import { GameBackgroundMuteSettings, type GameBackgroundMuteOverride } from "./GameBackgroundMuteSettings";
+import { GameBackgroundMuteSettings, type GameBackgroundMuteOverride, type GameBackgroundMuteSettingsHandle } from "./GameBackgroundMuteSettings";
 import { GamePlaytimeMode } from "./GamePlaytimeMode";
+import { ErogamescapeLinkDialog } from "./ErogamescapeLinkDialog";
 import { gameRegistrationEvents } from "./gameRegistrationEvents";
 import type { PlaytimeGame, PlaytimeMode } from "../playtime/playtime";
 
-export function GameSettings({ gameId, title, onDeleted }: {
+export function GameSettings({ gameId, title, onDeleted, onLinkChanged }: {
   gameId: string;
   title: string;
   onDeleted: () => void;
+  onLinkChanged: () => void;
 }) {
   const { t } = useTranslation();
   const { saving } = useSettingsSnapshot();
@@ -24,6 +28,10 @@ export function GameSettings({ gameId, title, onDeleted }: {
   const [playtimeError, setPlaytimeError] = useState(false);
   const [muteError, setMuteError] = useState(false);
   const [globalError, setGlobalError] = useState(false);
+  const [dialog, setDialog] = useState<"playtime" | "mute" | "link" | null>(null);
+  const muteSettings = useRef<GameBackgroundMuteSettingsHandle>(null);
+  const [playtimeSaveError, setPlaytimeSaveError] = useState(false);
+  const [muteSaveError, setMuteSaveError] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false);
@@ -50,23 +58,26 @@ export function GameSettings({ gameId, title, onDeleted }: {
       if (active) { setGlobalDelay(null); setGlobalError(true); }
     });
     return () => { active = false; };
-  }, [gameId, saving.gamePlaytimeMode, saving.gameBackgroundMute, saving.backgroundMute]);
+  }, [gameId, dialog, saving.gamePlaytimeMode, saving.gameBackgroundMute, saving.backgroundMute]);
 
   async function changeMode(value: string) {
     if ((value !== "inherit" && value !== "running" && value !== "active") || isSettingSaving("gamePlaytimeMode")) return;
     const next: PlaytimeMode = value;
+    setPlaytimeSaveError(false);
     if (await trackSettingsSave("gamePlaytimeMode",
       () => invoke("set_game_playtime_mode", { gameId, mode: next }),
       "playtime.gameSettingsError")) setMode(next);
+    else setPlaytimeSaveError(true);
   }
 
   async function changeMute(enabled: boolean | null) {
     if (isSettingSaving("gameBackgroundMute")) return;
+    setMuteSaveError(false);
     if (await trackSettingsSave("gameBackgroundMute",
       () => invoke("set_game_background_mute_enabled_override", { gameId, enabled }),
       "games.backgroundMuteSaveError")) {
       setMute((current) => current && { ...current, enabled });
-    }
+    } else setMuteSaveError(true);
   }
 
   async function changeDelay(delaySeconds: number | null) {
@@ -98,20 +109,70 @@ export function GameSettings({ gameId, title, onDeleted }: {
     }
   }
 
+  async function closeSettings() {
+    if (dialog === "mute" && muteSettings.current && !await muteSettings.current.saveDelay()) return;
+    setDialog(null);
+  }
+
   return (
-    <section className="space-y-4 rounded-xl border border-foreground/30 bg-card p-4">
-      {playtimeError && <p role="alert" className="text-sm text-destructive">{t("playtime.gameSettingsError")}</p>}
-      {muteError && <p role="alert" className="text-sm text-destructive">{t("games.backgroundMuteLoadError")}</p>}
-      {globalError && <p role="alert" className="text-sm text-destructive">{t("games.globalBackgroundMuteLoadError")}</p>}
-      <GamePlaytimeMode gameId={gameId} mode={mode} saving={Boolean(saving.gamePlaytimeMode)}
-        onChange={(value) => void changeMode(value)} />
-      <GameBackgroundMuteSettings settings={mute} disabled={Boolean(saving.gameBackgroundMute)}
-        globalDelaySeconds={globalDelay} onEnabledChange={(value) => void changeMute(value)}
-        onDelayChange={changeDelay} />
-      <Button type="button" variant="outline" size="sm" aria-label={t("games.deleteGame", { title })}
-        onClick={() => { setDeleteError(null); setConfirm(true); }}>
-        <Trash2 aria-hidden="true" />{t("games.delete")}
-      </Button>
+    <>
+      <Menu.Root>
+        <Menu.Trigger render={<Button type="button" variant="outline" size="icon" aria-label={t("games.changeSettings")} />}>
+          <Ellipsis aria-hidden="true" />
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner align="end" sideOffset={4} className="z-50">
+            <Menu.Popup className="min-w-52 rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none">
+              <Menu.Item className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted" onClick={() => setDialog("playtime")}>
+                {t("playtime.gameMode")}
+              </Menu.Item>
+              <Menu.Item className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted" onClick={() => setDialog("mute")}>
+                {t("games.backgroundMute.enabledLabel")}
+              </Menu.Item>
+              <Menu.Item className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted" onClick={() => setDialog("link")}>
+                {t("erogamescape.linkTitle")}
+              </Menu.Item>
+              <Menu.Separator className="my-1 h-px bg-border" />
+              <Menu.Item className="cursor-default rounded-md px-3 py-2 text-destructive outline-none data-highlighted:bg-muted"
+                onClick={() => { setDeleteError(null); setConfirm(true); }}>
+                {t("games.delete")}
+              </Menu.Item>
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
+      <Dialog.Root open={dialog === "playtime" || dialog === "mute"} onOpenChange={(open) => { if (!open) void closeSettings(); }}>
+        <Dialog.Portal>
+          <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
+          <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
+            <Dialog.Title className="text-lg font-semibold">
+              {t(dialog === "playtime" ? "playtime.gameMode" : "games.backgroundMute.enabledLabel")}
+            </Dialog.Title>
+            {dialog === "playtime" ? (
+              <>
+                {(playtimeError || playtimeSaveError) && <p role="alert" className="text-sm text-destructive">{t("playtime.gameSettingsError")}</p>}
+                <GamePlaytimeMode gameId={gameId} mode={mode} saving={Boolean(saving.gamePlaytimeMode)}
+                  onChange={(value) => void changeMode(value)} />
+              </>
+            ) : (
+              <>
+                {muteError && <p role="alert" className="text-sm text-destructive">{t("games.backgroundMuteLoadError")}</p>}
+                {muteSaveError && <p role="alert" className="text-sm text-destructive">{t("games.backgroundMuteSaveError")}</p>}
+                {globalError && <p role="alert" className="text-sm text-destructive">{t("games.globalBackgroundMuteLoadError")}</p>}
+                <GameBackgroundMuteSettings ref={muteSettings} settings={mute} disabled={Boolean(saving.gameBackgroundMute)}
+                  globalDelaySeconds={globalDelay} onEnabledChange={(value) => void changeMute(value)}
+                  onDelayChange={changeDelay} />
+              </>
+            )}
+            <div className="flex justify-end">
+              <Button type="button" variant="outline" onPointerDown={(event) => event.preventDefault()}
+                onClick={() => void closeSettings()}>{t("common.close")}</Button>
+            </div>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+      {dialog === "link" && <ErogamescapeLinkDialog gameId={gameId}
+        onChanged={onLinkChanged} onClose={() => { setDialog(null); onLinkChanged(); }} />}
       <AlertDialog.Root open={confirm} onOpenChange={(open) => { if (!open && !deletingRef.current) setConfirm(false); }}>
         <AlertDialog.Portal>
           <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
@@ -128,6 +189,6 @@ export function GameSettings({ gameId, title, onDeleted }: {
           </AlertDialog.Popup>
         </AlertDialog.Portal>
       </AlertDialog.Root>
-    </section>
+    </>
   );
 }

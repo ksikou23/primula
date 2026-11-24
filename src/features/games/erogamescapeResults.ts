@@ -16,6 +16,10 @@ export type SearchResult = {
   releaseDate: string;
 };
 
+export function erogamescapeGameUrl(id: number) {
+  return `https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/game.php?game=${id}`;
+}
+
 export function retainUnlinkedResult(result: SearchResult | null, others: SearchResult[]) {
   return result ? others.filter((item) => item.id !== result.id) : others;
 }

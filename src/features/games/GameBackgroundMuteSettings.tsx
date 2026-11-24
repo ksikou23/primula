@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -17,35 +17,44 @@ type Props = {
   onDelayChange: (delaySeconds: number | null) => Promise<boolean>;
 };
 
-export function GameBackgroundMuteSettings({
+export type GameBackgroundMuteSettingsHandle = {
+  saveDelay: () => Promise<boolean>;
+};
+
+export const GameBackgroundMuteSettings = forwardRef<GameBackgroundMuteSettingsHandle, Props>(function GameBackgroundMuteSettings({
   settings,
   disabled,
   globalDelaySeconds,
   onEnabledChange,
   onDelayChange,
-}: Props) {
+}, ref) {
   const { t } = useTranslation();
   const enabledId = useId();
   const delayId = useId();
   const [delayValue, setDelayValue] = useState("");
   const [delayError, setDelayError] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const pendingSave = useRef<Promise<boolean> | null>(null);
 
   useEffect(() => {
     setDelayValue(settings?.delaySeconds?.toString() ?? "");
     setDelayError(false);
   }, [settings?.delaySeconds]);
 
-  async function saveDelay() {
+  async function saveDelayValue(): Promise<boolean> {
     if (delayValue === "") {
       if (settings?.delaySeconds == null) {
         setDelayError(false);
-        return;
+        return true;
       }
       setDelayError(false);
       if (!await onDelayChange(null)) {
         setDelayValue(settings.delaySeconds.toString());
+        setSaveError(true);
+        return false;
       }
-      return;
+      setSaveError(false);
+      return true;
     }
 
     const delaySeconds = Number(delayValue);
@@ -55,20 +64,34 @@ export function GameBackgroundMuteSettings({
       || delaySeconds > 60
     ) {
       setDelayError(true);
-      return;
+      return false;
     }
     if (delaySeconds === settings?.delaySeconds) {
       setDelayError(false);
-      return;
+      return true;
     }
     setDelayError(false);
     if (!await onDelayChange(delaySeconds)) {
       setDelayValue(settings?.delaySeconds?.toString() ?? "");
+      setSaveError(true);
+      return false;
     }
+    setSaveError(false);
+    return true;
   }
 
+  function saveDelay(): Promise<boolean> {
+    if (pendingSave.current) return pendingSave.current;
+    const operation = saveDelayValue();
+    pendingSave.current = operation;
+    void operation.finally(() => { pendingSave.current = null; });
+    return operation;
+  }
+
+  useImperativeHandle(ref, () => ({ saveDelay }));
+
   return (
-    <div className="mt-3 space-y-3 border-t border-border pt-3">
+    <div className="space-y-3">
       <div className="flex items-center justify-between gap-4">
         <label htmlFor={enabledId} className="text-sm">
           {t("games.backgroundMute.enabledLabel")}
@@ -114,7 +137,11 @@ export function GameBackgroundMuteSettings({
                   placeholder={globalDelaySeconds?.toString() ?? ""}
                   disabled={disabled || settings === undefined}
                   aria-invalid={delayError}
-                  onChange={(event) => setDelayValue(event.currentTarget.value)}
+                  onChange={(event) => {
+                    setDelayValue(event.currentTarget.value);
+                    setDelayError(false);
+                    setSaveError(false);
+                  }}
                   onBlur={() => void saveDelay()}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
@@ -140,6 +167,7 @@ export function GameBackgroundMuteSettings({
           {t("games.backgroundMute.invalidDelay")}
         </p>
       )}
+      {saveError && <p role="alert" className="text-sm text-destructive">{t("games.backgroundMuteSaveError")}</p>}
     </div>
   );
-}
+});
