@@ -233,7 +233,7 @@ fn parse_search(html: &str, query: &str) -> Result<Vec<SearchResult>, String> {
             .map_err(|e| e.to_string())?
             .join(href)
             .map_err(|e| e.to_string())?;
-        if !url.path().ends_with("/game.php") {
+        if !url.path().ends_with("/game.php") && !url.path().ends_with("/before_game.php") {
             return Err("Unexpected game URL".into());
         }
         let id = url
@@ -948,6 +948,34 @@ mod tests {
         assert_eq!(games[0].title, "A & B");
         assert_eq!(games[0].brand, "Brand");
         assert_eq!(games[0].release_date, "2020-01-02");
+    }
+
+    #[test]
+    fn search_accepts_before_game_links_and_rejects_invalid_urls() {
+        let html = r#"<div id="result"><table>
+            <tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th></tr>
+            <tr><td><a href="game.php?game=123#ad">Released</a></td><td>Brand A</td>
+                <td>2020-01-02</td><td></td><td></td><td></td></tr>
+            <tr><td><a href="before_game.php?game=456#ad">Upcoming</a></td><td>Brand B</td>
+                <td>2030-01-02</td><td></td><td></td><td></td></tr>
+            </table></div>"#;
+        let games = parse_search(html, "game").unwrap();
+        assert_eq!(games.len(), 2);
+        assert_eq!(games[0].id, 123);
+        assert_eq!(games[1].id, 456);
+        assert_eq!(games[1].title, "Upcoming");
+        assert_eq!(games[1].brand, "Brand B");
+        assert_eq!(games[1].release_date, "2030-01-02");
+
+        for invalid in [
+            "other_game.php?game=456",
+            "before_game.php",
+            "before_game.php?game=0",
+            "before_game.php?game=invalid",
+        ] {
+            let invalid_html = html.replace("before_game.php?game=456#ad", invalid);
+            assert!(parse_search(&invalid_html, "game").is_err(), "{invalid}");
+        }
     }
 
     #[test]
