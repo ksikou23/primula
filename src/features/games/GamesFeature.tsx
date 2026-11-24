@@ -32,7 +32,10 @@ type GamesState =
   | { status: "error"; unsupported: boolean }
   | { status: "loaded"; games: Game[] };
 
-export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string, initialGame?: GameDetails) => void }) {
+export function GamesFeature({ onOpenGame, gameIds }: {
+  onOpenGame: (gameId: string, initialGame?: GameDetails) => void;
+  gameIds?: ReadonlySet<string>;
+}) {
   const { t, i18n } = useTranslation();
   const titleChanges = useGameTitlesChanged();
   const { values, saving } = useSettingsSnapshot();
@@ -70,14 +73,18 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string, init
   const displayedGames = useMemo(
     () => {
       if (state.status !== "loaded") return [];
-      const sorted = sortGames(state.games, sortSelection, sortLocale, sortReversed, i18n.getFixedT(sortLocale)("games.unknownTitle"));
+      const games = gameIds ? state.games.filter((game) => gameIds.has(game.gameId)) : state.games;
+      const sorted = sortGames(games, sortSelection, sortLocale, sortReversed, i18n.getFixedT(sortLocale)("games.unknownTitle"));
       return values.prioritizeRunningGames ? prioritizeRunningGames(sorted, retainedRunningGames) : sorted;
     },
-    [i18n, retainedRunningGames, sortLocale, sortReversed, sortSelection, state, values.prioritizeRunningGames],
+    [gameIds, i18n, retainedRunningGames, sortLocale, sortReversed, sortSelection, state, values.prioritizeRunningGames],
   );
 
   useEffect(() => {
-    if (state.status !== "loaded") return;
+    if (state.status !== "loaded") {
+      if (gameIds) setVisibleThumbnailTargets([]);
+      return;
+    }
     if (displayedGames.length === 0) {
       setVisibleThumbnailTargets([]);
       return;
@@ -98,7 +105,7 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string, init
       observer.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [displayedGames, state.status]);
+  }, [displayedGames, gameIds, state.status]);
 
   useEffect(() => {
     let cancelled = false;
@@ -197,15 +204,15 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string, init
 
   return (
     <section className="@container mx-auto w-full max-w-[1856px] space-y-6">
-      <h1 className="text-2xl font-semibold tracking-tight">{t("games.title")}</h1>
+      {!gameIds && <h1 className="text-2xl font-semibold tracking-tight">{t("games.title")}</h1>}
       {state.status === "loading" ? (
         <p role="status" className="text-sm text-muted-foreground">{t("games.loading")}</p>
       ) : state.status === "error" ? (
         <p role="alert" className="text-sm text-destructive">
           {t(state.unsupported ? "games.unsupportedPlatform" : "games.loadError")}
         </p>
-      ) : state.games.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t("games.empty")}</p>
+      ) : displayedGames.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t(gameIds ? "brands.noGames" : "games.empty")}</p>
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-3 text-sm">

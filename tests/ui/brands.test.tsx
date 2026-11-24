@@ -6,10 +6,33 @@ import { BrandsFeature } from "../../src/features/brands/BrandsFeature";
 import { GameBrand } from "../../src/features/brands/GameBrand";
 import type { BrandSnapshot } from "../../src/features/brands/brands";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  setUiSetting: vi.fn(),
+  values: { gameSort: "recently_registered", gameSortReversed: false, prioritizeRunningGames: false },
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
+  useTranslation: () => {
+    const t = (key: string) => key;
+    return { t, i18n: { language: "en", getFixedT: () => t } };
+  },
+}));
+vi.mock("@/settings", () => ({
+  useSettingsSnapshot: () => ({ values: mocks.values, saving: {} }),
+  setUiSetting: mocks.setUiSetting,
+}));
+vi.mock("../../src/features/games/runningGames", () => ({
+  useRetainedRunningGames: () => new Set(["two"]),
+  watchRunningGames: (callback: (status: { status: "loaded"; gameIds: Set<string> }) => void) => {
+    callback({ status: "loaded", gameIds: new Set(["two"]) });
+    return () => {};
+  },
+}));
+vi.mock("../../src/features/games/useThumbnailCache", () => ({ setVisibleThumbnailTargets: () => {} }));
+vi.mock("../../src/features/games/GameThumbnail", () => ({
+  GameThumbnail: ({ gameId }: { gameId: string }) => <span data-testid={`thumbnail-${gameId}`} />,
 }));
 vi.mock("../../src/features/games/useGameTitlesChanged", () => ({
   useGameTitlesChanged: () => ({ initialized: true, revision: 0 }),
@@ -30,12 +53,16 @@ const initialSnapshot = (): BrandSnapshot => ({
   ],
 });
 const games = [
-  { gameId: "one", title: "Game One", executablePath: "one.exe", linkedId: 1 },
-  { gameId: "two", title: "Game Two", executablePath: "two.exe", linkedId: null },
+  { gameId: "one", title: "Game One", executablePath: "one.exe", linkedId: 1, furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 0 },
+  { gameId: "two", title: "Game Two", executablePath: "two.exe", linkedId: null, furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 0 },
 ];
 
 afterEach(() => {
   mocks.invoke.mockReset();
+  mocks.setUiSetting.mockReset();
+  mocks.values.gameSort = "recently_registered";
+  mocks.values.gameSortReversed = false;
+  mocks.values.prioritizeRunningGames = false;
   vi.restoreAllMocks();
 });
 
@@ -43,9 +70,13 @@ it("lists local and used remote brands, groups unassigned games and opens a game
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "get_brands") return initialSnapshot();
     if (command === "list_games") return games;
+    if (command === "launch_game") return;
     throw new Error(`Unexpected command: ${command}`);
   });
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  Object.assign(globalThis, {
+    IS_REACT_ACT_ENVIRONMENT: true,
+    ResizeObserver: class { observe() {} disconnect() {} },
+  });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -65,6 +96,12 @@ it("lists local and used remote brands, groups unassigned games and opens a game
     await act(async () => render("unassigned"));
     expect(container.textContent).toContain("Game Two");
     expect(container.textContent).not.toContain("Game One");
+    expect(container.querySelector('[data-testid="thumbnail-two"]')).not.toBeNull();
+    expect(container.textContent).toContain("games.running");
+    expect(container.querySelector('[role="switch"]')).not.toBeNull();
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="games.launchOrShow"]')!.click(); });
+    expect(mocks.invoke).toHaveBeenCalledWith("launch_game", { gameId: "two" });
+    expect(openGame).not.toHaveBeenCalled();
     const game = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Game Two")!;
     await act(async () => { game.click(); });
     expect(openGame).toHaveBeenCalledWith("two", { title: "Game Two", executablePath: "two.exe", linkedId: null });
@@ -94,6 +131,41 @@ it("keeps a selected remote brand visible after its last game is reassigned", as
     expect(container.textContent).toContain("Remote Brand");
     expect(container.textContent).toContain("brands.noGames");
     expect(container.textContent).not.toContain("brands.notFound");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("uses shared sorting and running priority within the selected brand", async () => {
+  const snapshot = initialSnapshot();
+  snapshot.games.push({ gameId: "three", selection: { kind: "auto" }, effective: null });
+  const extraGame = { ...games[1], gameId: "three", title: "Alpha", executablePath: "three.exe" };
+  mocks.values.gameSort = "title_ascending";
+  mocks.values.prioritizeRunningGames = true;
+  mocks.setUiSetting.mockResolvedValue(true);
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_brands") return snapshot;
+    if (command === "list_games") return [...games, extraGame];
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, {
+    IS_REACT_ACT_ENVIRONMENT: true,
+    ResizeObserver: class { observe() {} disconnect() {} },
+  });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<BrandsFeature
+      onOpenGame={() => {}} selectedBrand="unassigned" onSelectBrand={() => {}} />));
+    const titles = Array.from(container.querySelectorAll("li"), (item) =>
+      item.querySelector(":scope > button")?.textContent);
+    expect(titles).toEqual(["Game Two", "Alpha"]);
+    expect(container.textContent).not.toContain("Game One");
+    const direction = container.querySelector<HTMLButtonElement>('[aria-label="games.sort.switchToDescending"]')!;
+    await act(async () => { direction.click(); });
+    expect(mocks.setUiSetting).toHaveBeenCalledWith("gameSortReversed", true);
   } finally {
     await act(async () => root.unmount());
     container.remove();

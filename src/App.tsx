@@ -38,7 +38,8 @@ function App() {
   const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
   const { t } = useTranslation();
   const update = useErogamescapeUpdate();
-  useThumbnailCache(screen.type === "feature" && screen.feature === "games");
+  useThumbnailCache(screen.type === "feature" &&
+    (screen.feature === "games" || (screen.feature === "brands" && selectedBrand !== null)));
 
   useEffect(() => {
     if (update.ready && !update.starting && update.update.status !== "running") return;

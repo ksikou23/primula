@@ -7,7 +7,9 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { GameDetails } from "../games/GameDetailFeature";
+import { GamesFeature } from "../games/GamesFeature";
 import { useGameTitlesChanged } from "../games/useGameTitlesChanged";
+import { setVisibleThumbnailTargets } from "../games/useThumbnailCache";
 import { useErogamescapeUpdate } from "../settings/general/erogamescapeUpdate";
 import { BrandName } from "./BrandName";
 import { brandKey, sortBrands, type Brand, type BrandSnapshot } from "./brands";
@@ -63,6 +65,15 @@ export function BrandsFeature({ onOpenGame, selectedBrand, onSelectBrand }: {
   const brands = sortBrands(data?.brands.brands ?? [], i18n.resolvedLanguage ?? i18n.language, t("brands.unknownName"))
     .filter((brand) => brand.kind === "local" || (grouped.get(brandKey(brand))?.length ?? 0) > 0);
   const current = data?.brands.brands.find((brand) => brandKey(brand) === selectedBrand);
+  const selectedGameIds = useMemo(() => new Set(
+    (grouped.get(selectedBrand ?? "") ?? []).map((game) => game.gameId),
+  ), [grouped, selectedBrand]);
+
+  useEffect(() => {
+    if (selectedBrand !== null && (!data || (selectedBrand !== "unassigned" && !current))) {
+      setVisibleThumbnailTargets([]);
+    }
+  }, [current, data, selectedBrand]);
 
   function edit(brand: Brand | "new") {
     setEditing(brand);
@@ -104,7 +115,7 @@ export function BrandsFeature({ onOpenGame, selectedBrand, onSelectBrand }: {
     }
   }
 
-  return <section className="mx-auto w-full max-w-3xl space-y-6">
+  return <section className={`mx-auto w-full space-y-6 ${selectedBrand === null ? "max-w-3xl" : "max-w-[1856px]"}`}>
     <h1 className="text-2xl font-semibold tracking-tight">{t("brands.title")}</h1>
     {loadError ? <div role="alert" className="space-y-2 text-sm text-destructive">
       <p>{t("brands.loadError")}</p><Button type="button" variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>{t("audio.retry")}</Button>
@@ -113,14 +124,7 @@ export function BrandsFeature({ onOpenGame, selectedBrand, onSelectBrand }: {
       {selectedBrand === "unassigned" ? <h2 className="text-xl font-semibold">{t("brands.unassigned")}</h2>
         : current ? <h2 className="text-xl font-semibold"><BrandName brand={current} /></h2>
         : <p role="alert" className="text-sm text-destructive">{t("brands.notFound")}</p>}
-      {(selectedBrand === "unassigned" || current) && ((grouped.get(selectedBrand)?.length ?? 0) === 0
-        ? <p className="text-sm text-muted-foreground">{t("brands.noGames")}</p>
-        : <ul className="space-y-2">{grouped.get(selectedBrand)?.map((game) => <li key={game.gameId}>
-          <button type="button" className="w-full rounded-lg border border-border p-3 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
-            onClick={() => onOpenGame(game.gameId, { title: game.title, executablePath: game.executablePath, linkedId: game.linkedId })}>
-            {game.title ?? t("games.unknownTitle")}
-          </button>
-        </li>)}</ul>)}
+      {(selectedBrand === "unassigned" || current) && <GamesFeature onOpenGame={onOpenGame} gameIds={selectedGameIds} />}
     </> : <>
       <Button type="button" onClick={() => edit("new")}><Plus aria-hidden="true" />{t("brands.add")}</Button>
       {brands.length === 0 && (grouped.get("unassigned")?.length ?? 0) === 0 && <p className="text-sm text-muted-foreground">{t("brands.empty")}</p>}
