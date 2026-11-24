@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { setUiSetting, useSettingsSnapshot } from "@/settings";
-import { GameThumbnail } from "./GameThumbnail";
+import { GameCover } from "./GameCover";
 import type { GameDetails } from "./GameDetailFeature";
 import { sortGames } from "./gameSorting";
 import { watchRunningGames, type RunningGamesStatus } from "./runningGames";
@@ -249,19 +249,16 @@ export function GamesFeature({ onOpenGame }: { onOpenGame: (gameId: string, init
           <ul ref={gridRef} className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 @[1384px]:grid-cols-6 @[1616px]:grid-cols-7 @[1848px]:grid-cols-8">
             {displayedGames.map((game) => (
               <li key={game.gameId}>
-                <button type="button" className="w-full space-y-2 rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"
+                <GameCover gameId={game.gameId} title={game.title}
+                  revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`}
+                  running={runningGames.status === "loaded" && runningGames.gameIds.has(game.gameId)}
+                  onOpen={() => onOpenGame(game.gameId, {
+                    title: game.title, executablePath: game.executablePath, linkedId: game.linkedId,
+                  })} />
+                <button type="button" className="mt-2 w-full rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"
                   onClick={() => onOpenGame(game.gameId, {
                     title: game.title, executablePath: game.executablePath, linkedId: game.linkedId,
                   })}>
-                  <div className="relative">
-                    <GameThumbnail gameId={game.gameId} revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`} />
-                    {runningGames.status === "loaded" && runningGames.gameIds.has(game.gameId) && (
-                      <span className="pointer-events-none absolute top-2 left-2 flex items-center gap-1 rounded-md bg-black/80 px-2 py-1 text-xs font-medium text-white">
-                        <span aria-hidden="true" className="text-green-400">●</span>
-                        {t("games.running")}
-                      </span>
-                    )}
-                  </div>
                   <span className="line-clamp-3 break-words font-medium">{game.title ?? t("games.unknownTitle")}</span>
                 </button>
               </li>

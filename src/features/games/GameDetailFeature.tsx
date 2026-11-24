@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Play } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
@@ -11,6 +11,7 @@ import { usePlaytimeSaved } from "../playtime/usePlaytimeSaved";
 import { ErogamescapeLink } from "./ErogamescapeLink";
 import { GameSettings } from "./GameSettings";
 import { GameThumbnail } from "./GameThumbnail";
+import { useGameLaunch } from "./useGameLaunch";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
 export type GameDetails = { title: string | null; executablePath: string; linkedId: number | null };
@@ -28,6 +29,7 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack }: {
   const { t } = useTranslation();
   const titleChanges = useGameTitlesChanged();
   const saved = usePlaytimeSaved();
+  const { busy: launching, error: launchError, launch } = useGameLaunch(gameId);
   const [gameRetry, setGameRetry] = useState(0);
   const [totalRetry, setTotalRetry] = useState(0);
   const [game, setGame] = useState<GameState>({ status: "loading" });
@@ -152,6 +154,13 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack }: {
               <p className="break-all text-sm text-muted-foreground">{lastGame.executablePath}</p>
               {showGame && <ErogamescapeLink gameId={gameId} revision={linkRevision}
                 initialLinkedId={lastGame.linkedId} />}
+              <div className="space-y-1">
+                <Button type="button" disabled={launching} onClick={() => void launch()}>
+                  <Play aria-hidden="true" />
+                  {t("games.launchOrShowLabel")}
+                </Button>
+                {launchError && <p role="alert" className="text-sm text-destructive">{t(launchError)}</p>}
+              </div>
             </div>
           </div>
         </div>

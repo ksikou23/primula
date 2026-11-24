@@ -3,6 +3,8 @@ pub(super) mod audio_restore_storage;
 #[cfg(target_os = "windows")]
 mod background_mute_storage;
 #[cfg(target_os = "windows")]
+mod launch;
+#[cfg(target_os = "windows")]
 mod paths;
 #[cfg(target_os = "windows")]
 pub(crate) use paths::ExecutableIndex;
@@ -2287,6 +2289,24 @@ pub(crate) async fn get_game(app: tauri::AppHandle, game_id: String) -> Result<G
             .into_iter()
             .find(|game| game.game_id == game_id)
             .ok_or_else(|| "not_found".to_owned())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, game_id);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn launch_game(app: tauri::AppHandle, game_id: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        tauri::async_runtime::spawn_blocking(move || launch::launch_game(&app, &game_id))
+            .await
+            .map_err(|error| {
+                eprintln!("Game launch task failed: {error}");
+                "launch_error".to_owned()
+            })?
     }
     #[cfg(not(target_os = "windows"))]
     {
