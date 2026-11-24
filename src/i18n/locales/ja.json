@@ -25,6 +25,8 @@
     "search": "検索",
     "loading": "取得中です。",
     "operationError": "ErogameScapeの情報を取得または保存できませんでした。",
+    "openGamePage": "「{{title}}」をErogameScapeで開く（ID: {{id}}）",
+    "openGamePageError": "ErogameScapeのページを開けませんでした。",
     "noResults": "該当するゲームがありませんでした。",
     "linked": "紐づけ中",
     "unknownType": "区分不明",

@@ -25,6 +25,8 @@
     "search": "Search",
     "loading": "Loading.",
     "operationError": "Could not retrieve or save ErogameScape information.",
+    "openGamePage": "Open \"{{title}}\" on ErogameScape (ID: {{id}})",
+    "openGamePageError": "Could not open the ErogameScape page.",
     "noResults": "No games found.",
     "linked": "Linked",
     "unknownType": "Type unknown",

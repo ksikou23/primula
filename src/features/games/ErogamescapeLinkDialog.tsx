@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { ExternalLink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,38 +22,57 @@ function SearchResultItem({ result, linked, busy, onChoose }: {
   const titleRef = useRef<HTMLSpanElement>(null);
   const brandRef = useRef<HTMLSpanElement>(null);
   const [truncated, setTruncated] = useState({ title: false, brand: false });
+  const [openError, setOpenError] = useState(false);
+
+  async function openGamePage() {
+    setOpenError(false);
+    try {
+      await openUrl(`https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/game.php?game=${result.id}`);
+    } catch (reason) {
+      console.error("Failed to open ErogameScape game page:", reason);
+      setOpenError(true);
+    }
+  }
 
   return (
-    <Tooltip open={truncated.title || truncated.brand} onOpenChange={(open) => {
-      const title = titleRef.current;
-      const brand = brandRef.current;
-      setTruncated({
-        title: open && title !== null && title.scrollHeight > title.clientHeight,
-        brand: open && brand !== null && brand.scrollWidth > brand.clientWidth,
-      });
-    }}>
-      <TooltipTrigger render={
-        <button type="button" disabled={busy} onClick={() => onChoose(result.id)} className={`col-span-3 grid w-full grid-cols-subgrid rounded-lg border p-3 text-left hover:bg-muted disabled:opacity-50 ${linked ? "border-foreground/60" : "border-border"}`}>
-          <span ref={titleRef} className="col-span-3 line-clamp-2 break-words font-medium">{result.title}</span>
-          {linked && <span className="sr-only">{t("erogamescape.linked")}</span>}
-          <span className="col-span-3 grid grid-cols-subgrid text-sm text-muted-foreground">
-            {result.brand && <span ref={brandRef} className="col-start-1 min-w-0 truncate @max-[400px]:col-span-3">{result.brand}</span>}
-            {(result.releaseDate || result.label) && (
-              <>
-                <span className="col-start-2 whitespace-nowrap">{result.releaseDate}</span>
-                <span className="col-start-3 min-w-0 break-words">{result.label}</span>
-              </>
-            )}
+    <div className={`col-span-3 grid min-w-0 grid-cols-subgrid grid-rows-[auto_auto_auto] rounded-lg border ${linked ? "border-foreground/60" : "border-border"}`}>
+      <Tooltip open={truncated.title || truncated.brand} onOpenChange={(open) => {
+        const title = titleRef.current;
+        const brand = brandRef.current;
+        setTruncated({
+          title: open && title !== null && title.scrollHeight > title.clientHeight,
+          brand: open && brand !== null && brand.scrollWidth > brand.clientWidth,
+        });
+      }}>
+        <TooltipTrigger render={
+          <button type="button" disabled={busy} onClick={() => onChoose(result.id)} className="col-span-3 col-start-1 row-span-3 row-start-1 grid w-full grid-cols-subgrid grid-rows-subgrid rounded-lg p-3 text-left hover:bg-muted disabled:opacity-50">
+            <span ref={titleRef} className="col-span-3 row-start-1 line-clamp-2 break-words font-medium">{result.title}</span>
+            {linked && <span className="sr-only">{t("erogamescape.linked")}</span>}
+            {result.brand && <span ref={brandRef} className="col-span-3 row-start-2 min-w-0 truncate text-sm text-muted-foreground">{result.brand}</span>}
+            <span className="col-span-3 row-start-3 grid grid-cols-subgrid text-sm text-muted-foreground">
+              {(result.releaseDate || result.label) && (
+                <>
+                  <span className="col-start-2 whitespace-nowrap">{result.releaseDate}</span>
+                  <span className="col-start-3 min-w-0 break-words @max-[220px]:col-span-3 @max-[220px]:col-start-1 @max-[220px]:row-start-2">{result.label}</span>
+                </>
+              )}
+            </span>
+          </button>
+        } />
+        <TooltipContent positionerClassName="z-[60]">
+          <span className="flex min-w-0 flex-col gap-1 break-words">
+            {truncated.title && <span>{result.title}</span>}
+            {truncated.brand && <span>{result.brand}</span>}
           </span>
-        </button>
-      } />
-      <TooltipContent positionerClassName="z-[60]">
-        <span className="flex min-w-0 flex-col gap-1 break-words">
-          {truncated.title && <span>{result.title}</span>}
-          {truncated.brand && <span>{result.brand}</span>}
-        </span>
-      </TooltipContent>
-    </Tooltip>
+        </TooltipContent>
+      </Tooltip>
+      <button type="button" disabled={busy} onClick={() => void openGamePage()}
+        aria-label={t("erogamescape.openGamePage", { title: result.title, id: result.id })}
+        className="col-start-1 row-start-3 z-10 inline-flex w-fit min-w-0 items-center gap-1 self-start px-3 pb-3 text-sm text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 @max-[400px]:pr-1">
+        ID: {result.id} <ExternalLink aria-hidden="true" className="size-3.5" />
+      </button>
+      {openError && <p role="alert" className="col-span-3 row-start-4 px-3 pb-3 text-sm text-destructive">{t("erogamescape.openGamePageError")}</p>}
+    </div>
   );
 }
 
@@ -207,7 +228,7 @@ export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
           {results?.length === 0 && <p className="text-sm">{t("erogamescape.noResults")}</p>}
           {(linked || retainedResult || others.length > 0) && (
             <div className="@container min-h-0 overflow-y-auto">
-              <ul className="grid min-w-0 grid-cols-[minmax(0,1fr)_max-content_minmax(0,max-content)] gap-x-4 gap-y-2">
+              <ul className="grid min-w-0 grid-cols-[max-content_max-content_minmax(0,1fr)] gap-x-4 gap-y-2 @max-[400px]:gap-x-1">
                 {linked && (
                   <li key={linked.id} className="col-span-3 grid grid-cols-subgrid">
                     <span aria-hidden="true" className="col-span-3 mb-1 text-sm font-medium">{t("erogamescape.linked")}</span>
