@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { BrandsFeature } from "../../src/features/brands/BrandsFeature";
-import { GameBrand } from "../../src/features/brands/GameBrand";
+import { GameMetadata } from "../../src/features/games/GameMetadata";
 import type { BrandSnapshot } from "../../src/features/brands/brands";
 
 const mocks = vi.hoisted(() => ({
@@ -36,6 +36,7 @@ vi.mock("../../src/features/games/useThumbnailCache", () => ({ setVisibleThumbna
 vi.mock("../../src/features/games/GameThumbnail", () => ({
   GameThumbnail: ({ gameId }: { gameId: string }) => <span data-testid={`thumbnail-${gameId}`} />,
 }));
+vi.mock("../../src/features/games/ErogamescapeLink", () => ({ ErogamescapeLink: () => <span>game link</span> }));
 vi.mock("../../src/features/games/useGameTitlesChanged", () => ({
   useGameTitlesChanged: () => ({ initialized: true, revision: 0 }),
 }));
@@ -227,10 +228,18 @@ it("allows a game without a work link to use a cached ErogameScape brand", async
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
+  function TestMetadata() {
+    const [open, setOpen] = useState(false);
+    return <>
+      <button type="button" onClick={() => setOpen(true)}>open</button>
+      <GameMetadata gameId="two" revision={0} executablePath="two.exe" initialLinkedId={null}
+        brandDialogOpen={open} onBrandDialogOpenChange={setOpen} onOpenBrand={() => {}} />
+    </>;
+  }
   try {
-    await act(async () => root.render(<GameBrand gameId="two" revision={0} />));
+    await act(async () => root.render(<TestMetadata />));
     expect(container.textContent).toContain("brands.unassigned");
-    const change = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "brands.change")!;
+    const change = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "open")!;
     await act(async () => { change.click(); });
     const link = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] [aria-label="brands.openBrandPage"]'))
       .find((button) => button.textContent?.includes("20"))!;
@@ -243,7 +252,7 @@ it("allows a game without a work link to use a cached ErogameScape brand", async
     await act(async () => { choice.click(); });
     expect(mocks.invoke).toHaveBeenCalledWith("set_game_brand", { gameId: "two", selection: { kind: "erogamescape", id: "20" } });
     expect(container.textContent).toContain("Unused Brand");
-    expect(container.textContent).toContain("brands.manualErogamescape");
+    expect(container.textContent).not.toContain("brands.manualErogamescape");
     await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="brands.openBrandPage"]')!.click(); });
     expect(mocks.openUrl).toHaveBeenCalledTimes(2);
     await act(async () => { change.click(); });

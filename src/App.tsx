@@ -88,6 +88,10 @@ function App() {
               initialGame={screen.initialGame}
               backLabel={t("history.backTo", { destination: t(featureLabelKey(screen.returnTo.feature)) })}
               onBack={() => setScreen(screen.returnTo)}
+              onOpenBrand={(key) => {
+                setSelectedBrand(key);
+                setScreen({ type: "feature", feature: "brands" });
+              }}
             />
           ) : featureRegistry.map((feature) => {
             const FeatureComponent = feature.component;

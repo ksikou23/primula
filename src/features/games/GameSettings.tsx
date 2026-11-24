@@ -14,11 +14,12 @@ import { ErogamescapeLinkDialog } from "./ErogamescapeLinkDialog";
 import { gameRegistrationEvents } from "./gameRegistrationEvents";
 import type { PlaytimeGame, PlaytimeMode } from "../playtime/playtime";
 
-export function GameSettings({ gameId, title, onDeleted, onLinkChanged }: {
+export function GameSettings({ gameId, title, onDeleted, onLinkChanged, onBrandChange }: {
   gameId: string;
   title: string;
   onDeleted: () => void;
   onLinkChanged: () => void;
+  onBrandChange: () => void;
 }) {
   const { t } = useTranslation();
   const { saving } = useSettingsSnapshot();
@@ -131,6 +132,9 @@ export function GameSettings({ gameId, title, onDeleted, onLinkChanged }: {
               </Menu.Item>
               <Menu.Item className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted" onClick={() => setDialog("link")}>
                 {t("erogamescape.linkTitle")}
+              </Menu.Item>
+              <Menu.Item className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted" onClick={onBrandChange}>
+                {t("brands.changeBrand")}
               </Menu.Item>
               <Menu.Separator className="my-1 h-px bg-border" />
               <Menu.Item className="cursor-default rounded-md px-3 py-2 text-destructive outline-none data-highlighted:bg-muted"

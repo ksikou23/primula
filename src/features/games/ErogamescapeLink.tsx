@@ -85,7 +85,7 @@ export function ErogamescapeLink({ gameId, revision, initialLinkedId }: {
           <button type="button" onClick={() => void openGamePage(linkedId)}
             aria-label={t("erogamescape.openGamePage", { title: info?.linkedTitle?.trim() || String(linkedId), id: linkedId })}
             className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring">
-            ErogameScape ID: {linkedId} <ExternalLink aria-hidden="true" className="size-3.5" />
+            {t("erogamescape.gamePage")} <ExternalLink aria-hidden="true" className="size-3.5" />
           </button>
         ) : <p className="text-muted-foreground">{t("erogamescape.notLinked")}</p>}
       {infoError && <Button type="button" variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>{t("audio.retry")}</Button>}

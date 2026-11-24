@@ -1,19 +1,21 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ArrowLeft, Play } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { PlaytimeHistory } from "../playtime/PlaytimeHistory";
 import { formatPlaytime, type PlaytimeSettings } from "../playtime/playtime";
 import { usePlaytimeSaved } from "../playtime/usePlaytimeSaved";
-import { ErogamescapeLink } from "./ErogamescapeLink";
 import { GameSettings } from "./GameSettings";
+import { GameMetadata } from "./GameMetadata";
+import { GameRunningBadge } from "./GameRunningBadge";
 import { GameThumbnail } from "./GameThumbnail";
+import { watchRunningGames, type RunningGamesStatus } from "./runningGames";
 import { useGameLaunch } from "./useGameLaunch";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
-import { GameBrand } from "../brands/GameBrand";
 
 export type GameDetails = { title: string | null; executablePath: string; linkedId: number | null };
 type GameState = { status: "loading" } | { status: "error"; error: unknown } |
@@ -21,11 +23,42 @@ type GameState = { status: "loading" } | { status: "error"; error: unknown } |
 type TotalState = { status: "loading" } | { status: "error"; error: unknown } |
   { status: "loaded"; seconds: number; settings: PlaytimeSettings };
 
-export function GameDetailFeature({ gameId, initialGame, backLabel, onBack }: {
+function GameDetailTitle({ title }: { title: string }) {
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [open, setOpen] = useState(false);
+  const [truncated, setTruncated] = useState(false);
+
+  useLayoutEffect(() => {
+    const heading = titleRef.current;
+    if (!heading) return;
+    function measure() {
+      if (!heading) return;
+      const isTruncated = heading.scrollHeight > heading.clientHeight;
+      setTruncated(isTruncated);
+      if (!isTruncated) setOpen(false);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(heading);
+    measure();
+    return () => observer.disconnect();
+  }, [title]);
+
+  return <Tooltip open={open} onOpenChange={(value) => {
+    const heading = titleRef.current;
+    setOpen(value && heading !== null && heading.scrollHeight > heading.clientHeight);
+  }}>
+    <TooltipTrigger render={<h1 ref={titleRef} tabIndex={truncated ? 0 : undefined}
+      className="line-clamp-2 break-words text-2xl font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-ring">{title}</h1>} />
+    <TooltipContent className="break-all">{title}</TooltipContent>
+  </Tooltip>;
+}
+
+export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOpenBrand }: {
   gameId: string;
   initialGame?: GameDetails;
   backLabel: string;
   onBack: () => void;
+  onOpenBrand: (key: string) => void;
 }) {
   const { t } = useTranslation();
   const titleChanges = useGameTitlesChanged();
@@ -40,10 +73,18 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack }: {
   const [deleted, setDeleted] = useState(false);
   const [total, setTotal] = useState<TotalState>({ status: "loading" });
   const [linkRevision, setLinkRevision] = useState(0);
+  const [brandDialogOpen, setBrandDialogOpen] = useState(false);
   const [thumbnailRevision, setThumbnailRevision] = useState(0);
+  const [runningGames, setRunningGames] = useState<RunningGamesStatus>({ status: "loading" });
   const showSavedError = useDelayedNotice(saved.error);
   const showGame = lastGame?.gameId === gameId &&
     (game.status === "loaded" || (game.status === "loading" && initialGame !== undefined));
+
+  useEffect(() => watchRunningGames(setRunningGames), []);
+
+  useEffect(() => {
+    if (!showGame || deleted) setBrandDialogOpen(false);
+  }, [showGame, deleted]);
 
   useEffect(() => {
     let cancelled = false;
@@ -140,22 +181,24 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack }: {
         </Button>
         {!deleted && lastGame?.gameId === gameId && <div hidden={game.status !== "loaded"}>
           <GameSettings gameId={gameId} title={lastGame.title ?? t("games.unknownTitle")}
-            onDeleted={() => setDeleted(true)} onLinkChanged={() => setLinkRevision((value) => value + 1)} />
+            onDeleted={() => setDeleted(true)} onLinkChanged={() => setLinkRevision((value) => value + 1)}
+            onBrandChange={() => setBrandDialogOpen(true)} />
         </div>}
       </div>
       {deleted && <p role="status" className="text-sm">{t("games.deleted")}</p>}
       {!deleted && lastGame?.gameId === gameId && (
         <div hidden={!showGame}>
           <div className="flex flex-wrap items-start gap-4">
-            <div className="w-32 shrink-0">
+            <div className="relative w-40 shrink-0">
               <GameThumbnail gameId={gameId} revision={String(thumbnailRevision)} />
+              {runningGames.status === "loaded" && runningGames.gameIds.has(gameId) && <GameRunningBadge />}
             </div>
             <div className="min-w-0 flex-1 basis-40 space-y-3">
-              <h1 className="break-words text-2xl font-semibold tracking-tight">{lastGame.title ?? t("games.unknownTitle")}</h1>
-              <p className="break-all text-sm text-muted-foreground">{lastGame.executablePath}</p>
-              {showGame && <ErogamescapeLink gameId={gameId} revision={linkRevision}
-                initialLinkedId={lastGame.linkedId} />}
-              {showGame && <GameBrand gameId={gameId} revision={linkRevision} />}
+              <GameDetailTitle title={lastGame.title ?? t("games.unknownTitle")} />
+              {showGame && <GameMetadata gameId={gameId} revision={linkRevision}
+                executablePath={lastGame.executablePath} initialLinkedId={lastGame.linkedId}
+                brandDialogOpen={brandDialogOpen} onBrandDialogOpenChange={setBrandDialogOpen}
+                onOpenBrand={onOpenBrand} />}
               <div className="space-y-1">
                 <Button type="button" disabled={launching} onClick={() => void launch()}>
                   <Play aria-hidden="true" />
@@ -167,9 +210,9 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack }: {
           </div>
         </div>
       )}
-      {(deleted || !showGame) && <h1 className="break-words text-2xl font-semibold tracking-tight">
-        {deleted && lastGame?.gameId === gameId ? lastGame.title ?? t("games.unknownTitle") : t("history.gameDetails")}
-      </h1>}
+      {(deleted || !showGame) && <GameDetailTitle title={
+        deleted && lastGame?.gameId === gameId ? lastGame.title ?? t("games.unknownTitle") : t("history.gameDetails")
+      } />}
       {!deleted && <>
       {game.status === "error" && (
         <p role="alert" className="text-sm text-destructive">
