@@ -214,7 +214,24 @@ pub(crate) mod storage {
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 8;
+    const SCHEMA_VERSION: i64 = 9;
+
+    const BRAND_SCHEMA: &str = "
+CREATE TABLE local_brands (
+    brand_id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL UNIQUE,
+    furigana TEXT
+);
+CREATE TABLE game_brand_overrides (
+    game_id TEXT PRIMARY KEY NOT NULL,
+    local_brand_id TEXT,
+    erogamescape_brand_id INTEGER,
+    CHECK ((local_brand_id IS NOT NULL) != (erogamescape_brand_id IS NOT NULL)),
+    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE,
+    FOREIGN KEY (local_brand_id) REFERENCES local_brands(brand_id) ON DELETE RESTRICT,
+    FOREIGN KEY (erogamescape_brand_id) REFERENCES erogamescape_brands(erogamescape_brand_id) ON DELETE RESTRICT
+);";
 
     pub(crate) const EROGAMESCAPE_SCHEMA: &str = "
 CREATE TABLE erogamescape_brands (
@@ -303,26 +320,27 @@ CREATE TABLE game_erogamescape_links (
                 )?;
                 transaction.execute_batch(BACKGROUND_MUTE_OVERRIDE_SCHEMA)?;
                 transaction.execute_batch(EROGAMESCAPE_SCHEMA)?;
-                transaction.execute_batch("PRAGMA user_version = 8;")?;
             }
             5 => {
                 transaction.execute_batch(BACKGROUND_MUTE_OVERRIDE_SCHEMA)?;
                 transaction.execute_batch(EROGAMESCAPE_SCHEMA)?;
-                transaction.execute_batch("PRAGMA user_version = 8;")?;
             }
             6 => {
                 transaction.execute_batch(EROGAMESCAPE_SCHEMA)?;
-                transaction.execute_batch("PRAGMA user_version = 8;")?;
             }
             7 => {
                 transaction.execute_batch(
                     "ALTER TABLE erogamescape_games ADD COLUMN model TEXT;
-                     ALTER TABLE erogamescape_games ADD COLUMN erogame INTEGER CHECK (erogame IN (0, 1));
-                     PRAGMA user_version = 8;",
+                     ALTER TABLE erogamescape_games ADD COLUMN erogame INTEGER CHECK (erogame IN (0, 1));",
                 )?;
             }
+            8 => {}
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
+        }
+        if version != SCHEMA_VERSION {
+            transaction.execute_batch(BRAND_SCHEMA)?;
+            transaction.execute_batch("PRAGMA user_version = 9;")?;
         }
         transaction.commit()?;
         Ok((connection, comparison_failed))
@@ -742,6 +760,25 @@ CREATE TABLE game_erogamescape_links (
             assert!(initialize_database_at(&path).is_err());
             assert_eq!(std::fs::read(&path).unwrap(), original);
             std::fs::remove_file(path).unwrap();
+        }
+
+        #[test]
+        fn migrates_schema_eight_preserving_games_and_erogamescape_links() {
+            let (db, _) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            db.execute_batch(
+                "INSERT INTO games (game_id, executable_path, registered_window_title)
+                    VALUES ('game', 'C:\\game.exe', 'Game');
+                 INSERT INTO erogamescape_brands (erogamescape_brand_id, brand_name) VALUES (10, 'Brand');
+                 INSERT INTO erogamescape_games (erogamescape_game_id, erogamescape_brand_id) VALUES (20, 10);
+                 INSERT INTO game_erogamescape_links VALUES ('game', 20);
+                 DROP TABLE game_brand_overrides;
+                 DROP TABLE local_brands;
+                 PRAGMA user_version = 8;",
+            ).unwrap();
+            let (db, _) = prepare_connection(db).unwrap();
+            assert_eq!(db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+            assert_eq!(db.query_row("SELECT erogamescape_game_id FROM game_erogamescape_links WHERE game_id = 'game'", [], |row| row.get::<_, i64>(0)).unwrap(), 20);
+            assert_eq!(db.query_row("SELECT COUNT(*) FROM local_brands", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
         }
 
         #[test]

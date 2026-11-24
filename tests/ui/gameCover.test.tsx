@@ -12,6 +12,7 @@ vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => <div data-testid="thumbnail">cover</div> }));
 vi.mock("../../src/features/games/ErogamescapeLink", () => ({ ErogamescapeLink: () => null }));
 vi.mock("../../src/features/games/GameSettings", () => ({ GameSettings: () => null }));
+vi.mock("../../src/features/brands/GameBrand", () => ({ GameBrand: () => null }));
 vi.mock("../../src/features/games/useGameTitlesChanged", () => ({
   useGameTitlesChanged: () => ({ initialized: false, revision: 0 }),
 }));

@@ -35,6 +35,7 @@ function featureLabelKey(id: FeatureId) {
 function App() {
   const [screen, setScreen] = useState<Screen>({ type: "feature", feature: "home" });
   const [refreshVersions, setRefreshVersions] = useState({ games: 0, review: 0 });
+  const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
   const { t } = useTranslation();
   const update = useErogamescapeUpdate();
   useThumbnailCache(screen.type === "feature" && screen.feature === "games");
@@ -90,16 +91,21 @@ function App() {
           ) : featureRegistry.map((feature) => {
             const FeatureComponent = feature.component;
 
-            return screen.feature === feature.id ? (
-              <FeatureComponent key={feature.id === "games" || feature.id === "review"
-                ? `${feature.id}-${refreshVersions[feature.id]}`
-                : feature.id} onOpenGame={(gameId, initialGame?: GameDetails) => setScreen({
+            const props = {
+              selectedBrand,
+              onSelectBrand: setSelectedBrand,
+              onOpenGame: (gameId: string, initialGame?: GameDetails) => setScreen({
                 type: "gameDetail",
                 feature: screen.feature,
                 gameId,
                 initialGame,
                 returnTo: screen,
-              })} />
+              }),
+            };
+            return screen.feature === feature.id ? (
+              <FeatureComponent key={feature.id === "games" || feature.id === "review"
+                ? `${feature.id}-${refreshVersions[feature.id]}`
+                : feature.id} {...props} />
             ) : null;
           })}
         </SidebarInset>

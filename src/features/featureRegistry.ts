@@ -1,8 +1,9 @@
-import { CalendarDays, Gamepad2, Home, Settings2 } from "lucide-react";
+import { CalendarDays, Gamepad2, Home, Settings2, Tags } from "lucide-react";
 import { HomeFeature } from "./home/HomeFeature";
 import { GamesFeature } from "./games/GamesFeature";
 import { SettingsFeature } from "./settings/SettingsFeature";
 import { DailyReviewFeature } from "./playtime/DailyReviewFeature";
+import { BrandsFeature } from "./brands/BrandsFeature";
 
 export const featureRegistry = [
   {
@@ -16,6 +17,12 @@ export const featureRegistry = [
     labelKey: "navigation.games",
     icon: Gamepad2,
     component: GamesFeature,
+  },
+  {
+    id: "brands",
+    labelKey: "navigation.brands",
+    icon: Tags,
+    component: BrandsFeature,
   },
   {
     id: "review",

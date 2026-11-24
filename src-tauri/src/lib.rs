@@ -1,6 +1,7 @@
 #[cfg(target_os = "windows")]
 mod audio;
 mod audio_notices;
+mod brands;
 #[cfg(target_os = "windows")]
 mod bulk_update;
 #[cfg(target_os = "windows")]
@@ -146,6 +147,10 @@ pub fn run() {
             windows::list_windows,
             windows::window_executable_icon,
             games::check_game_database,
+            brands::get_brands,
+            brands::save_local_brand,
+            brands::delete_local_brand,
+            brands::set_game_brand,
             games::register_game,
             games::list_games,
             games::get_game,

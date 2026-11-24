@@ -13,6 +13,7 @@ import { GameSettings } from "./GameSettings";
 import { GameThumbnail } from "./GameThumbnail";
 import { useGameLaunch } from "./useGameLaunch";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
+import { GameBrand } from "../brands/GameBrand";
 
 export type GameDetails = { title: string | null; executablePath: string; linkedId: number | null };
 type GameState = { status: "loading" } | { status: "error"; error: unknown } |
@@ -154,6 +155,7 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack }: {
               <p className="break-all text-sm text-muted-foreground">{lastGame.executablePath}</p>
               {showGame && <ErogamescapeLink gameId={gameId} revision={linkRevision}
                 initialLinkedId={lastGame.linkedId} />}
+              {showGame && <GameBrand gameId={gameId} revision={linkRevision} />}
               <div className="space-y-1">
                 <Button type="button" disabled={launching} onClick={() => void launch()}>
                   <Play aria-hidden="true" />
