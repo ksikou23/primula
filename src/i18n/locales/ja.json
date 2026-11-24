@@ -146,6 +146,8 @@
   "home": {
     "title": "ホーム",
     "runningGamesTitle": "起動中のゲーム",
+    "showGameLabel": "前面に表示",
+    "showGame": "{{title}}を前面に表示",
     "runningGamesLoading": "起動中のゲームを確認しています。",
     "runningGamesError": "起動中のゲームを取得できませんでした。自動的に再試行します。",
     "runningGamesUnsupported": "起動中のゲームの確認はWindowsでのみ利用できます。",

@@ -51,14 +51,7 @@ impl Drop for LaunchGuard {
 
 pub(super) fn launch_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
     let _guard = LaunchGuard::begin(game_id)?;
-    let game = storage::list(app)
-        .map_err(|error| {
-            eprintln!("Failed to retrieve game for launch: {error}");
-            "launch_error".to_owned()
-        })?
-        .into_iter()
-        .find(|game| game.game_id == game_id)
-        .ok_or("not_found")?;
+    let game = registered_game(app, game_id)?;
 
     let processes = processes::list_processes().map_err(|error| {
         eprintln!("Failed to inspect running processes: {error}");
@@ -78,6 +71,23 @@ pub(super) fn launch_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), S
         crate::running_games::request_refresh(app);
         Ok(())
     }
+}
+
+pub(super) fn show_running_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
+    let _guard = LaunchGuard::begin(game_id)?;
+    let game = registered_game(app, game_id)?;
+    focus_game(app, &game)
+}
+
+fn registered_game(app: &tauri::AppHandle, game_id: &str) -> Result<Game, String> {
+    storage::list(app)
+        .map_err(|error| {
+            eprintln!("Failed to retrieve game for launch: {error}");
+            "launch_error".to_owned()
+        })?
+        .into_iter()
+        .find(|game| game.game_id == game_id)
+        .ok_or_else(|| "not_found".to_owned())
 }
 
 fn focus_game(app: &tauri::AppHandle, game: &Game) -> Result<(), String> {

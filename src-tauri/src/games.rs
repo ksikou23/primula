@@ -2316,6 +2316,24 @@ pub(crate) async fn launch_game(app: tauri::AppHandle, game_id: String) -> Resul
 }
 
 #[tauri::command]
+pub(crate) async fn show_running_game(app: tauri::AppHandle, game_id: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        tauri::async_runtime::spawn_blocking(move || launch::show_running_game(&app, &game_id))
+            .await
+            .map_err(|error| {
+                eprintln!("Show running game task failed: {error}");
+                "focus_error".to_owned()
+            })?
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, game_id);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
 pub(crate) async fn get_game_total_playtime(
     app: tauri::AppHandle,
     game_id: String,

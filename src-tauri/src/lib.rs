@@ -147,6 +147,7 @@ pub fn run() {
             games::list_games,
             games::get_game,
             games::launch_game,
+            games::show_running_game,
             games::get_game_total_playtime,
             games::list_playtime_games,
             games::list_game_background_mute_overrides,

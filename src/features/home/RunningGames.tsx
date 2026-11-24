@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
@@ -36,6 +36,9 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, init
   const [retry, setRetry] = useState(0);
   const [thumbnailRevisions, setThumbnailRevisions] = useState<Record<string, number>>({});
   const [thumbnailResync, setThumbnailResync] = useState(0);
+  const [focusing, setFocusing] = useState<Set<string>>(() => new Set());
+  const [focusErrors, setFocusErrors] = useState<Record<string, { title: string; message: string }>>({});
+  const focusingRef = useRef(new Set<string>());
   const showRunningError = useDelayedNotice(state.status === "error" && state.error !== "unsupported_platform");
   const showPlaytimeError = useDelayedNotice(playtimeError);
 
@@ -146,9 +149,46 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, init
     };
   }, [retry]);
 
+  async function showGame(game: RunningGame) {
+    if (focusingRef.current.has(game.gameId)) return;
+    focusingRef.current.add(game.gameId);
+    setFocusing(new Set(focusingRef.current));
+    setFocusErrors((current) => {
+      const next = { ...current };
+      delete next[game.gameId];
+      return next;
+    });
+    try {
+      await invoke("show_running_game", { gameId: game.gameId });
+    } catch (error) {
+      console.error("Failed to show running game:", error);
+      setFocusErrors((current) => ({
+        ...current,
+        [game.gameId]: {
+          title: game.title ?? t("games.unknownTitle"),
+          message: error === "not_found" ? "games.launchNotFound" :
+            error === "launch_in_progress" ? "games.launchInProgress" : "games.focusError",
+        },
+      }));
+    } finally {
+      focusingRef.current.delete(game.gameId);
+      setFocusing(new Set(focusingRef.current));
+    }
+  }
+
   return (
     <section className="space-y-4">
       <h2 className="text-lg font-semibold">{t("home.runningGamesTitle")}</h2>
+      {Object.entries(focusErrors).map(([gameId, error]) => (
+        <div key={gameId} role="alert" className="flex items-center justify-between gap-4 text-sm text-destructive">
+          <span>{error.title}: {t(error.message)}</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => setFocusErrors((current) => {
+            const next = { ...current };
+            delete next[gameId];
+            return next;
+          })}>{t("common.close")}</Button>
+        </div>
+      ))}
       {state.status === "loading" ? (
         <p role="status" className="text-sm text-muted-foreground">
           {t("home.runningGamesLoading")}
@@ -172,13 +212,13 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, init
               {state.result.games.map((game) => {
                 const time = playtime?.games.find((item) => item.gameId === game.gameId);
                 return (
-                <li key={game.gameId} className="flex items-center gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground">
+                <li key={game.gameId} className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground">
                   <GameThumbnail
                     gameId={game.gameId}
                     revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`}
                     compact
                   />
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <button type="button" className="break-words text-left underline-offset-4 hover:underline focus-visible:underline"
                       onClick={() => onOpenGame(game.gameId, {
                         title: game.title, executablePath: game.executablePath, linkedId: game.linkedId,
@@ -190,6 +230,11 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, init
                         </div>
                       ) : <p className="mt-1 text-sm text-muted-foreground">{t("playtime.loading")}</p>)}
                   </div>
+                  <Button type="button" variant="outline" size="sm" disabled={focusing.has(game.gameId)}
+                    onClick={() => void showGame(game)}
+                    aria-label={t("home.showGame", { title: game.title ?? t("games.unknownTitle") })}>
+                    {t("home.showGameLabel")}
+                  </Button>
                 </li>
                 );
               })}

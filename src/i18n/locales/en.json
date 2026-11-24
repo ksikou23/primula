@@ -139,6 +139,8 @@
   "home": {
     "title": "Home",
     "runningGamesTitle": "Running games",
+    "showGameLabel": "Show window",
+    "showGame": "Show {{title}} window",
     "runningGamesLoading": "Checking running games.",
     "runningGamesError": "Could not retrieve running games. The app will retry automatically.",
     "runningGamesUnsupported": "Checking running games is only available on Windows.",
