@@ -1,0 +1,93 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { WindowFeature } from "../../src/features/window/WindowFeature";
+
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), t: (key: string) => key }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: mocks.t }) }));
+vi.mock("@/settings", () => ({
+  useSettingsSnapshot: () => ({
+    values: { autoRefresh: true, hiddenExecutables: [], erogamescapeOnRegistration: false },
+    saving: {},
+  }),
+  setUiSetting: vi.fn(),
+  updateUiSetting: vi.fn(),
+}));
+
+const windows = [{
+  title: "Test", exeName: "test.exe", exePath: "C:\\test.exe",
+  exePathError: null, lastActive: null,
+}];
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  mocks.invoke.mockReset();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+async function advance(ms: number) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
+
+it.each(["list_windows", "registered_window_paths"])(
+  "retries automatic %s failures, shows persistent errors after three seconds",
+  async (failedCommand) => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === failedCommand) throw new Error("failed");
+      if (command === "list_windows") return windows;
+      if (command === "registered_window_paths") return [];
+      if (command === "window_executable_icon") return null;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    await act(async () => root.render(<WindowFeature />));
+    const message = failedCommand === "list_windows" ? "home.loadError" : "home.registeredWindowsCheckError";
+    expect(container.textContent).not.toContain(message);
+    if (failedCommand === "registered_window_paths") {
+      expect(container.querySelector<HTMLButtonElement>('button[aria-label="home.registerWindow"]')?.disabled).toBe(true);
+    }
+    await advance(2999);
+    expect(container.textContent).not.toContain(message);
+    await advance(1);
+    expect(container.textContent).toContain(message);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === failedCommand).length).toBeGreaterThan(1);
+  },
+);
+
+it("suppresses a recovered automatic failure but shows a manual failure immediately", async () => {
+  let fail = true;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "list_windows") {
+      if (fail) throw new Error("failed");
+      return windows;
+    }
+    if (command === "registered_window_paths") return [];
+    if (command === "window_executable_icon") return null;
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  await act(async () => root.render(<WindowFeature />));
+  fail = false;
+  await advance(1000);
+  await advance(3000);
+  expect(container.textContent).not.toContain("home.loadError");
+  fail = true;
+  const button = Array.from(container.querySelectorAll("button"))
+    .find((element) => element.textContent === "home.loadWindows");
+  expect(button).toBeDefined();
+  await act(async () => { button!.click(); });
+  expect(container.textContent).toContain("home.loadError");
+});

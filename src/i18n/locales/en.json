@@ -100,6 +100,7 @@
     "session": "This session: {{time}}",
     "loading": "Checking playtime.",
     "statusError": "Could not retrieve playtime status.",
+    "actionError": "The playtime operation failed. Please try again.",
     "shutdownTitle": "Could not save playtime",
     "shutdownDescription": "There is unsaved playtime. Retry saving or discard the unsaved data and quit.",
     "retry": "Retry",

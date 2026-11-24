@@ -4,6 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ArrowLeft } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { PlaytimeHistory } from "../playtime/PlaytimeHistory";
 import { formatPlaytime, type PlaytimeSettings } from "../playtime/playtime";
 import { usePlaytimeSaved } from "../playtime/usePlaytimeSaved";
@@ -37,6 +38,7 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack }: {
   const [total, setTotal] = useState<TotalState>({ status: "loading" });
   const [linkRevision, setLinkRevision] = useState(0);
   const [thumbnailRevision, setThumbnailRevision] = useState(0);
+  const showSavedError = useDelayedNotice(saved.error);
   const showGame = lastGame?.gameId === gameId &&
     (game.status === "loaded" || (game.status === "loading" && initialGame !== undefined));
 
@@ -163,7 +165,7 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack }: {
           {t(game.error === "not_found" ? "history.gameNotFound" : "history.gameLoadError")}
         </p>
       )}
-      {saved.error && <p role="alert" className="text-sm text-destructive">{t("history.autoUpdateError")}</p>}
+      {showSavedError && <p role="alert" className="text-sm text-destructive">{t("history.autoUpdateError")}</p>}
       {total.status === "loaded" ? (
         <p className="text-sm text-muted-foreground">
           {t("playtime.total", { time: formatPlaytime(total.seconds, total.settings, t) })}

@@ -15,9 +15,11 @@ type RegistrationCheck = {
   windows: WindowInfo[];
   revision: number;
   paths: Set<string> | null;
+  automatic: boolean;
 };
 
 const autoRefreshInterval = 5000;
+const failedRefreshInterval = 1000;
 
 async function getRegisteredPaths(windows: WindowInfo[]) {
   const paths = windows.flatMap((windowInfo) =>
@@ -37,7 +39,8 @@ export function useWindowList(autoRefresh: boolean) {
   const [registrationCheck, setRegistrationCheck] =
     useState<RegistrationCheck | null>(null);
   const isLoadingRef = useRef(false);
-  const [error, setError] = useState<string | null>(null);
+  const manualRequestRef = useRef(false);
+  const [error, setError] = useState<{ message: string; automatic: boolean } | null>(null);
   const currentCheck =
     registrationCheck?.windows === windows &&
     registrationCheck.revision === registrationRevision
@@ -79,6 +82,7 @@ export function useWindowList(autoRefresh: boolean) {
             windows,
             revision: registrationRevision,
             paths: registeredPaths,
+            automatic: false,
           });
         }
       })
@@ -89,6 +93,7 @@ export function useWindowList(autoRefresh: boolean) {
             windows,
             revision: registrationRevision,
             paths: null,
+            automatic: false,
           });
         }
       });
@@ -97,11 +102,13 @@ export function useWindowList(autoRefresh: boolean) {
     };
   }, [windows, registrationRevision, currentCheck]);
 
-  const loadWindows = useCallback(async () => {
+  const loadWindows = useCallback(async (automatic = false) => {
     if (isLoadingRef.current) {
+      if (!automatic) manualRequestRef.current = true;
       return;
     }
     isLoadingRef.current = true;
+    manualRequestRef.current = !automatic;
 
     try {
       const result = await invoke<WindowInfo[]>("list_windows");
@@ -113,16 +120,26 @@ export function useWindowList(autoRefresh: boolean) {
         console.error("Failed to check registered window paths:", error);
         paths = null;
       }
+      const automaticResult = !manualRequestRef.current;
       setWindows(result);
-      setRegistrationCheck({ windows: result, revision, paths });
+      setRegistrationCheck((previous) => ({
+        windows: result,
+        revision,
+        paths,
+        automatic: automaticResult && (previous?.paths !== null || previous.automatic),
+      }));
       setError(null);
     } catch (error) {
       setWindows(null);
       if (error === "unsupported_platform") {
-        setError(t("home.unsupportedPlatform"));
+        setError({ message: t("home.unsupportedPlatform"), automatic: false });
       } else {
         console.error("Failed to retrieve windows:", error);
-        setError(t("home.loadError"));
+        const automaticResult = !manualRequestRef.current;
+        setError((previous) => ({
+          message: t("home.loadError"),
+          automatic: automaticResult && (previous === null || previous.automatic),
+        }));
       }
     } finally {
       isLoadingRef.current = false;
@@ -133,19 +150,29 @@ export function useWindowList(autoRefresh: boolean) {
     if (!autoRefresh) {
       return;
     }
-    void loadWindows();
+    void loadWindows(true);
     const timer = window.setInterval(() => {
-      void loadWindows();
+      void loadWindows(true);
     }, autoRefreshInterval);
     return () => window.clearInterval(timer);
   }, [autoRefresh, loadWindows]);
+
+  useEffect(() => {
+    if (!autoRefresh || !(error?.automatic || (registrationCheckFailed && currentCheck?.automatic))) {
+      return;
+    }
+    const timer = window.setTimeout(() => void loadWindows(true), failedRefreshInterval);
+    return () => window.clearTimeout(timer);
+  }, [autoRefresh, error, registrationCheckFailed, currentCheck, loadWindows]);
 
   return {
     windows,
     unregisteredWindows,
     checkingRegistration: windows !== null && currentCheck === null,
     registrationCheckFailed,
-    error,
+    automaticRegistrationError: registrationCheckFailed && currentCheck?.automatic === true && autoRefresh,
+    error: error?.message ?? null,
+    automaticError: error?.automatic === true && autoRefresh,
     loadWindows,
   };
 }

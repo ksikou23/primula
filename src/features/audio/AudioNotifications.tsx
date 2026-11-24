@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 
 type AudioNotice = {
   id: number;
@@ -19,6 +20,10 @@ export function AudioNotifications() {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [shutdownFailed, setShutdownFailed] = useState(false);
+  const showError = useDelayedNotice(error);
+  const informationFailure = notices.find((notice) => notice.kind === "informationFailure");
+  const showInformationFailure = useDelayedNotice(informationFailure !== undefined, informationFailure?.id);
+  const visibleNotices = notices.filter((notice) => notice.kind !== "informationFailure" || showInformationFailure);
 
   useEffect(() => {
     let cancelled = false;
@@ -94,10 +99,10 @@ export function AudioNotifications() {
 
   return (
     <>
-    {(error || failedNoticeId !== null || notices.length > 0) && <div className="space-y-2 px-4 pt-4">
-      {error && <p role="alert" className="text-sm text-destructive">{t("audio.statusError")}</p>}
+    {(showError || failedNoticeId !== null || visibleNotices.length > 0) && <div className="space-y-2 px-4 pt-4">
+      {showError && <p role="alert" className="text-sm text-destructive">{t("audio.statusError")}</p>}
       {failedNoticeId !== null && <p role="alert" className="text-sm text-destructive">{t("audio.actionError")}</p>}
-      {notices.map((notice) => (
+      {visibleNotices.map((notice) => (
         <div key={notice.id} role="status" className="flex items-center justify-between gap-4 rounded-lg border border-border bg-card p-3 text-sm">
           <span>{t(`audio.${notice.kind}`, { executableName: notice.executableName })}</span>
           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void dismiss(notice)}>

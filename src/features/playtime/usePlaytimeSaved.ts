@@ -63,7 +63,7 @@ export function usePlaytimeSaved(): PlaytimeSaved {
           console.error("Failed to subscribe to playtime saves:", error);
           failed = true;
           setState((current) => ({ ...current, initialized: true, error: true }));
-          retry = window.setTimeout(() => void connect(), 10_000);
+          retry = window.setTimeout(() => void connect(), 1000);
         }
       }
     }

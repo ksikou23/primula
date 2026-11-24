@@ -1,11 +1,13 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { recoverErogamescapeUpdateStart, refreshErogamescapeUpdateStatus, useErogamescapeUpdate } from "./erogamescapeUpdate";
 
 export function ErogamescapeUpdateDialog() {
   const { t } = useTranslation();
   const { update, ready, starting, statusError, startTimeout } = useErogamescapeUpdate();
+  const showStatusError = useDelayedNotice(statusError);
   const open = !ready || starting || update.status === "running";
 
   return (
@@ -19,7 +21,7 @@ export function ErogamescapeUpdateDialog() {
               ? `erogamescape.progress.${update.stage}`
               : "erogamescape.progress.preparing", { completed: update.completed, total: update.total })}
           </Dialog.Description>
-          {statusError && <>
+          {showStatusError && <>
             <p role="alert" className="text-sm text-destructive">{t("erogamescape.statusError")}</p>
             <Button type="button" variant="outline" onClick={() => void refreshErogamescapeUpdateStatus()}>{t("audio.retry")}</Button>
           </>}

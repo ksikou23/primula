@@ -1,0 +1,48 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vitest";
+import { RunningGames } from "../../src/features/home/RunningGames";
+
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), t: (key: string) => key }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: mocks.t }) }));
+vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => null }));
+
+it.each(["running_games_error", "unsupported_platform"])(
+  "handles %s according to whether it can recover automatically",
+  async (error) => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.listen.mockResolvedValue(() => {});
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "refresh_running_games_for_update") return;
+      if (command === "get_running_games") return { status: "error", error };
+      if (command === "get_playtime_status") return { games: [], notices: [], shutdownFailed: false };
+      if (command === "get_playtime_settings") return {};
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<RunningGames onOpenGame={() => {}} />));
+      if (error === "unsupported_platform") {
+        expect(container.textContent).toContain("home.runningGamesUnsupported");
+      } else {
+        expect(container.textContent).not.toContain("home.runningGamesError");
+        await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+        expect(container.textContent).toContain("home.runningGamesError");
+      }
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      mocks.invoke.mockReset();
+      mocks.listen.mockReset();
+    }
+  },
+);

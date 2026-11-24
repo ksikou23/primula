@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { GameThumbnail } from "../games/GameThumbnail";
 import type { GameDetails } from "../games/GameDetailFeature";
 import { formatPlaytime, type PlaytimeSettings, type PlaytimeStatus } from "../playtime/playtime";
@@ -35,6 +36,8 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, init
   const [retry, setRetry] = useState(0);
   const [thumbnailRevisions, setThumbnailRevisions] = useState<Record<string, number>>({});
   const [thumbnailResync, setThumbnailResync] = useState(0);
+  const showRunningError = useDelayedNotice(state.status === "error" && state.error !== "unsupported_platform");
+  const showPlaytimeError = useDelayedNotice(playtimeError);
 
   useEffect(() => {
     let cancelled = false;
@@ -151,7 +154,9 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, init
           {t("home.runningGamesLoading")}
         </p>
       ) : state.status === "error" ? (
-        <div className="space-y-2">
+        state.error !== "unsupported_platform" && !showRunningError ? (
+          <p role="status" className="text-sm text-muted-foreground">{t("home.runningGamesLoading")}</p>
+        ) : <div className="space-y-2">
           <p role="alert" className="text-sm text-destructive">
             {t(state.error === "unsupported_platform" ? "home.runningGamesUnsupported" : "home.runningGamesError")}
           </p>
@@ -159,7 +164,7 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, init
         </div>
       ) : (
         <>
-          {playtimeError && (
+          {showPlaytimeError && (
             <p role="alert" className="text-sm text-destructive">{t("playtime.statusError")}</p>
           )}
           {state.result.games.length > 0 ? (

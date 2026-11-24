@@ -6,6 +6,7 @@ import { cn } from "cn";
 import { setUiSetting, useSettingsSnapshot } from "@/settings";
 import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
 import { Button } from "@/components/ui/button";
+import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { gameRegistrationEvents } from "../games/gameRegistrationEvents";
 import { ErogamescapeLinkDialog } from "../games/ErogamescapeLinkDialog";
 import { HiddenExecutablesDialog } from "./HiddenExecutablesDialog";
@@ -45,9 +46,13 @@ export function WindowFeature() {
     unregisteredWindows,
     checkingRegistration,
     registrationCheckFailed,
+    automaticRegistrationError,
     error,
+    automaticError,
     loadWindows,
   } = useWindowList(autoRefresh);
+  const showError = useDelayedNotice(error !== null && automaticError);
+  const showRegistrationError = useDelayedNotice(automaticRegistrationError);
   const [showHiddenExecutables, setShowHiddenExecutables] = useState(false);
   const [registrationMessage, setRegistrationMessage] =
     useState<RegistrationMessage | null>(null);
@@ -176,12 +181,12 @@ export function WindowFeature() {
           )}
         </div>
       </div>
-      {error !== null && (
+      {error !== null && (!automaticError || showError) && (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
-      {windows !== null && registrationCheckFailed && (
+      {windows !== null && registrationCheckFailed && (!automaticRegistrationError || showRegistrationError) && (
         <p role="alert" className="text-sm text-destructive">
           {t("home.registeredWindowsCheckError")}
         </p>
