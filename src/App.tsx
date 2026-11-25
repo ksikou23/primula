@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -23,7 +23,7 @@ import "./App.css";
 
 type Screen =
   | { type: "feature"; feature: FeatureId }
-  | { type: "gameDetail"; feature: FeatureId; gameId: string; initialGame?: InitialGameDetails; returnTo: Screen };
+  | { type: "gameDetail"; feature: FeatureId; gameId: string; initialGame?: InitialGameDetails; returnTo: Screen; returnScrollY?: number };
 
 function featureLabelKey(id: FeatureId) {
   const feature = featureRegistry.find((item) => item.id === id);
@@ -35,6 +35,7 @@ function featureLabelKey(id: FeatureId) {
 
 function App() {
   const [screen, setScreen] = useState<Screen>({ type: "feature", feature: "home" });
+  const pendingScrollY = useRef<number | null>(null);
   const [refreshVersions, setRefreshVersions] = useState({ games: 0, review: 0 });
   const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
   const { t } = useTranslation();
@@ -42,6 +43,12 @@ function App() {
   const gameData = useGameData();
   useThumbnailCache(screen.type === "feature" &&
     (screen.feature === "games" || (screen.feature === "brands" && selectedBrand !== null)));
+
+  useLayoutEffect(() => {
+    if (pendingScrollY.current === null) return;
+    window.scrollTo({ top: pendingScrollY.current, left: 0, behavior: "instant" });
+    pendingScrollY.current = null;
+  }, [screen]);
 
   useEffect(() => {
     if (update.ready && !update.starting && update.update.status !== "running") return;
@@ -51,8 +58,9 @@ function App() {
   }, [update.ready, update.starting, update.update.status]);
 
   function selectFeature(feature: FeatureId) {
+    if (feature === "games") pendingScrollY.current = 0;
     if (screen.feature === feature && (feature === "games" || feature === "review")) {
-      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      if (feature === "review") window.scrollTo({ top: 0, left: 0, behavior: "instant" });
       setRefreshVersions((current) => ({ ...current, [feature]: current[feature] + 1 }));
     }
     setScreen({ type: "feature", feature });
@@ -94,6 +102,7 @@ function App() {
               initialGame={screen.initialGame}
               backLabel={t("history.backTo", { destination: t(featureLabelKey(screen.returnTo.feature)) })}
               onBack={() => {
+                if (screen.returnScrollY !== undefined) pendingScrollY.current = screen.returnScrollY;
                 setScreen(screen.returnTo);
               }}
               onOpenBrand={(key) => {
@@ -114,6 +123,7 @@ function App() {
                   gameId,
                   initialGame,
                   returnTo: screen,
+                  returnScrollY: screen.feature === "games" ? window.scrollY : undefined,
                 });
               },
             };

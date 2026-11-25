@@ -11,9 +11,11 @@ import { gameDataFixture } from "./gameDataFixture";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), t: (key: string) => key }));
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {});
 });
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   disposeGameData();
 });
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -28,7 +30,10 @@ vi.mock("@/components/ui/sidebar", () => ({
 }));
 vi.mock("../../src/components/Sidebar", () => ({ Sidebar: ({ onFeatureSelect }: {
   onFeatureSelect: (feature: string) => void;
-}) => <button onClick={() => onFeatureSelect("games")}>open games</button> }));
+}) => <>
+  <button onClick={() => onFeatureSelect("games")}>open games</button>
+  <button onClick={() => onFeatureSelect("home")}>open home</button>
+</> }));
 vi.mock("../../src/features/playtime/PlaytimeNotifications", () => ({ PlaytimeNotifications: () => null }));
 vi.mock("../../src/features/audio/AudioNotifications", () => ({ AudioNotifications: () => null }));
 vi.mock("../../src/features/settings/SettingsNotifications", () => ({ SettingsNotifications: () => null }));
@@ -82,6 +87,49 @@ const games = [{
   gameId: "game", title: "Game", executablePath: "game.exe", linkedId: 123,
   furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 0,
 }];
+
+it("opens the games list at the top and restores its position when returning from details", async () => {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "set_tray_menu_text") return;
+    if (command === "get_game_data_snapshot") return gameDataFixture(games);
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  vi.stubGlobal("scrollY", 500);
+  const scrollTo = vi.mocked(window.scrollTo);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const button = (text: string) => Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
+  try {
+    await initializeGameData();
+    await act(async () => root.render(<App />));
+    scrollTo.mockImplementation(() => { expect(button("game")).toBeDefined(); });
+    await act(async () => { button("open games").click(); });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, left: 0, behavior: "instant" });
+
+    vi.stubGlobal("scrollY", 420);
+    await act(async () => { button("game").click(); });
+    vi.stubGlobal("scrollY", 30);
+    await act(async () => { button("history.backTo").click(); });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 420, left: 0, behavior: "instant" });
+
+    await act(async () => { button("open games").click(); });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, left: 0, behavior: "instant" });
+    await act(async () => { button("open home").click(); });
+    await act(async () => { button("open games").click(); });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, left: 0, behavior: "instant" });
+    vi.stubGlobal("scrollY", 200);
+    await act(async () => { button("game").click(); });
+    await act(async () => { button("open games").click(); });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, left: 0, behavior: "instant" });
+    expect(scrollTo).toHaveBeenCalledTimes(5);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    mocks.invoke.mockReset();
+  }
+});
 
 it("opens details from the games list without fetching the shared data again", async () => {
   let brandRequests = 0;
