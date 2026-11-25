@@ -31,6 +31,9 @@ test("queued updates use the latest saved value and retain saving state", async 
       __TAURI_INTERNALS__: {
         async invoke(command: string, args: { setting?: { key: string; value: string[] } }) {
           if (command === "get_ui_settings") return structuredClone(saved);
+          if (command === "get_tray_enabled") return true;
+          if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
+          if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
           if (command === "set_ui_setting" && args.setting) {
             if (first) {
               first = false;
@@ -67,6 +70,9 @@ test("running priority stays unchanged on save failure and survives reload after
       __TAURI_INTERNALS__: {
         async invoke(command: string, args?: { setting: { key: string; value: boolean } }) {
           if (command === "get_ui_settings") return structuredClone(saved);
+          if (command === "get_tray_enabled") return true;
+          if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
+          if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
           if (command === "set_ui_setting" && args?.setting.key === "prioritizeRunningGames") {
             if (fail) throw new Error("write failed");
             saved.prioritizeRunningGames = args.setting.value;
@@ -97,6 +103,9 @@ test("failed saves remain visible until dismissed and do not block later saves",
       __TAURI_INTERNALS__: {
         async invoke(command: string) {
           if (command === "get_ui_settings") return structuredClone(initialSettings);
+          if (command === "get_tray_enabled") return true;
+          if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
+          if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
           if (command === "set_ui_setting" && failures > 0) {
             failures -= 1;
             throw new Error("write failed");
@@ -130,6 +139,9 @@ test("changing the sort resets the saved direction without changing it on failur
       __TAURI_INTERNALS__: {
         async invoke(command: string, args?: { setting: { key: string; value: string | boolean } }) {
           if (command === "get_ui_settings") return structuredClone(saved);
+          if (command === "get_tray_enabled") return true;
+          if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
+          if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
           if (command === "set_ui_setting" && args) {
             if (fail) throw new Error("write failed");
             writes.push(args.setting);

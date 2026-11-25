@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
+import type { PlaytimeSettings } from "./features/playtime/playtime";
 import type { LanguagePreference } from "./i18n";
 import type { ThemeMode } from "./theme";
 
@@ -25,6 +26,11 @@ type UiSettings = {
   hiddenExecutables: string[];
 };
 
+export type BackgroundMuteSettings = {
+  enabled: boolean;
+  delaySeconds: number;
+};
+
 type SaveKey =
   | keyof UiSettings
   | "tray"
@@ -34,6 +40,9 @@ type SaveKey =
   | "gameBackgroundMute";
 type SettingsSnapshot = {
   values: UiSettings;
+  trayEnabled: boolean | null;
+  playtime: PlaytimeSettings;
+  backgroundMute: BackgroundMuteSettings;
   saving: Partial<Record<SaveKey, number>>;
 };
 type SaveNotice = { id: number; message: string };
@@ -54,7 +63,13 @@ function subscribe(listener: () => void) {
 }
 
 export async function initializeSettings() {
-  snapshot = { values: await invoke<UiSettings>("get_ui_settings"), saving: {} };
+  const [values, trayEnabled, playtime, backgroundMute] = await Promise.all([
+    invoke<UiSettings>("get_ui_settings"),
+    invoke<boolean>("get_tray_enabled"),
+    invoke<PlaytimeSettings>("get_playtime_settings"),
+    invoke<BackgroundMuteSettings>("get_background_mute_settings"),
+  ]);
+  snapshot = { values, trayEnabled, playtime, backgroundMute, saving: {} };
 }
 
 export function getUiSettings(): UiSettings {
@@ -103,6 +118,52 @@ export async function trackSettingsSave(
     snapshot = { ...snapshot, saving: { ...snapshot.saving, [key]: (snapshot.saving[key] ?? 1) - 1 } };
     notify();
   }
+}
+
+export async function refreshTrayEnabled(): Promise<boolean> {
+  try {
+    const trayEnabled = await invoke<boolean>("get_tray_enabled");
+    snapshot = { ...snapshot, trayEnabled };
+    notify();
+    return true;
+  } catch (error) {
+    console.error("Failed to reload tray settings:", error);
+    snapshot = { ...snapshot, trayEnabled: null };
+    notify();
+    return false;
+  }
+}
+
+export function setTrayEnabled(enabled: boolean): Promise<boolean> {
+  if (isSettingSaving("tray")) return Promise.resolve(false);
+  return trackSettingsSave("tray", async () => {
+    try {
+      await invoke("set_tray_enabled", { enabled });
+      snapshot = { ...snapshot, trayEnabled: enabled };
+    } catch (error) {
+      await refreshTrayEnabled();
+      throw error;
+    }
+    notify();
+  }, "settings.general.tray.saveError");
+}
+
+export function setPlaytimeSettings(playtime: PlaytimeSettings): Promise<boolean> {
+  if (isSettingSaving("playtime")) return Promise.resolve(false);
+  return trackSettingsSave("playtime", async () => {
+    await invoke("set_playtime_settings", { settings: playtime });
+    snapshot = { ...snapshot, playtime };
+    notify();
+  }, "playtime.saveSettingsError");
+}
+
+export function setBackgroundMuteSettings(backgroundMute: BackgroundMuteSettings): Promise<boolean> {
+  if (isSettingSaving("backgroundMute")) return Promise.resolve(false);
+  return trackSettingsSave("backgroundMute", async () => {
+    await invoke("set_background_mute_settings", { settings: backgroundMute });
+    snapshot = { ...snapshot, backgroundMute };
+    notify();
+  }, "settings.launch.backgroundMute.saveError");
 }
 
 export function updateUiSetting<K extends keyof UiSettings>(
