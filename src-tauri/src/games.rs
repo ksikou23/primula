@@ -12,6 +12,7 @@ pub(crate) use paths::ExecutableIndex;
 mod playtime_storage;
 #[cfg(target_os = "windows")]
 mod running;
+mod game_data;
 
 #[cfg(target_os = "windows")]
 type GameResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -500,10 +501,18 @@ CREATE TABLE game_erogamescape_links (
         connection: &mut Connection,
     ) -> StorageResult<Vec<GameListItem>> {
         let transaction = connection.transaction()?;
-        let games = read_games(&transaction)?;
+        let games = read_display_snapshot(&transaction)?;
+        transaction.commit()?;
+        Ok(games)
+    }
+
+    pub(super) fn read_display_snapshot(
+        connection: &Connection,
+    ) -> StorageResult<Vec<GameListItem>> {
+        let games = read_games(connection)?;
         let mut sort_data = std::collections::HashMap::new();
         {
-            let mut statement = transaction.prepare(
+            let mut statement = connection.prepare(
                 "SELECT g.game_id, g.last_played_at, e.furigana, e.release_date,
                         COALESCE((SELECT SUM(playtime_seconds) FROM daily_playtimes
                                   WHERE daily_playtimes.game_id = g.game_id), 0)
@@ -552,7 +561,6 @@ CREATE TABLE game_erogamescape_links (
                 })
             })
             .collect::<StorageResult<Vec<_>>>()?;
-        transaction.commit()?;
         Ok(display_games)
     }
 
@@ -1648,6 +1656,45 @@ CREATE TABLE game_erogamescape_links (
         }
 
         #[test]
+        fn shared_snapshot_includes_linked_metadata_brands_totals_and_latest_history() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let id = insert_game(&mut db, &flag, r"C:\Games\one.exe", "Window title")
+                .unwrap().unwrap();
+            let empty = insert_game(&mut db, &flag, r"C:\Games\empty.exe", "Empty")
+                .unwrap().unwrap();
+            db.execute_batch(
+                "INSERT INTO erogamescape_brands (erogamescape_brand_id, brand_name) VALUES (10, 'Brand');
+                 INSERT INTO erogamescape_games (erogamescape_game_id, game_name, erogamescape_brand_id)
+                 VALUES (123, 'Linked title', 10);",
+            ).unwrap();
+            db.execute("INSERT INTO game_erogamescape_links VALUES (?1, 123)", [&id]).unwrap();
+            for (date, seconds) in [("2026-01-30", 20), ("2026-02-01", 30)] {
+                db.execute(
+                    "INSERT INTO daily_playtimes VALUES (?1, ?2, ?3, ?4)",
+                    params![id, date, seconds, vec![0u8; ACTIVITY_BITMAP_BYTES]],
+                ).unwrap();
+            }
+            let snapshot = super::super::game_data::read_snapshot(
+                &mut db, chrono::NaiveDate::from_ymd_opt(2026, 1, 31).unwrap(),
+            ).unwrap();
+            let json = serde_json::to_value(snapshot).unwrap();
+            let game = json["games"].as_array().unwrap().iter()
+                .find(|game| game["gameId"] == id).unwrap();
+            assert_eq!(game["title"], "Linked title");
+            assert_eq!(game["linkedId"], 123);
+            assert_eq!(game["totalPlaytimeSeconds"], 50);
+            let brand = json["brands"]["games"].as_array().unwrap().iter()
+                .find(|game| game["gameId"] == id).unwrap();
+            assert_eq!(brand["effective"], serde_json::json!({"kind": "erogamescape", "id": "10"}));
+            let history = json["latestHistory"].as_array().unwrap();
+            assert_eq!(history.len(), 2);
+            assert_eq!(history.iter().find(|game| game["gameId"] == id).unwrap()["record"],
+                serde_json::json!({"date": "2026-01-30", "playtimeSeconds": 20,
+                    "activityMinutes": vec![0u8; ACTIVITY_BITMAP_BYTES]}));
+            assert!(history.iter().find(|game| game["gameId"] == empty).unwrap()["record"].is_null());
+        }
+
+        #[test]
         fn game_and_list_include_linked_erogamescape_id() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             let game_id = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
@@ -2363,6 +2410,7 @@ pub(crate) async fn register_game(
         let state = app.state::<crate::erogamescape::ErogamescapeState>();
         let _operation = state.coordinator.begin_operation()?;
         let id = storage::register(&app, &exe_path, &title)?;
+        notify_game_data_changed(&app);
         crate::running_games::request_refresh(&app);
         Ok(id)
     }
@@ -2381,6 +2429,39 @@ pub(crate) async fn list_games(app: tauri::AppHandle) -> Result<Vec<GameListItem
         storage::list_for_display(&app).map_err(|error| {
             eprintln!("Failed to retrieve games: {error}");
             "database_error".to_owned()
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+pub(crate) fn notify_game_data_changed(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    if let Err(error) = app.emit("game-data-changed", ()) {
+        eprintln!("Failed to notify game data changes: {error}");
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn get_game_data_snapshot(
+    app: tauri::AppHandle,
+) -> Result<game_data::GameDataSnapshot, String> {
+    #[cfg(target_os = "windows")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let path = storage::database_path(&app).map_err(|error| error.to_string())?;
+            let (mut connection, _) =
+                storage::open_existing_database(&path).map_err(|error| error.to_string())?;
+            game_data::read_snapshot(&mut connection, chrono::Local::now().date_naive())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| {
+            eprintln!("Failed to load shared game data: {error}");
+            error
         })
     }
     #[cfg(not(target_os = "windows"))]
@@ -2508,6 +2589,7 @@ pub(crate) async fn delete_game(app: tauri::AppHandle, game_id: String) -> Resul
                 }
             }
         })?;
+        notify_game_data_changed(&app);
         crate::running_games::request_refresh(&app);
         Ok(())
     }

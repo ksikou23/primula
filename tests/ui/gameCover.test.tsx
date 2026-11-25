@@ -10,7 +10,8 @@ import type { RunningGamesStatus } from "../../src/features/games/runningGames";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   t: (key: string) => key,
-  watchRunningGames: vi.fn<(onChange: (status: RunningGamesStatus) => void) => () => void>(() => () => {}),
+  initialRunning: { status: "loading" } as RunningGamesStatus,
+  updateRunning: (_status: RunningGamesStatus) => {},
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
@@ -19,19 +20,30 @@ vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => 
 vi.mock("../../src/features/games/ErogamescapeLink", () => ({ ErogamescapeLink: () => null }));
 vi.mock("../../src/features/games/GameSettings", () => ({ GameSettings: () => null }));
 vi.mock("../../src/features/games/GameMetadata", () => ({ GameMetadata: () => null }));
-vi.mock("../../src/features/games/runningGames", () => ({ watchRunningGames: mocks.watchRunningGames }));
+vi.mock("../../src/features/games/runningGames", async () => {
+  const { useState } = await vi.importActual<typeof import("react")>("react");
+  return { useRunningGames: () => {
+    const [status, update] = useState<RunningGamesStatus>(mocks.initialRunning);
+    mocks.updateRunning = update;
+    return status;
+  } };
+});
+vi.mock("@/settings", () => ({
+  useSettingsSnapshot: () => ({ playtime: { displayDays: false, displayFormat: "colon" } }),
+}));
+vi.mock("../../src/gameData", () => ({ useGameData: () => ({ data: null, error: null }) }));
 vi.mock("../../src/features/games/useGameTitlesChanged", () => ({
   useGameTitlesChanged: () => ({ initialized: false, revision: 0 }),
 }));
 vi.mock("../../src/features/playtime/PlaytimeHistory", () => ({ PlaytimeHistory: () => null }));
-vi.mock("../../src/features/playtime/usePlaytimeSaved", () => ({
-  usePlaytimeSaved: () => ({ initialized: false, error: false, revision: 0 }),
-}));
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  mocks.initialRunning = { status: "loading" };
+});
 
 it("launches without opening details, prevents repeated clicks, and shows failure", async () => {
   let reject!: (reason: string) => void;
@@ -91,9 +103,7 @@ it("shows a labeled launch button outside the detail thumbnail and reports failu
 });
 
 it("updates the detail thumbnail badge only for the confirmed running game", async () => {
-  let update!: (status: RunningGamesStatus) => void;
-  const stop = vi.fn();
-  mocks.watchRunningGames.mockImplementation((onChange) => { update = onChange; return stop; });
+  const update = (status: RunningGamesStatus) => mocks.updateRunning(status);
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -117,15 +127,13 @@ it("updates the detail thumbnail badge only for the confirmed running game", asy
     expect(badge()).toBe(false);
   } finally {
     await act(async () => root.unmount());
-    expect(stop).toHaveBeenCalledOnce();
     container.remove();
-    mocks.watchRunningGames.mockReset().mockImplementation(() => () => {});
   }
 });
 
-it.each([true, false])("uses initial running state %s until the first update", async (initialRunning) => {
-  let update!: (status: RunningGamesStatus) => void;
-  mocks.watchRunningGames.mockImplementation((onChange) => { update = onChange; return () => {}; });
+it.each([true, false])("uses shared running state instead of a stale initial state %s", async (initialRunning) => {
+  const update = (status: RunningGamesStatus) => mocks.updateRunning(status);
+  mocks.initialRunning = { status: "loaded", gameIds: new Set(initialRunning ? [] : ["game-1"]) };
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -135,9 +143,9 @@ it.each([true, false])("uses initial running state %s until the first update", a
       initialGame={{ title: "Game", executablePath: "C:\\game.exe", linkedId: null, initialRunning }}
       backLabel="Back" onBack={() => {}} onOpenBrand={() => {}} />));
     const badge = () => container.textContent?.includes("games.running");
-    expect(badge()).toBe(initialRunning);
-    await act(async () => update({ status: "loaded", gameIds: new Set(initialRunning ? [] : ["game-1"]) }));
     expect(badge()).toBe(!initialRunning);
+    await act(async () => update({ status: "loaded", gameIds: new Set(initialRunning ? ["game-1"] : []) }));
+    expect(badge()).toBe(initialRunning);
     await act(async () => update({ status: "error" }));
     expect(badge()).toBe(false);
     await act(async () => update({ status: "loading" }));
@@ -145,7 +153,6 @@ it.each([true, false])("uses initial running state %s until the first update", a
   } finally {
     await act(async () => root.unmount());
     container.remove();
-    mocks.watchRunningGames.mockReset().mockImplementation(() => () => {});
   }
 });
 

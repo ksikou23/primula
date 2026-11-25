@@ -3,12 +3,16 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { RunningGames } from "../../src/features/home/RunningGames";
+import { initializeRunningGames, disposeRunningGames } from "../../src/features/games/runningGames";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), t: (key: string) => key }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => null }));
+vi.mock("@/settings", () => ({
+  useSettingsSnapshot: () => ({ playtime: { displayDays: false, displayFormat: "colon" } }),
+}));
 
 it.each(["running_games_error", "unsupported_platform"])(
   "handles %s according to whether it can recover automatically",
@@ -28,6 +32,7 @@ it.each(["running_games_error", "unsupported_platform"])(
     document.body.appendChild(container);
     const root = createRoot(container);
     try {
+      await initializeRunningGames();
       await act(async () => root.render(<RunningGames onOpenGame={() => {}} />));
       if (error === "unsupported_platform") {
         expect(container.textContent).toContain("home.runningGamesUnsupported");
@@ -43,6 +48,7 @@ it.each(["running_games_error", "unsupported_platform"])(
       vi.restoreAllMocks();
       mocks.invoke.mockReset();
       mocks.listen.mockReset();
+      disposeRunningGames();
     }
   },
 );
@@ -55,7 +61,7 @@ it("shows a running game without launching it and retains an error if it exits",
   let rejectShow!: (reason: string) => void;
   mocks.invoke.mockImplementation((command: string) => {
     if (command === "refresh_running_games_for_update") return Promise.resolve();
-    if (command === "get_running_games") return Promise.resolve({ status: "loaded", result: { games, incomplete: false } });
+    if (command === "get_running_games") return Promise.resolve({ status: "loaded", result: { games, incomplete: false, uncertainGameIds: [] } });
     if (command === "get_playtime_status") return Promise.resolve({ games: [], notices: [], shutdownFailed: false });
     if (command === "get_playtime_settings") return Promise.resolve({});
     if (command === "show_running_game") return new Promise((_, reject) => { rejectShow = reject; });
@@ -67,6 +73,7 @@ it("shows a running game without launching it and retains an error if it exits",
   const root = createRoot(container);
   const openGame = vi.fn();
   try {
+    await initializeRunningGames();
     await act(async () => root.render(<RunningGames onOpenGame={openGame} />));
     const title = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Game")!;
     await act(async () => { title.click(); });
@@ -90,5 +97,6 @@ it("shows a running game without launching it and retains an error if it exits",
     vi.restoreAllMocks();
     mocks.invoke.mockReset();
     mocks.listen.mockReset();
+    disposeRunningGames();
   }
 });

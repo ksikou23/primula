@@ -1,0 +1,218 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { useSyncExternalStore } from "react";
+import type { BrandSnapshot } from "./features/brands/brands";
+import type { DailyActivity, History } from "./features/playtime/PlaytimeHistory";
+import { localToday } from "./features/playtime/activity";
+import {
+  getPlaytimeSaved, notifyPlaytimeSaved, resetPlaytimeSaved, setPlaytimeSavedConnection,
+} from "./features/playtime/usePlaytimeSaved";
+
+export type Game = {
+  gameId: string;
+  title: string | null;
+  executablePath: string;
+  linkedId: number | null;
+  furigana: string | null;
+  releaseDate: string | null;
+  lastPlayedAt: string | null;
+  totalPlaytimeSeconds: number;
+};
+export type LatestHistoryRecord = {
+  date: string;
+  playtimeSeconds: number;
+  activityMinutes: number[];
+};
+export type GameData = {
+  games: Game[];
+  brands: BrandSnapshot;
+  latestHistory: { gameId: string; record: LatestHistoryRecord | null }[];
+};
+export type GameDataSnapshot = GameData & {
+  gamesById: ReadonlyMap<string, Game>;
+  historyById: ReadonlyMap<string, LatestHistoryRecord | null>;
+  // Save notifications already included in this database snapshot.
+  playtimeRevision: number;
+};
+type State = {
+  data: GameDataSnapshot | null;
+  error: unknown;
+  notificationError: boolean;
+  revision: number;
+};
+
+let state: State = { data: null, error: null, notificationError: false, revision: 0 };
+const listeners = new Set<() => void>();
+let dispose: (() => void) | undefined;
+let request: Promise<void> | undefined;
+let changeVersion = 0;
+let session = 0;
+
+function notify() {
+  for (const listener of listeners) listener();
+}
+
+export function getGameDataState(): State {
+  return state;
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function useGameData(): State {
+  return useSyncExternalStore(subscribe, getGameDataState);
+}
+
+export function refreshGameData(): Promise<void> {
+  changeVersion++;
+  if (request) return request;
+  const currentSession = session;
+  request = (async () => {
+    for (;;) {
+      const version = changeVersion;
+      try {
+        const data = await invoke<GameData>("get_game_data_snapshot");
+        if (currentSession !== session) return;
+        if (version !== changeVersion) continue;
+        state = {
+          ...state, error: null, revision: state.revision + 1,
+          data: {
+            ...data,
+            gamesById: new Map(data.games.map((game) => [game.gameId, game])),
+            historyById: new Map(data.latestHistory.map((item) => [item.gameId, item.record])),
+            playtimeRevision: getPlaytimeSaved().revision,
+          },
+        };
+        notify();
+        return;
+      } catch (error) {
+        if (currentSession !== session) return;
+        console.error("Failed to load shared game data:", error);
+        if (version !== changeVersion) continue;
+        state = { ...state, error };
+        notify();
+        throw error;
+      }
+    }
+  })().finally(() => {
+    if (currentSession === session) request = undefined;
+  });
+  return request;
+}
+
+export function disposeGameData() {
+  session++;
+  dispose?.();
+  dispose = undefined;
+  request = undefined;
+  resetPlaytimeSaved();
+}
+
+export async function reloadGameData(): Promise<boolean> {
+  try {
+    await refreshGameData();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function initializeGameData() {
+  disposeGameData();
+  state = { data: null, error: null, notificationError: false, revision: 0 };
+  const currentSession = session;
+  const stops: UnlistenFn[] = [];
+  const retries = new Set<ReturnType<typeof setTimeout>>();
+  const connected = new Set<string>();
+  const failed = new Set<string>();
+  const events = ["game-data-changed", "game-titles-changed", "playtime-saved"];
+  let ready = false;
+  function reload() {
+    if (currentSession !== session) return;
+    void reloadGameData();
+  }
+  async function connect(event: string) {
+    try {
+      const stop = await listen<string[]>(event, ({ payload }) => {
+        if (currentSession !== session) return;
+        if (event === "playtime-saved") notifyPlaytimeSaved(payload);
+        if (ready) reload();
+        else changeVersion++;
+      });
+      if (currentSession !== session) {
+        await stop();
+        return;
+      }
+      stops.push(stop);
+      connected.add(event);
+      if (event === "playtime-saved") setPlaytimeSavedConnection(true, failed.has(event));
+      failed.delete(event);
+      state = { ...state, notificationError: connected.size !== events.length };
+      notify();
+      if (ready) reload();
+    } catch (error) {
+      if (currentSession !== session) return;
+      console.error("Failed to subscribe to shared game data:", error);
+      failed.add(event);
+      if (event === "playtime-saved") setPlaytimeSavedConnection(false);
+      state = { ...state, notificationError: true };
+      notify();
+      const retry = setTimeout(() => { retries.delete(retry); void connect(event); }, 1000);
+      retries.add(retry);
+    }
+  }
+  function onVisible() {
+    if (document.visibilityState === "visible") reload();
+  }
+  const timer = window.setInterval(reload, 60_000);
+  window.addEventListener("focus", onVisible);
+  document.addEventListener("visibilitychange", onVisible);
+  dispose = () => {
+    window.clearInterval(timer);
+    window.removeEventListener("focus", onVisible);
+    document.removeEventListener("visibilitychange", onVisible);
+    for (const retry of retries) clearTimeout(retry);
+    for (const stop of stops) {
+      void Promise.resolve().then(stop).catch((error: unknown) => {
+        console.error("Failed to unsubscribe from shared game data:", error);
+      });
+    }
+  };
+  await Promise.all(events.map(connect));
+  if (currentSession !== session) return;
+  ready = true;
+  await refreshGameData();
+}
+
+export function initialPlaytimeHistory(data: GameDataSnapshot, gameId?: string, today = localToday()): History {
+  let date = today;
+  const activities: DailyActivity[] = [];
+  if (gameId !== undefined) {
+    const game = data.gamesById.get(gameId);
+    if (!game) throw new Error("Game not found in shared data");
+    if (!data.historyById.has(gameId)) throw new Error("Latest game history not loaded");
+    const record = data.historyById.get(gameId);
+    if (record) {
+      date = record.date;
+      activities.push({ gameId, title: game.title, playtimeSeconds: record.playtimeSeconds, activityMinutes: record.activityMinutes });
+    }
+  } else {
+    const records = data.latestHistory.filter((item) => item.record !== null);
+    if (records.length > 0) {
+      date = records.reduce((latest, item) => item.record && item.record.date > latest ? item.record.date : latest, "");
+      for (const item of records) {
+        const game = data.gamesById.get(item.gameId);
+        if (!game) throw new Error("History game not found in shared data");
+        if (item.record?.date === date) activities.push({
+          gameId: item.gameId, title: game.title, playtimeSeconds: item.record.playtimeSeconds, activityMinutes: item.record.activityMinutes,
+        });
+      }
+      activities.sort((a, b) => b.playtimeSeconds - a.playtimeSeconds ||
+        ((a.title ?? "") < (b.title ?? "") ? -1 : (a.title ?? "") > (b.title ?? "") ? 1 : 0) ||
+        (a.gameId < b.gameId ? -1 : a.gameId > b.gameId ? 1 : 0));
+    }
+  }
+  return { date, activities };
+}

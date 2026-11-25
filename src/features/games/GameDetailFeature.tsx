@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ArrowLeft, Play } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
+import { useGameData, initialPlaytimeHistory, reloadGameData } from "@/gameData";
+import { useSettingsSnapshot } from "@/settings";
 import { PlaytimeHistory } from "../playtime/PlaytimeHistory";
 import { formatPlaytime, type PlaytimeSettings } from "../playtime/playtime";
 import { usePlaytimeSaved } from "../playtime/usePlaytimeSaved";
@@ -14,9 +15,8 @@ import { GameSettings } from "./GameSettings";
 import { GameMetadata } from "./GameMetadata";
 import { GameRunningBadge } from "./GameRunningBadge";
 import { GameThumbnail } from "./GameThumbnail";
-import { watchRunningGames, type RunningGamesStatus } from "./runningGames";
+import { useRunningGames } from "./runningGames";
 import { useGameLaunch } from "./useGameLaunch";
-import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
 export type GameDetails = { title: string | null; executablePath: string; linkedId: number | null };
 export type InitialGameDetails = GameDetails & { initialBrand?: InitialGameBrand; initialRunning?: boolean };
@@ -63,29 +63,25 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
   onOpenBrand: (key: string) => void;
 }) {
   const { t } = useTranslation();
-  const titleChanges = useGameTitlesChanged();
   const saved = usePlaytimeSaved();
+  const { data, error } = useGameData();
+  const { playtime: settings } = useSettingsSnapshot();
   const { busy: launching, error: launchError, launch } = useGameLaunch(gameId);
-  const [gameRetry, setGameRetry] = useState(0);
-  const [totalRetry, setTotalRetry] = useState(0);
-  const [game, setGame] = useState<GameState>({ status: "loading" });
-  const [lastGame, setLastGame] = useState<(GameDetails & { gameId: string; initialBrand?: InitialGameBrand }) | null>(
-    () => initialGame ? { ...initialGame, gameId } : null,
-  );
+  const current = data?.gamesById.get(gameId);
+  const history = useMemo(() => data && current ? initialPlaytimeHistory(data, gameId) : undefined, [data, current, gameId]);
+  const game: GameState = current ? { status: "loaded", ...current } :
+    data || error ? { status: "error", error: data ? "not_found" : error } : { status: "loading" };
+  const displayed = current ?? initialGame;
+  const lastGame = displayed ? { ...displayed, gameId } : null;
   const [deleted, setDeleted] = useState(false);
-  const [total, setTotal] = useState<TotalState>({ status: "loading" });
-  const [linkRevision, setLinkRevision] = useState(0);
+  const total: TotalState = current ? { status: "loaded", seconds: current.totalPlaytimeSeconds, settings } :
+    data || error ? { status: "error", error: data ? "not_found" : error } : { status: "loading" };
   const [brandDialogOpen, setBrandDialogOpen] = useState(false);
   const [thumbnailRevision, setThumbnailRevision] = useState(0);
-  const [runningGames, setRunningGames] = useState<RunningGamesStatus>(() =>
-    initialGame?.initialRunning === undefined ? { status: "loading" } :
-      { status: "loaded", gameIds: new Set(initialGame.initialRunning ? [gameId] : []) },
-  );
+  const runningGames = useRunningGames();
   const showSavedError = useDelayedNotice(saved.error);
   const showGame = lastGame?.gameId === gameId &&
     (game.status === "loaded" || (game.status === "loading" && initialGame !== undefined));
-
-  useEffect(() => watchRunningGames(setRunningGames), []);
 
   useEffect(() => {
     if (!showGame || deleted) setBrandDialogOpen(false);
@@ -129,54 +125,6 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
     };
   }, [gameId]);
 
-  useEffect(() => {
-    if (deleted || !titleChanges.initialized) return;
-    let cancelled = false;
-    setGame((current) => current.status === "error" ? { status: "loading" } : current);
-    invoke<GameDetails>("get_game", { gameId }).then((value) => {
-      if (!cancelled) {
-        setGame({ status: "loaded", ...value });
-        setLastGame({ ...value, gameId });
-      }
-    }).catch((error: unknown) => {
-      if (!cancelled) {
-        console.error("Failed to load game details:", error);
-        setGame({ status: "error", error });
-      }
-    });
-    return () => { cancelled = true; };
-  }, [gameId, gameRetry, deleted, titleChanges.initialized, titleChanges.revision]);
-
-  useEffect(() => {
-    if (deleted || !saved.initialized) return;
-    let cancelled = false;
-    setTotal((current) => current.status === "error" ? { status: "loading" } : current);
-    Promise.all([
-      invoke<number>("get_game_total_playtime", { gameId }),
-      invoke<PlaytimeSettings>("get_playtime_settings"),
-    ]).then(([seconds, settings]) => {
-      if (!cancelled) setTotal({ status: "loaded", seconds, settings });
-    }).catch((error: unknown) => {
-      if (!cancelled) {
-        console.error("Failed to load total playtime:", error);
-        setTotal({ status: "error", error });
-      }
-    });
-    return () => { cancelled = true; };
-  }, [gameId, saved.initialized, saved.revision, totalRetry, deleted]);
-
-  useEffect(() => {
-    if (deleted || game.status !== "error" || game.error === "not_found" || game.error === "unsupported_platform") return;
-    const timer = window.setTimeout(() => setGameRetry((value) => value + 1), 10_000);
-    return () => window.clearTimeout(timer);
-  }, [game, deleted]);
-
-  useEffect(() => {
-    if (deleted || total.status !== "error" || total.error === "not_found" || total.error === "unsupported_platform") return;
-    const timer = window.setTimeout(() => setTotalRetry((value) => value + 1), 10_000);
-    return () => window.clearTimeout(timer);
-  }, [total, deleted]);
-
   return (
     <section className="mx-auto w-full max-w-3xl space-y-6">
       <div className="flex min-h-8 items-start justify-between gap-4">
@@ -186,7 +134,7 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
         </Button>
         {!deleted && lastGame?.gameId === gameId && <div hidden={game.status !== "loaded"}>
           <GameSettings gameId={gameId} title={lastGame.title ?? t("games.unknownTitle")}
-            onDeleted={() => setDeleted(true)} onLinkChanged={() => setLinkRevision((value) => value + 1)}
+            onDeleted={() => setDeleted(true)} onLinkChanged={() => void reloadGameData()}
             onBrandChange={() => setBrandDialogOpen(true)} />
         </div>}
       </div>
@@ -200,9 +148,8 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
             </div>
             <div className="min-w-0 flex-1 basis-40 space-y-3">
               <GameDetailTitle title={lastGame.title ?? t("games.unknownTitle")} />
-              {showGame && <GameMetadata gameId={gameId} revision={linkRevision}
-                executablePath={lastGame.executablePath} initialLinkedId={lastGame.linkedId}
-                initialBrand={lastGame.initialBrand}
+              {showGame && <GameMetadata gameId={gameId} executablePath={lastGame.executablePath}
+                initialBrand={initialGame?.initialBrand}
                 brandDialogOpen={brandDialogOpen} onBrandDialogOpenChange={setBrandDialogOpen}
                 onOpenBrand={onOpenBrand} />}
               <div className="space-y-1">
@@ -235,7 +182,8 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
           <p role="alert" className="text-destructive">{t("history.totalLoadError")}</p>
         ) : null}
       </div>
-      <PlaytimeHistory gameId={gameId} saved={saved} />
+      {(current || !data) && <PlaytimeHistory gameId={gameId} saved={saved}
+        initialHistory={history} initialSettings={settings} initialSavedRevision={data?.playtimeRevision} />}
       </>}
     </section>
   );

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { PlaytimeHistory } from "../../src/features/playtime/PlaytimeHistory";
@@ -14,6 +14,95 @@ vi.mock("../../src/features/playtime/PlaytimeHistoryDateSelector", () => ({
   PlaytimeHistoryDateSelector: ({ dates, onSelectDate }: { dates: string[]; onSelectDate: (date: string) => void }) =>
     <div>{dates.map((date) => <button key={date} onClick={() => onSelectDate(date)}>{date}</button>)}</div>,
 }));
+
+it("immediately displays the shared day, loads only date candidates, and preserves the displayed day", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 1, 1, 12));
+  let resolveDates!: (dates: string[]) => void;
+  const dates = new Promise<string[]>((resolve) => { resolveDates = resolve; });
+  mocks.invoke.mockImplementation((command: string) => {
+    if (command === "get_playtime_history_dates") return dates;
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const settings = { displayDays: false, displayFormat: "colon" as const };
+  const saved = { initialized: true, error: false, revision: 0, dateRevisions: {}, resyncRevision: 0 };
+  const history = {
+    date: "2026-01-31",
+    activities: [{ gameId: "game", title: "Previous activity", playtimeSeconds: 10, activityMinutes: Array(180).fill(0) }],
+  };
+  try {
+    await act(async () => root.render(<StrictMode>
+      <PlaytimeHistory saved={saved} initialHistory={history} initialSettings={settings} />
+    </StrictMode>));
+    expect(container.textContent).toContain("Previous activity");
+    expect(container.textContent).not.toContain("history.loading");
+    await act(async () => resolveDates(["2026-01-31", "2026-01-30"]));
+    expect(container.textContent).toContain("Previous activity");
+    const updated = { ...history, activities: [{ ...history.activities[0], title: "Updated activity", playtimeSeconds: 20 }] };
+    await act(async () => root.render(<StrictMode>
+      <PlaytimeHistory saved={saved} initialHistory={updated} initialSettings={settings} />
+    </StrictMode>));
+    expect(container.textContent).toContain("Updated activity");
+    const latest = { ...updated, date: "2026-02-01", activities: [{ ...updated.activities[0], title: "New day activity" }] };
+    await act(async () => root.render(<StrictMode>
+      <PlaytimeHistory saved={{ ...saved, revision: 1, dateRevisions: { "2026-02-01": 1 } }}
+        initialHistory={latest} initialSettings={settings} />
+    </StrictMode>));
+    expect(container.textContent).toContain("Updated activity");
+    expect(container.textContent).not.toContain("New day activity");
+    expect(mocks.invoke.mock.calls.every(([command]) => command === "get_playtime_history_dates")).toBe(true);
+    await act(async () => root.render(<PlaytimeHistory key="reopened" saved={saved}
+      initialHistory={latest} initialSettings={settings} />));
+    expect(container.textContent).toContain("New day activity");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    mocks.invoke.mockReset();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([true, false])("retains a recorded day but advances an empty today at midnight (recorded: %s)", async (recorded) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 1, 1, 23, 59, 59));
+  mocks.invoke.mockImplementation(async (command: string, args?: { date: string }) => {
+    if (command === "get_playtime_history_dates") return recorded ? ["2026-02-01"] : [];
+    if (command === "get_playtime_history") return { date: args!.date, activities: [] };
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const saved = { initialized: true, error: false, revision: 0, dateRevisions: {}, resyncRevision: 0 };
+  try {
+    await act(async () => root.render(<PlaytimeHistory saved={saved}
+      initialHistory={{ date: "2026-02-01", activities: recorded ?
+        [{ gameId: "game", title: "Saved activity", playtimeSeconds: 10, activityMinutes: Array(180).fill(0) }] : [] }}
+      initialSettings={{ displayDays: false, displayFormat: "colon" }} />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    const requests = mocks.invoke.mock.calls.filter(([command]) => command === "get_playtime_history");
+    if (recorded) {
+      expect(requests).toHaveLength(0);
+      expect(container.textContent).toContain("Saved activity");
+    } else {
+      expect(requests).toEqual([["get_playtime_history", { gameId: null, date: "2026-02-02" }]]);
+      expect(container.textContent).toContain("history.empty");
+    }
+  } finally {
+    await act(async () => root.unmount());
+    mocks.invoke.mockReset();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("delays the loading notice on date changes and resets it for each request", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 1, 1, 12));

@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { BrandsFeature } from "../../src/features/brands/BrandsFeature";
 import { GameMetadata } from "../../src/features/games/GameMetadata";
 import type { BrandSnapshot } from "../../src/features/brands/brands";
+import { initializeGameData, disposeGameData } from "../../src/gameData";
+import { gameDataFixture } from "./gameDataFixture";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -27,6 +29,7 @@ vi.mock("@/settings", () => ({
 }));
 vi.mock("../../src/features/games/runningGames", () => ({
   useRetainedRunningGames: () => new Set(["two"]),
+  useRunningGames: () => ({ status: "loaded", gameIds: new Set(["two"]) }),
   watchRunningGames: (callback: (status: { status: "loaded"; gameIds: Set<string> }) => void) => {
     callback({ status: "loaded", gameIds: new Set(["two"]) });
     return () => {};
@@ -61,6 +64,7 @@ const games = [
 ];
 
 afterEach(() => {
+  disposeGameData();
   mocks.invoke.mockReset();
   mocks.openUrl.mockReset();
   mocks.setUiSetting.mockReset();
@@ -72,7 +76,7 @@ afterEach(() => {
 
 it("opens a brand page from the list without selecting the brand and reports failure", async () => {
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_brands") return initialSnapshot();
+    if (command === "get_game_data_snapshot") return gameDataFixture(games, initialSnapshot());
     if (command === "list_games") return games;
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -84,6 +88,7 @@ it("opens a brand page from the list without selecting the brand and reports fai
   const root = createRoot(container);
   const select = vi.fn();
   try {
+    await initializeGameData();
     await act(async () => root.render(<BrandsFeature
       onOpenGame={() => {}} selectedBrand={null} onSelectBrand={select} />));
     const link = container.querySelector<HTMLButtonElement>('[aria-label="brands.openBrandPage"]')!;
@@ -106,7 +111,7 @@ it("opens a brand page from the list without selecting the brand and reports fai
 
 it("lists local and used remote brands, groups unassigned games and opens a game", async () => {
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_brands") return initialSnapshot();
+    if (command === "get_game_data_snapshot") return gameDataFixture(games, initialSnapshot());
     if (command === "list_games") return games;
     if (command === "launch_game") return;
     throw new Error(`Unexpected command: ${command}`);
@@ -123,6 +128,7 @@ it("lists local and used remote brands, groups unassigned games and opens a game
   const render = (selectedBrand: string | null) => root.render(<BrandsFeature
     onOpenGame={openGame} selectedBrand={selectedBrand} onSelectBrand={select} />);
   try {
+    await initializeGameData();
     await act(async () => render(null));
     expect(container.textContent).toContain("Local Brand");
     expect(container.querySelector('[aria-label="brands.local"]')).not.toBeNull();
@@ -154,7 +160,7 @@ it("lists local and used remote brands, groups unassigned games and opens a game
 it("keeps a selected remote brand visible after its last game is reassigned", async () => {
   const snapshot = initialSnapshot();
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_brands") return snapshot;
+    if (command === "get_game_data_snapshot") return gameDataFixture(games, snapshot);
     if (command === "list_games") return games;
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -168,6 +174,7 @@ it("keeps a selected remote brand visible after its last game is reassigned", as
     mocks.openUrl.mockResolvedValue(undefined);
     snapshot.games[0].selection = { kind: "local", id: "local-1" };
     snapshot.games[0].effective = { kind: "local", id: "local-1" };
+    await initializeGameData();
     await act(async () => render());
     expect(container.textContent).toContain("Remote Brand");
     expect(container.textContent).toContain("brands.noGames");
@@ -188,7 +195,7 @@ it("uses shared sorting and running priority within the selected brand", async (
   mocks.values.prioritizeRunningGames = true;
   mocks.setUiSetting.mockResolvedValue(true);
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_brands") return snapshot;
+    if (command === "get_game_data_snapshot") return gameDataFixture([...games, extraGame], snapshot);
     if (command === "list_games") return [...games, extraGame];
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -200,6 +207,7 @@ it("uses shared sorting and running priority within the selected brand", async (
   document.body.appendChild(container);
   const root = createRoot(container);
   try {
+    await initializeGameData();
     await act(async () => root.render(<BrandsFeature
       onOpenGame={() => {}} selectedBrand="unassigned" onSelectBrand={() => {}} />));
     const titles = Array.from(container.querySelectorAll("li"), (item) =>
@@ -218,7 +226,7 @@ it("uses shared sorting and running priority within the selected brand", async (
 it("allows a game without a work link to use a cached ErogameScape brand", async () => {
   const snapshot = initialSnapshot();
   mocks.invoke.mockImplementation(async (command: string, args?: { gameId: string; selection: { kind: "erogamescape"; id: string } }) => {
-    if (command === "get_brands") return snapshot;
+    if (command === "get_game_data_snapshot") return gameDataFixture(games, snapshot);
     if (command === "set_game_brand" && args) {
       snapshot.games[1].selection = args.selection;
       snapshot.games[1].effective = args.selection;
@@ -234,11 +242,12 @@ it("allows a game without a work link to use a cached ErogameScape brand", async
     const [open, setOpen] = useState(false);
     return <>
       <button type="button" onClick={() => setOpen(true)}>open</button>
-      <GameMetadata gameId="two" revision={0} executablePath="two.exe" initialLinkedId={null}
+      <GameMetadata gameId="two" executablePath="two.exe"
         brandDialogOpen={open} onBrandDialogOpenChange={setOpen} onOpenBrand={() => {}} />
     </>;
   }
   try {
+    await initializeGameData();
     await act(async () => root.render(<TestMetadata />));
     expect(container.textContent).toContain("brands.unassigned");
     const change = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "open")!;
@@ -269,7 +278,7 @@ it("allows a game without a work link to use a cached ErogameScape brand", async
 
 it("reports duplicate local names and permits retrying creation", async () => {
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_brands") return initialSnapshot();
+    if (command === "get_game_data_snapshot") return gameDataFixture(games, initialSnapshot());
     if (command === "list_games") return games;
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -279,6 +288,7 @@ it("reports duplicate local names and permits retrying creation", async () => {
   document.body.appendChild(container);
   const root = createRoot(container);
   try {
+    await initializeGameData();
     await act(async () => root.render(<BrandsFeature onOpenGame={() => {}} selectedBrand={null} onSelectBrand={() => {}} />));
     const add = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "brands.add")!;
     await act(async () => { add.click(); });
@@ -286,7 +296,7 @@ it("reports duplicate local names and permits retrying creation", async () => {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     await act(async () => { setter.call(input, "Local Brand"); input.dispatchEvent(new Event("input", { bubbles: true })); });
     mocks.invoke.mockImplementation(async (command: string) => {
-      if (command === "get_brands") return initialSnapshot();
+      if (command === "get_game_data_snapshot") return gameDataFixture(games, initialSnapshot());
       if (command === "list_games") return games;
       if (command === "save_local_brand") throw "duplicate_name";
       throw new Error(`Unexpected command: ${command}`);
@@ -296,7 +306,7 @@ it("reports duplicate local names and permits retrying creation", async () => {
     expect(mocks.invoke).toHaveBeenCalledWith("save_local_brand", { id: null, name: "Local Brand", furigana: "" });
     expect(document.querySelector('[role="alert"]')?.textContent).toBe("brands.duplicateName");
     mocks.invoke.mockImplementation(async (command: string) => {
-      if (command === "get_brands") return initialSnapshot();
+      if (command === "get_game_data_snapshot") return gameDataFixture(games, initialSnapshot());
       if (command === "list_games") return games;
       if (command === "save_local_brand") return;
       throw new Error(`Unexpected command: ${command}`);

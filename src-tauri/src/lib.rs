@@ -153,6 +153,7 @@ pub fn run() {
             brands::set_game_brand,
             games::register_game,
             games::list_games,
+            games::get_game_data_snapshot,
             games::get_game,
             games::launch_game,
             games::show_running_game,

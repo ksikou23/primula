@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { useSettingsSnapshot } from "@/settings";
-import { sortGames, type SortableGame } from "./gameSorting";
-import { updateRetainedRunningGames, watchRunningGames } from "./runningGames";
+import { useGameData } from "@/gameData";
+import { sortGames } from "./gameSorting";
+import { useRunningGamesSnapshot } from "./runningGames";
 import {
   invalidateThumbnailCache, prefetchThumbnails, setThumbnailCachePriority, setThumbnailCacheTargets,
 } from "./thumbnailRequests";
@@ -26,6 +26,8 @@ export function setVisibleThumbnailTargets(gameIds: Iterable<string>) {
 export function useThumbnailCache(listVisible: boolean) {
   const { values } = useSettingsSnapshot();
   const { i18n } = useTranslation();
+  const { data } = useGameData();
+  const runningSnapshot = useRunningGamesSnapshot();
   const priority = values.thumbnailPriority.join(",");
   const locale = i18n.resolvedLanguage ?? i18n.language;
 
@@ -34,11 +36,11 @@ export function useThumbnailCache(listVisible: boolean) {
     prefetchThumbnails();
   }, [priority]);
 
-  useEffect(() => watchRunningGames(() => {}, (ids, incomplete, uncertainIds) => {
-    updateRetainedRunningGames(ids, uncertainIds);
-    running.update(ids, incomplete);
+  useEffect(() => {
+    if (runningSnapshot.status !== "loaded") return;
+    running.update(new Set(runningSnapshot.result.games.map((game) => game.gameId)), runningSnapshot.result.incomplete);
     updateTargets();
-  }), []);
+  }, [runningSnapshot]);
 
   useEffect(() => {
     let cancelled = false;
@@ -87,9 +89,7 @@ export function useThumbnailCache(listVisible: boolean) {
 
   useLayoutEffect(() => {
     if (listVisible) return;
-    let cancelled = false;
-    let requestId = 0;
-    let games: SortableGame[] | undefined;
+    const games = data ? sortGames(data.games, values.gameSort, locale, values.gameSortReversed, i18n.getFixedT(locale)("games.unknownTitle")) : undefined;
 
     function updateEstimate() {
       if (!games) return;
@@ -107,26 +107,10 @@ export function useThumbnailCache(listVisible: boolean) {
       setVisibleThumbnailTargets(games.slice(0, count).map((game) => game.gameId));
     }
 
-    function refresh() {
-      const current = ++requestId;
-      invoke<SortableGame[]>("list_games").then((result) => {
-        if (cancelled || current !== requestId) return;
-        games = sortGames(result, values.gameSort, locale, values.gameSortReversed, i18n.getFixedT(locale)("games.unknownTitle"));
-        updateEstimate();
-      }).catch((error: unknown) => {
-        if (!cancelled && current === requestId && error !== "unsupported_platform") {
-          console.error("Failed to retrieve games for thumbnail cache:", error);
-        }
-      });
-    }
-
-    refresh();
-    const timer = window.setInterval(refresh, 60_000);
+    updateEstimate();
     window.addEventListener("resize", updateEstimate);
     return () => {
-      cancelled = true;
-      window.clearInterval(timer);
       window.removeEventListener("resize", updateEstimate);
     };
-  }, [listVisible, values.gameSort, values.gameSortReversed, locale, i18n]);
+  }, [data, listVisible, values.gameSort, values.gameSortReversed, locale, i18n]);
 }

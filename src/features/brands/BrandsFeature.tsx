@@ -6,16 +6,12 @@ import { ArrowLeft, Pencil, Plus, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { GameDetails, InitialGameDetails } from "../games/GameDetailFeature";
+import type { InitialGameDetails } from "../games/GameDetailFeature";
+import { useGameData, reloadGameData, type Game } from "@/gameData";
 import { GamesFeature } from "../games/GamesFeature";
-import { useGameTitlesChanged } from "../games/useGameTitlesChanged";
 import { setVisibleThumbnailTargets } from "../games/useThumbnailCache";
-import { useErogamescapeUpdate } from "../settings/general/erogamescapeUpdate";
 import { BrandLink, BrandName } from "./BrandName";
-import { brandKey, gameBrandFromSnapshot, sortBrands, type Brand, type BrandSnapshot } from "./brands";
-
-type Game = GameDetails & { gameId: string };
-type Data = { brands: BrandSnapshot; games: Game[] };
+import { brandKey, gameBrandFromSnapshot, sortBrands, type Brand } from "./brands";
 
 export function BrandsFeature({ onOpenGame, selectedBrand, onSelectBrand }: {
   onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => void;
@@ -23,11 +19,8 @@ export function BrandsFeature({ onOpenGame, selectedBrand, onSelectBrand }: {
   onSelectBrand: (key: string | null) => void;
 }) {
   const { t, i18n } = useTranslation();
-  const titles = useGameTitlesChanged();
-  const { update } = useErogamescapeUpdate();
-  const [data, setData] = useState<Data | null>(null);
-  const [loadError, setLoadError] = useState(false);
-  const [retry, setRetry] = useState(0);
+  const { data, error } = useGameData();
+  const loadError = Boolean(error) && data === null;
   const [editing, setEditing] = useState<Brand | "new" | null>(null);
   const [name, setName] = useState("");
   const [furigana, setFurigana] = useState("");
@@ -35,18 +28,6 @@ export function BrandsFeature({ onOpenGame, selectedBrand, onSelectBrand }: {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Brand | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!titles.initialized) return;
-    let active = true;
-    Promise.all([invoke<BrandSnapshot>("get_brands"), invoke<Game[]>("list_games")])
-      .then(([brands, games]) => { if (active) { setData({ brands, games }); setLoadError(false); } })
-      .catch((error: unknown) => {
-        console.error("Failed to load brands:", error);
-        if (active) { setData(null); setLoadError(true); }
-      });
-    return () => { active = false; };
-  }, [titles.initialized, titles.revision, retry, update.generation, update.status]);
 
   const grouped = useMemo(() => {
     const groups = new Map<string, Game[]>();
@@ -89,7 +70,7 @@ export function BrandsFeature({ onOpenGame, selectedBrand, onSelectBrand }: {
     try {
       await invoke("save_local_brand", { id: editing === "new" ? null : editing.id, name, furigana });
       setEditing(null);
-      setRetry((value) => value + 1);
+      void reloadGameData();
     } catch (error) {
       console.error("Failed to save local brand:", error);
       setSaveError(error === "duplicate_name" ? "brands.duplicateName" : error === "invalid_name" ? "brands.invalidName" : "brands.saveError");
@@ -106,7 +87,7 @@ export function BrandsFeature({ onOpenGame, selectedBrand, onSelectBrand }: {
       await invoke("delete_local_brand", { id: deleting.id });
       if (selectedBrand === brandKey(deleting)) onSelectBrand(null);
       setDeleting(null);
-      setRetry((value) => value + 1);
+      void reloadGameData();
     } catch (error) {
       console.error("Failed to delete local brand:", error);
       setDeleteError(error === "brand_in_use" ? "brands.inUse" : "brands.deleteError");
@@ -118,7 +99,7 @@ export function BrandsFeature({ onOpenGame, selectedBrand, onSelectBrand }: {
   return <section className={`mx-auto w-full space-y-6 ${selectedBrand === null ? "max-w-3xl" : "max-w-[1856px]"}`}>
     <h1 className="text-2xl font-semibold tracking-tight">{t("brands.title")}</h1>
     {loadError ? <div role="alert" className="space-y-2 text-sm text-destructive">
-      <p>{t("brands.loadError")}</p><Button type="button" variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>{t("audio.retry")}</Button>
+      <p>{t("brands.loadError")}</p><Button type="button" variant="outline" size="sm" onClick={() => void reloadGameData()}>{t("audio.retry")}</Button>
     </div> : !data ? <p role="status" className="text-sm text-muted-foreground">{t("brands.loading")}</p> : selectedBrand !== null ? <>
       <Button type="button" variant="outline" size="sm" onClick={() => onSelectBrand(null)}><ArrowLeft aria-hidden="true" />{t("brands.back")}</Button>
       {selectedBrand === "unassigned" ? <h2 className="text-xl font-semibold">{t("brands.unassigned")}</h2>

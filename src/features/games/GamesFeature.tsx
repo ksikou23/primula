@@ -1,5 +1,4 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Select } from "@base-ui/react/select";
 import { Switch } from "@base-ui/react/switch";
@@ -8,47 +7,31 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { setUiSetting, useSettingsSnapshot } from "@/settings";
+import { useGameData } from "@/gameData";
 import { GameCover } from "./GameCover";
 import type { InitialGameDetails } from "./GameDetailFeature";
 import { prioritizeRunningGames, sortGames } from "./gameSorting";
-import { useRetainedRunningGames, watchRunningGames, type RunningGamesStatus } from "./runningGames";
+import { useRetainedRunningGames, useRunningGames } from "./runningGames";
 import { visibleThumbnailCount } from "./thumbnailTargets";
 import { setVisibleThumbnailTargets } from "./useThumbnailCache";
-import { useGameTitlesChanged } from "./useGameTitlesChanged";
-
-type Game = {
-  gameId: string;
-  title: string | null;
-  executablePath: string;
-  linkedId: number | null;
-  furigana: string | null;
-  releaseDate: string | null;
-  lastPlayedAt: string | null;
-  totalPlaytimeSeconds: number;
-};
-
-type GamesState =
-  | { status: "loading" }
-  | { status: "error"; unsupported: boolean }
-  | { status: "loaded"; games: Game[] };
 
 export function GamesFeature({ onOpenGame, gameIds }: {
   onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => void;
   gameIds?: ReadonlySet<string>;
 }) {
   const { t, i18n } = useTranslation();
-  const titleChanges = useGameTitlesChanged();
   const { values, saving } = useSettingsSnapshot();
-  const [state, setState] = useState<GamesState>({ status: "loading" });
-  const [runningGames, setRunningGames] = useState<RunningGamesStatus>({ status: "loading" });
+  const { data, error } = useGameData();
+  const state = useMemo(() => data ? { status: "loaded" as const, games: data.games } :
+    error ? { status: "error" as const, unsupported: error === "unsupported_platform" } :
+      { status: "loading" as const }, [data, error]);
+  const runningGames = useRunningGames();
   const retainedRunningGames = useRetainedRunningGames();
   const [sortSelection, setSortSelection] = useState(values.gameSort);
   const [sortReversed, setSortReversed] = useState(values.gameSortReversed);
   const [sortLocale, setSortLocale] = useState(i18n.resolvedLanguage ?? i18n.language);
   const [thumbnailRevisions, setThumbnailRevisions] = useState<Record<string, number>>({});
   const [thumbnailResync, setThumbnailResync] = useState(0);
-  const [listenerReady, setListenerReady] = useState(false);
-  const refreshGamesRef = useRef<() => void>(() => {});
   const gridRef = useRef<HTMLUListElement>(null);
   const furiganaDescriptionId = useId();
   const prioritizeRunningId = useId();
@@ -64,8 +47,6 @@ export function GamesFeature({ onOpenGame, gameIds }: {
 
   useEffect(() => setSortSelection(values.gameSort), [values.gameSort]);
   useEffect(() => setSortReversed(values.gameSortReversed), [values.gameSortReversed]);
-
-  useEffect(() => watchRunningGames(setRunningGames), []);
 
   const ascending = (sortSelection === "title_ascending" || sortSelection === "furigana") !== sortReversed;
   const sortSaving = Boolean(saving.gameSort || saving.gameSortReversed);
@@ -109,7 +90,6 @@ export function GamesFeature({ onOpenGame, gameIds }: {
 
   useEffect(() => {
     let cancelled = false;
-    let requestId = 0;
     let unlisten: UnlistenFn | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let failed = false;
@@ -118,20 +98,6 @@ export function GamesFeature({ onOpenGame, gameIds }: {
         console.error("Failed to unsubscribe from game list updates:", error);
       });
     }
-    function loadGames() {
-      const currentRequest = ++requestId;
-      invoke<Game[]>("list_games")
-        .then((games) => {
-          if (!cancelled && currentRequest === requestId) setState({ status: "loaded", games });
-        })
-        .catch((error: unknown) => {
-          if (!cancelled && currentRequest === requestId) {
-            if (error !== "unsupported_platform") console.error("Failed to retrieve games:", error);
-            setState({ status: "error", unsupported: error === "unsupported_platform" });
-          }
-        });
-    }
-    refreshGamesRef.current = loadGames;
     async function connect() {
       try {
         const stop = await listen<string[]>("thumbnail-invalidated", ({ payload }) => {
@@ -154,22 +120,14 @@ export function GamesFeature({ onOpenGame, gameIds }: {
         failed = true;
         retry = setTimeout(() => void connect(), 10_000);
       }
-      if (!cancelled) setListenerReady(true);
     }
     void connect();
     return () => {
       cancelled = true;
       if (retry !== undefined) clearTimeout(retry);
       if (unlisten) disconnect(unlisten);
-      refreshGamesRef.current = () => {};
     };
   }, []);
-
-  useEffect(() => {
-    if (listenerReady && titleChanges.initialized && !sortSaving) {
-      refreshGamesRef.current();
-    }
-  }, [listenerReady, sortSaving, titleChanges.initialized, titleChanges.revision]);
 
   function handleSortChange(value: string) {
     if (
@@ -183,7 +141,6 @@ export function GamesFeature({ onOpenGame, gameIds }: {
     setSortSelection(value);
     setSortReversed(false);
     setSortLocale(i18n.resolvedLanguage ?? i18n.language);
-    refreshGamesRef.current();
     void setUiSetting("gameSort", value).then((saved) => {
       if (!saved) {
         setSortSelection(values.gameSort);
@@ -196,7 +153,6 @@ export function GamesFeature({ onOpenGame, gameIds }: {
     const reversed = !sortReversed;
     setSortReversed(reversed);
     setSortLocale(i18n.resolvedLanguage ?? i18n.language);
-    refreshGamesRef.current();
     void setUiSetting("gameSortReversed", reversed).then((saved) => {
       if (!saved) setSortReversed(values.gameSortReversed);
     });

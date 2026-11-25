@@ -1,5 +1,4 @@
-import { useEffect, useState } from "react";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { useSyncExternalStore } from "react";
 
 export type PlaytimeSaved = {
   initialized: boolean;
@@ -21,60 +20,42 @@ export function historyNeedsUpdate(state: PlaytimeSaved, previousRevision: numbe
     (date === null || state.resyncRevision > previousRevision || (state.dateRevisions[date] ?? 0) > previousRevision);
 }
 
-export function usePlaytimeSaved(): PlaytimeSaved {
-  const [state, setState] = useState<PlaytimeSaved>({
-    initialized: false, error: false, revision: 0, dateRevisions: {}, resyncRevision: 0,
-  });
+// initializeGameData owns the notification subscription for all screens.
+let state: PlaytimeSaved = {
+  initialized: false, error: false, revision: 0, dateRevisions: {}, resyncRevision: 0,
+};
+const listeners = new Set<() => void>();
 
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: UnlistenFn | undefined;
-    let retry: number | undefined;
-    let failed = false;
+function publish(next: PlaytimeSaved) {
+  state = next;
+  for (const listener of listeners) listener();
+}
 
-    function disconnect(stop: UnlistenFn) {
-      void Promise.resolve().then(stop).catch((error: unknown) => {
-        console.error("Failed to unsubscribe from playtime saves:", error);
-      });
-    }
-
-    async function connect() {
-      try {
-        const stop = await listen<string[]>("playtime-saved", (event) => {
-          if (!cancelled) setState((current) => recordPlaytimeSave(current, event.payload));
-        });
-        if (cancelled) {
-          disconnect(stop);
-          return;
-        }
-        unlisten = stop;
-        setState((current) => {
-          const revision = current.revision + (failed ? 1 : 0);
-          return {
-            ...current,
-            initialized: true,
-            error: false,
-            revision,
-            resyncRevision: failed ? revision : current.resyncRevision,
-          };
-        });
-      } catch (error) {
-        if (!cancelled) {
-          console.error("Failed to subscribe to playtime saves:", error);
-          failed = true;
-          setState((current) => ({ ...current, initialized: true, error: true }));
-          retry = window.setTimeout(() => void connect(), 1000);
-        }
-      }
-    }
-
-    void connect();
-    return () => {
-      cancelled = true;
-      if (retry !== undefined) window.clearTimeout(retry);
-      if (unlisten) disconnect(unlisten);
-    };
-  }, []);
-
+export function getPlaytimeSaved(): PlaytimeSaved {
   return state;
+}
+
+export function resetPlaytimeSaved() {
+  publish({ initialized: false, error: false, revision: 0, dateRevisions: {}, resyncRevision: 0 });
+}
+
+export function notifyPlaytimeSaved(dates: string[]) {
+  publish(recordPlaytimeSave(state, dates));
+}
+
+export function setPlaytimeSavedConnection(connected: boolean, resync = false) {
+  const revision = state.revision + (resync ? 1 : 0);
+  publish({
+    ...state, initialized: true, error: !connected, revision,
+    resyncRevision: resync ? revision : state.resyncRevision,
+  });
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function usePlaytimeSaved(): PlaytimeSaved {
+  return useSyncExternalStore(subscribe, getPlaytimeSaved);
 }

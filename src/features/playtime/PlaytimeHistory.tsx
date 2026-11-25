@@ -16,7 +16,7 @@ export type DailyActivity = {
   activityMinutes: number[];
 };
 
-type History = {
+export type History = {
   date: string;
   activities: DailyActivity[];
 };
@@ -27,29 +27,41 @@ type State = { status: "loading" } | { status: "error"; error: unknown } |
 type DatesState = { status: "loading" } | { status: "error"; error: unknown } |
   { status: "loaded"; dates: string[]; today: string; gameId: string | undefined; revision: number };
 
-export function PlaytimeHistory({ gameId, saved, preserveCenterOnResize = false }: {
+export function PlaytimeHistory({ gameId, saved, initialHistory, initialSettings, initialSavedRevision, preserveCenterOnResize = false }: {
   gameId?: string;
   saved: PlaytimeSaved;
+  initialHistory?: History;
+  initialSettings?: PlaytimeSettings;
+  initialSavedRevision?: number;
   preserveCenterOnResize?: boolean;
 }) {
   const { t } = useTranslation();
   const titleChanges = useGameTitlesChanged();
-  const [date, setDate] = useState<string | null>(null);
+  const [date, setDate] = useState<string | null>(() => initialHistory?.date ?? null);
   const [today, setToday] = useState(localToday);
   const [datesState, setDatesState] = useState<DatesState>({ status: "loading" });
   const [datesRetry, setDatesRetry] = useState(0);
   const [request, setRequest] = useState<{ date: string | null; version: number; dateChange: boolean }>({
     date: null, version: 0, dateChange: false,
   });
-  const [state, setState] = useState<State>({ status: "loading" });
+  const [state, setState] = useState<State>(() => initialHistory && initialSettings ?
+    { status: "loaded", history: initialHistory, settings: initialSettings } : { status: "loading" });
+  const [seeded] = useState(() => Boolean(initialHistory && initialSettings));
+  const [initialGameId] = useState(gameId);
   const selectedDateRef = useRef(date);
-  const lastRevision = useRef(0);
+  const lastRevision = useRef(initialSavedRevision ?? 0);
   const previousToday = useRef(today);
   const rolloverFrom = useRef<string | null>(null);
 
   useEffect(() => {
     selectedDateRef.current = date;
   }, [date]);
+
+  useEffect(() => {
+    if (seeded && initialHistory?.date === selectedDateRef.current && initialSettings) {
+      setState({ status: "loaded", history: initialHistory, settings: initialSettings });
+    }
+  }, [initialHistory]);
 
   useEffect(() => {
     let midnightTimer: number;
@@ -97,12 +109,13 @@ export function PlaytimeHistory({ gameId, saved, preserveCenterOnResize = false 
 
   useEffect(() => {
     if (!saved.initialized || !titleChanges.initialized) return;
+    if (seeded && gameId === initialGameId && request.version === 0 && titleChanges.revision === 0) return;
     let cancelled = false;
     const requestedDate = request.date ?? selectedDateRef.current;
     setState((current) => current.status === "error" ? { status: "loading" } : current);
     Promise.all([
       invoke<History>("get_playtime_history", { gameId: gameId ?? null, date: requestedDate }),
-      invoke<PlaytimeSettings>("get_playtime_settings"),
+      initialSettings ? Promise.resolve(initialSettings) : invoke<PlaytimeSettings>("get_playtime_settings"),
     ]).then(([history, settings]) => {
       if (!cancelled) {
         setState({ status: "loaded", history, settings });
@@ -171,7 +184,7 @@ export function PlaytimeHistory({ gameId, saved, preserveCenterOnResize = false 
         <p role="alert" className="text-sm text-destructive">{t("history.datesLoadError")}</p>}
       <ActivityChart date={selectedDate}
         activities={current && current.history.activities.length > 0 ? current.history.activities : null}
-        settings={current && current.history.activities.length > 0 ? current.settings : null}
+        settings={current && current.history.activities.length > 0 ? initialSettings ?? current.settings : null}
         preserveCenterOnResize={preserveCenterOnResize}
         showGameTitles={gameId === undefined}
         toolbarContent={<PlaytimeHistoryDateSelector selectedDate={selectedDate} dates={dates} today={today}

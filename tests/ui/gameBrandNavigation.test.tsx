@@ -5,12 +5,17 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "../../src/App";
 import type { GameDetails } from "../../src/features/games/GameDetailFeature";
 import type { BrandSnapshot } from "../../src/features/brands/brands";
+import { initializeGameData, disposeGameData, reloadGameData } from "../../src/gameData";
+import { gameDataFixture } from "./gameDataFixture";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), t: (key: string) => key }));
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  disposeGameData();
+});
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
@@ -40,15 +45,15 @@ vi.mock("../../src/features/games/useThumbnailCache", () => ({
 vi.mock("../../src/features/games/useGameTitlesChanged", () => ({
   useGameTitlesChanged: () => ({ initialized: true, revision: 0 }),
 }));
-vi.mock("../../src/features/games/runningGames", () => ({ watchRunningGames: () => () => {} }));
+vi.mock("../../src/features/games/runningGames", () => ({ useRunningGames: () => ({ status: "loaded", gameIds: new Set() }) }));
+vi.mock("@/settings", () => ({
+  useSettingsSnapshot: () => ({ playtime: { displayDays: false, displayFormat: "colon" } }),
+}));
 vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => <div>cover</div> }));
 vi.mock("../../src/features/games/GameSettings", () => ({ GameSettings: ({ onBrandChange }: {
   onBrandChange: () => void;
 }) => <button onClick={onBrandChange}>change brand</button> }));
 vi.mock("../../src/features/playtime/PlaytimeHistory", () => ({ PlaytimeHistory: () => null }));
-vi.mock("../../src/features/playtime/usePlaytimeSaved", () => ({
-  usePlaytimeSaved: () => ({ initialized: false, error: false, revision: 0 }),
-}));
 vi.mock("../../src/features/games/GamesFeature", () => ({
   GamesFeature: ({ gameIds, onOpenGame }: {
     gameIds?: Set<string>;
@@ -73,19 +78,24 @@ vi.mock("../../src/features/featureRegistry", async () => {
   ] };
 });
 
-it("uses the games list's prefetched brand when opening a game", async () => {
+const games = [{
+  gameId: "game", title: "Game", executablePath: "game.exe", linkedId: 123,
+  furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 0,
+}];
+
+it("opens details from the games list without fetching the shared data again", async () => {
   let brandRequests = 0;
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "set_tray_menu_text") return;
     if (command === "get_game") return { title: "Game", executablePath: "game.exe", linkedId: 123 };
     if (command === "get_erogamescape_link") return { linkedId: 123, linkedTitle: "Game" };
-    if (command === "get_brands") {
+    if (command === "get_game_data_snapshot") {
       brandRequests += 1;
       if (brandRequests === 3) return new Promise(() => {});
-      return {
+      return gameDataFixture(games, {
         brands: [{ kind: "local", id: "1", name: "Local Brand", furigana: null }],
         games: [{ gameId: "game", selection: { kind: "local", id: "1" }, effective: { kind: "local", id: "1" } }],
-      };
+      });
     }
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -95,10 +105,11 @@ it("uses the games list's prefetched brand when opening a game", async () => {
   const root = createRoot(container);
   const button = (text: string) => Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
   try {
+    await initializeGameData();
     await act(async () => root.render(<App />));
     await act(async () => { button("open games").click(); });
     await act(async () => { button("game").click(); });
-    expect(brandRequests).toBe(3);
+    expect(brandRequests).toBe(1);
     expect(button("Local Brand")).toBeDefined();
     expect(container.textContent).not.toContain("brands.loading");
   } finally {
@@ -108,12 +119,15 @@ it("uses the games list's prefetched brand when opening a game", async () => {
   }
 });
 
-it("falls back to loading when prefetch is still pending", async () => {
+it("opens details from home using the same loaded brand", async () => {
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "set_tray_menu_text") return;
     if (command === "get_game") return { title: "Game", executablePath: "game.exe", linkedId: 123 };
     if (command === "get_erogamescape_link") return { linkedId: 123, linkedTitle: "Game" };
-    if (command === "get_brands") return new Promise(() => {});
+    if (command === "get_game_data_snapshot") return gameDataFixture(games, {
+      brands: [{ kind: "local", id: "1", name: "Local Brand", furigana: null }],
+      games: [{ gameId: "game", selection: { kind: "local", id: "1" }, effective: { kind: "local", id: "1" } }],
+    });
     throw new Error(`Unexpected command: ${command}`);
   });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -121,10 +135,13 @@ it("falls back to loading when prefetch is still pending", async () => {
   document.body.appendChild(container);
   const root = createRoot(container);
   try {
+    await initializeGameData();
     await act(async () => root.render(<App />));
     const open = Array.from(container.querySelectorAll("button")).find((item) => item.textContent === "open game")!;
     await act(async () => { open.click(); });
-    expect(container.textContent).toContain("brands.loading");
+    expect(container.textContent).not.toContain("brands.loading");
+    expect(container.textContent).toContain("Local Brand");
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "get_game_data_snapshot")).toHaveLength(1);
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -132,7 +149,7 @@ it("falls back to loading when prefetch is still pending", async () => {
   }
 });
 
-it.each(["pending", "failed"])("does not reuse the old brand after returning while prefetch is %s", async (prefetch) => {
+it.each(["pending", "failed"])("retains the newest shared brand across navigation during a %s refresh", async (prefetch) => {
   const brands: BrandSnapshot = {
     brands: [
       { kind: "local", id: "1", name: "Old Brand", furigana: null },
@@ -141,7 +158,6 @@ it.each(["pending", "failed"])("does not reuse the old brand after returning whi
     games: [{ gameId: "game", selection: { kind: "local", id: "1" }, effective: { kind: "local", id: "1" } }],
   };
   let brandRequests = 0;
-  let resolveDetail!: (snapshot: BrandSnapshot) => void;
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "set_tray_menu_text") return;
     if (command === "get_game") return { title: "Game", executablePath: "game.exe", linkedId: 123 };
@@ -150,14 +166,13 @@ it.each(["pending", "failed"])("does not reuse the old brand after returning whi
       brands.games[0] = { gameId: "game", selection: { kind: "local", id: "2" }, effective: { kind: "local", id: "2" } };
       return;
     }
-    if (command === "get_brands") {
+    if (command === "get_game_data_snapshot") {
       brandRequests += 1;
-      if (brandRequests === 4) {
+      if (brandRequests === 3) {
         if (prefetch === "failed") throw new Error("prefetch failed");
         return new Promise(() => {});
       }
-      if (brandRequests === 5) return new Promise<BrandSnapshot>((resolve) => { resolveDetail = resolve; });
-      return structuredClone(brands);
+      return gameDataFixture(games, structuredClone(brands));
     }
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -169,18 +184,19 @@ it.each(["pending", "failed"])("does not reuse the old brand after returning whi
   const button = (text: string, parent: ParentNode = container) =>
     Array.from(parent.querySelectorAll("button")).find((item) => item.textContent === text)!;
   try {
+    await initializeGameData();
     await act(async () => root.render(<App />));
     await act(async () => { button("open game").click(); });
     expect(button("Old Brand")).toBeDefined();
     await act(async () => { button("change brand").click(); });
     await act(async () => { button("New Brand", document.querySelector('[role="dialog"]')!).click(); });
     expect(button("New Brand")).toBeDefined();
+    await act(async () => { void reloadGameData(); });
     await act(async () => { button("history.backTo").click(); });
     await act(async () => { button("open game").click(); });
-    expect(brandRequests).toBe(5);
-    expect(container.textContent).toContain("brands.loading");
+    expect(brandRequests).toBe(3);
+    expect(container.textContent).not.toContain("brands.loading");
     expect(button("Old Brand")).toBeUndefined();
-    await act(async () => resolveDetail(brands));
     expect(button("New Brand")).toBeDefined();
   } finally {
     await act(async () => root.unmount());
@@ -197,13 +213,13 @@ it("opens the selected brand's game list from a game detail", async () => {
     if (command === "set_tray_menu_text") return;
     if (command === "get_game") return game;
     if (command === "get_erogamescape_link") return { linkedId: 123, linkedTitle: "Game" };
-    if (command === "get_brands") {
+    if (command === "get_game_data_snapshot") {
       brandRequests += 1;
       if (brandRequests === 2) return new Promise(() => {});
-      return {
+      return gameDataFixture(games, {
         brands: [{ kind: "erogamescape", id: "10", name: "Brand", furigana: null }],
         games: [{ gameId: "game", selection: { kind: "auto" }, effective: { kind: "erogamescape", id: "10" } }],
-      };
+      });
     }
     if (command === "list_games") return [{ gameId: "game", ...game }];
     throw new Error(`Unexpected command: ${command}`);
@@ -214,9 +230,10 @@ it("opens the selected brand's game list from a game detail", async () => {
   const root = createRoot(container);
   const button = (text: string) => Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
   try {
+    await initializeGameData();
     await act(async () => root.render(<App />));
     await act(async () => { button("open game").click(); });
-    expect(brandRequests).toBe(2);
+    expect(brandRequests).toBe(1);
     expect(container.textContent).not.toContain("brands.loading");
     expect(button("Brand")).toBeDefined();
     await act(async () => { button("Brand").click(); });

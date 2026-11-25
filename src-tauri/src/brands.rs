@@ -32,7 +32,7 @@ pub(crate) struct BrandSnapshot {
 }
 
 #[cfg(target_os = "windows")]
-mod storage {
+pub(crate) mod storage {
     use super::{Brand, BrandSelection, BrandSnapshot, GameBrand};
     use rusqlite::{Connection, TransactionBehavior, params};
 
@@ -61,7 +61,7 @@ mod storage {
         Ok(result)
     }
 
-    fn read_snapshot(connection: &Connection) -> Result<BrandSnapshot, String> {
+    pub(crate) fn read_snapshot(connection: &Connection) -> Result<BrandSnapshot, String> {
         let mut brands = Vec::new();
         let mut local = connection
             .prepare("SELECT brand_id, name, furigana FROM local_brands")
@@ -463,7 +463,9 @@ pub(crate) async fn save_local_brand(
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        storage::save(&mut database(&app)?, id.as_deref(), &name, &furigana)
+        storage::save(&mut database(&app)?, id.as_deref(), &name, &furigana)?;
+        crate::games::notify_game_data_changed(&app);
+        Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -476,7 +478,9 @@ pub(crate) async fn save_local_brand(
 pub(crate) async fn delete_local_brand(app: tauri::AppHandle, id: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        storage::delete(&mut database(&app)?, &id)
+        storage::delete(&mut database(&app)?, &id)?;
+        crate::games::notify_game_data_changed(&app);
+        Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -493,7 +497,9 @@ pub(crate) async fn set_game_brand(
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        storage::assign(&mut database(&app)?, &game_id, selection)
+        storage::assign(&mut database(&app)?, &game_id, selection)?;
+        crate::games::notify_game_data_changed(&app);
+        Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {

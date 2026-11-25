@@ -4,33 +4,18 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
+import { useSettingsSnapshot } from "@/settings";
+import { refreshRunningGames, useRunningGamesSnapshot, type RunningGame } from "../games/runningGames";
 import { GameThumbnail } from "../games/GameThumbnail";
 import type { InitialGameDetails } from "../games/GameDetailFeature";
-import { formatPlaytime, type PlaytimeSettings, type PlaytimeStatus } from "../playtime/playtime";
-
-type RunningGame = {
-  gameId: string;
-  title: string | null;
-  executablePath: string;
-  linkedId: number | null;
-};
-
-type RunningGamesResult = {
-  games: RunningGame[];
-  incomplete: boolean;
-};
-
-type RunningGamesState =
-  | { status: "loading" }
-  | { status: "error"; error: string }
-  | { status: "loaded"; result: RunningGamesResult };
+import { formatPlaytime, type PlaytimeStatus } from "../playtime/playtime";
 
 const displayRefreshInterval = 1000;
 
 export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => void }) {
   const { t } = useTranslation();
-  const [state, setState] = useState<RunningGamesState>({ status: "loading" });
-  const [settings, setSettings] = useState<PlaytimeSettings | null>(null);
+  const state = useRunningGamesSnapshot();
+  const { playtime: settings } = useSettingsSnapshot();
   const [playtime, setPlaytime] = useState<PlaytimeStatus | null>(null);
   const [playtimeError, setPlaytimeError] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -89,45 +74,21 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, init
   useEffect(() => {
     let cancelled = false;
     let loading = false;
-    let needsRefresh = true;
     async function load() {
       if (loading) {
         return;
       }
       loading = true;
       try {
-        if (needsRefresh) {
-          await invoke("refresh_running_games_for_update");
-          needsRefresh = false;
-        }
-        const result = await invoke<RunningGamesState>("get_running_games");
+        const nextPlaytime = await invoke<PlaytimeStatus>("get_playtime_status");
         if (!cancelled) {
-          setState(result);
-        }
-        try {
-          const [nextPlaytime, nextSettings] = await Promise.all([
-            invoke<PlaytimeStatus>("get_playtime_status"),
-            invoke<PlaytimeSettings>("get_playtime_settings"),
-          ]);
-          if (!cancelled) {
-            setPlaytime(nextPlaytime);
-            setSettings(nextSettings);
-            setPlaytimeError(false);
-          }
-        } catch (error) {
-          if (!cancelled) {
-            console.error("Failed to retrieve playtime:", error);
-            setPlaytimeError(true);
-          }
+          setPlaytime(nextPlaytime);
+          setPlaytimeError(false);
         }
       } catch (error) {
         if (!cancelled) {
-          if (error === "unsupported_platform") {
-            needsRefresh = false;
-          } else {
-            console.error("Failed to retrieve running games:", error);
-          }
-          setState({ status: "error", error: error === "unsupported_platform" ? error : "running_games_error" });
+          console.error("Failed to retrieve playtime:", error);
+          setPlaytimeError(true);
         }
       } finally {
         loading = false;
@@ -200,7 +161,7 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, init
           <p role="alert" className="text-sm text-destructive">
             {t(state.error === "unsupported_platform" ? "home.runningGamesUnsupported" : "home.runningGamesError")}
           </p>
-          {state.error !== "unsupported_platform" && <Button type="button" variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>{t("audio.retry")}</Button>}
+          {state.error !== "unsupported_platform" && <Button type="button" variant="outline" size="sm" onClick={() => { void refreshRunningGames(); setRetry((value) => value + 1); }}>{t("audio.retry")}</Button>}
         </div>
       ) : (
         <>

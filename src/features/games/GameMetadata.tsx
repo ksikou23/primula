@@ -1,52 +1,28 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { Check } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { useGameTitlesChanged } from "./useGameTitlesChanged";
-import { useErogamescapeUpdate } from "../settings/general/erogamescapeUpdate";
+import { useGameData, reloadGameData } from "@/gameData";
 import { BrandLink, BrandName } from "../brands/BrandName";
-import { brandKey, gameBrandFromSnapshot, sortBrands, type BrandSelection, type BrandSnapshot, type InitialGameBrand } from "../brands/brands";
+import { brandKey, gameBrandFromSnapshot, sortBrands, type BrandSelection, type InitialGameBrand } from "../brands/brands";
 import { ErogamescapeLink } from "./ErogamescapeLink";
 
-export function GameMetadata({ gameId, revision, executablePath, initialLinkedId, initialBrand, brandDialogOpen, onBrandDialogOpenChange, onOpenBrand }: {
+export function GameMetadata({ gameId, executablePath, initialBrand, brandDialogOpen, onBrandDialogOpenChange, onOpenBrand }: {
   gameId: string;
-  revision: number;
   executablePath: string;
-  initialLinkedId: number | null;
   initialBrand?: InitialGameBrand;
   brandDialogOpen: boolean;
   onBrandDialogOpenChange: (open: boolean) => void;
   onOpenBrand: (key: string) => void;
 }) {
   const { t, i18n } = useTranslation();
-  const titles = useGameTitlesChanged();
-  const { update } = useErogamescapeUpdate();
-  const [snapshot, setSnapshot] = useState<BrandSnapshot | null>(null);
-  const [initial] = useState(initialBrand);
-  const [error, setError] = useState(false);
+  const { data, error: loadError } = useGameData();
+  const snapshot = data?.brands;
+  const error = Boolean(loadError) && !snapshot;
   const [saveError, setSaveError] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [retry, setRetry] = useState(0);
-
-  const load = useCallback(async () => {
-    const result = await invoke<BrandSnapshot>("get_brands");
-    if (!result.games.some((game) => game.gameId === gameId)) throw new Error("Game not found");
-    return result;
-  }, [gameId]);
-
-  useEffect(() => {
-    if (!titles.initialized) return;
-    let active = true;
-    load().then((result) => {
-      if (active) { setSnapshot(result); setError(false); }
-    }).catch((reason: unknown) => {
-      console.error("Failed to load game brand:", reason);
-      if (active) { setSnapshot(null); setError(true); }
-    });
-    return () => { active = false; };
-  }, [load, revision, retry, titles.initialized, titles.revision, update.generation, update.status]);
 
   async function choose(selection: BrandSelection) {
     if (saving) return;
@@ -55,7 +31,7 @@ export function GameMetadata({ gameId, revision, executablePath, initialLinkedId
     try {
       await invoke("set_game_brand", { gameId, selection });
       onBrandDialogOpenChange(false);
-      setRetry((value) => value + 1);
+      void reloadGameData();
     } catch (reason) {
       console.error("Failed to save game brand:", reason);
       setSaveError(true);
@@ -65,14 +41,14 @@ export function GameMetadata({ gameId, revision, executablePath, initialLinkedId
   }
 
   const game = snapshot?.games.find((item) => item.gameId === gameId);
-  const displayedBrand = error ? undefined : snapshot ? gameBrandFromSnapshot(snapshot, gameId) : initial;
+  const displayedBrand = error ? undefined : snapshot ? gameBrandFromSnapshot(snapshot, gameId) : initialBrand;
   const effective = displayedBrand?.status === "assigned" ? displayedBrand.brand : null;
   const sorted = sortBrands(snapshot?.brands ?? [], i18n.resolvedLanguage ?? i18n.language, t("brands.unknownName"));
 
   return <>
     <div className="space-y-1 text-sm">
       {error ? <div role="alert" className="text-destructive">
-        {t("brands.loadError")} <Button type="button" variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>{t("audio.retry")}</Button>
+        {t("brands.loadError")} <Button type="button" variant="outline" size="sm" onClick={() => void reloadGameData()}>{t("audio.retry")}</Button>
       </div> : !displayedBrand ? <p className="text-muted-foreground">{t("brands.loading")}</p> :
         <div className="flex flex-wrap items-center gap-2">
           <span>{t("brands.gameBrand")}:</span>
@@ -93,7 +69,7 @@ export function GameMetadata({ gameId, revision, executablePath, initialLinkedId
               <Dialog.Description className="text-sm text-muted-foreground">{t("brands.selectDescription")}</Dialog.Description>
               {saveError && <p role="alert" className="text-sm text-destructive">{t("brands.saveError")}</p>}
               {error ? <div role="alert" className="text-sm text-destructive">
-                {t("brands.loadError")} <Button type="button" variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>{t("audio.retry")}</Button>
+                {t("brands.loadError")} <Button type="button" variant="outline" size="sm" onClick={() => void reloadGameData()}>{t("audio.retry")}</Button>
               </div> : !game ? <p className="text-sm text-muted-foreground">{t("brands.loading")}</p> : <div className="space-y-1">
                 <Button type="button" variant="outline" disabled={saving} className="w-full justify-between" onClick={() => void choose({ kind: "auto" })}>
                   {t("brands.automaticOption")}{game.selection.kind === "auto" && <Check aria-label={t("brands.selected")} />}
@@ -114,7 +90,7 @@ export function GameMetadata({ gameId, revision, executablePath, initialLinkedId
     <p className="break-all text-sm text-muted-foreground">{executablePath}</p>
     <div className="flex flex-wrap items-start gap-x-4 gap-y-1 text-sm">
       <span className="text-muted-foreground">ErogameScape:</span>
-      <ErogamescapeLink gameId={gameId} revision={revision} initialLinkedId={initialLinkedId} />
+      <ErogamescapeLink gameId={gameId} />
       {effective?.kind === "erogamescape" && <BrandLink key={brandKey(effective)} brand={effective} label={t("brands.gameBrand")} />}
     </div>
   </>;

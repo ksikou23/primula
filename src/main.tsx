@@ -6,6 +6,8 @@ import "./index.css";
 import i18n, { initializeLanguage } from "./i18n";
 import { initializeSettings } from "./settings";
 import { initializeTheme } from "./theme";
+import { disposeGameData, initializeGameData } from "./gameData";
+import { disposeRunningGames, initializeRunningGames } from "./features/games/runningGames";
 import { SettingsFolderButton } from "./features/settings/general/SettingsFolderButton";
 import { AudioNotifications } from "./features/audio/AudioNotifications";
 import { PlaytimeNotifications } from "./features/playtime/PlaytimeNotifications";
@@ -28,7 +30,10 @@ async function start() {
 
   try {
     await invoke("check_game_database");
+    await Promise.all([initializeGameData(), initializeRunningGames()]);
   } catch (error) {
+    disposeGameData();
+    disposeRunningGames();
     console.error("Failed to initialize game database:", error);
     root.render(<>
       <AudioNotifications />
