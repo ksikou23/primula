@@ -36,6 +36,7 @@ function featureLabelKey(id: FeatureId) {
 function App() {
   const [screen, setScreen] = useState<Screen>({ type: "feature", feature: "home" });
   const pendingScrollY = useRef<number | null>(null);
+  const brandListScrollY = useRef<number | null>(null);
   const [refreshVersions, setRefreshVersions] = useState({ games: 0, review: 0 });
   const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
   const { t } = useTranslation();
@@ -48,7 +49,7 @@ function App() {
     if (pendingScrollY.current === null) return;
     window.scrollTo({ top: pendingScrollY.current, left: 0, behavior: "instant" });
     pendingScrollY.current = null;
-  }, [screen]);
+  }, [screen, selectedBrand]);
 
   useEffect(() => {
     if (update.ready && !update.starting && update.update.status !== "running" && update.pending === 0) return;
@@ -58,7 +59,11 @@ function App() {
   }, [update.ready, update.starting, update.update.status, update.pending]);
 
   function selectFeature(feature: FeatureId) {
-    if (feature === "games") pendingScrollY.current = 0;
+    if (feature === "games" || feature === "brands") pendingScrollY.current = 0;
+    if (feature === "brands") {
+      brandListScrollY.current = null;
+      setSelectedBrand(null);
+    }
     if (screen.feature === feature && (feature === "games" || feature === "review")) {
       if (feature === "review") window.scrollTo({ top: 0, left: 0, behavior: "instant" });
       setRefreshVersions((current) => ({ ...current, [feature]: current[feature] + 1 }));
@@ -114,6 +119,7 @@ function App() {
                 setScreen(screen.returnTo);
               }}
               onOpenBrand={(key) => {
+                if (screen.feature !== "brands") brandListScrollY.current = null;
                 setSelectedBrand(key);
                 setScreen({ type: "feature", feature: "brands" });
               }}
@@ -123,7 +129,11 @@ function App() {
 
             const props = {
               selectedBrand,
-              onSelectBrand: setSelectedBrand,
+              onSelectBrand: (key: string | null) => {
+                if (selectedBrand === null && key !== null) brandListScrollY.current = window.scrollY;
+                if (selectedBrand !== null && key === null) pendingScrollY.current = brandListScrollY.current ?? 0;
+                setSelectedBrand(key);
+              },
               onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => {
                 setScreen({
                   type: "gameDetail",

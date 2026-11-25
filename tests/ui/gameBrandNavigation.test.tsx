@@ -35,6 +35,7 @@ vi.mock("../../src/components/Sidebar", () => ({ Sidebar: ({ onFeatureSelect }: 
   onFeatureSelect: (feature: string) => void;
 }) => <>
   <button onClick={() => onFeatureSelect("games")}>open games</button>
+  <button onClick={() => onFeatureSelect("brands")}>open brands</button>
   <button onClick={() => onFeatureSelect("home")}>open home</button>
 </> }));
 vi.mock("../../src/features/playtime/PlaytimeNotifications", () => ({ PlaytimeNotifications: () => null }));
@@ -171,6 +172,58 @@ it("opens the games list at the top and restores its position when returning fro
     vi.stubGlobal("scrollY", 200);
     await act(async () => { button("game").click(); });
     await act(async () => { button("open games").click(); });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, left: 0, behavior: "instant" });
+    expect(scrollTo).toHaveBeenCalledTimes(5);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    mocks.invoke.mockReset();
+  }
+});
+
+it("opens the brand list at the top from the sidebar and restores its position from a brand page", async () => {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "set_tray_menu_text") return;
+    if (command === "get_game") return { title: "Game", executablePath: "game.exe", linkedId: 123 };
+    if (command === "get_erogamescape_link") return { linkedId: 123, linkedTitle: "Game" };
+    if (command === "get_game_data_snapshot") return gameDataFixture(games, {
+      brands: [{ kind: "local", id: "1", name: "Local Brand", furigana: null }],
+      games: [{ gameId: "game", selection: { kind: "local", id: "1" }, effective: { kind: "local", id: "1" } }],
+    });
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  vi.stubGlobal("scrollY", 500);
+  const scrollTo = vi.mocked(window.scrollTo);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const button = (text: string) => Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
+  try {
+    await initializeGameData();
+    await act(async () => root.render(<App />));
+    scrollTo.mockImplementation(() => { expect(button("Local Brand")).toBeDefined(); });
+    await act(async () => { button("open brands").click(); });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, left: 0, behavior: "instant" });
+
+    vi.stubGlobal("scrollY", 420);
+    await act(async () => { button("Local Brand").click(); });
+    vi.stubGlobal("scrollY", 30);
+    await act(async () => { button("brands.back").click(); });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 420, left: 0, behavior: "instant" });
+
+    vi.stubGlobal("scrollY", 240);
+    await act(async () => { button("Local Brand").click(); });
+    await act(async () => { button("game").click(); });
+    await act(async () => { button("history.backTo").click(); });
+    await act(async () => { button("brands.back").click(); });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 240, left: 0, behavior: "instant" });
+
+    await act(async () => { button("Local Brand").click(); });
+    await act(async () => { button("open brands").click(); });
+    expect(container.querySelector("h2")).toBeNull();
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, left: 0, behavior: "instant" });
+    await act(async () => { button("open brands").click(); });
     expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, left: 0, behavior: "instant" });
     expect(scrollTo).toHaveBeenCalledTimes(5);
   } finally {
