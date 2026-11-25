@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
+import { reportVndbLinkNotice, trackErogamescapeOperation, useErogamescapeUpdate } from "@/features/settings/general/erogamescapeUpdate";
 import { displaySearchResults, erogamescapeGameUrl, linkedMetadataChanged, retainUnlinkedResult, type LinkInfo, type SearchResult } from "./erogamescapeResults";
 import { ErogamescapeUnlink } from "./ErogamescapeUnlink";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
@@ -83,6 +83,7 @@ export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
 }) {
   const { t } = useTranslation();
   const titleChanges = useGameTitlesChanged();
+  const { update, statusError } = useErogamescapeUpdate();
   const [query, setQuery] = useState("");
   const [info, setInfo] = useState<LinkInfo | null>(null);
   const [results, setResults] = useState<SearchResult[] | null>(null);
@@ -200,7 +201,9 @@ export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
     setLinking(true);
     setError(false);
     try {
-      await trackErogamescapeOperation(() => invoke("link_erogamescape", { gameId, id }));
+      const result = await trackErogamescapeOperation(() =>
+        invoke<"success" | "no_id" | "not_found" | "invalid_id" | "failed">("link_erogamescape", { gameId, id }));
+      if (result === "not_found" || result === "invalid_id" || result === "failed") reportVndbLinkNotice(result);
       onChanged?.();
       onClose();
     } catch (reason) {
@@ -223,6 +226,8 @@ export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
             <Button type="submit" disabled={selectionDisabled || !query.trim()}>{t("erogamescape.search")}</Button>
           </form>
           {(busy || infoLoading || unlinking) && <p role="status" className="text-sm text-muted-foreground">{t("erogamescape.loading")}</p>}
+          {linking && update.vndbWaiting && <p role="status" className="text-sm text-muted-foreground">{t("erogamescape.vndbWaiting")}</p>}
+          {linking && statusError && <p role="alert" className="text-sm text-destructive">{t("erogamescape.statusError")}</p>}
           {(error || infoError) && <p role="alert" className="text-sm text-destructive">{t("erogamescape.operationError")}</p>}
           {infoError && <Button type="button" variant="outline" disabled={infoLoading || unlinking} onClick={() => setInfoRetry((value) => value + 1)}>{t("audio.retry")}</Button>}
           {results?.length === 0 && <p className="text-sm">{t("erogamescape.noResults")}</p>}

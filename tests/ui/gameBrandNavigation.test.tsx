@@ -8,7 +8,7 @@ import type { BrandSnapshot } from "../../src/features/brands/brands";
 import { initializeGameData, disposeGameData, reloadGameData } from "../../src/gameData";
 import { gameDataFixture } from "./gameDataFixture";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), t: (key: string) => key }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), refresh: vi.fn(), t: (key: string) => key, vndbUpdateError: false, pending: 0 }));
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
@@ -17,6 +17,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   disposeGameData();
+  mocks.vndbUpdateError = false;
+  mocks.pending = 0;
+  mocks.refresh.mockClear();
 });
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
@@ -39,9 +42,10 @@ vi.mock("../../src/features/audio/AudioNotifications", () => ({ AudioNotificatio
 vi.mock("../../src/features/settings/SettingsNotifications", () => ({ SettingsNotifications: () => null }));
 vi.mock("../../src/features/settings/general/ErogamescapeUpdateDialog", () => ({ ErogamescapeUpdateDialog: () => null }));
 vi.mock("../../src/features/settings/general/erogamescapeUpdate", () => ({
-  useErogamescapeUpdate: () => ({ ready: true, starting: false, update: { status: "idle", generation: 0 } }),
-  refreshErogamescapeUpdateStatus: vi.fn(),
+  useErogamescapeUpdate: () => ({ ready: true, starting: false, pending: mocks.pending, vndbUpdateError: mocks.vndbUpdateError, update: { status: "idle", generation: 0 } }),
+  refreshErogamescapeUpdateStatus: mocks.refresh,
   dismissOperationError: vi.fn(),
+  dismissVndbUpdateError: vi.fn(),
 }));
 vi.mock("../../src/features/games/useThumbnailCache", () => ({
   useThumbnailCache: () => {},
@@ -87,6 +91,51 @@ const games = [{
   gameId: "game", title: "Game", executablePath: "game.exe", linkedId: 123,
   furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 0,
 }];
+
+it("polls status during a pending link even when no bulk update is running", async () => {
+  mocks.pending = 1;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "set_tray_menu_text") return;
+    if (command === "get_game_data_snapshot") return gameDataFixture(games);
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await initializeGameData();
+    await act(async () => root.render(<App />));
+    expect(mocks.refresh).toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("keeps a VNDB update failure visible when navigating away", async () => {
+  mocks.vndbUpdateError = true;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "set_tray_menu_text") return;
+    if (command === "get_game_data_snapshot") return gameDataFixture(games);
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await initializeGameData();
+    await act(async () => root.render(<App />));
+    expect(container.textContent).toContain("erogamescape.vndbUpdateError");
+    const openGames = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "open games")!;
+    await act(async () => { openGames.click(); });
+    expect(container.textContent).toContain("erogamescape.vndbUpdateError");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
 
 it("opens the games list at the top and restores its position when returning from details", async () => {
   mocks.invoke.mockImplementation(async (command: string) => {

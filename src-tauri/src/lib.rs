@@ -13,6 +13,8 @@ mod playtime;
 mod running_games;
 mod settings;
 mod tray;
+#[cfg(target_os = "windows")]
+mod vndb;
 mod windows;
 
 use std::sync::Arc;
@@ -28,7 +30,14 @@ fn get_erogamescape_update_status() -> serde_json::Value {
         "stage": "preparing",
         "completed": 0,
         "total": 0,
-        "generation": 0
+        "generation": 0,
+        "vndbWaiting": false,
+        "vndbCountsReady": false,
+        "vndbFound": 0,
+        "vndbMissing": 0,
+        "vndbInvalid": 0,
+        "vndbFailed": 0,
+        "vndbUnprocessed": 0
     })
 }
 
@@ -119,6 +128,8 @@ pub fn run() {
             games::setup_database(app);
             #[cfg(target_os = "windows")]
             erogamescape::setup(app)?;
+            #[cfg(target_os = "windows")]
+            vndb::setup(app)?;
             #[cfg(target_os = "windows")]
             erogamescape::thumbnail::setup(app)?;
             tray::setup(app)?;

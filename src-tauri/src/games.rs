@@ -215,7 +215,15 @@ pub(crate) mod storage {
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 9;
+    const SCHEMA_VERSION: i64 = 10;
+
+    pub(crate) const VNDB_SCHEMA: &str = "
+CREATE TABLE vndb_vn (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL,
+    alttitle TEXT,
+    aliases TEXT NOT NULL
+);";
 
     const BRAND_SCHEMA: &str = "
 CREATE TABLE local_brands (
@@ -335,13 +343,16 @@ CREATE TABLE game_erogamescape_links (
                      ALTER TABLE erogamescape_games ADD COLUMN erogame INTEGER CHECK (erogame IN (0, 1));",
                 )?;
             }
-            8 => {}
+            8 | 9 => {}
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
         }
-        if version != SCHEMA_VERSION {
+        if version < 9 {
             transaction.execute_batch(BRAND_SCHEMA)?;
-            transaction.execute_batch("PRAGMA user_version = 9;")?;
+        }
+        if version < 10 {
+            transaction.execute_batch(VNDB_SCHEMA)?;
+            transaction.execute_batch("PRAGMA user_version = 10;")?;
         }
         transaction.commit()?;
         Ok((connection, comparison_failed))
@@ -781,12 +792,33 @@ CREATE TABLE game_erogamescape_links (
                  INSERT INTO game_erogamescape_links VALUES ('game', 20);
                  DROP TABLE game_brand_overrides;
                  DROP TABLE local_brands;
+                 DROP TABLE vndb_vn;
                  PRAGMA user_version = 8;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
             assert_eq!(db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
             assert_eq!(db.query_row("SELECT erogamescape_game_id FROM game_erogamescape_links WHERE game_id = 'game'", [], |row| row.get::<_, i64>(0)).unwrap(), 20);
             assert_eq!(db.query_row("SELECT COUNT(*) FROM local_brands", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        }
+
+        #[test]
+        fn migrates_schema_nine_preserving_brands_and_links() {
+            let (db, _) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            db.execute_batch(
+                "INSERT INTO games (game_id, executable_path, registered_window_title)
+                    VALUES ('game', 'C:\\game.exe', 'Game');
+                 INSERT INTO local_brands (brand_id, name, name_key) VALUES ('brand', 'Local', 'local');
+                 INSERT INTO game_brand_overrides (game_id, local_brand_id) VALUES ('game', 'brand');
+                 INSERT INTO erogamescape_games (erogamescape_game_id, vndb_id) VALUES (20, 'v17');
+                 INSERT INTO game_erogamescape_links VALUES ('game', 20);
+                 DROP TABLE vndb_vn;
+                 PRAGMA user_version = 9;",
+            ).unwrap();
+            let (db, _) = prepare_connection(db).unwrap();
+            assert_eq!(db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+            assert_eq!(db.query_row("SELECT local_brand_id FROM game_brand_overrides WHERE game_id = 'game'", [], |row| row.get::<_, String>(0)).unwrap(), "brand");
+            assert_eq!(db.query_row("SELECT vndb_id FROM erogamescape_games WHERE erogamescape_game_id = 20", [], |row| row.get::<_, String>(0)).unwrap(), "v17");
+            assert_eq!(db.query_row("SELECT COUNT(*) FROM vndb_vn", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
         }
 
         #[test]

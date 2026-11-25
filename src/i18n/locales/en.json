@@ -72,6 +72,15 @@
     "showMore": "Show more",
     "onRegistration": "Offer linking when registering a game",
     "update": "Update information",
+    "updateDescription": "Updates ErogameScape and VNDB information.",
+    "vndbUpdateError": "ErogameScape was updated, but some or all VNDB information could not be retrieved. Previously saved information remains.",
+    "vndbWaiting": "Waiting to retry due to VNDB rate limits.",
+    "vndbResult": "VNDB: {{found}} saved, {{missing}} not found, {{invalid}} invalid IDs, {{failed}} failed, {{unprocessed}} not processed",
+    "vndbLink": {
+      "not_found": "The ErogameScape link was saved, but the corresponding VNDB entry was not found.",
+      "invalid_id": "The ErogameScape link was saved, but the VNDB ID is invalid.",
+      "failed": "The ErogameScape link was saved, but VNDB information could not be retrieved."
+    },
     "pendingOperation": "Updates are available after the current game operation finishes.",
     "pendingOperationError": "A game registration, deletion, or linking operation failed.",
     "startError": "Could not start the update. Please retry.",
@@ -80,13 +89,17 @@
     "progress": {
       "preparing": "Preparing the update.",
       "games": "Games saved: {{completed}} / {{total}}",
-      "brands": "Brands saved: {{completed}} / {{total}}"
+      "brands": "Brands saved: {{completed}} / {{total}}",
+      "vndb": "VNDB entries checked: {{completed}} / {{total}}"
     },
     "updateStatus": {
       "running": "Updating information.",
       "success": "Information updated.",
       "failed": "Could not update information. Previously saved changes remain."
     }
+  },
+  "externalInformationUpdate": {
+    "title": "External service information updates"
   },
   "thumbnail": {
     "settingsTitle": "Thumbnails",

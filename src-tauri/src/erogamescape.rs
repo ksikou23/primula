@@ -775,7 +775,17 @@ fn unlink_game(connection: &Connection, game_id: &str, expected_id: i64) -> Resu
     Ok(())
 }
 
-fn link_game(app: &tauri::AppHandle, game_id: &str, id: i64) -> Result<(), String> {
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LinkVndbResult {
+    NoId,
+    Success,
+    NotFound,
+    InvalidId,
+    Failed,
+}
+
+fn link_game(app: &tauri::AppHandle, game_id: &str, id: i64) -> Result<LinkVndbResult, String> {
     let state = app.state::<ErogamescapeState>();
     let games = parse_games(state.fetch_rows("gamelist", &GAME_COLUMNS, &[id], Priority::User)?)?;
     let game = games.first().ok_or("Game no longer exists")?;
@@ -794,13 +804,38 @@ fn link_game(app: &tauri::AppHandle, game_id: &str, id: i64) -> Result<(), Strin
     } else {
         Vec::new()
     };
-    commit_games_with_thumbnails(
-        app,
-        &mut connection,
-        std::slice::from_ref(game),
-        &brands,
-        Some((game_id, id)),
+    finish_link(
+        || commit_games_with_thumbnails(
+            app,
+            &mut connection,
+            std::slice::from_ref(game),
+            &brands,
+            Some((game_id, id)),
+        ),
+        game.fields[11].clone(),
+        |vndb_id| crate::vndb::update(app, vec![vndb_id], |_, _| Ok(())),
     )
+}
+
+fn finish_link(
+    commit: impl FnOnce() -> Result<(), String>,
+    vndb_id: Option<String>,
+    fetch: impl FnOnce(String) -> Result<crate::vndb::Counts, String>,
+) -> Result<LinkVndbResult, String> {
+    commit()?;
+    let Some(vndb_id) = vndb_id else {
+        return Ok(LinkVndbResult::NoId);
+    };
+    match fetch(vndb_id) {
+        Ok(counts) if counts.invalid > 0 => Ok(LinkVndbResult::InvalidId),
+        Ok(counts) if counts.failed > 0 || counts.unprocessed > 0 => Ok(LinkVndbResult::Failed),
+        Ok(counts) if counts.missing > 0 => Ok(LinkVndbResult::NotFound),
+        Ok(_) => Ok(LinkVndbResult::Success),
+        Err(error) => {
+            eprintln!("Failed to save VNDB information after linking: {error}");
+            Ok(LinkVndbResult::Failed)
+        }
+    }
 }
 
 #[tauri::command]
@@ -808,7 +843,7 @@ pub(crate) async fn link_erogamescape(
     app: tauri::AppHandle,
     game_id: String,
     id: i64,
-) -> Result<(), String> {
+) -> Result<LinkVndbResult, String> {
     let state = app.state::<ErogamescapeState>();
     let _operation = state.coordinator.begin_operation()?;
     let task_app = app.clone();
@@ -835,7 +870,16 @@ fn update_all(app: &tauri::AppHandle) -> Result<(), String> {
             commit_games_with_thumbnails(app, connection, games, brands, None)
         },
         |stage, completed, total| state.coordinator.progress(stage, completed, total),
-    )
+    )?;
+    state.coordinator.progress("vndb", 0, 0)?;
+    let ids = crate::vndb::all_ids(&connection)?;
+    let counts = crate::vndb::update(app, ids, |counts, total| {
+        state.coordinator.vndb_progress(counts, total)
+    })?;
+    if counts.invalid > 0 || counts.failed > 0 || counts.unprocessed > 0 {
+        return Err("VNDB information could not be fully updated".into());
+    }
+    Ok(())
 }
 
 fn update_batches(
@@ -927,8 +971,11 @@ pub(crate) fn resolve_erogamescape_update_start(
 #[tauri::command]
 pub(crate) fn get_erogamescape_update_status(
     state: State<'_, ErogamescapeState>,
+    vndb: State<'_, crate::vndb::VndbState>,
 ) -> Result<crate::bulk_update::UpdateStatus, String> {
-    state.coordinator.status()
+    let mut status = state.coordinator.status()?;
+    status.vndb_waiting = vndb.is_waiting();
+    Ok(status)
 }
 
 #[cfg(test)]
@@ -947,6 +994,23 @@ mod tests {
             .execute_batch(crate::games::storage::EROGAMESCAPE_SCHEMA)
             .unwrap();
         connection
+    }
+
+    #[test]
+    fn link_is_kept_when_vndb_fetch_fails() {
+        let connection = test_database();
+        connection.execute("INSERT INTO erogamescape_games (erogamescape_game_id) VALUES (5)", []).unwrap();
+        let result = finish_link(
+            || {
+                connection.execute("INSERT INTO game_erogamescape_links VALUES ('local', 5)", [])
+                    .map_err(|error| error.to_string())?;
+                Ok(())
+            },
+            Some("v1".into()),
+            |_| Err("VNDB unavailable".into()),
+        ).unwrap();
+        assert_eq!(result, LinkVndbResult::Failed);
+        assert_eq!(connection.query_row("SELECT erogamescape_game_id FROM game_erogamescape_links WHERE game_id = 'local'", [], |row| row.get::<_, i64>(0)).unwrap(), 5);
     }
 
     #[test]

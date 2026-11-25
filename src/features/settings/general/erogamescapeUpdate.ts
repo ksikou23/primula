@@ -4,10 +4,17 @@ import { invalidateThumbnailCache, prefetchThumbnails } from "../../games/thumbn
 
 type UpdateStatus = {
   status: "idle" | "running" | "success" | "failed";
-  stage: "preparing" | "games" | "brands";
+  stage: "preparing" | "games" | "brands" | "vndb";
   completed: number;
   total: number;
   generation: number;
+  vndbWaiting: boolean;
+  vndbCountsReady: boolean;
+  vndbFound: number;
+  vndbMissing: number;
+  vndbInvalid: number;
+  vndbFailed: number;
+  vndbUnprocessed: number;
 };
 
 type Snapshot = {
@@ -18,12 +25,14 @@ type Snapshot = {
   startTimeout: boolean;
   startError: boolean;
   operationError: boolean;
+  vndbLinkNotice: "not_found" | "invalid_id" | "failed" | null;
+  vndbUpdateError: boolean;
   pending: number;
 };
 
 let snapshot: Snapshot = {
-  update: { status: "idle", stage: "preparing", completed: 0, total: 0, generation: 0 },
-  ready: false, starting: false, statusError: false, startTimeout: false, startError: false, operationError: false, pending: 0,
+  update: { status: "idle", stage: "preparing", completed: 0, total: 0, generation: 0, vndbWaiting: false, vndbCountsReady: false, vndbFound: 0, vndbMissing: 0, vndbInvalid: 0, vndbFailed: 0, vndbUnprocessed: 0 },
+  ready: false, starting: false, statusError: false, startTimeout: false, startError: false, operationError: false, vndbLinkNotice: null, vndbUpdateError: false, pending: 0,
 };
 const listeners = new Set<() => void>();
 let statusRequest: Promise<UpdateStatus | null> | null = null;
@@ -32,6 +41,8 @@ let startingGeneration = 0;
 let startTimer: ReturnType<typeof setTimeout> | undefined;
 let recoveryToken: number | null = null;
 let invalidatedGeneration = 0;
+let noticedVndbFailureGeneration = 0;
+let operationRevision = 0;
 
 function set(patch: Partial<Snapshot>) {
   snapshot = { ...snapshot, ...patch };
@@ -49,19 +60,28 @@ export function getErogamescapeUpdateSnapshot() {
   return snapshot;
 }
 
+function changePending(delta: number, failed = false) {
+  operationRevision += 1;
+  set({
+    pending: snapshot.pending + delta,
+    update: { ...snapshot.update, vndbWaiting: false },
+    ...(failed ? { operationError: true } : {}),
+  });
+}
+
 export function trackErogamescapeOperation<T>(action: () => Promise<T>): Promise<T> {
   if (snapshot.starting || snapshot.update.status === "running") return Promise.reject("update_in_progress");
-  set({ pending: snapshot.pending + 1 });
+  changePending(1);
   let result: Promise<T>;
   try {
     result = action();
   } catch (error) {
-    set({ pending: snapshot.pending - 1, operationError: true });
+    changePending(-1, true);
     throw error;
   }
   void result.then(
-    () => set({ pending: snapshot.pending - 1 }),
-    () => set({ pending: snapshot.pending - 1, operationError: true }),
+    () => changePending(-1),
+    () => changePending(-1, true),
   );
   return result;
 }
@@ -70,25 +90,32 @@ export function refreshErogamescapeUpdateStatus(): Promise<UpdateStatus | null> 
   if (statusRequest) return statusRequest;
   statusRequest = (async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const revision = operationRevision;
     try {
-      const update = await Promise.race([
+      const received = await Promise.race([
         invoke<UpdateStatus>("get_erogamescape_update_status"),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("Update status request timed out")), 10_000);
         }),
       ]);
+      const update = revision === operationRevision
+        ? received
+        : { ...received, vndbWaiting: snapshot.update.vndbWaiting };
       if (update.generation > invalidatedGeneration && update.status !== "running" && update.status !== "idle") {
         invalidateThumbnailCache();
         prefetchThumbnails();
         invalidatedGeneration = update.generation;
       }
       const starting = snapshot.starting && update.generation <= startingGeneration;
+      const newVndbFailure = update.status === "failed" && update.stage === "vndb"
+        && update.generation > noticedVndbFailureGeneration;
+      if (newVndbFailure) noticedVndbFailureGeneration = update.generation;
       if (!starting && startTimer !== undefined) {
         clearTimeout(startTimer);
         startTimer = undefined;
       }
       set({
-        update, ready: true, statusError: false,
+        update, ready: true, statusError: false, vndbUpdateError: snapshot.vndbUpdateError || newVndbFailure,
         starting, startTimeout: starting && snapshot.startTimeout,
       });
       return update;
@@ -158,4 +185,16 @@ export function startErogamescapeUpdate() {
 
 export function dismissOperationError() {
   set({ operationError: false });
+}
+
+export function reportVndbLinkNotice(notice: "not_found" | "invalid_id" | "failed") {
+  set({ vndbLinkNotice: notice });
+}
+
+export function dismissVndbLinkNotice() {
+  set({ vndbLinkNotice: null });
+}
+
+export function dismissVndbUpdateError() {
+  set({ vndbUpdateError: false });
 }

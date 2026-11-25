@@ -211,3 +211,60 @@ test("a finished update invalidates frontend thumbnail cache even without events
   assert.notEqual(beginThumbnailCacheRead("game").token, token);
   setThumbnailCacheTargets([], []);
 });
+
+test("VNDB link warnings remain separate from operation errors", async () => {
+  const service = await setup("vndb-link-warning", async () => idle);
+  service.reportVndbLinkNotice("failed");
+  assert.equal(service.getErogamescapeUpdateSnapshot().vndbLinkNotice, "failed");
+  assert.equal(service.getErogamescapeUpdateSnapshot().operationError, false);
+  service.dismissVndbLinkNotice();
+  assert.equal(service.getErogamescapeUpdateSnapshot().vndbLinkNotice, null);
+});
+
+test("VNDB update failure is globally visible and stays dismissed until another failure", async () => {
+  let status = idle;
+  const service = await setup("vndb-update-warning", async () => status);
+  status = { ...idle, generation: 1, status: "failed", stage: "vndb" };
+  await service.refreshErogamescapeUpdateStatus();
+  assert.equal(service.getErogamescapeUpdateSnapshot().vndbUpdateError, true);
+  service.dismissVndbUpdateError();
+  await service.refreshErogamescapeUpdateStatus();
+  assert.equal(service.getErogamescapeUpdateSnapshot().vndbUpdateError, false);
+  status = { ...status, generation: 2 };
+  await service.refreshErogamescapeUpdateStatus();
+  assert.equal(service.getErogamescapeUpdateSnapshot().vndbUpdateError, true);
+});
+
+test("a stale wait status cannot leak into a later operation", async () => {
+  const first = deferred<void>();
+  const second = deferred<void>();
+  const stale = deferred<typeof idle & { vndbWaiting: boolean }>();
+  let calls = 0;
+  const service = await setup("vndb-wait-stale", async () => {
+    calls += 1;
+    return calls === 1 ? idle : stale.promise;
+  });
+  const firstOperation = service.trackErogamescapeOperation(() => first.promise);
+  const statusRequest = service.refreshErogamescapeUpdateStatus();
+  first.resolve();
+  await firstOperation;
+  const secondOperation = service.trackErogamescapeOperation(() => second.promise);
+  stale.resolve({ ...idle, vndbWaiting: true });
+  await statusRequest;
+  assert.equal(service.getErogamescapeUpdateSnapshot().update.vndbWaiting, false);
+  second.resolve();
+  await secondOperation;
+});
+
+test("wait status is cleared when an operation completes", async () => {
+  const operation = deferred<void>();
+  let waiting = false;
+  const service = await setup("vndb-wait", async () => ({ ...idle, vndbWaiting: waiting }));
+  const tracked = service.trackErogamescapeOperation(() => operation.promise);
+  waiting = true;
+  await service.refreshErogamescapeUpdateStatus();
+  assert.equal(service.getErogamescapeUpdateSnapshot().update.vndbWaiting, true);
+  operation.resolve();
+  await tracked;
+  assert.equal(service.getErogamescapeUpdateSnapshot().update.vndbWaiting, false);
+});

@@ -17,7 +17,7 @@ import { useGameData, reloadGameData } from "./gameData";
 import { useThumbnailCache } from "./features/games/useThumbnailCache";
 import { ErogamescapeUpdateDialog } from "./features/settings/general/ErogamescapeUpdateDialog";
 import {
-  dismissOperationError, refreshErogamescapeUpdateStatus, useErogamescapeUpdate,
+  dismissOperationError, dismissVndbLinkNotice, dismissVndbUpdateError, refreshErogamescapeUpdateStatus, useErogamescapeUpdate,
 } from "./features/settings/general/erogamescapeUpdate";
 import "./App.css";
 
@@ -51,11 +51,11 @@ function App() {
   }, [screen]);
 
   useEffect(() => {
-    if (update.ready && !update.starting && update.update.status !== "running") return;
+    if (update.ready && !update.starting && update.update.status !== "running" && update.pending === 0) return;
     void refreshErogamescapeUpdateStatus();
     const timer = window.setInterval(() => void refreshErogamescapeUpdateStatus(), 1000);
     return () => window.clearInterval(timer);
-  }, [update.ready, update.starting, update.update.status]);
+  }, [update.ready, update.starting, update.update.status, update.pending]);
 
   function selectFeature(feature: FeatureId) {
     if (feature === "games") pendingScrollY.current = 0;
@@ -94,6 +94,14 @@ function App() {
           {update.operationError && <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
             <span>{t("erogamescape.pendingOperationError")}</span>
             <Button type="button" variant="outline" size="sm" onClick={dismissOperationError}>{t("common.close")}</Button>
+          </div>}
+          {update.vndbLinkNotice && <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
+            <span>{t(`erogamescape.vndbLink.${update.vndbLinkNotice}`)}</span>
+            <Button type="button" variant="outline" size="sm" onClick={dismissVndbLinkNotice}>{t("common.close")}</Button>
+          </div>}
+          {update.vndbUpdateError && <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
+            <span>{t("erogamescape.vndbUpdateError")}</span>
+            <Button type="button" variant="outline" size="sm" onClick={dismissVndbUpdateError}>{t("common.close")}</Button>
           </div>}
           {screen.type === "gameDetail" ? (
             <GameDetailFeature

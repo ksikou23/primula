@@ -21,6 +21,8 @@ export function ErogamescapeUpdateDialog() {
               ? `erogamescape.progress.${update.stage}`
               : "erogamescape.progress.preparing", { completed: update.completed, total: update.total })}
           </Dialog.Description>
+          {update.status === "running" && update.stage === "vndb" && update.vndbWaiting &&
+            <p role="status" className="text-sm text-muted-foreground">{t("erogamescape.vndbWaiting")}</p>}
           {showStatusError && <>
             <p role="alert" className="text-sm text-destructive">{t("erogamescape.statusError")}</p>
             <Button type="button" variant="outline" onClick={() => void refreshErogamescapeUpdateStatus()}>{t("audio.retry")}</Button>

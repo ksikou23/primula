@@ -48,7 +48,7 @@
     "changeBrand": "ブランドを変更",
     "selectTitle": "ブランドを設定",
     "selectDescription": "自動、またはブランドを選択してください。",
-    "automaticOption": "自動（批評空間の作品に従う）",
+    "automaticOption": "自動（ErogameScapeの作品に従う）",
     "selected": "選択中"
   },
   "erogamescape": {
@@ -72,6 +72,15 @@
     "showMore": "さらに表示",
     "onRegistration": "ゲーム登録時に紐づけを確認",
     "update": "情報を一括更新",
+    "updateDescription": "ErogameScapeとVNDBの情報を更新します。",
+    "vndbUpdateError": "ErogameScapeの更新は完了しましたが、VNDB情報の一部または全部を取得できませんでした。保存済みの情報は残っています。",
+    "vndbWaiting": "VNDBのアクセス制限により、再試行まで待機中です。",
+    "vndbResult": "VNDB: 保存 {{found}} 件、該当なし {{missing}} 件、不正ID {{invalid}} 件、失敗 {{failed}} 件、未処理 {{unprocessed}} 件",
+    "vndbLink": {
+      "not_found": "ErogameScapeとの紐づけは完了しましたが、対応するVNDB作品が見つかりませんでした。",
+      "invalid_id": "ErogameScapeとの紐づけは完了しましたが、VNDB IDが不正です。",
+      "failed": "ErogameScapeとの紐づけは完了しましたが、VNDB情報を取得できませんでした。"
+    },
     "pendingOperation": "実行中のゲーム操作が完了すると更新できます。",
     "pendingOperationError": "ゲームの登録・削除または紐づけ操作に失敗しました。",
     "startError": "更新を開始できませんでした。再試行してください。",
@@ -80,13 +89,17 @@
     "progress": {
       "preparing": "更新を準備中です。",
       "games": "作品を保存中: {{completed}} / {{total}} 件",
-      "brands": "ブランドを保存中: {{completed}} / {{total}} 件"
+      "brands": "ブランドを保存中: {{completed}} / {{total}} 件",
+      "vndb": "VNDB作品を確認中: {{completed}} / {{total}} 件"
     },
     "updateStatus": {
       "running": "情報を更新中です。",
       "success": "情報の更新が完了しました。",
       "failed": "情報の更新に失敗しました。保存済みの変更は残っています。"
     }
+  },
+  "externalInformationUpdate": {
+    "title": "外部サービス情報の更新"
   },
   "thumbnail": {
     "settingsTitle": "サムネイル",

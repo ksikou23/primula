@@ -10,6 +10,13 @@ pub(crate) struct UpdateStatus {
     completed: usize,
     total: usize,
     generation: u64,
+    pub(crate) vndb_waiting: bool,
+    vndb_counts_ready: bool,
+    vndb_found: usize,
+    vndb_missing: usize,
+    vndb_invalid: usize,
+    vndb_failed: usize,
+    vndb_unprocessed: usize,
 }
 
 impl Default for UpdateStatus {
@@ -20,6 +27,13 @@ impl Default for UpdateStatus {
             completed: 0,
             total: 0,
             generation: 0,
+            vndb_waiting: false,
+            vndb_counts_ready: false,
+            vndb_found: 0,
+            vndb_missing: 0,
+            vndb_invalid: 0,
+            vndb_failed: 0,
+            vndb_unprocessed: 0,
         }
     }
 }
@@ -106,6 +120,24 @@ impl Coordinator {
     pub(crate) fn finish_update(&self, success: bool) -> Result<(), String> {
         let mut state = self.state.lock().map_err(|error| error.to_string())?;
         state.update.status = if success { "success" } else { "failed" };
+        Ok(())
+    }
+
+    pub(crate) fn vndb_progress(
+        &self,
+        counts: crate::vndb::Counts,
+        total: usize,
+    ) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(|error| error.to_string())?;
+        state.update.stage = "vndb";
+        state.update.completed = counts.found + counts.missing + counts.invalid + counts.failed;
+        state.update.total = total;
+        state.update.vndb_counts_ready = true;
+        state.update.vndb_found = counts.found;
+        state.update.vndb_missing = counts.missing;
+        state.update.vndb_invalid = counts.invalid;
+        state.update.vndb_failed = counts.failed;
+        state.update.vndb_unprocessed = counts.unprocessed;
         Ok(())
     }
 
