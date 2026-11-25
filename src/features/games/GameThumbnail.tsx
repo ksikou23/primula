@@ -11,15 +11,17 @@ import {
 const MAX_TIMER_MS = 24 * 60 * 60 * 1000;
 const ERROR_RETRY_MS = 10 * 60 * 1000;
 
-export function GameThumbnail({ gameId, revision, compact = false }: {
+export function GameThumbnail({ gameId, revision, compact = false, deferUntilVisible = false }: {
   gameId: string;
   revision: string;
   compact?: boolean;
+  deferUntilVisible?: boolean;
 }) {
   const { values } = useSettingsSnapshot();
   const priority = values.thumbnailPriority.join(",");
   const element = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
+  const [activated, setActivated] = useState(!deferUntilVisible);
   const [pageVisible, setPageVisible] = useState(() => document.visibilityState === "visible");
   const [image, setImage] = useState<ThumbnailImage | null>(() => peekThumbnail(gameId, priority));
   const [imageLayout, setImageLayout] = useState<{ data: string; wide: boolean } | null>(null);
@@ -29,11 +31,21 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
   const wideImage = layout ?? false;
 
   useEffect(() => {
+    if (!deferUntilVisible || activated || !element.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setActivated(true);
+    }, { rootMargin: "300px" });
+    observer.observe(element.current);
+    return () => observer.disconnect();
+  }, [activated, deferUntilVisible]);
+
+  useEffect(() => {
+    if (!activated) return;
     if (!element.current) return;
     const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
     observer.observe(element.current);
     return () => observer.disconnect();
-  }, []);
+  }, [activated]);
 
   useEffect(() => {
     function onVisibilityChange() {
@@ -48,12 +60,13 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
   }, [gameId]);
 
   useEffect(() => {
+    if (!activated) return;
     setThumbnailPriority(gameId, pageVisible ? (visible ? 2 : 1) : 0);
     return () => setThumbnailPriority(gameId, 0);
-  }, [gameId, pageVisible, visible]);
+  }, [activated, gameId, pageVisible, visible]);
 
   useEffect(() => {
-    if (!pageVisible) return;
+    if (!activated || !pageVisible) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let release: (() => void) | undefined;
@@ -114,7 +127,7 @@ export function GameThumbnail({ gameId, revision, compact = false }: {
         release = undefined;
       }
     };
-  }, [gameId, pageVisible, priority, revision]);
+  }, [activated, gameId, pageVisible, priority, revision]);
 
   return (
     <div

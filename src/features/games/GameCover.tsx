@@ -22,9 +22,9 @@ export function GameCover({ gameId, title, revision, running = false, onOpen }: 
         {onOpen ? (
           <button type="button" className="block w-full rounded-md focus-visible:outline-2 focus-visible:outline-ring"
             aria-label={t("games.openDetails", { title: displayTitle })} onClick={onOpen}>
-            <GameThumbnail gameId={gameId} revision={revision} />
+            <GameThumbnail gameId={gameId} revision={revision} deferUntilVisible />
           </button>
-        ) : <GameThumbnail gameId={gameId} revision={revision} />}
+        ) : <GameThumbnail gameId={gameId} revision={revision} deferUntilVisible />}
         {running && <GameRunningBadge />}
         <Button type="button" variant="outline" size="icon" className="absolute right-2 bottom-2"
           disabled={busy} onClick={() => void launch()} aria-label={t("games.launchOrShow", { title: displayTitle })}

@@ -16,7 +16,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: mocks.t }) }));
-vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => <div data-testid="thumbnail">cover</div> }));
+vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: ({ deferUntilVisible }: {
+  deferUntilVisible?: boolean;
+}) => <div data-testid="thumbnail" data-deferred={deferUntilVisible}>cover</div> }));
 vi.mock("../../src/features/games/ErogamescapeLink", () => ({ ErogamescapeLink: () => null }));
 vi.mock("../../src/features/games/GameSettings", () => ({ GameSettings: () => null }));
 vi.mock("../../src/features/games/GameMetadata", () => ({ GameMetadata: () => null }));
@@ -56,6 +58,7 @@ it("launches without opening details, prevents repeated clicks, and shows failur
   const onOpen = vi.fn();
   try {
     await act(async () => root.render(<GameCover gameId="game-1" title="Game" revision="0" onOpen={onOpen} />));
+    expect(container.querySelector('[data-testid="thumbnail"]')?.getAttribute("data-deferred")).toBe("true");
     const launch = container.querySelector<HTMLButtonElement>('[aria-label="games.launchOrShow"]')!;
     expect(launch.title).toBe("games.launchOrShowLabel");
     await act(async () => { launch.click(); launch.click(); });
