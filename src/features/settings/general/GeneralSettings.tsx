@@ -1,6 +1,6 @@
 import { AppInformation } from "./AppInformation";
 import { LanguageSettings } from "./LanguageSettings";
-import { TraySettings } from "./TraySettings";
+import { TrayAndStartupSettings } from "./TrayAndStartupSettings";
 import { PlaytimeSettings } from "./PlaytimeSettings";
 import { ErogamescapeSettings } from "./ErogamescapeSettings";
 import { ExternalInformationUpdate } from "./ExternalInformationUpdate";
@@ -10,7 +10,7 @@ export function GeneralSettings() {
   return (
     <div className="space-y-4">
       <LanguageSettings />
-      <TraySettings />
+      <TrayAndStartupSettings />
       <PlaytimeSettings />
       <ErogamescapeSettings />
       <ExternalInformationUpdate />

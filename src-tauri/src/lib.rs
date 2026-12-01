@@ -12,6 +12,7 @@ mod games;
 mod playtime;
 mod running_games;
 mod settings;
+mod startup;
 mod tray;
 #[cfg(target_os = "windows")]
 mod vndb;
@@ -119,12 +120,19 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
         tray::show_window(app);
     }));
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(
+        tauri_plugin_autostart::Builder::new()
+            .arg("--autostart")
+            .build(),
+    );
 
     let mut shutdown = Shutdown::default();
     builder
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             settings::setup(app)?;
+            startup::setup(app)?;
             games::setup_database(app);
             #[cfg(target_os = "windows")]
             erogamescape::setup(app)?;
@@ -155,6 +163,8 @@ pub fn run() {
             tray::get_tray_enabled,
             tray::set_tray_enabled,
             tray::set_tray_menu_text,
+            startup::get_windows_startup_status,
+            startup::set_windows_startup_enabled,
             windows::list_windows,
             windows::window_executable_icon,
             games::check_game_database,

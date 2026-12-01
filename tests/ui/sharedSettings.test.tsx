@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { BackgroundMuteSettings } from "../../src/features/settings/launch/BackgroundMuteSettings";
 import { PlaytimeSettings } from "../../src/features/settings/general/PlaytimeSettings";
-import { TraySettings } from "../../src/features/settings/general/TraySettings";
+import { TrayAndStartupSettings } from "../../src/features/settings/general/TrayAndStartupSettings";
 import { dismissSettingsNotice, getSettingsNotices, initializeSettings } from "../../src/settings";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -23,8 +23,9 @@ it("shows startup settings immediately and retains successful changes across rem
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_ui_settings") return {};
+    if (command === "get_ui_settings") return { startupBehavior: "showWindow" };
     if (command === "get_tray_enabled") return true;
+    if (command === "get_windows_startup_status") return { available: true, enabled: false };
     if (command === "get_playtime_settings") return { activeOnly: true, displayDays: false, displayFormat: "colon" };
     if (command === "get_background_mute_settings") return { enabled: true, delaySeconds: 12 };
     if (command === "set_playtime_settings") { await gate; return; }
@@ -37,21 +38,21 @@ it("shows startup settings immediately and retains successful changes across rem
   document.body.appendChild(container);
   const root = createRoot(container);
   const render = (key: string) => root.render(<div key={key}>
-    <TraySettings /><PlaytimeSettings /><BackgroundMuteSettings />
+    <TrayAndStartupSettings /><PlaytimeSettings /><BackgroundMuteSettings />
   </div>);
   const switches = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[role="switch"]'));
   try {
     await act(async () => render("first"));
-    expect(switches().map((button) => button.getAttribute("aria-checked"))).toEqual(["true", "true", "false", "true"]);
+    expect(switches().map((button) => button.getAttribute("aria-checked"))).toEqual(["true", "false", "true", "false", "true"]);
     expect(container.querySelector<HTMLSelectElement>("#playtime-displayFormat")!.value).toBe("colon");
     expect(container.querySelector<HTMLInputElement>('input[type="number"]')!.value).toBe("12");
-    expect(mocks.invoke).toHaveBeenCalledTimes(4);
-    await act(async () => { switches()[1].click(); });
-    expect(switches()[1].getAttribute("aria-disabled")).toBe("true");
-    expect(switches()[1].getAttribute("aria-checked")).toBe("true");
+    expect(mocks.invoke).toHaveBeenCalledTimes(5);
+    await act(async () => { switches()[2].click(); });
+    expect(switches()[2].getAttribute("aria-disabled")).toBe("true");
+    expect(switches()[2].getAttribute("aria-checked")).toBe("true");
     await act(async () => release());
-    expect(switches()[1].getAttribute("aria-checked")).toBe("false");
-    await act(async () => { switches()[0].click(); switches()[3].click(); });
+    expect(switches()[2].getAttribute("aria-checked")).toBe("false");
+    await act(async () => { switches()[0].click(); switches()[4].click(); });
     expect(mocks.invoke).toHaveBeenCalledWith("set_tray_enabled", { enabled: false });
     expect(mocks.invoke).toHaveBeenCalledWith("set_playtime_settings", {
       settings: { activeOnly: false, displayDays: false, displayFormat: "colon" },
@@ -60,8 +61,44 @@ it("shows startup settings immediately and retains successful changes across rem
       settings: { enabled: false, delaySeconds: 12 },
     });
     await act(async () => render("second"));
-    expect(switches().map((button) => button.getAttribute("aria-checked"))).toEqual(["false", "false", "false", "false"]);
-    expect(mocks.invoke).toHaveBeenCalledTimes(7);
+    expect(switches().map((button) => button.getAttribute("aria-checked"))).toEqual(["false", "false", "false", "false", "false"]);
+    expect(mocks.invoke).toHaveBeenCalledTimes(8);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("saves Windows startup and startup behavior settings", async () => {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_ui_settings") return { startupBehavior: "showWindow" };
+    if (command === "get_tray_enabled") return true;
+    if (command === "get_windows_startup_status") return { available: true, enabled: false };
+    if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
+    if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
+    if (command === "set_windows_startup_enabled" || command === "set_ui_setting") return;
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  await initializeSettings();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<TrayAndStartupSettings />));
+    const startupSwitch = container.querySelectorAll<HTMLButtonElement>('[role="switch"]')[1];
+    await act(async () => startupSwitch.click());
+    expect(mocks.invoke).toHaveBeenCalledWith("set_windows_startup_enabled", { enabled: true });
+
+    const behaviorTrigger = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) => button.textContent === "settings.general.tray.startupBehavior.showWindow")!;
+    await act(async () => behaviorTrigger.click());
+    const startInTrayOption = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+      .find((option) => option.textContent === "settings.general.tray.startupBehavior.startInTray")!;
+    await act(async () => startInTrayOption.click());
+    expect(mocks.invoke).toHaveBeenCalledWith("set_ui_setting", {
+      setting: { key: "startupBehavior", value: "startInTray" },
+    });
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -71,8 +108,9 @@ it("shows startup settings immediately and retains successful changes across rem
 it("keeps failed settings saves unchanged and reloads the actual tray state", async () => {
   let trayReads = 0;
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_ui_settings") return {};
+    if (command === "get_ui_settings") return { startupBehavior: "showWindow" };
     if (command === "get_tray_enabled") { trayReads += 1; return trayReads === 1; }
+    if (command === "get_windows_startup_status") return { available: true, enabled: false };
     if (command === "get_playtime_settings") return { activeOnly: true, displayDays: false, displayFormat: "colon" };
     if (command === "get_background_mute_settings") return { enabled: true, delaySeconds: 12 };
     if (command === "set_tray_enabled" || command === "set_playtime_settings" || command === "set_background_mute_settings") {
@@ -87,10 +125,10 @@ it("keeps failed settings saves unchanged and reloads the actual tray state", as
   document.body.appendChild(container);
   const root = createRoot(container);
   try {
-    await act(async () => root.render(<><TraySettings /><PlaytimeSettings /><BackgroundMuteSettings /></>));
+    await act(async () => root.render(<><TrayAndStartupSettings /><PlaytimeSettings /><BackgroundMuteSettings /></>));
     const switches = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="switch"]'));
-    await act(async () => { switches[0].click(); switches[1].click(); switches[3].click(); });
-    expect(switches.map((button) => button.getAttribute("aria-checked"))).toEqual(["false", "true", "false", "true"]);
+    await act(async () => { switches[0].click(); switches[2].click(); switches[4].click(); });
+    expect(switches.map((button) => button.getAttribute("aria-checked"))).toEqual(["false", "false", "true", "false", "true"]);
     expect(trayReads).toBe(2);
     expect(getSettingsNotices().map((notice) => notice.message)).toEqual(expect.arrayContaining([
       "settings.general.tray.saveError", "playtime.saveSettingsError", "settings.launch.backgroundMute.saveError",
@@ -112,12 +150,13 @@ it("fails startup when a required setting cannot be loaded", async () => {
 it("allows retry when the tray state cannot be reloaded after a failed save", async () => {
   let trayReads = 0;
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_ui_settings") return {};
+    if (command === "get_ui_settings") return { startupBehavior: "showWindow" };
     if (command === "get_tray_enabled") {
       trayReads += 1;
       if (trayReads === 2) throw new Error("reload failed");
       return trayReads === 1;
     }
+    if (command === "get_windows_startup_status") return { available: true, enabled: false };
     if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
     if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
     if (command === "set_tray_enabled") throw new Error("save failed");
@@ -130,7 +169,7 @@ it("allows retry when the tray state cannot be reloaded after a failed save", as
   document.body.appendChild(container);
   const root = createRoot(container);
   try {
-    await act(async () => root.render(<TraySettings />));
+    await act(async () => root.render(<TrayAndStartupSettings />));
     const tray = container.querySelector<HTMLElement>('[role="switch"]')!;
     await act(async () => { tray.click(); });
     expect(tray.getAttribute("aria-disabled")).toBe("true");

@@ -338,7 +338,18 @@
         "loadError": "Could not load the system tray setting.",
         "saveError": "Could not save the system tray setting. Please try again.",
         "show": "Show Primula",
-        "quit": "Quit Primula"
+        "quit": "Quit Primula",
+        "startupTitle": "Start with Windows",
+        "startupDescription": "Launch Primula automatically when you sign in to Windows.",
+        "startupLoadError": "Could not load the Windows startup setting.",
+        "startupSaveError": "Could not save the Windows startup setting. Please try again.",
+        "startupBehaviorTitle": "When starting with Windows",
+        "startupBehaviorDescription": "Starting in the system tray requires Keep in system tray to be enabled.",
+        "startupBehaviorSaveError": "Could not save the Windows startup behavior. Please try again.",
+        "startupBehavior": {
+          "showWindow": "Show the window",
+          "startInTray": "Start in the system tray"
+        }
       },
       "language": {
         "title": "Language",

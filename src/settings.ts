@@ -12,6 +12,8 @@ export type GameSort =
   | "furigana"
   | "release_date_descending"
   | "total_playtime_descending";
+export type StartupBehavior = "showWindow" | "startInTray";
+type WindowsStartupStatus = { available: boolean; enabled: boolean | null };
 
 type UiSettings = {
   language: LanguagePreference;
@@ -22,6 +24,7 @@ type UiSettings = {
   thumbnailPriority: ThumbnailSource[];
   gameSort: GameSort;
   gameSortReversed: boolean;
+  startupBehavior: StartupBehavior;
   prioritizeRunningGames: boolean;
   hiddenExecutables: string[];
 };
@@ -34,6 +37,7 @@ export type BackgroundMuteSettings = {
 type SaveKey =
   | keyof UiSettings
   | "tray"
+  | "windowsStartup"
   | "playtime"
   | "gamePlaytimeMode"
   | "backgroundMute"
@@ -41,6 +45,7 @@ type SaveKey =
 type SettingsSnapshot = {
   values: UiSettings;
   trayEnabled: boolean | null;
+  windowsStartup: WindowsStartupStatus;
   playtime: PlaytimeSettings;
   backgroundMute: BackgroundMuteSettings;
   saving: Partial<Record<SaveKey, number>>;
@@ -63,13 +68,17 @@ function subscribe(listener: () => void) {
 }
 
 export async function initializeSettings() {
-  const [values, trayEnabled, playtime, backgroundMute] = await Promise.all([
+  const [values, trayEnabled, playtime, backgroundMute, windowsStartup] = await Promise.all([
     invoke<UiSettings>("get_ui_settings"),
     invoke<boolean>("get_tray_enabled"),
     invoke<PlaytimeSettings>("get_playtime_settings"),
     invoke<BackgroundMuteSettings>("get_background_mute_settings"),
+    invoke<WindowsStartupStatus>("get_windows_startup_status").catch((error: unknown) => {
+      console.error("Failed to load Windows startup settings:", error);
+      return { available: true, enabled: null };
+    }),
   ]);
-  snapshot = { values, trayEnabled, playtime, backgroundMute, saving: {} };
+  snapshot = { values, trayEnabled, windowsStartup, playtime, backgroundMute, saving: {} };
 }
 
 export function getUiSettings(): UiSettings {
@@ -146,6 +155,40 @@ export function setTrayEnabled(enabled: boolean): Promise<boolean> {
     }
     notify();
   }, "settings.general.tray.saveError");
+}
+
+export async function refreshWindowsStartup(): Promise<boolean> {
+  try {
+    const windowsStartup = await invoke<WindowsStartupStatus>("get_windows_startup_status");
+    snapshot = { ...snapshot, windowsStartup };
+    notify();
+    return true;
+  } catch (error) {
+    console.error("Failed to reload Windows startup settings:", error);
+    snapshot = {
+      ...snapshot,
+      windowsStartup: { ...snapshot.windowsStartup, enabled: null },
+    };
+    notify();
+    return false;
+  }
+}
+
+export function setWindowsStartupEnabled(enabled: boolean): Promise<boolean> {
+  if (isSettingSaving("windowsStartup")) return Promise.resolve(false);
+  return trackSettingsSave("windowsStartup", async () => {
+    try {
+      await invoke("set_windows_startup_enabled", { enabled });
+      snapshot = {
+        ...snapshot,
+        windowsStartup: { ...snapshot.windowsStartup, enabled },
+      };
+    } catch (error) {
+      await refreshWindowsStartup();
+      throw error;
+    }
+    notify();
+  }, "settings.general.tray.startupSaveError");
 }
 
 export function setPlaytimeSettings(playtime: PlaytimeSettings): Promise<boolean> {

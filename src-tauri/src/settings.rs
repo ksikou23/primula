@@ -49,6 +49,14 @@ pub(crate) enum GameSort {
     TotalPlaytimeDescending,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum StartupBehavior {
+    #[default]
+    ShowWindow,
+    StartInTray,
+}
+
 fn valid_thumbnail_priority(sources: &[ThumbnailSource]) -> bool {
     sources.len() == 5
         && sources
@@ -72,6 +80,8 @@ pub(crate) struct UiSettings {
     game_sort: GameSort,
     #[serde(default)]
     game_sort_reversed: bool,
+    #[serde(default)]
+    startup_behavior: StartupBehavior,
     prioritize_running_games: bool,
     hidden_executables: Vec<String>,
 }
@@ -93,6 +103,7 @@ impl Default for UiSettings {
             ],
             game_sort: GameSort::default(),
             game_sort_reversed: false,
+            startup_behavior: StartupBehavior::default(),
             prioritize_running_games: false,
             hidden_executables: [
                 "primula.exe",
@@ -191,6 +202,7 @@ pub(crate) enum UiSetting {
     ThumbnailPriority(Vec<ThumbnailSource>),
     GameSort(GameSort),
     GameSortReversed(bool),
+    StartupBehavior(StartupBehavior),
     PrioritizeRunningGames(bool),
     HiddenExecutables(Vec<String>),
 }
@@ -302,6 +314,11 @@ impl SettingsState {
             .clone()
     }
 
+    pub(crate) fn start_in_tray_on_startup(&self) -> Result<bool, String> {
+        let settings = self.get()?;
+        Ok(settings.tray_enabled && settings.ui.startup_behavior == StartupBehavior::StartInTray)
+    }
+
     pub(crate) fn update(
         &self,
         change: impl FnOnce(&mut AppSettings) -> Result<(), String>,
@@ -390,6 +407,7 @@ pub(crate) fn set_ui_setting(
                     settings.ui.game_sort_reversed = false;
                 }
                 UiSetting::GameSortReversed(value) => settings.ui.game_sort_reversed = value,
+                UiSetting::StartupBehavior(value) => settings.ui.startup_behavior = value,
                 UiSetting::PrioritizeRunningGames(value) => {
                     settings.ui.prioritize_running_games = value
                 }
@@ -470,6 +488,10 @@ mod tests {
         );
         assert!(matches!(settings.ui.game_sort, GameSort::RecentlyPlayed));
         assert!(!settings.ui.game_sort_reversed);
+        assert!(matches!(
+            settings.ui.startup_behavior,
+            StartupBehavior::ShowWindow
+        ));
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["ui"]["futureValue"], "preserved");
@@ -479,6 +501,24 @@ mod tests {
         );
         assert!(!load_settings(&path).unwrap().tray_enabled);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn startup_behavior_only_starts_in_tray_when_tray_is_enabled() {
+        let mut settings = AppSettings::default();
+        settings.ui.startup_behavior = StartupBehavior::StartInTray;
+        let state = SettingsState {
+            path: PathBuf::new(),
+            settings: Mutex::new(Ok(settings.clone())),
+        };
+        assert!(state.start_in_tray_on_startup().unwrap());
+
+        settings.tray_enabled = false;
+        let state = SettingsState {
+            path: PathBuf::new(),
+            settings: Mutex::new(Ok(settings)),
+        };
+        assert!(!state.start_in_tray_on_startup().unwrap());
     }
 
     #[test]

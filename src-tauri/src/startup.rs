@@ -1,0 +1,78 @@
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+
+use crate::settings::SettingsState;
+
+#[cfg(target_os = "windows")]
+use tauri_plugin_autostart::ManagerExt;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowsStartupStatus {
+    available: bool,
+    enabled: Option<bool>,
+}
+
+pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "windows")]
+    let start_in_tray = std::env::args().any(|argument| argument == "--autostart")
+        && match app.state::<SettingsState>().start_in_tray_on_startup() {
+            Ok(start_in_tray) => start_in_tray,
+            Err(error) => {
+                eprintln!("Failed to load Windows startup behavior: {error}");
+                false
+            }
+        };
+    #[cfg(not(target_os = "windows"))]
+    let start_in_tray = false;
+
+    if !start_in_tray {
+        let window = app
+            .get_webview_window("main")
+            .ok_or("Missing main window")?;
+        window.show()?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn get_windows_startup_status(app: AppHandle) -> Result<WindowsStartupStatus, String> {
+    #[cfg(target_os = "windows")]
+    {
+        return Ok(WindowsStartupStatus {
+            available: true,
+            enabled: Some(
+                app.autolaunch()
+                    .is_enabled()
+                    .map_err(|error| error.to_string())?,
+            ),
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Ok(WindowsStartupStatus {
+            available: false,
+            enabled: None,
+        })
+    }
+}
+
+#[tauri::command]
+pub(crate) fn set_windows_startup_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let manager = app.autolaunch();
+        return if enabled {
+            manager.enable()
+        } else {
+            manager.disable()
+        }
+        .map_err(|error| error.to_string());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, enabled);
+        Err("Windows startup is not supported on this platform".to_owned())
+    }
+}

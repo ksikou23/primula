@@ -344,7 +344,18 @@
         "loadError": "トレイ常駐の設定を読み込めませんでした。",
         "saveError": "トレイ常駐の設定を保存できませんでした。再試行してください。",
         "show": "Primulaを表示",
-        "quit": "Primulaを終了"
+        "quit": "Primulaを終了",
+        "startupTitle": "Windowsへのサインイン時に起動",
+        "startupDescription": "WindowsにサインインしたときにPrimulaを自動起動します。",
+        "startupLoadError": "Windows起動時の設定を読み込めませんでした。",
+        "startupSaveError": "Windows起動時の設定を保存できませんでした。再試行してください。",
+        "startupBehaviorTitle": "自動起動時の表示",
+        "startupBehaviorDescription": "トレイに起動するには、トレイ常駐を有効にしてください。",
+        "startupBehaviorSaveError": "自動起動時の動作を保存できませんでした。再試行してください。",
+        "startupBehavior": {
+          "showWindow": "ウィンドウを表示",
+          "startInTray": "トレイに起動"
+        }
       },
       "language": {
         "title": "言語",

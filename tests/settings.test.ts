@@ -15,6 +15,7 @@ const initialSettings = {
   theme: "auto",
   accentColor: "#8563d6",
   autoRefresh: true,
+  startupBehavior: "showWindow",
   prioritizeRunningGames: false,
   hiddenExecutables: [] as string[],
 };
@@ -32,6 +33,7 @@ test("queued updates use the latest saved value and retain saving state", async 
         async invoke(command: string, args: { setting?: { key: string; value: string[] } }) {
           if (command === "get_ui_settings") return structuredClone(saved);
           if (command === "get_tray_enabled") return true;
+          if (command === "get_windows_startup_status") return { available: true, enabled: false };
           if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
           if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
           if (command === "set_ui_setting" && args.setting) {
@@ -71,6 +73,7 @@ test("running priority stays unchanged on save failure and survives reload after
         async invoke(command: string, args?: { setting: { key: string; value: boolean } }) {
           if (command === "get_ui_settings") return structuredClone(saved);
           if (command === "get_tray_enabled") return true;
+          if (command === "get_windows_startup_status") return { available: true, enabled: false };
           if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
           if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
           if (command === "set_ui_setting" && args?.setting.key === "prioritizeRunningGames") {
@@ -104,6 +107,7 @@ test("failed saves remain visible until dismissed and do not block later saves",
         async invoke(command: string) {
           if (command === "get_ui_settings") return structuredClone(initialSettings);
           if (command === "get_tray_enabled") return true;
+          if (command === "get_windows_startup_status") return { available: true, enabled: false };
           if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
           if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
           if (command === "set_ui_setting" && failures > 0) {
@@ -140,6 +144,7 @@ test("changing the sort resets the saved direction without changing it on failur
         async invoke(command: string, args?: { setting: { key: string; value: string | boolean } }) {
           if (command === "get_ui_settings") return structuredClone(saved);
           if (command === "get_tray_enabled") return true;
+          if (command === "get_windows_startup_status") return { available: true, enabled: false };
           if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
           if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
           if (command === "set_ui_setting" && args) {
