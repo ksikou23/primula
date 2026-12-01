@@ -8,11 +8,11 @@ mod launch;
 mod paths;
 #[cfg(target_os = "windows")]
 pub(crate) use paths::ExecutableIndex;
+mod game_data;
 #[cfg(target_os = "windows")]
 mod playtime_storage;
 #[cfg(target_os = "windows")]
 mod running;
-mod game_data;
 
 #[cfg(target_os = "windows")]
 type GameResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -65,7 +65,10 @@ mod running_games_serialization_tests {
             uncertain_game_ids: vec!["game-a".to_owned()],
         };
         let serialized = serde_json::to_value(snapshot).unwrap();
-        assert_eq!(serialized["uncertainGameIds"], serde_json::json!(["game-a"]));
+        assert_eq!(
+            serialized["uncertainGameIds"],
+            serde_json::json!(["game-a"])
+        );
     }
 }
 
@@ -757,10 +760,14 @@ CREATE TABLE game_erogamescape_links (
             let path = directory.join("primula.sqlite3");
             initialize_database_at(&path).unwrap();
             let (mut connection, comparison_failed) = open_existing_database(&path).unwrap();
-            let game_id =
-                insert_game(&mut connection, &comparison_failed, r"C:\Games\game.exe", "Game")
-                    .unwrap()
-                    .unwrap();
+            let game_id = insert_game(
+                &mut connection,
+                &comparison_failed,
+                r"C:\Games\game.exe",
+                "Game",
+            )
+            .unwrap()
+            .unwrap();
             drop(connection);
             initialize_database_at(&path).unwrap();
             let (connection, _) = open_existing_database(&path).unwrap();
@@ -772,8 +779,8 @@ CREATE TABLE game_erogamescape_links (
 
         #[test]
         fn startup_reports_invalid_database_without_replacing_it() {
-            let path =
-                std::env::temp_dir().join(format!("primula-invalid-{}.sqlite3", uuid::Uuid::new_v4()));
+            let path = std::env::temp_dir()
+                .join(format!("primula-invalid-{}.sqlite3", uuid::Uuid::new_v4()));
             let original = b"invalid database";
             std::fs::write(&path, original).unwrap();
             assert!(initialize_database_at(&path).is_err());
@@ -796,9 +803,18 @@ CREATE TABLE game_erogamescape_links (
                  PRAGMA user_version = 8;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
-            assert_eq!(db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+            assert_eq!(
+                db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                SCHEMA_VERSION
+            );
             assert_eq!(db.query_row("SELECT erogamescape_game_id FROM game_erogamescape_links WHERE game_id = 'game'", [], |row| row.get::<_, i64>(0)).unwrap(), 20);
-            assert_eq!(db.query_row("SELECT COUNT(*) FROM local_brands", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM local_brands", [], |row| row
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
         }
 
         #[test]
@@ -815,10 +831,35 @@ CREATE TABLE game_erogamescape_links (
                  PRAGMA user_version = 9;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
-            assert_eq!(db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
-            assert_eq!(db.query_row("SELECT local_brand_id FROM game_brand_overrides WHERE game_id = 'game'", [], |row| row.get::<_, String>(0)).unwrap(), "brand");
-            assert_eq!(db.query_row("SELECT vndb_id FROM erogamescape_games WHERE erogamescape_game_id = 20", [], |row| row.get::<_, String>(0)).unwrap(), "v17");
-            assert_eq!(db.query_row("SELECT COUNT(*) FROM vndb_vn", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+            assert_eq!(
+                db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                SCHEMA_VERSION
+            );
+            assert_eq!(
+                db.query_row(
+                    "SELECT local_brand_id FROM game_brand_overrides WHERE game_id = 'game'",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+                "brand"
+            );
+            assert_eq!(
+                db.query_row(
+                    "SELECT vndb_id FROM erogamescape_games WHERE erogamescape_game_id = 20",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+                "v17"
+            );
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM vndb_vn", [], |row| row
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
         }
 
         #[test]
@@ -1691,39 +1732,63 @@ CREATE TABLE game_erogamescape_links (
         fn shared_snapshot_includes_linked_metadata_brands_totals_and_latest_history() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             let id = insert_game(&mut db, &flag, r"C:\Games\one.exe", "Window title")
-                .unwrap().unwrap();
+                .unwrap()
+                .unwrap();
             let empty = insert_game(&mut db, &flag, r"C:\Games\empty.exe", "Empty")
-                .unwrap().unwrap();
+                .unwrap()
+                .unwrap();
             db.execute_batch(
                 "INSERT INTO erogamescape_brands (erogamescape_brand_id, brand_name) VALUES (10, 'Brand');
                  INSERT INTO erogamescape_games (erogamescape_game_id, game_name, erogamescape_brand_id)
                  VALUES (123, 'Linked title', 10);",
             ).unwrap();
-            db.execute("INSERT INTO game_erogamescape_links VALUES (?1, 123)", [&id]).unwrap();
+            db.execute(
+                "INSERT INTO game_erogamescape_links VALUES (?1, 123)",
+                [&id],
+            )
+            .unwrap();
             for (date, seconds) in [("2026-01-30", 20), ("2026-02-01", 30)] {
                 db.execute(
                     "INSERT INTO daily_playtimes VALUES (?1, ?2, ?3, ?4)",
                     params![id, date, seconds, vec![0u8; ACTIVITY_BITMAP_BYTES]],
-                ).unwrap();
+                )
+                .unwrap();
             }
             let snapshot = super::super::game_data::read_snapshot(
-                &mut db, chrono::NaiveDate::from_ymd_opt(2026, 1, 31).unwrap(),
-            ).unwrap();
+                &mut db,
+                chrono::NaiveDate::from_ymd_opt(2026, 1, 31).unwrap(),
+            )
+            .unwrap();
             let json = serde_json::to_value(snapshot).unwrap();
-            let game = json["games"].as_array().unwrap().iter()
-                .find(|game| game["gameId"] == id).unwrap();
+            let game = json["games"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|game| game["gameId"] == id)
+                .unwrap();
             assert_eq!(game["title"], "Linked title");
             assert_eq!(game["linkedId"], 123);
             assert_eq!(game["totalPlaytimeSeconds"], 50);
-            let brand = json["brands"]["games"].as_array().unwrap().iter()
-                .find(|game| game["gameId"] == id).unwrap();
-            assert_eq!(brand["effective"], serde_json::json!({"kind": "erogamescape", "id": "10"}));
+            let brand = json["brands"]["games"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|game| game["gameId"] == id)
+                .unwrap();
+            assert_eq!(
+                brand["effective"],
+                serde_json::json!({"kind": "erogamescape", "id": "10"})
+            );
             let history = json["latestHistory"].as_array().unwrap();
             assert_eq!(history.len(), 2);
-            assert_eq!(history.iter().find(|game| game["gameId"] == id).unwrap()["record"],
+            assert_eq!(
+                history.iter().find(|game| game["gameId"] == id).unwrap()["record"],
                 serde_json::json!({"date": "2026-01-30", "playtimeSeconds": 20,
-                    "activityMinutes": vec![0u8; ACTIVITY_BITMAP_BYTES]}));
-            assert!(history.iter().find(|game| game["gameId"] == empty).unwrap()["record"].is_null());
+                    "activityMinutes": vec![0u8; ACTIVITY_BITMAP_BYTES]})
+            );
+            assert!(
+                history.iter().find(|game| game["gameId"] == empty).unwrap()["record"].is_null()
+            );
         }
 
         #[test]
@@ -2542,7 +2607,10 @@ pub(crate) async fn launch_game(app: tauri::AppHandle, game_id: String) -> Resul
 }
 
 #[tauri::command]
-pub(crate) async fn show_running_game(app: tauri::AppHandle, game_id: String) -> Result<(), String> {
+pub(crate) async fn show_running_game(
+    app: tauri::AppHandle,
+    game_id: String,
+) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         tauri::async_runtime::spawn_blocking(move || launch::show_running_game(&app, &game_id))

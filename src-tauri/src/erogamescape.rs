@@ -805,13 +805,15 @@ fn link_game(app: &tauri::AppHandle, game_id: &str, id: i64) -> Result<LinkVndbR
         Vec::new()
     };
     finish_link(
-        || commit_games_with_thumbnails(
-            app,
-            &mut connection,
-            std::slice::from_ref(game),
-            &brands,
-            Some((game_id, id)),
-        ),
+        || {
+            commit_games_with_thumbnails(
+                app,
+                &mut connection,
+                std::slice::from_ref(game),
+                &brands,
+                Some((game_id, id)),
+            )
+        },
         game.fields[11].clone(),
         |vndb_id| crate::vndb::update(app, vec![vndb_id], |_, _| Ok(())),
     )
@@ -999,16 +1001,26 @@ mod tests {
     #[test]
     fn link_is_kept_when_vndb_fetch_fails() {
         let connection = test_database();
-        connection.execute("INSERT INTO erogamescape_games (erogamescape_game_id) VALUES (5)", []).unwrap();
+        connection
+            .execute(
+                "INSERT INTO erogamescape_games (erogamescape_game_id) VALUES (5)",
+                [],
+            )
+            .unwrap();
         let result = finish_link(
             || {
-                connection.execute("INSERT INTO game_erogamescape_links VALUES ('local', 5)", [])
+                connection
+                    .execute(
+                        "INSERT INTO game_erogamescape_links VALUES ('local', 5)",
+                        [],
+                    )
                     .map_err(|error| error.to_string())?;
                 Ok(())
             },
             Some("v1".into()),
             |_| Err("VNDB unavailable".into()),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(result, LinkVndbResult::Failed);
         assert_eq!(connection.query_row("SELECT erogamescape_game_id FROM game_erogamescape_links WHERE game_id = 'local'", [], |row| row.get::<_, i64>(0)).unwrap(), 5);
     }
