@@ -9,6 +9,18 @@
     "sidebar": "Sidebar",
     "sidebarDescription": "Displays the mobile sidebar."
   },
+  "search": {
+    "label": "Search games and brands",
+    "placeholder": "Search games and brands",
+    "clear": "Clear search",
+    "results": "Search suggestions",
+    "game": "Game",
+    "brand": "Brand",
+    "indexing": "Preparing search data.",
+    "noResults": "No matching games or brands.",
+    "unavailable": "Could not load search data.",
+    "readingError": "Some readings could not be generated. Try searching those items by title or available metadata."
+  },
   "common": {
     "close": "Close",
     "cancel": "Cancel",

@@ -39,6 +39,7 @@ pub(crate) struct GameListItem {
     executable_path: String,
     linked_id: Option<i64>,
     furigana: Option<String>,
+    vndb_aliases: Vec<String>,
     release_date: Option<String>,
     last_played_at: Option<String>,
     total_playtime_seconds: u64,
@@ -584,23 +585,45 @@ CREATE TABLE game_erogamescape_links (
             let mut statement = connection.prepare(
                 "SELECT g.game_id, g.last_played_at, e.furigana, e.release_date,
                         COALESCE((SELECT SUM(playtime_seconds) FROM daily_playtimes
-                                  WHERE daily_playtimes.game_id = g.game_id), 0)
+                                  WHERE daily_playtimes.game_id = g.game_id), 0),
+                        v.aliases
                  FROM games g
                  LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
-                 LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id",
+                 LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
+                 LEFT JOIN vndb_vn v ON v.id = e.vndb_id",
             )?;
             let rows = statement.query_map([], |row| {
+                let aliases_json = row.get::<_, Option<String>>(5)?;
+                let vndb_aliases = aliases_json
+                    .map(|json| {
+                        serde_json::from_str(&json).map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                5,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        })
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, i64>(4)?,
+                    vndb_aliases,
                 ))
             })?;
             for row in rows {
-                let (game_id, last_played_at, furigana, release_date, total_playtime_seconds) =
-                    row?;
+                let (
+                    game_id,
+                    last_played_at,
+                    furigana,
+                    release_date,
+                    total_playtime_seconds,
+                    vndb_aliases,
+                ) = row?;
                 sort_data.insert(
                     game_id,
                     (
@@ -608,6 +631,7 @@ CREATE TABLE game_erogamescape_links (
                         furigana,
                         release_date,
                         u64::try_from(total_playtime_seconds)?,
+                        vndb_aliases,
                     ),
                 );
             }
@@ -615,7 +639,13 @@ CREATE TABLE game_erogamescape_links (
         let display_games = games
             .into_iter()
             .map(|game| {
-                let (last_played_at, furigana, release_date, total_playtime_seconds) = sort_data
+                let (
+                    last_played_at,
+                    furigana,
+                    release_date,
+                    total_playtime_seconds,
+                    vndb_aliases,
+                ) = sort_data
                     .remove(&game.game_id)
                     .ok_or("Missing game sort data")?;
                 Ok(GameListItem {
@@ -624,6 +654,7 @@ CREATE TABLE game_erogamescape_links (
                     executable_path: game.executable_path,
                     linked_id: game.linked_id,
                     furigana,
+                    vndb_aliases,
                     release_date,
                     last_played_at,
                     total_playtime_seconds,
@@ -2042,8 +2073,10 @@ CREATE TABLE game_erogamescape_links (
                 .unwrap();
             db.execute_batch(
                 "INSERT INTO erogamescape_brands (erogamescape_brand_id, brand_name) VALUES (10, 'Brand');
-                 INSERT INTO erogamescape_games (erogamescape_game_id, game_name, erogamescape_brand_id)
-                 VALUES (123, 'Linked title', 10);",
+                 INSERT INTO erogamescape_games (erogamescape_game_id, game_name, erogamescape_brand_id, vndb_id)
+                 VALUES (123, 'Linked title', 10, 'v17');
+                 INSERT INTO vndb_vn (id, title, alttitle, aliases)
+                 VALUES ('v17', 'VN title', NULL, '[\"VN alias\", \"Another alias\"]');",
             ).unwrap();
             db.execute(
                 "INSERT INTO game_erogamescape_links VALUES (?1, 123)",
@@ -2071,6 +2104,10 @@ CREATE TABLE game_erogamescape_links (
                 .unwrap();
             assert_eq!(game["title"], "Linked title");
             assert_eq!(game["linkedId"], 123);
+            assert_eq!(
+                game["vndbAliases"],
+                serde_json::json!(["VN alias", "Another alias"])
+            );
             assert_eq!(game["totalPlaytimeSeconds"], 50);
             let brand = json["brands"]["games"]
                 .as_array()

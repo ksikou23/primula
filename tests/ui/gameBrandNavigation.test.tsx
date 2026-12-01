@@ -301,6 +301,61 @@ it("opens details from home using the same loaded brand", async () => {
   }
 });
 
+it("searches across screens and opens game and brand details", async () => {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "set_tray_menu_text") return;
+    if (command === "get_game") return { title: "Game", executablePath: "game.exe", linkedId: 123 };
+    if (command === "get_erogamescape_link") return { linkedId: 123, linkedTitle: "Game" };
+    if (command === "get_game_data_snapshot") return gameDataFixture(games, {
+      brands: [{ kind: "local", id: "1", name: "Local Brand", furigana: null }],
+      games: [{ gameId: "game", selection: { kind: "local", id: "1" }, effective: { kind: "local", id: "1" } }],
+    });
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const button = (text: string) => Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
+  const input = () => container.querySelector<HTMLInputElement>("#global-search")!;
+  const search = async (value: string) => {
+    const searchInput = input();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(searchInput, value);
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { await Promise.resolve(); });
+  };
+  try {
+    await initializeGameData();
+    await act(async () => root.render(<App />));
+    await search("Local Brand");
+    const brandOption = container.querySelector<HTMLButtonElement>('[role="option"]')!;
+    expect(brandOption.textContent).toContain("Local Brand");
+    await act(async () => { brandOption.click(); });
+    expect(input().value).toBe("");
+    expect(document.activeElement).not.toBe(input());
+    expect(container.querySelector("h2")?.textContent).toBe("Local Brand");
+    await act(async () => { button("brands.back").click(); });
+    expect(container.querySelector('[aria-label="brands.openDetail"]')).not.toBeNull();
+
+    await search("Game");
+    const gameOption = container.querySelector<HTMLButtonElement>('[role="option"]')!;
+    expect(gameOption.textContent).toContain("Game");
+    await act(async () => { input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    expect(input().value).toBe("");
+    expect(document.activeElement).not.toBe(input());
+    expect(button("history.backTo")).toBeDefined();
+    await act(async () => { button("history.backTo").click(); });
+    expect(container.querySelector('[aria-label="brands.openDetail"]')).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    mocks.invoke.mockReset();
+  }
+});
+
 it.each(["pending", "failed"])("retains the newest shared brand across navigation during a %s refresh", async (prefetch) => {
   const brands: BrandSnapshot = {
     brands: [

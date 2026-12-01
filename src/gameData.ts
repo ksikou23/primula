@@ -14,6 +14,7 @@ export type Game = {
   executablePath: string;
   linkedId: number | null;
   furigana: string | null;
+  vndbAliases: string[];
   releaseDate: string | null;
   lastPlayedAt: string | null;
   totalPlaytimeSeconds: number;

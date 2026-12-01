@@ -22,7 +22,7 @@ vi.mock("../../src/features/playtime/ActivityChart", () => ({
 }));
 const games = ["a", "b", "empty"].map((gameId) => ({
   gameId, title: gameId, executablePath: `${gameId}.exe`, linkedId: null,
-  furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 0,
+  furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 0, vndbAliases: [],
 }));
 
 beforeEach(() => {

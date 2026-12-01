@@ -9,6 +9,18 @@
     "sidebar": "サイドバー",
     "sidebarDescription": "モバイル用サイドバーを表示します。"
   },
+  "search": {
+    "label": "ゲーム・ブランドを検索",
+    "placeholder": "ゲーム・ブランドを検索",
+    "clear": "検索語を消去",
+    "results": "検索候補",
+    "game": "ゲーム",
+    "brand": "ブランド",
+    "indexing": "検索用データを準備しています。",
+    "noResults": "該当するゲーム・ブランドがありません。",
+    "unavailable": "検索データを読み込めませんでした。",
+    "readingError": "一部の読みを生成できなかったため、該当項目はタイトルや取得済みの情報で検索してください。"
+  },
   "common": {
     "close": "閉じる",
     "cancel": "キャンセル",

@@ -14,6 +14,7 @@ import { AudioNotifications } from "./features/audio/AudioNotifications";
 import { SettingsNotifications } from "./features/settings/SettingsNotifications";
 import { SandboxieNotifications } from "./features/games/SandboxieNotifications";
 import { GameDetailFeature, type InitialGameDetails } from "./features/games/GameDetailFeature";
+import { SearchBar } from "./features/search/SearchBar";
 import { useGameData, reloadGameData } from "./gameData";
 import { useThumbnailCache } from "./features/games/useThumbnailCache";
 import { ErogamescapeUpdateDialog } from "./features/settings/general/ErogamescapeUpdateDialog";
@@ -90,6 +91,31 @@ function App() {
         />
 
         <SidebarInset className="main-content">
+          <SearchBar
+            data={gameData.data}
+            dataError={!gameData.data && Boolean(gameData.error)}
+            onOpenGame={(game) => setScreen({
+              type: "gameDetail",
+              feature: screen.feature,
+              gameId: game.gameId,
+              initialGame: {
+                title: game.title,
+                executablePath: game.executablePath,
+                linkedId: game.linkedId,
+              },
+              returnTo: screen,
+              returnScrollY: screen.type === "feature" && screen.feature === "games"
+                ? window.scrollY
+                : undefined,
+            })}
+            onOpenBrand={(key) => {
+              if (screen.feature !== "brands") brandListScrollY.current = null;
+              else if (selectedBrand === null) brandListScrollY.current = window.scrollY;
+              pendingScrollY.current = 0;
+              setSelectedBrand(key);
+              setScreen({ type: "feature", feature: "brands" });
+            }}
+          />
           <PlaytimeNotifications />
           <AudioNotifications />
           <SettingsNotifications />
