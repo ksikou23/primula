@@ -2,10 +2,12 @@ import { ArrowDown, ArrowUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { setUiSetting, useSettingsSnapshot } from "@/settings";
+import { refreshAllThumbnails, useThumbnailRefreshSnapshot } from "../../games/thumbnailRefresh";
 
 export function ThumbnailSettings() {
   const { t } = useTranslation();
   const { values, saving } = useSettingsSnapshot();
+  const { refreshing, progress, result: refreshResult } = useThumbnailRefreshSnapshot();
   const priority = values.thumbnailPriority;
   const names = { fanza: "FANZA", booth: "BOOTH", dlsite: "DLsite", steam: "Steam", exe: t("thumbnail.exe") };
 
@@ -38,6 +40,24 @@ export function ThumbnailSettings() {
           </li>
         ))}
       </ol>
+      <Button type="button" variant="outline" disabled={refreshing} onClick={() => void refreshAllThumbnails()}>
+        {refreshing ? t("thumbnail.refreshing") : t("thumbnail.refreshAll")}
+      </Button>
+      {refreshing && progress && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t("thumbnail.refreshProgress", progress)}
+        </p>
+      )}
+      {refreshResult === "complete" && progress && (
+        <p role={progress.failed ? "alert" : "status"} className={progress.failed ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
+          {progress.total === 0 ? t("thumbnail.refreshEmpty") : progress.failed
+            ? t("thumbnail.refreshPartial", progress)
+            : t("thumbnail.refreshComplete", { count: progress.total })}
+        </p>
+      )}
+      {refreshResult === "error" && (
+        <p role="alert" className="text-sm text-destructive">{t("thumbnail.refreshError")}</p>
+      )}
     </section>
   );
 }

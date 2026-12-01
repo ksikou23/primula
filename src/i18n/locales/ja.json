@@ -106,7 +106,14 @@
     "exe": "EXEアイコン",
     "priorityDescription": "上から順に画像を取得します。オンライン画像は30日間キャッシュされます。",
     "moveUp": "{{source}}の優先順位を上げる",
-    "moveDown": "{{source}}の優先順位を下げる"
+    "moveDown": "{{source}}の優先順位を下げる",
+    "refreshAll": "サムネイルを一括更新",
+    "refreshing": "サムネイルを更新中...",
+    "refreshProgress": "{{completed}} / {{total}} 件処理済み（失敗 {{failed}} 件）",
+    "refreshComplete": "登録済みゲーム{{count}}件のサムネイルを更新しました。",
+    "refreshPartial": "初回取得が完了しました。{{total}}件中{{failed}}件を更新できませんでした。",
+    "refreshEmpty": "更新対象のゲームはありません。",
+    "refreshError": "サムネイルの一括更新に失敗しました。再試行してください。"
   },
   "audio": {
     "statusError": "音声の通知を取得できませんでした。",

@@ -106,7 +106,14 @@
     "exe": "Executable icon",
     "priorityDescription": "Sources are tried from top to bottom. Online images are cached for 30 days.",
     "moveUp": "Move {{source}} up",
-    "moveDown": "Move {{source}} down"
+    "moveDown": "Move {{source}} down",
+    "refreshAll": "Refresh all thumbnails",
+    "refreshing": "Refreshing thumbnails...",
+    "refreshProgress": "{{completed}} / {{total}} processed ({{failed}} failed)",
+    "refreshComplete": "Refreshed thumbnails for {{count}} registered games.",
+    "refreshPartial": "Initial fetch complete. Could not refresh {{failed}} of {{total}} thumbnails.",
+    "refreshEmpty": "There are no games to refresh.",
+    "refreshError": "Could not refresh thumbnails. Please try again."
   },
   "audio": {
     "statusError": "Could not retrieve audio notices.",

@@ -25,7 +25,16 @@ pub(crate) struct ThumbnailState {
     cache_revision: Mutex<CacheRevisions>,
     hosts: Mutex<HashMap<String, Arc<HostGate>>>,
     priorities: Mutex<HashMap<String, Arc<AtomicU8>>>,
+    bulk_refreshing: AtomicBool,
     stopping: AtomicBool,
+}
+
+struct BulkRefreshGuard<'a>(&'a AtomicBool);
+
+impl Drop for BulkRefreshGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -35,6 +44,7 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         cache_revision: Mutex::new(CacheRevisions::default()),
         hosts: Mutex::new(HashMap::new()),
         priorities: Mutex::new(HashMap::new()),
+        bulk_refreshing: AtomicBool::new(false),
         stopping: AtomicBool::new(false),
     });
     Ok(())
@@ -71,6 +81,8 @@ struct Cache {
     source: Option<ThumbnailSource>,
     #[serde(default)]
     failed: bool,
+    #[serde(default)]
+    refreshed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -638,6 +650,8 @@ pub(crate) struct ThumbnailResult {
     image: Option<ThumbnailImage>,
     failed: bool,
     refresh_after_seconds: u64,
+    #[serde(skip)]
+    refreshed: bool,
 }
 
 #[derive(Serialize)]
@@ -656,6 +670,7 @@ fn result_from_cache(cache: &Cache, now: u64) -> ThumbnailResult {
         }),
         failed: cache.failed,
         refresh_after_seconds: cache.expires_at.saturating_sub(now).max(1),
+        refreshed: cache.refreshed,
     }
 }
 
@@ -665,6 +680,7 @@ fn cache_selection(
     failed: bool,
     now: u64,
 ) -> Cache {
+    let refreshed = image.is_some() || !failed;
     let (image, source) = if let Some((image, source)) = image {
         (Some(image), Some(source))
     } else if failed {
@@ -678,6 +694,7 @@ fn cache_selection(
         image,
         source,
         failed,
+        refreshed,
     }
 }
 
@@ -926,28 +943,29 @@ pub(crate) fn refresh_in_background(app: tauri::AppHandle, game_id: String) {
     });
 }
 
+fn registered_game_ids(app: &tauri::AppHandle) -> Result<Vec<String>, String> {
+    let path = crate::games::storage::database_path(app).map_err(|error| error.to_string())?;
+    if !path.try_exists().map_err(|error| error.to_string())? {
+        return Ok(Vec::new());
+    }
+    let connection = crate::games::storage::open_existing_database_read_only(&path)
+        .map_err(|error| error.to_string())?;
+    let mut statement = connection
+        .prepare("SELECT game_id FROM games ORDER BY registered_at DESC, rowid DESC")
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
 pub(crate) fn start(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
             let task_app = app.clone();
-            let games = tauri::async_runtime::spawn_blocking(move || {
-                let path = crate::games::storage::database_path(&task_app)
-                    .map_err(|error| error.to_string())?;
-                if !path.try_exists().map_err(|error| error.to_string())? {
-                    return Ok(Vec::new());
-                }
-                let connection = crate::games::storage::open_existing_database_read_only(&path)
-                    .map_err(|error| error.to_string())?;
-                let mut statement = connection
-                    .prepare("SELECT game_id FROM games ORDER BY registered_at DESC, rowid DESC")
-                    .map_err(|error| error.to_string())?;
-                let rows = statement
-                    .query_map([], |row| row.get::<_, String>(0))
-                    .map_err(|error| error.to_string())?;
-                rows.collect::<Result<Vec<_>, _>>()
-                    .map_err(|error| error.to_string())
-            })
-            .await;
+            let games =
+                tauri::async_runtime::spawn_blocking(move || registered_game_ids(&task_app)).await;
             match games {
                 Ok(Ok(games)) => {
                     for game_id in games {
@@ -968,6 +986,96 @@ pub(crate) fn start(app: tauri::AppHandle) {
             tokio::time::sleep(Duration::from_secs(RETRY_SECONDS)).await;
         }
     });
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ThumbnailRefreshProgress {
+    completed: usize,
+    total: usize,
+    failed: usize,
+}
+
+fn send_refresh_progress(
+    channel: &tauri::ipc::Channel<ThumbnailRefreshProgress>,
+    progress: &ThumbnailRefreshProgress,
+) {
+    if let Err(error) = channel.send(progress.clone()) {
+        eprintln!("Failed to send thumbnail refresh progress: {error}");
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn refresh_all_game_thumbnails(
+    app: tauri::AppHandle,
+    on_progress: tauri::ipc::Channel<ThumbnailRefreshProgress>,
+) -> Result<ThumbnailRefreshProgress, String> {
+    let state = app.state::<ThumbnailState>();
+    state
+        .bulk_refreshing
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .map_err(|_| "thumbnail_refresh_in_progress".to_owned())?;
+    let _guard = BulkRefreshGuard(&state.bulk_refreshing);
+
+    refresh_all_game_thumbnails_inner(app.clone(), on_progress).await
+}
+
+async fn refresh_all_game_thumbnails_inner(
+    app: tauri::AppHandle,
+    on_progress: tauri::ipc::Channel<ThumbnailRefreshProgress>,
+) -> Result<ThumbnailRefreshProgress, String> {
+    let task_app = app.clone();
+    let game_ids = tauri::async_runtime::spawn_blocking(move || registered_game_ids(&task_app))
+        .await
+        .map_err(|error| error.to_string())??;
+
+    with_invalidated_cache(&app, None, || Ok(()))?;
+    if !game_ids.is_empty() {
+        use tauri::Emitter;
+        if let Err(error) = app.emit("thumbnail-invalidated", &game_ids) {
+            eprintln!("Failed to notify thumbnail invalidation: {error}");
+        }
+    }
+    let mut progress = ThumbnailRefreshProgress {
+        completed: 0,
+        total: game_ids.len(),
+        failed: 0,
+    };
+    send_refresh_progress(&on_progress, &progress);
+    let mut tasks = tokio::task::JoinSet::new();
+    for game_id in game_ids {
+        let task_app = app.clone();
+        tasks.spawn(async move {
+            let result = thumbnail(&task_app, &game_id).await;
+            (game_id, result)
+        });
+    }
+
+    while let Some(result) = tasks.join_next().await {
+        match result {
+            Ok((game_id, Ok(thumbnail))) => {
+                if thumbnail.failed {
+                    refresh_in_background(app.clone(), game_id.clone());
+                }
+                if !thumbnail.refreshed {
+                    eprintln!("Failed to refresh thumbnail for {game_id}");
+                    progress.failed += 1;
+                }
+            }
+            Ok((game_id, Err(error))) => {
+                eprintln!("Failed to refresh thumbnail for {game_id}: {error}");
+                refresh_in_background(app.clone(), game_id);
+                progress.failed += 1;
+            }
+            Err(error) => {
+                eprintln!("Failed to join thumbnail refresh task: {error}");
+                progress.failed += 1;
+            }
+        }
+        progress.completed += 1;
+        send_refresh_progress(&on_progress, &progress);
+    }
+    Ok(progress)
 }
 
 pub(crate) fn stop(app: &tauri::AppHandle) {
@@ -1186,11 +1294,20 @@ mod tests {
 
     #[test]
     fn cache_expires_and_can_be_invalidated_without_losing_its_image() {
+        let legacy: Cache = serde_json::from_value(serde_json::json!({
+            "expires_at": 100 + CACHE_SECONDS,
+            "image": "image",
+            "source": "fanza"
+        }))
+        .unwrap();
+        assert!(!legacy.refreshed);
+
         let cache = Cache {
             expires_at: 100 + CACHE_SECONDS,
             image: Some("image".into()),
             source: Some(ThumbnailSource::Fanza),
             failed: false,
+            refreshed: true,
         };
         assert!(cache.is_current(99 + CACHE_SECONDS));
         assert!(!cache.is_current(100 + CACHE_SECONDS));
@@ -1222,6 +1339,7 @@ mod tests {
             cache_revision: Mutex::new(CacheRevisions::default()),
             hosts: Mutex::new(HashMap::new()),
             priorities: Mutex::new(HashMap::new()),
+            bulk_refreshing: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
         };
         let cache = cache_selection(
@@ -1231,7 +1349,7 @@ mod tests {
             now_seconds().unwrap(),
         );
         let json = serde_json::to_value(&cache).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 4);
+        assert_eq!(json.as_object().unwrap().len(), 5);
         assert_eq!(json["source"], "exe");
         let response = serde_json::to_value(CachedThumbnail {
             result: result_from_cache(&cache, now_seconds().unwrap()),
@@ -1296,6 +1414,7 @@ mod tests {
             cache_revision: Mutex::new(CacheRevisions::default()),
             hosts: Mutex::new(HashMap::new()),
             priorities: Mutex::new(HashMap::new()),
+            bulk_refreshing: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
         };
         let mut calls = 0;
@@ -1341,6 +1460,7 @@ mod tests {
             cache_revision: Mutex::new(CacheRevisions::default()),
             hosts: Mutex::new(HashMap::new()),
             priorities: Mutex::new(HashMap::new()),
+            bulk_refreshing: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
         });
         let id = uuid::Uuid::new_v4().to_string();
@@ -1395,6 +1515,7 @@ mod tests {
             cache_revision: Mutex::new(CacheRevisions::default()),
             hosts: Mutex::new(HashMap::new()),
             priorities: Mutex::new(HashMap::new()),
+            bulk_refreshing: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
         });
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
@@ -1441,11 +1562,13 @@ mod tests {
             image: Some("old image".into()),
             source: Some(ThumbnailSource::Fanza),
             failed: false,
+            refreshed: true,
         };
         let cache = cache_selection(Some(old), None, true, 100);
         assert_eq!(cache.image.as_deref(), Some("old image"));
         assert_eq!(cache.source, Some(ThumbnailSource::Fanza));
         assert!(cache.failed);
+        assert!(!cache.refreshed);
         assert_eq!(
             result_from_cache(&cache, 100).refresh_after_seconds,
             RETRY_SECONDS
@@ -1462,10 +1585,21 @@ mod tests {
         );
         assert_eq!(success.source, Some(ThumbnailSource::Steam));
         assert_eq!(success.expires_at, 300 + CACHE_SECONDS);
+        assert!(success.refreshed);
+        let response = serde_json::to_value(result_from_cache(&success, 300)).unwrap();
         assert_eq!(
-            serde_json::to_value(result_from_cache(&success, 300)).unwrap()["image"],
+            response["image"],
             serde_json::json!({ "data": "new", "source": "steam" })
         );
+        assert!(response.get("refreshed").is_none());
+        let fallback = cache_selection(
+            None,
+            Some(("fallback".into(), ThumbnailSource::Steam)),
+            true,
+            400,
+        );
+        assert!(fallback.failed);
+        assert!(fallback.refreshed);
     }
 
     #[test]
@@ -1475,6 +1609,7 @@ mod tests {
             image: Some("old image".into()),
             source: None,
             failed: false,
+            refreshed: true,
         };
         assert!(!old.is_current(100));
         let failed = cache_selection(Some(old), None, true, 100);
@@ -1629,6 +1764,7 @@ mod tests {
             cache_revision: Mutex::new(CacheRevisions::default()),
             hosts: Mutex::new(HashMap::new()),
             priorities: Mutex::new(HashMap::new()),
+            bulk_refreshing: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
         };
         let game = info();

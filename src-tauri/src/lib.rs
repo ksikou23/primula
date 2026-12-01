@@ -202,6 +202,8 @@ pub fn run() {
             erogamescape::thumbnail::get_cached_game_thumbnail,
             #[cfg(target_os = "windows")]
             erogamescape::thumbnail::set_thumbnail_priority,
+            #[cfg(target_os = "windows")]
+            erogamescape::thumbnail::refresh_all_game_thumbnails,
             playtime::get_playtime_settings,
             playtime::set_playtime_settings,
             playtime::get_playtime_status,
