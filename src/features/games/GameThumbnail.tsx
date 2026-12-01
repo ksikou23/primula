@@ -133,7 +133,7 @@ export function GameThumbnail({ gameId, revision, compact = false, deferUntilVis
     <div
       ref={element}
       className={compact
-        ? "relative flex h-24 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted"
+        ? "relative flex h-30 w-20 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted"
         : "relative flex aspect-2/3 items-center justify-center overflow-hidden rounded-md bg-muted"}
     >
       {image ? (

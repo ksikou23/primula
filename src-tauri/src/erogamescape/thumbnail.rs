@@ -629,9 +629,14 @@ fn cache_path(directory: &std::path::Path, game_id: &str) -> Result<std::path::P
 
 fn read_cache(path: &std::path::Path) -> Result<Option<Cache>, String> {
     match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(
-            serde_json::from_slice::<Cache>(&bytes).map_err(|error| error.to_string())?,
-        )),
+        Ok(bytes) => {
+            let mut cache =
+                serde_json::from_slice::<Cache>(&bytes).map_err(|error| error.to_string())?;
+            if migrate_executable_thumbnail(&mut cache)? {
+                write_cache(path, &cache)?;
+            }
+            Ok(Some(cache))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => return Err(error.to_string()),
     }
@@ -810,6 +815,44 @@ pub(crate) fn with_cache_changes<T>(
     result
 }
 
+fn encode_executable_thumbnail(icon: Vec<u8>) -> Result<String, String> {
+    let mut reader = ImageReader::new(Cursor::new(icon))
+        .with_guessed_format()
+        .map_err(|error| error.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().map_err(|error| error.to_string())?;
+    let mut png = Cursor::new(Vec::new());
+    image
+        .write_to(&mut png, ImageFormat::Png)
+        .map_err(|error| error.to_string())?;
+    Ok(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+    ))
+}
+
+fn migrate_executable_thumbnail(cache: &mut Cache) -> Result<bool, String> {
+    if cache.source != Some(ThumbnailSource::Exe) {
+        return Ok(false);
+    }
+    let Some(encoded) = cache
+        .image
+        .as_deref()
+        .and_then(|image| image.strip_prefix("data:image/x-icon;base64,"))
+    else {
+        return Ok(false);
+    };
+    let icon = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|error| error.to_string())?;
+    cache.image = Some(encode_executable_thumbnail(icon)?);
+    Ok(true)
+}
+
 fn executable_thumbnail(path: &str) -> Result<Option<String>, String> {
     if !std::path::Path::new(path)
         .try_exists()
@@ -819,10 +862,7 @@ fn executable_thumbnail(path: &str) -> Result<Option<String>, String> {
     }
     let icon = crate::windows::icons::executable_icon_at_size(path, 256)
         .map_err(|error| error.to_string())?;
-    Ok(Some(format!(
-        "data:image/x-icon;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(icon)
-    )))
+    encode_executable_thumbnail(icon).map(Some)
 }
 
 async fn thumbnail(app: &tauri::AppHandle, game_id: &str) -> Result<ThumbnailResult, String> {
@@ -1241,7 +1281,11 @@ mod tests {
         let icon = executable_thumbnail(path.to_str().unwrap())
             .unwrap()
             .unwrap();
-        assert!(icon.starts_with("data:image/x-icon;base64,"));
+        let encoded = icon.strip_prefix("data:image/png;base64,").unwrap();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
         let missing =
             std::env::temp_dir().join(format!("primula-no-icon-{}.exe", uuid::Uuid::new_v4()));
         assert!(
@@ -1249,6 +1293,35 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn cached_executable_icons_are_migrated_to_png() {
+        let path = std::path::Path::new(&std::env::var_os("WINDIR").unwrap()).join("explorer.exe");
+        let icon =
+            crate::windows::icons::executable_icon_at_size(path.to_str().unwrap(), 256).unwrap();
+        let cache_path = std::env::temp_dir().join(format!(
+            "primula-thumbnail-cache-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        write_cache(
+            &cache_path,
+            &Cache {
+                expires_at: u64::MAX,
+                image: Some(format!(
+                    "data:image/x-icon;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(icon)
+                )),
+                source: Some(ThumbnailSource::Exe),
+                failed: false,
+                refreshed: true,
+            },
+        )
+        .unwrap();
+
+        let cache = read_cache(&cache_path).unwrap().unwrap();
+        assert!(cache.image.unwrap().starts_with("data:image/png;base64,"));
+        let _ = std::fs::remove_file(cache_path);
     }
 
     #[test]

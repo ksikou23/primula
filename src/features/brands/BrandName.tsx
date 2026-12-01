@@ -14,7 +14,12 @@ export function BrandName({ brand, nameClassName }: { brand: Brand; nameClassNam
   </span>;
 }
 
-export function BrandLink({ brand, disabled = false, label }: { brand: Brand; disabled?: boolean; label?: string }) {
+export function BrandLink({ brand, disabled = false, label, compact = false }: {
+  brand: Brand;
+  disabled?: boolean;
+  label?: string;
+  compact?: boolean;
+}) {
   const { t } = useTranslation();
   const [error, setError] = useState(false);
 
@@ -32,9 +37,9 @@ export function BrandLink({ brand, disabled = false, label }: { brand: Brand; di
 
   return <span className="inline-flex flex-wrap items-center gap-1">
     <button type="button" disabled={disabled} onClick={() => void openBrand()}
-      aria-label={t("brands.openBrandPage", { name: brand.name?.trim() || t("brands.unknownName"), id: brand.id })}
-      className={`inline-flex items-center gap-1 ${label ? "text-sm" : "text-xs"} text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50`}>
-      {label ?? `ID: ${brand.id}`} <ExternalLink aria-hidden="true" className="size-3.5" />
+      aria-label={t("brands.openBrandPage", { name: brand.name?.trim() || t("brands.unknownName") })}
+      className={`inline-flex items-center text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 ${label ? "gap-1 text-sm" : compact ? "size-5 justify-center rounded-md" : "size-8 justify-center rounded-md"}`}>
+      {label && <>{label} </>} <ExternalLink aria-hidden="true" className={`${compact ? "size-3" : "size-4"} shrink-0`} />
     </button>
     {error && <span role="alert" className="text-xs text-destructive">{t("erogamescape.openGamePageError")}</span>}
   </span>;

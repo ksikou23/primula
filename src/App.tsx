@@ -43,7 +43,7 @@ function App() {
   const update = useErogamescapeUpdate();
   const gameData = useGameData();
   useThumbnailCache(screen.type === "feature" &&
-    (screen.feature === "games" || (screen.feature === "brands" && selectedBrand !== null)));
+    (screen.feature === "games" || screen.feature === "brands"));
 
   useLayoutEffect(() => {
     if (pendingScrollY.current === null) return;

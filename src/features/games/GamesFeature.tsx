@@ -75,16 +75,27 @@ export function GamesFeature({ onOpenGame, gameIds }: {
     function measure() {
       if (!grid || grid.getBoundingClientRect().width <= 0 || window.innerHeight <= 0) return;
       const tops = Array.from(grid.children, (element) => element.getBoundingClientRect().top + window.scrollY);
-      const count = visibleThumbnailCount(tops, window.innerHeight);
+      const count = visibleThumbnailCount(tops, window.scrollY + window.innerHeight);
       setVisibleThumbnailTargets(displayedGames.slice(0, count).map((game) => game.gameId));
+    }
+    let frame: number | undefined;
+    function scheduleMeasure() {
+      if (frame !== undefined) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = undefined;
+        measure();
+      });
     }
     const observer = new ResizeObserver(measure);
     observer.observe(grid);
     window.addEventListener("resize", measure);
+    window.addEventListener("scroll", scheduleMeasure, { passive: true });
     measure();
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", scheduleMeasure);
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
     };
   }, [displayedGames, gameIds, state.status]);
 

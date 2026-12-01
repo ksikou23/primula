@@ -87,3 +87,25 @@ it("loads immediately outside the deferred list", async () => {
     await act(async () => root.unmount());
   }
 });
+
+it("uses a larger portrait tile for compact brand thumbnails", async () => {
+  vi.stubGlobal("IntersectionObserver", TestIntersectionObserver);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_cached_game_thumbnail") {
+      return { image: null, failed: false, needsRefresh: false, refreshAfterSeconds: 3600 };
+    }
+    if (command === "set_thumbnail_priority") return;
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<GameThumbnail gameId="brand" revision="0" compact />));
+    expect(container.firstElementChild?.className).toContain("h-30 w-20");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

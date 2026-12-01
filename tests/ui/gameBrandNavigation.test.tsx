@@ -199,27 +199,28 @@ it("opens the brand list at the top from the sidebar and restores its position f
   document.body.appendChild(container);
   const root = createRoot(container);
   const button = (text: string) => Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
+  const brandDetailButton = () => container.querySelector<HTMLButtonElement>('[aria-label="brands.openDetail"]')!;
   try {
     await initializeGameData();
     await act(async () => root.render(<App />));
-    scrollTo.mockImplementation(() => { expect(button("Local Brand")).toBeDefined(); });
+    scrollTo.mockImplementation(() => { expect(brandDetailButton()).toBeDefined(); });
     await act(async () => { button("open brands").click(); });
     expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, left: 0, behavior: "instant" });
 
     vi.stubGlobal("scrollY", 420);
-    await act(async () => { button("Local Brand").click(); });
+    await act(async () => { brandDetailButton().click(); });
     vi.stubGlobal("scrollY", 30);
     await act(async () => { button("brands.back").click(); });
     expect(scrollTo).toHaveBeenLastCalledWith({ top: 420, left: 0, behavior: "instant" });
 
     vi.stubGlobal("scrollY", 240);
-    await act(async () => { button("Local Brand").click(); });
+    await act(async () => { brandDetailButton().click(); });
     await act(async () => { button("game").click(); });
     await act(async () => { button("history.backTo").click(); });
     await act(async () => { button("brands.back").click(); });
     expect(scrollTo).toHaveBeenLastCalledWith({ top: 240, left: 0, behavior: "instant" });
 
-    await act(async () => { button("Local Brand").click(); });
+    await act(async () => { brandDetailButton().click(); });
     await act(async () => { button("open brands").click(); });
     expect(container.querySelector("h2")).toBeNull();
     expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, left: 0, behavior: "instant" });
@@ -379,6 +380,7 @@ it("opens the selected brand's game list from a game detail", async () => {
   document.body.appendChild(container);
   const root = createRoot(container);
   const button = (text: string) => Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
+  const brandDetailButton = () => container.querySelector<HTMLButtonElement>('[aria-label="brands.openDetail"]')!;
   try {
     await initializeGameData();
     await act(async () => root.render(<App />));
@@ -394,7 +396,118 @@ it("opens the selected brand's game list from a game detail", async () => {
     expect(container.querySelector("h2")?.textContent).toBe("Brand");
     expect(button("game")).toBeDefined();
     await act(async () => { button("brands.back").click(); });
-    expect(button("Brand")).toBeDefined();
+    expect(brandDetailButton()).toBeDefined();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    mocks.invoke.mockReset();
+  }
+});
+
+it("sorts brands by game count and switches the sort direction", async () => {
+  const sortGames = [
+    { ...games[0], gameId: "game-1", title: "Game 1", executablePath: "game-1.exe", releaseDate: "2021-01-01", lastPlayedAt: "2026-01-01T00:00:00.000Z", totalPlaytimeSeconds: 3600 },
+    { ...games[0], gameId: "game-2", title: "Game 2", executablePath: "game-2.exe", releaseDate: "2024-01-01", lastPlayedAt: "2026-02-01T00:00:00.000Z", totalPlaytimeSeconds: 7200 },
+    { ...games[0], gameId: "game-3", title: "Game 3", executablePath: "game-3.exe", releaseDate: "2025-01-01", lastPlayedAt: "2026-03-01T00:00:00.000Z", totalPlaytimeSeconds: 10800 },
+  ];
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "set_tray_menu_text") return;
+    if (command === "get_game_data_snapshot") return gameDataFixture(sortGames, {
+      brands: [
+        { kind: "local", id: "1", name: "Acme", furigana: "ゼニス" },
+        { kind: "local", id: "2", name: "Zenith", furigana: "アクメ" },
+      ],
+      games: [
+        { gameId: "game-1", selection: { kind: "local", id: "1" }, effective: { kind: "local", id: "1" } },
+        { gameId: "game-2", selection: { kind: "local", id: "2" }, effective: { kind: "local", id: "2" } },
+        { gameId: "game-3", selection: { kind: "local", id: "2" }, effective: { kind: "local", id: "2" } },
+      ],
+    });
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const button = (text: string) => Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
+  const listedBrands = () => Array.from(container.querySelector("ul")!.children)
+    .map((item) => item.querySelector("span.text-base")?.textContent);
+  const chooseSort = async (value: string) => {
+    await act(async () => { container.querySelector<HTMLButtonElement>("#brands-sort")!.click(); });
+    const option = Array.from(document.querySelectorAll('[role="option"]'))
+      .find((item) => item.textContent === `brands.sort.${value}`) as HTMLElement;
+    await act(async () => { option.click(); });
+  };
+  try {
+    await initializeGameData();
+    await act(async () => root.render(<App />));
+    await act(async () => { button("open brands").click(); });
+    expect(container.querySelector("#brands-sort")?.textContent).toBe("brands.sort.games");
+    expect(listedBrands()).toEqual(["Zenith", "Acme"]);
+    expect(container.textContent).toContain("1:00");
+    expect(container.textContent).toContain("5:00");
+    const firstBrandCard = container.querySelector("ul > li")!.textContent!;
+    expect(firstBrandCard.indexOf("brands.gamesCount")).toBeLessThan(firstBrandCard.indexOf("brands.totalPlaytime"));
+    expect(firstBrandCard.indexOf("brands.totalPlaytime")).toBeLessThan(firstBrandCard.indexOf("brands.local"));
+
+    await chooseSort("games");
+    expect(listedBrands()).toEqual(["Zenith", "Acme"]);
+
+    const reverse = container.querySelector<HTMLButtonElement>('[aria-label="brands.sort.switchToAscending"]')!;
+    await act(async () => { reverse.click(); });
+    expect(listedBrands()).toEqual(["Acme", "Zenith"]);
+
+    await chooseSort("recentlyPlayed");
+    expect(listedBrands()).toEqual(["Zenith", "Acme"]);
+    await chooseSort("releaseDate");
+    expect(listedBrands()).toEqual(["Zenith", "Acme"]);
+    await chooseSort("playtime");
+    expect(listedBrands()).toEqual(["Zenith", "Acme"]);
+    await chooseSort("furigana");
+    expect(listedBrands()).toEqual(["Zenith", "Acme"]);
+    await chooseSort("title");
+    expect(listedBrands()).toEqual(["Acme", "Zenith"]);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    mocks.invoke.mockReset();
+  }
+});
+
+it("shows local brand edit and delete controls on the brand detail screen", async () => {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "set_tray_menu_text") return;
+    if (command === "get_game_data_snapshot") return gameDataFixture(games, {
+      brands: [{ kind: "local", id: "1", name: "Local Brand", furigana: null }],
+      games: [{ gameId: "game", selection: { kind: "local", id: "1" }, effective: { kind: "local", id: "1" } }],
+    });
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const button = (text: string) => Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
+  const brandDetailButton = () => container.querySelector<HTMLButtonElement>('[aria-label="brands.openDetail"]')!;
+  try {
+    await initializeGameData();
+    await act(async () => root.render(<App />));
+    await act(async () => { button("open brands").click(); });
+    expect(container.querySelector('[aria-label="brands.edit"]')).toBeNull();
+    expect(container.querySelector('[aria-label="brands.delete"]')).toBeNull();
+
+    await act(async () => { brandDetailButton().click(); });
+    const edit = container.querySelector<HTMLButtonElement>('[aria-label="brands.edit"]')!;
+    const remove = container.querySelector<HTMLButtonElement>('[aria-label="brands.delete"]')!;
+    expect(edit).toBeDefined();
+    expect(remove).toBeDefined();
+
+    await act(async () => { edit.click(); });
+    expect(document.body.textContent).toContain("brands.editTitle");
+    const cancel = Array.from(document.body.querySelectorAll("button")).find((item) => item.textContent === "common.cancel")!;
+    await act(async () => { cancel.click(); });
+    await act(async () => { remove.click(); });
+    expect(document.body.textContent).toContain("brands.deleteTitle");
   } finally {
     await act(async () => root.unmount());
     container.remove();
