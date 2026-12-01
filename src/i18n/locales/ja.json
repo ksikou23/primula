@@ -389,6 +389,15 @@
       "version": "バージョン",
       "openSettingsFolder": "設定フォルダーを開く",
       "openSettingsFolderError": "設定フォルダーを開けませんでした。",
+      "license": {
+        "notice": "Primulaはフリーソフトウェアです。GNU一般公衆利用許諾書（GPL）バージョン3またはそれ以降のバージョンの条件で、再配布や改変ができます。Primulaは無保証で提供されます。",
+        "viewLicense": "ライセンス全文",
+        "viewThirdParty": "サードパーティーライセンス",
+        "sourceCode": "ソースコード",
+        "loading": "読み込み中…",
+        "loadError": "ライセンス情報を読み込めませんでした。",
+        "openSourceError": "ソースコードのページを開けませんでした。"
+      },
       "tray": {
         "title": "トレイに常駐する",
         "description": "ウィンドウを閉じても、トレイに常駐してアプリを実行し続けます。\n今後プレイ記録を取るために、オンにしておくことをおすすめします。",

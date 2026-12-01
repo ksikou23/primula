@@ -12,6 +12,7 @@ dist
 dist-ssr
 *.local
 /public/kuromoji-dict/
+/public/third-party-notices.txt
 
 # Editor directories and files
 .vscode/*

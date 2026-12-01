@@ -1,5 +1,6 @@
 import packageJson from "../../../../package.json";
 import { useTranslation } from "react-i18next";
+import { LicenseInformation } from "./LicenseInformation";
 import { SettingsFolderButton } from "./SettingsFolderButton";
 
 export function AppInformation() {
@@ -19,6 +20,9 @@ export function AppInformation() {
       </div>
       <div className="mt-4">
         <SettingsFolderButton />
+      </div>
+      <div className="mt-4 border-t border-border pt-4">
+        <LicenseInformation />
       </div>
     </section>
   );

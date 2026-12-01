@@ -383,6 +383,15 @@
       "version": "Version",
       "openSettingsFolder": "Open settings folder",
       "openSettingsFolderError": "Could not open the settings folder.",
+      "license": {
+        "notice": "Primula is free software. You can redistribute and modify it under the terms of the GNU General Public License, version 3 or any later version. Primula comes with absolutely no warranty.",
+        "viewLicense": "License",
+        "viewThirdParty": "Third-party licenses",
+        "sourceCode": "Source code",
+        "loading": "Loading…",
+        "loadError": "Could not load the license information.",
+        "openSourceError": "Could not open the source code page."
+      },
       "tray": {
         "title": "Keep in system tray",
         "description": "Keep Primula running in the system tray when the window is closed.\nWe recommend keeping this on for future play tracking.",
