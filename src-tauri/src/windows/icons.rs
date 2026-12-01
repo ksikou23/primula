@@ -88,6 +88,39 @@ fn choose_icon_entry(group: &[u8], target_size: u16) -> io::Result<&[u8]> {
         .ok_or_else(|| io::Error::other("Icon group is empty"))
 }
 
+fn build_ico(entry: &[u8], icon: &[u8]) -> Vec<u8> {
+    let mut directory_entry = [0; 8];
+    directory_entry.copy_from_slice(&entry[..8]);
+
+    // DIB icon heights include both the color bitmap and the AND mask.
+    if let Some(header) = icon.get(..12) {
+        let header_size = u32::from_le_bytes(header[..4].try_into().unwrap());
+        let width = i32::from_le_bytes(header[4..8].try_into().unwrap());
+        let height = i32::from_le_bytes(header[8..12].try_into().unwrap());
+        if header_size >= 40
+            && header_size as usize <= icon.len()
+            && (1..=256).contains(&width)
+            && (2..=512).contains(&height)
+            && height % 2 == 0
+        {
+            directory_entry[0] = if width == 256 { 0 } else { width as u8 };
+            directory_entry[1] = if height == 512 {
+                0
+            } else {
+                (height / 2) as u8
+            };
+        }
+    }
+
+    let mut ico = Vec::with_capacity(22 + icon.len());
+    ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
+    ico.extend_from_slice(&directory_entry);
+    ico.extend_from_slice(&(icon.len() as u32).to_le_bytes());
+    ico.extend_from_slice(&22_u32.to_le_bytes());
+    ico.extend_from_slice(icon);
+    ico
+}
+
 pub(super) fn executable_icon(path: &str) -> io::Result<Option<Vec<u8>>> {
     read_executable_icon(path, ICON_SIZE)
 }
@@ -157,13 +190,7 @@ fn read_executable_icon(path: &str, target_size: u16) -> io::Result<Option<Vec<u
         return Err(io::Error::last_os_error());
     }
     let icon = resource_bytes(module.0, icon_resource)?;
-    let mut ico = Vec::with_capacity(22 + icon.len());
-    ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
-    ico.extend_from_slice(&entry[..8]);
-    ico.extend_from_slice(&(icon.len() as u32).to_le_bytes());
-    ico.extend_from_slice(&22_u32.to_le_bytes());
-    ico.extend_from_slice(&icon);
-    Ok(Some(ico))
+    Ok(Some(build_ico(entry, &icon)))
 }
 
 #[cfg(test)]
@@ -180,6 +207,44 @@ mod tests {
         assert_eq!(offset, 22);
         assert_eq!(offset + size, icon.len());
         assert!(size > 0);
+    }
+
+    #[test]
+    #[ignore = "requires a process ID in PRIMULA_ICON_TEST_PID"]
+    fn extracts_an_icon_from_test_executable() {
+        let process_id = std::env::var("PRIMULA_ICON_TEST_PID")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let path = crate::windows::executable_path(process_id).unwrap();
+        let icon = executable_icon(&path)
+            .unwrap()
+            .expect("Executable has no icon");
+        assert_eq!(&icon[..6], &[0, 0, 1, 0, 1, 0]);
+        image::load_from_memory_with_format(&icon, image::ImageFormat::Ico).unwrap();
+    }
+
+    #[test]
+    fn corrects_bitmap_dimensions_in_icon_directory() {
+        let entry = [2, 4, 0, 0, 1, 0, 32, 0];
+        let mut bitmap = vec![0; 40 + 16 + 8];
+        bitmap[0..4].copy_from_slice(&40_u32.to_le_bytes());
+        bitmap[4..8].copy_from_slice(&2_i32.to_le_bytes());
+        bitmap[8..12].copy_from_slice(&4_i32.to_le_bytes());
+        bitmap[12..14].copy_from_slice(&1_u16.to_le_bytes());
+        bitmap[14..16].copy_from_slice(&32_u16.to_le_bytes());
+        let ico = build_ico(&entry, &bitmap);
+        assert_eq!(&ico[6..8], &[2, 2]);
+        let image = image::load_from_memory_with_format(&ico, image::ImageFormat::Ico).unwrap();
+        assert_eq!((image.width(), image.height()), (2, 2));
+    }
+
+    #[test]
+    fn preserves_directory_dimensions_for_png_icons() {
+        let entry = [32, 32, 0, 0, 1, 0, 32, 0];
+        let png_header = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13];
+        let ico = build_ico(&entry, &png_header);
+        assert_eq!(&ico[6..14], &entry);
     }
 
     #[test]
