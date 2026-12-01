@@ -104,7 +104,7 @@
   "thumbnail": {
     "settingsTitle": "サムネイル",
     "exe": "EXEアイコン",
-    "priorityDescription": "上から順に画像を取得します。オンライン画像は30日間キャッシュされます。",
+    "priorityDescription": "上から順に画像を取得します。オンライン画像は180日間キャッシュされます。",
     "moveUp": "{{source}}の優先順位を上げる",
     "moveDown": "{{source}}の優先順位を下げる",
     "refreshAll": "サムネイルを一括更新",

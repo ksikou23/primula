@@ -104,7 +104,7 @@
   "thumbnail": {
     "settingsTitle": "Thumbnails",
     "exe": "Executable icon",
-    "priorityDescription": "Sources are tried from top to bottom. Online images are cached for 30 days.",
+    "priorityDescription": "Sources are tried from top to bottom. Online images are cached for 180 days.",
     "moveUp": "Move {{source}} up",
     "moveDown": "Move {{source}} down",
     "refreshAll": "Refresh all thumbnails",

@@ -14,7 +14,7 @@ use tauri::Manager;
 
 use crate::settings::{SettingsState, ThumbnailSource};
 
-const CACHE_SECONDS: u64 = 30 * 24 * 60 * 60;
+const CACHE_SECONDS: u64 = 180 * 24 * 60 * 60;
 const RETRY_SECONDS: u64 = 10 * 60;
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PAGE_BYTES: u64 = 2 * 1024 * 1024;
@@ -1584,7 +1584,8 @@ mod tests {
             300,
         );
         assert_eq!(success.source, Some(ThumbnailSource::Steam));
-        assert_eq!(success.expires_at, 300 + CACHE_SECONDS);
+        assert!(success.is_current(300 + 180 * 24 * 60 * 60 - 1));
+        assert!(!success.is_current(300 + 180 * 24 * 60 * 60));
         assert!(success.refreshed);
         let response = serde_json::to_value(result_from_cache(&success, 300)).unwrap();
         assert_eq!(
