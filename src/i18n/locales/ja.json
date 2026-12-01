@@ -221,7 +221,22 @@
     "zoomIn": "拡大",
     "zoomOut": "縮小"
   },
+  "sandboxieNotices": {
+    "unavailable": "Sandboxie に必要なファイルを確認できないため、連携機能を一時的に停止しています。Sandboxie のインストールフォルダーの指定が正しいか設定を確認してください。",
+    "statusError": "Sandboxie ゲームの状態を確認できませんでした。",
+    "actionError": "このゲームの Sandboxie 設定を更新できませんでした。",
+    "switchTitle": "Sandboxie のゲームを検出",
+    "switchDescription": "「{{title}}」の Sandboxie データが {{boxes}} に見つかりました。Sandboxie 起動に切り替えますか？",
+    "multipleBoxes": "「{{title}}」の Sandboxie データが複数のボックスに見つかりました: {{boxes}}。切り替える前にボックスを選択してください。",
+    "apply": "適用",
+    "confirmTitle": "起動モードを切り替えますか？",
+    "confirmDescription": "起動モードを変更すると、ゲームのデータや変更がもう一方のモードでは利用できない場合があります。続行しますか？",
+    "confirm": "起動モードを切り替える"
+  },
   "home": {
+    "sandboxieDetectionTitle": "Sandboxie の検出に失敗しました",
+    "sandboxieDetectionDescription": "このゲームが Sandboxie を使用しているか判別できませんでした。通常のゲームとして登録すると、Sandboxie の外で実行される可能性があります。続行しますか？",
+    "sandboxieRegisterNormal": "通常のゲームとして登録",
     "title": "ホーム",
     "runningGamesTitle": "起動中のゲーム",
     "showGameLabel": "前面に表示",
@@ -277,6 +292,8 @@
     "unsupportedPlatform": "ウィンドウ一覧の取得はWindowsでのみ利用できます。"
   },
   "games": {
+    "sandboxieDisabled": "全体設定で Sandboxie が無効です。このゲームを起動するには、ゲーム起動設定で Sandboxie を有効にしてください。",
+    "sandboxieLaunchError": "このゲームを Sandboxie で起動できませんでした。",
     "title": "ゲーム一覧",
     "unknownTitle": "タイトル不明",
     "loading": "ゲーム一覧を読み込み中です。",
@@ -319,6 +336,28 @@
     "backgroundMuteLoadError": "ゲーム別の自動消音設定を読み込めませんでした。",
     "backgroundMuteSaveError": "ゲーム別の自動消音設定を保存できませんでした。",
     "globalBackgroundMuteLoadError": "グローバルな自動消音設定を読み込めませんでした。",
+    "sandboxie": {
+      "title": "Sandboxie 設定",
+      "enabled": "このゲームを Sandboxie で起動",
+      "inherit": "全体設定の既定ボックスを使用",
+      "box": "ボックス名",
+      "boxInherited": "既定ボックスを使用しているため、ボックス名は変更できません。個別に指定する場合は、既定ボックスの使用を解除してください。",
+      "path": "仮想実行ファイルパス",
+      "pathDescription": "自動認識された仮想実行ファイルパスが正しくない場合に修正するための補助設定です。登録済みゲームの実行ファイルに対応する、Sandboxie内のパスを指定してください。\nボックスとパスの設定は無効にしても保持されます。",
+      "globalDisabled": "全体設定で Sandboxie が無効です。このゲームを起動するには、ゲーム起動設定で有効にしてください。",
+      "loadError": "ゲームの Sandboxie 設定を読み込めませんでした。",
+      "globalLoadError": "全体の Sandboxie 設定を読み込めませんでした。",
+      "invalidPath": "Sandboxie を有効にするには仮想実行ファイルパスを入力してください。",
+      "invalidBox": "ボックス名を入力するか、既定ボックスを使用してください。",
+      "saveError": "ゲームの Sandboxie 設定を保存できませんでした。",
+      "discardAndClose": "未保存の変更を破棄して閉じる",
+      "changedError": "ゲームの起動設定が別の操作で変更されました。画面を閉じて開き直してください。",
+      "show": "Sandboxie でゲームを表示",
+      "showError": "Sandboxie でゲームを表示できませんでした。",
+      "confirmTitle": "通常起動に切り替えますか？",
+      "confirmDescription": "ゲームは Sandboxie の外で実行されます。サンドボックス内のデータや変更は通常起動では利用できない場合があります。Sandboxie 設定は保持されます。",
+      "confirm": "通常起動に切り替える"
+    },
     "backgroundMute": {
       "enabledLabel": "バックグラウンド時の消音",
       "inherit": "グローバル設定に従う",
@@ -367,6 +406,16 @@
     },
     "launch": {
       "title": "ゲーム起動設定",
+      "sandboxie": {
+        "title": "Sandboxie",
+        "description": "Sandboxie を設定したゲームをサンドボックス内で起動できるようにします。初期設定では無効です。",
+        "installDir": "Sandboxie インストールフォルダー",
+        "installDirDescription": "空欄の場合は自動検出します。手動で指定する場合は、SbieDll.dll と Start.exe を含む Sandboxie のインストールフォルダーの絶対パスを入力してください。",
+        "defaultBox": "既定のボックス名",
+        "invalidBox": "既定のボックス名を入力してください。",
+        "loadError": "Sandboxie 設定を読み込めませんでした。",
+        "saveError": "Sandboxie 設定を保存できませんでした。インストールフォルダーとボックス名を確認してください。"
+      },
       "backgroundMute": {
         "title": "バックグラウンド時に自動で消音",
         "description": "ゲームのウィンドウが非アクティブになった後、指定秒数待ってから消音します。",

@@ -203,6 +203,10 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         REFRESH_INTERVAL,
         move || {
             let result = games::list_running_games(&handle);
+            #[cfg(target_os = "windows")]
+            if let Ok(ref running) = result {
+                games::sandboxie_monitor::refresh(&handle, &running.games);
+            }
             match refresh_tracker.lock() {
                 Ok(mut tracker) => tracker.refresh(&handle, &result, true),
                 Err(error) => eprintln!("Failed to lock playtime tracker: {error}"),

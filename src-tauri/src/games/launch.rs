@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ShowWindowAsync,
 };
 
-use super::{Game, running, storage};
+use super::{Game, launcher_storage, running, storage};
 use crate::windows::{WindowInfo, enumerate_windows, executable_path, processes};
 
 static LAUNCHING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -67,9 +67,88 @@ pub(super) fn launch_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), S
     } else if !running.uncertain_game_ids.is_empty() {
         Err("running_check_error".to_owned())
     } else {
-        start_game(&game.executable_path)?;
+        let steps = launcher_storage::steps(app, game_id).map_err(|error| {
+            eprintln!("Failed to read launcher steps: {error}");
+            "sandboxie_launch_error".to_owned()
+        })?;
+        match steps.as_slice() {
+            [] => start_game(&game.executable_path)?,
+            [step] if step == "sandboxie" => start_sandboxie(app, &game, false)?,
+            _ => {
+                eprintln!("Unsupported launcher sequence: {steps:?}");
+                return Err("sandboxie_launch_error".to_owned());
+            }
+        }
         crate::running_games::request_refresh(app);
         Ok(())
+    }
+}
+
+pub(super) fn show_game_in_sandboxie(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
+    let game = registered_game(app, game_id)?;
+    let steps = launcher_storage::steps(app, game_id).map_err(|error| {
+        eprintln!("Failed to read launcher steps: {error}");
+        "sandboxie_launch_error".to_owned()
+    })?;
+    if steps.as_slice() != ["sandboxie"] {
+        return Err("sandboxie_launch_error".to_owned());
+    }
+    start_sandboxie(app, &game, true)
+}
+
+fn start_sandboxie(app: &tauri::AppHandle, game: &Game, explorer: bool) -> Result<(), String> {
+    let global = app.state::<crate::settings::SettingsState>().get()?.sandboxie;
+    if !global.enabled {
+        return Err("sandboxie_disabled".to_owned());
+    }
+    let settings = launcher_storage::get(app, &game.game_id).map_err(|error| {
+        eprintln!("Failed to read Sandboxie launcher configuration: {error}");
+        "sandboxie_launch_error".to_owned()
+    })?.ok_or("not_found")?;
+    if !settings.enabled {
+        eprintln!("Sandboxie launcher configuration is not enabled");
+        return Err("sandboxie_launch_error".to_owned());
+    }
+    let box_name = resolve_box_name(settings.box_name.as_deref(), &global.default_box)?;
+    let api = crate::sandboxie::Sandboxie::connect(global.install_dir.as_deref()).map_err(|error| {
+        eprintln!("Failed to connect to Sandboxie: {error}");
+        "sandboxie_launch_error".to_owned()
+    })?;
+    let start = api.start_exe().map_err(|error| {
+        eprintln!("Failed to locate Sandboxie Start.exe: {error}");
+        "sandboxie_launch_error".to_owned()
+    })?;
+    let directory = Path::new(&game.executable_path).parent().ok_or("sandboxie_launch_error")?;
+    let mut command = std::process::Command::new(start);
+    command.arg(format!("/box:{box_name}")).current_dir(directory);
+    if explorer {
+        let folder = Path::new(&settings.virtual_executable_path).parent().ok_or("sandboxie_launch_error")?;
+        command.arg("explorer.exe").arg(folder);
+    } else {
+        command.arg(&settings.virtual_executable_path);
+    }
+    run_sandboxie_start(&mut command)
+}
+
+fn resolve_box_name<'a>(specific: Option<&'a str>, default: &'a str) -> Result<&'a str, String> {
+    let name = specific.unwrap_or(default).trim();
+    if !crate::settings::valid_sandboxie_box_name(name) {
+        eprintln!("Sandboxie box name is empty or invalid");
+        return Err("sandboxie_launch_error".to_owned());
+    }
+    Ok(name)
+}
+
+fn run_sandboxie_start(command: &mut std::process::Command) -> Result<(), String> {
+    let status = command.status().map_err(|error| {
+        eprintln!("Failed to start Sandboxie: {error}");
+        "sandboxie_launch_error".to_owned()
+    })?;
+    if status.success() {
+        Ok(())
+    } else {
+        eprintln!("Sandboxie Start.exe failed: {status}");
+        Err("sandboxie_launch_error".to_owned())
     }
 }
 
@@ -265,5 +344,24 @@ fn main() {
             start_game(missing.to_str().unwrap()),
             Err("launch_error".to_owned())
         );
+    }
+
+    #[test]
+    fn sandboxie_start_failure_is_not_reported_as_success() {
+        let command = std::env::var_os("COMSPEC").unwrap();
+        let mut success = std::process::Command::new(&command);
+        success.args(["/c", "exit", "0"]);
+        assert_eq!(run_sandboxie_start(&mut success), Ok(()));
+        let mut failure = std::process::Command::new(command);
+        failure.args(["/c", "exit", "7"]);
+        assert_eq!(run_sandboxie_start(&mut failure), Err("sandboxie_launch_error".to_owned()));
+    }
+
+    #[test]
+    fn only_a_null_box_inherits_the_current_default() {
+        assert_eq!(resolve_box_name(Some("GameBox"), "First").unwrap(), "GameBox");
+        assert_eq!(resolve_box_name(Some("GameBox"), "Second").unwrap(), "GameBox");
+        assert_eq!(resolve_box_name(None, "Second").unwrap(), "Second");
+        assert!(resolve_box_name(Some("__ask__"), "DefaultBox").is_err());
     }
 }

@@ -12,6 +12,7 @@ import { featureRegistry, type FeatureId } from "./features/featureRegistry";
 import { PlaytimeNotifications } from "./features/playtime/PlaytimeNotifications";
 import { AudioNotifications } from "./features/audio/AudioNotifications";
 import { SettingsNotifications } from "./features/settings/SettingsNotifications";
+import { SandboxieNotifications } from "./features/games/SandboxieNotifications";
 import { GameDetailFeature, type InitialGameDetails } from "./features/games/GameDetailFeature";
 import { useGameData, reloadGameData } from "./gameData";
 import { useThumbnailCache } from "./features/games/useThumbnailCache";
@@ -92,6 +93,7 @@ function App() {
           <PlaytimeNotifications />
           <AudioNotifications />
           <SettingsNotifications />
+          <SandboxieNotifications />
           {(Boolean(gameData.error) || gameData.notificationError) && <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
             <span>{t(gameData.notificationError ? "history.autoUpdateError" : "common.databaseLoadError")}</span>
             <Button type="button" variant="outline" size="sm" onClick={() => void reloadGameData()}>{t("audio.retry")}</Button>

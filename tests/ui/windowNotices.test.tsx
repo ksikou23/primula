@@ -79,6 +79,7 @@ it("suppresses a recovered automatic failure but shows a manual failure immediat
     if (command === "window_executable_icon") return null;
     throw new Error(`Unexpected command: ${command}`);
   });
+
   await act(async () => root.render(<WindowFeature />));
   fail = false;
   await advance(1000);
@@ -90,4 +91,31 @@ it("suppresses a recovered automatic failure but shows a manual failure immediat
   expect(button).toBeDefined();
   await act(async () => { button!.click(); });
   expect(container.textContent).toContain("home.loadError");
+});
+
+it("asks before registering normally when Sandboxie detection fails", async () => {
+  mocks.invoke.mockImplementation(async (command: string, args?: { allowUnverified?: boolean }) => {
+    if (command === "list_windows") return [{ ...windows[0], processId: 123 }];
+    if (command === "registered_window_paths") return [];
+    if (command === "window_executable_icon") return null;
+    if (command === "register_game") {
+      if (!args?.allowUnverified) throw "sandboxie_detection_error";
+      return "game";
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  await act(async () => root.render(<WindowFeature />));
+  const register = container.querySelector<HTMLButtonElement>('button[aria-label="home.registerWindow"]');
+  expect(register).not.toBeNull();
+  await act(async () => { register!.click(); });
+  expect(document.body.textContent).toContain("home.sandboxieDetectionDescription");
+  expect(mocks.invoke).toHaveBeenCalledWith("register_game", {
+    exePath: "C:\\test.exe", title: "Test", processId: 123,
+  });
+  const confirm = Array.from(document.body.querySelectorAll("button"))
+    .find((button) => button.textContent === "home.sandboxieRegisterNormal");
+  await act(async () => { confirm!.click(); });
+  expect(mocks.invoke).toHaveBeenCalledWith("register_game", {
+    exePath: "C:\\test.exe", title: "Test", processId: 123, allowUnverified: true,
+  });
 });

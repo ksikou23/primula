@@ -21,7 +21,6 @@ pub(crate) struct WindowInfo {
     pub(crate) exe_path: Option<String>,
     pub(crate) exe_path_error: Option<ExecutablePathError>,
     pub(crate) last_active: Option<u64>,
-    #[serde(skip_serializing)]
     pub(crate) process_id: u32,
     #[serde(skip_serializing)]
     pub(crate) window_id: usize,

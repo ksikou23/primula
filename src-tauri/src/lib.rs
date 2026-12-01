@@ -11,6 +11,8 @@ mod foreground;
 mod games;
 mod playtime;
 mod running_games;
+#[cfg(target_os = "windows")]
+mod sandboxie;
 mod settings;
 mod startup;
 mod tray;
@@ -144,6 +146,8 @@ pub fn run() {
             playtime::setup(app)?;
             audio_notices::setup(app);
             #[cfg(target_os = "windows")]
+            app.manage(games::sandboxie_monitor::SandboxieNotices::default());
+            #[cfg(target_os = "windows")]
             foreground::setup(app);
             #[cfg(target_os = "windows")]
             audio::setup(app)?;
@@ -159,6 +163,8 @@ pub fn run() {
             settings::set_ui_setting,
             settings::get_background_mute_settings,
             settings::set_background_mute_settings,
+            settings::get_sandboxie_settings,
+            settings::set_sandboxie_settings,
             settings::get_default_hidden_executables,
             tray::get_tray_enabled,
             tray::set_tray_enabled,
@@ -173,6 +179,18 @@ pub fn run() {
             brands::delete_local_brand,
             brands::set_game_brand,
             games::register_game,
+            #[cfg(target_os = "windows")]
+            games::get_game_sandboxie_settings,
+            #[cfg(target_os = "windows")]
+            games::set_game_sandboxie_settings,
+            #[cfg(target_os = "windows")]
+            games::show_game_in_sandboxie,
+            #[cfg(target_os = "windows")]
+            games::sandboxie_monitor::get_sandboxie_notices,
+            #[cfg(target_os = "windows")]
+            games::sandboxie_monitor::dismiss_sandboxie_notice,
+            #[cfg(target_os = "windows")]
+            games::sandboxie_monitor::accept_sandboxie_notice,
             games::list_games,
             games::get_game_data_snapshot,
             games::get_game,

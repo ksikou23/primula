@@ -1,5 +1,6 @@
 import { Fragment, useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Switch } from "@base-ui/react/switch";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
@@ -58,6 +59,7 @@ export function WindowFeature() {
     useState<RegistrationMessage | null>(null);
   const [registering, setRegistering] = useState(false);
   const [linkGameId, setLinkGameId] = useState<string | null>(null);
+  const [unverifiedWindow, setUnverifiedWindow] = useState<WindowInfo | null>(null);
   const registeringRef = useRef(false);
   const displayedWindows =
     unregisteredWindows
@@ -75,7 +77,7 @@ export function WindowFeature() {
   );
   const getWindowIcon = useWindowIcons(windows, displayedWindows);
 
-  async function registerGame(windowInfo: WindowInfo) {
+  async function registerGame(windowInfo: WindowInfo, allowUnverified = false) {
     if (registeringRef.current) {
       return;
     }
@@ -96,12 +98,16 @@ export function WindowFeature() {
       const gameId = await trackErogamescapeOperation(() => invoke<string>("register_game", {
         exePath: windowInfo.exePath,
         title: windowInfo.title,
+        ...(windowInfo.processId === undefined ? {} : { processId: windowInfo.processId }),
+        ...(allowUnverified ? { allowUnverified: true } : {}),
       }));
       setRegistrationMessage("registered");
       gameRegistrationEvents.dispatchEvent(new Event("change"));
       if (values.erogamescapeOnRegistration) setLinkGameId(gameId);
     } catch (error) {
-      if (error === "duplicate") {
+      if (error === "sandboxie_detection_error" && !allowUnverified) {
+        setUnverifiedWindow(windowInfo);
+      } else if (error === "duplicate") {
         setRegistrationMessage("duplicateGame");
         gameRegistrationEvents.dispatchEvent(new Event("change"));
       } else if (error === "invalid_title") {
@@ -124,6 +130,26 @@ export function WindowFeature() {
 
   return (
     <section className="space-y-4">
+      <AlertDialog.Root open={unverifiedWindow !== null} onOpenChange={(open) => {
+        if (!open && !registeringRef.current) setUnverifiedWindow(null);
+      }}>
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
+          <AlertDialog.Popup className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
+            <AlertDialog.Title className="text-lg font-semibold">{t("home.sandboxieDetectionTitle")}</AlertDialog.Title>
+            <AlertDialog.Description className="text-sm text-muted-foreground">{t("home.sandboxieDetectionDescription")}</AlertDialog.Description>
+            <div className="flex justify-end gap-2">
+              <AlertDialog.Close render={<Button type="button" variant="outline" disabled={registering} />}>{t("common.cancel")}</AlertDialog.Close>
+              <Button type="button" variant="destructive" disabled={registering} onClick={() => {
+                if (!unverifiedWindow) return;
+                const selected = unverifiedWindow;
+                setUnverifiedWindow(null);
+                void registerGame(selected, true);
+              }}>{t("home.sandboxieRegisterNormal")}</Button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
       {linkGameId && <ErogamescapeLinkDialog gameId={linkGameId} onClose={() => setLinkGameId(null)} />}
       <h2 className="text-lg font-semibold">{t("home.windowListTitle")}</h2>
       <div className="flex flex-col items-start gap-2">

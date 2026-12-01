@@ -164,6 +164,46 @@ impl BackgroundMuteSettings {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct SandboxieSettings {
+    pub(crate) enabled: bool,
+    pub(crate) install_dir: Option<String>,
+    pub(crate) default_box: String,
+}
+
+impl Default for SandboxieSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            install_dir: None,
+            default_box: "DefaultBox".to_owned(),
+        }
+    }
+}
+
+impl SandboxieSettings {
+    fn validate(&self) -> Result<(), String> {
+        if !valid_sandboxie_box_name(&self.default_box) {
+            return Err("invalid_default_box".to_owned());
+        }
+        if let Some(dir) = &self.install_dir {
+            if dir.trim().is_empty() || dir.contains('\0') || !Path::new(dir).is_absolute() {
+                return Err("invalid_install_dir".to_owned());
+            }
+            if self.enabled && !Path::new(dir).is_dir() {
+                return Err("install_dir_not_found".to_owned());
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn valid_sandboxie_box_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty() && !name.contains('\0') && !name.eq_ignore_ascii_case("__ask__")
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AppSettings {
@@ -171,6 +211,8 @@ pub(crate) struct AppSettings {
     pub(crate) playtime: PlaytimeSettings,
     #[serde(default)]
     pub(crate) background_mute: BackgroundMuteSettings,
+    #[serde(default)]
+    pub(crate) sandboxie: SandboxieSettings,
     ui: UiSettings,
 }
 
@@ -180,6 +222,7 @@ impl Default for AppSettings {
             tray_enabled: true,
             playtime: PlaytimeSettings::default(),
             background_mute: BackgroundMuteSettings::default(),
+            sandboxie: SandboxieSettings::default(),
             ui: UiSettings::default(),
         }
     }
@@ -446,9 +489,107 @@ pub(crate) fn set_background_mute_settings(
     })
 }
 
+#[tauri::command]
+pub(crate) fn get_sandboxie_settings(
+    state: State<'_, SettingsState>,
+) -> Result<SandboxieSettings, String> {
+    Ok(state.get()?.sandboxie)
+}
+
+#[tauri::command]
+pub(crate) fn set_sandboxie_settings(
+    app: tauri::AppHandle,
+    state: State<'_, SettingsState>,
+    settings: SandboxieSettings,
+) -> Result<(), String> {
+    settings.validate()?;
+    state.update(|current| {
+        current.sandboxie = settings;
+        Ok(())
+    })?;
+    #[cfg(target_os = "windows")]
+    {
+        app.state::<crate::games::sandboxie_monitor::SandboxieNotices>()
+            .settings_changed();
+        crate::running_games::request_refresh(&app);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sandboxie_defaults_and_validation() {
+        let mut old = serde_json::to_value(AppSettings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("sandboxie");
+        let loaded: AppSettings = serde_json::from_value(old).unwrap();
+        assert!(!loaded.sandboxie.enabled);
+        assert!(loaded.sandboxie.install_dir.is_none());
+        assert_eq!(loaded.sandboxie.default_box, "DefaultBox");
+        let partial: SandboxieSettings =
+            serde_json::from_value(serde_json::json!({"enabled": true})).unwrap();
+        assert!(partial.enabled);
+        assert_eq!(partial.default_box, "DefaultBox");
+        assert!(partial.validate().is_ok());
+        let mut settings = SandboxieSettings::default();
+        settings.default_box = "  ".to_owned();
+        assert_eq!(settings.validate(), Err("invalid_default_box".to_owned()));
+        settings.default_box = "DefaultBox".to_owned();
+        settings.install_dir = Some("relative".to_owned());
+        assert_eq!(settings.validate(), Err("invalid_install_dir".to_owned()));
+        settings.install_dir = Some(
+            std::env::current_dir()
+                .unwrap()
+                .join("nonexistent-sandboxie-test-folder")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        assert!(settings.validate().is_ok());
+        settings.enabled = true;
+        assert_eq!(settings.validate(), Err("install_dir_not_found".to_owned()));
+        settings.install_dir = Some(
+            std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        );
+        assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn sandboxie_settings_round_trip_without_changing_other_settings() {
+        let directory = std::env::current_dir()
+            .unwrap()
+            .join(format!(".sandboxie-settings-test-{}", uuid::Uuid::new_v4()));
+        let path = directory.join(SETTINGS_FILE);
+        let state = SettingsState {
+            path: path.clone(),
+            settings: Mutex::new(Ok(AppSettings::default())),
+        };
+        let settings = SandboxieSettings {
+            enabled: true,
+            install_dir: None,
+            default_box: "Games".to_owned(),
+        };
+        settings.validate().unwrap();
+        state
+            .update(|current| {
+                current.sandboxie = settings;
+                Ok(())
+            })
+            .unwrap();
+        let loaded = load_settings(&path).unwrap();
+        assert!(loaded.sandboxie.enabled);
+        assert_eq!(loaded.sandboxie.default_box, "Games");
+        assert!(loaded.sandboxie.install_dir.is_none());
+        assert!(loaded.tray_enabled);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
 
     #[test]
     fn thumbnail_priority_must_contain_each_source_once() {

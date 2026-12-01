@@ -28,6 +28,7 @@ it("shows startup settings immediately and retains successful changes across rem
     if (command === "get_windows_startup_status") return { available: true, enabled: false };
     if (command === "get_playtime_settings") return { activeOnly: true, displayDays: false, displayFormat: "colon" };
     if (command === "get_background_mute_settings") return { enabled: true, delaySeconds: 12 };
+    if (command === "get_sandboxie_settings") return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
     if (command === "set_playtime_settings") { await gate; return; }
     if (command === "set_tray_enabled" || command === "set_background_mute_settings") return;
     throw new Error(`Unexpected command: ${command}`);
@@ -46,7 +47,7 @@ it("shows startup settings immediately and retains successful changes across rem
     expect(switches().map((button) => button.getAttribute("aria-checked"))).toEqual(["true", "false", "true", "false", "true"]);
     expect(container.querySelector<HTMLSelectElement>("#playtime-displayFormat")!.value).toBe("colon");
     expect(container.querySelector<HTMLInputElement>('input[type="number"]')!.value).toBe("12");
-    expect(mocks.invoke).toHaveBeenCalledTimes(5);
+    expect(mocks.invoke).toHaveBeenCalledTimes(6);
     await act(async () => { switches()[2].click(); });
     expect(switches()[2].getAttribute("aria-disabled")).toBe("true");
     expect(switches()[2].getAttribute("aria-checked")).toBe("true");
@@ -62,7 +63,7 @@ it("shows startup settings immediately and retains successful changes across rem
     });
     await act(async () => render("second"));
     expect(switches().map((button) => button.getAttribute("aria-checked"))).toEqual(["false", "false", "false", "false", "false"]);
-    expect(mocks.invoke).toHaveBeenCalledTimes(8);
+    expect(mocks.invoke).toHaveBeenCalledTimes(9);
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -76,6 +77,7 @@ it("saves Windows startup and startup behavior settings", async () => {
     if (command === "get_windows_startup_status") return { available: true, enabled: false };
     if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
     if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
+    if (command === "get_sandboxie_settings") return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
     if (command === "set_windows_startup_enabled" || command === "set_ui_setting") return;
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -113,6 +115,7 @@ it("keeps failed settings saves unchanged and reloads the actual tray state", as
     if (command === "get_windows_startup_status") return { available: true, enabled: false };
     if (command === "get_playtime_settings") return { activeOnly: true, displayDays: false, displayFormat: "colon" };
     if (command === "get_background_mute_settings") return { enabled: true, delaySeconds: 12 };
+    if (command === "get_sandboxie_settings") return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
     if (command === "set_tray_enabled" || command === "set_playtime_settings" || command === "set_background_mute_settings") {
       throw new Error("save failed");
     }
@@ -159,6 +162,7 @@ it("allows retry when the tray state cannot be reloaded after a failed save", as
     if (command === "get_windows_startup_status") return { available: true, enabled: false };
     if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
     if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
+    if (command === "get_sandboxie_settings") return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
     if (command === "set_tray_enabled") throw new Error("save failed");
     throw new Error(`Unexpected command: ${command}`);
   });

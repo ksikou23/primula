@@ -5,6 +5,8 @@ mod background_mute_storage;
 #[cfg(target_os = "windows")]
 mod launch;
 #[cfg(target_os = "windows")]
+mod launcher_storage;
+#[cfg(target_os = "windows")]
 mod paths;
 #[cfg(target_os = "windows")]
 pub(crate) use paths::ExecutableIndex;
@@ -13,6 +15,8 @@ mod game_data;
 mod playtime_storage;
 #[cfg(target_os = "windows")]
 mod running;
+#[cfg(target_os = "windows")]
+pub(crate) mod sandboxie_monitor;
 
 #[cfg(target_os = "windows")]
 type GameResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -218,7 +222,25 @@ pub(crate) mod storage {
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 10;
+    const SCHEMA_VERSION: i64 = 11;
+
+    const LAUNCHER_SCHEMA: &str = "
+CREATE TABLE game_launcher_steps (
+    game_id TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK (typeof(position) = 'integer' AND position >= 0),
+    launcher_type TEXT NOT NULL CHECK (length(trim(launcher_type)) > 0),
+    PRIMARY KEY (game_id, position),
+    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX game_launcher_one_sandboxie
+    ON game_launcher_steps (game_id)
+    WHERE launcher_type = 'sandboxie';
+CREATE TABLE game_sandboxie_settings (
+    game_id TEXT PRIMARY KEY NOT NULL,
+    box_name TEXT CHECK (box_name IS NULL OR length(trim(box_name)) > 0),
+    virtual_executable_path TEXT NOT NULL CHECK (length(trim(virtual_executable_path)) > 0),
+    FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
+);";
 
     pub(crate) const VNDB_SCHEMA: &str = "
 CREATE TABLE vndb_vn (
@@ -282,7 +304,7 @@ CREATE TABLE game_erogamescape_links (
         Ok(app.path().app_data_dir()?.join(DATABASE_NAME))
     }
 
-    fn prepare_connection(connection: Connection) -> StorageResult<(Connection, Arc<AtomicBool>)> {
+    pub(super) fn prepare_connection(connection: Connection) -> StorageResult<(Connection, Arc<AtomicBool>)> {
         prepare_connection_with_timeout(connection, Duration::from_secs(5))
     }
 
@@ -346,7 +368,7 @@ CREATE TABLE game_erogamescape_links (
                      ALTER TABLE erogamescape_games ADD COLUMN erogame INTEGER CHECK (erogame IN (0, 1));",
                 )?;
             }
-            8 | 9 => {}
+            8 | 9 | 10 => {}
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
         }
@@ -355,7 +377,10 @@ CREATE TABLE game_erogamescape_links (
         }
         if version < 10 {
             transaction.execute_batch(VNDB_SCHEMA)?;
-            transaction.execute_batch("PRAGMA user_version = 10;")?;
+        }
+        if version < 11 {
+            transaction.execute_batch(LAUNCHER_SCHEMA)?;
+            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         transaction.commit()?;
         Ok((connection, comparison_failed))
@@ -406,12 +431,38 @@ CREATE TABLE game_erogamescape_links (
         Ok(database_path(app)?.try_exists()?)
     }
 
+    fn stored_window_title(title: &str) -> &str {
+        let trimmed = title.trim();
+        match trimmed
+            .strip_prefix("[#]")
+            .and_then(|title| title.strip_suffix("[#]"))
+        {
+            Some(title) => title.trim(),
+            None => title,
+        }
+    }
+
+    #[cfg(test)]
     fn insert_game(
         connection: &mut Connection,
         comparison_failed: &AtomicBool,
         path: &str,
         title: &str,
     ) -> StorageResult<Option<String>> {
+        insert_game_with_sandboxie(connection, comparison_failed, path, title, None)
+    }
+
+    fn insert_game_with_sandboxie(
+        connection: &mut Connection,
+        comparison_failed: &AtomicBool,
+        path: &str,
+        title: &str,
+        sandboxie: Option<&super::launcher_storage::SandboxieConfiguration>,
+    ) -> StorageResult<Option<String>> {
+        let title = stored_window_title(title);
+        if title.trim().is_empty() {
+            return Err("Window title is empty".into());
+        }
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let duplicate: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM games WHERE executable_path = ?1)",
@@ -428,6 +479,9 @@ CREATE TABLE game_erogamescape_links (
              VALUES (?1, ?2, ?3, ?3)",
             params![id, path, title],
         )?;
+        if let Some(settings) = sandboxie {
+            super::launcher_storage::insert_sandboxie(&transaction, &id, settings)?;
+        }
         check_comparison(comparison_failed)?;
         transaction.commit()?;
         Ok(Some(id))
@@ -437,8 +491,9 @@ CREATE TABLE game_erogamescape_links (
         app: &tauri::AppHandle,
         path: &str,
         title: &str,
+        sandboxie: Option<&super::launcher_storage::SandboxieConfiguration>,
     ) -> Result<String, String> {
-        if title.trim().is_empty() {
+        if stored_window_title(title).trim().is_empty() {
             return Err("invalid_title".to_owned());
         }
         let path = normalize_path(path).map_err(|error| {
@@ -448,7 +503,7 @@ CREATE TABLE game_erogamescape_links (
         let result = (|| -> StorageResult<Option<String>> {
             let database = database_path(app)?;
             let (mut connection, comparison_failed) = open_existing_database(&database)?;
-            insert_game(&mut connection, &comparison_failed, &path, title)
+            insert_game_with_sandboxie(&mut connection, &comparison_failed, &path, title, sandboxie)
         })();
         match result {
             Ok(Some(id)) => Ok(id),
@@ -655,6 +710,7 @@ CREATE TABLE game_erogamescape_links (
                 compare_paths(path, &game.executable_path, comparison_failed) == Ordering::Equal
             });
             if let Some((_, title)) = matching.next() {
+                let title = stored_window_title(title);
                 if matching.next().is_none() && !title.trim().is_empty() {
                     updates.push((game, title));
                 }
@@ -789,6 +845,152 @@ CREATE TABLE game_erogamescape_links (
         }
 
         #[test]
+        fn launcher_schema_preserves_settings_and_enforces_game_relationships() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let game = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
+                .unwrap()
+                .unwrap();
+            db.execute(
+                "INSERT INTO game_sandboxie_settings VALUES (?1, NULL, ?2)",
+                params![game, r"C:\Games\game.exe"],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO game_launcher_steps VALUES (?1, 0, 'sandboxie')",
+                [&game],
+            )
+            .unwrap();
+            assert!(db
+                .execute(
+                    "INSERT INTO game_launcher_steps VALUES (?1, 1, 'sandboxie')",
+                    [&game],
+                )
+                .is_err());
+            assert!(db
+                .execute(
+                    "INSERT INTO game_launcher_steps VALUES (?1, 1.5, 'other')",
+                    [&game],
+                )
+                .is_err());
+            assert!(db
+                .execute(
+                    "UPDATE game_sandboxie_settings SET virtual_executable_path = '' WHERE game_id = ?1",
+                    [&game],
+                )
+                .is_err());
+            db.execute("DELETE FROM game_launcher_steps WHERE game_id = ?1", [&game])
+                .unwrap();
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM game_sandboxie_settings", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+            db.execute("DELETE FROM games WHERE game_id = ?1", [&game])
+                .unwrap();
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM game_sandboxie_settings", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+
+        #[test]
+        fn sandboxie_registration_saves_game_and_launcher_atomically() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let invalid = super::super::launcher_storage::SandboxieConfiguration {
+                box_name: Some(" ".into()),
+                virtual_executable_path: r"C:\Games\game.exe".into(),
+            };
+            assert!(insert_game_with_sandboxie(&mut db, &flag, r"C:\Games\game.exe", "Game", Some(&invalid)).is_err());
+            assert!(read_games(&db).unwrap().is_empty());
+            let valid = super::super::launcher_storage::SandboxieConfiguration {
+                box_name: Some("BoxA".into()),
+                virtual_executable_path: r"C:\Games\game.exe".into(),
+            };
+            let id = insert_game_with_sandboxie(&mut db, &flag, r"C:\Games\game.exe", "Game", Some(&valid)).unwrap().unwrap();
+            let saved: (String, String) = db.query_row(
+                "SELECT s.box_name, s.virtual_executable_path
+                 FROM game_sandboxie_settings s JOIN game_launcher_steps l ON l.game_id = s.game_id
+                 WHERE s.game_id = ?1 AND l.launcher_type = 'sandboxie'",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!(saved, ("BoxA".into(), r"C:\Games\game.exe".into()));
+        }
+
+        #[test]
+        #[ignore = "requires a running sandboxed process and expected values in the environment"]
+        fn live_sandboxie_registration_and_running_detection() {
+            let pid: u32 = std::env::var("PRIMULA_SANDBOX_TEST_PID").unwrap().parse().unwrap();
+            let path = std::env::var("PRIMULA_SANDBOX_TEST_PATH").unwrap();
+            let title = std::env::var("PRIMULA_SANDBOX_TEST_TITLE").unwrap();
+            let expected_title = std::env::var("PRIMULA_SANDBOX_TEST_STORED_TITLE").unwrap();
+            let expected_box = std::env::var("PRIMULA_SANDBOX_TEST_BOX").unwrap();
+            let expected_path = std::env::var("PRIMULA_SANDBOX_TEST_VIRTUAL_PATH").unwrap();
+            let detected = crate::sandboxie::Sandboxie::connect(None).unwrap()
+                .inspect_process(pid, &path).unwrap().expect("process is not sandboxed");
+            let config = super::super::launcher_storage::SandboxieConfiguration {
+                box_name: Some(detected.box_name),
+                virtual_executable_path: detected.virtual_executable_path,
+            };
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let game_id = insert_game_with_sandboxie(&mut db, &flag, &path, &title, Some(&config)).unwrap().unwrap();
+            let saved: (String, String, String, String) = db.query_row(
+                "SELECT g.registered_window_title, s.box_name, s.virtual_executable_path, l.launcher_type
+                 FROM games g JOIN game_sandboxie_settings s ON s.game_id = g.game_id
+                 JOIN game_launcher_steps l ON l.game_id = g.game_id WHERE g.game_id = ?1",
+                [&game_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            ).unwrap();
+            assert_eq!(saved.0, expected_title);
+            assert_eq!(saved.1, expected_box);
+            assert!(super::super::same_executable(&saved.2, &expected_path).unwrap());
+            assert_eq!(saved.3, "sandboxie");
+            let processes = processes::list_processes().unwrap();
+            let running = super::super::running::find_running_games(
+                read_games(&db).unwrap(),
+                &processes,
+                crate::windows::executable_path,
+            ).unwrap();
+            assert!(running.games.iter().any(|game| game.game_id == game_id));
+            db.execute("UPDATE games SET latest_window_title = 'before refresh' WHERE game_id = ?1", [&game_id]).unwrap();
+            let windows = crate::windows::enumerate_windows().unwrap();
+            update_latest_titles(&mut db, &flag, &running.games, &windows, &processes).unwrap();
+            let latest: String = db.query_row(
+                "SELECT latest_window_title FROM games WHERE game_id = ?1",
+                [&game_id],
+                |row| row.get(0),
+            ).unwrap();
+            assert_eq!(latest, expected_title);
+        }
+
+        #[test]
+        fn migrates_schema_ten_preserving_games() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let game = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
+                .unwrap()
+                .unwrap();
+            db.execute_batch(
+                "DROP TABLE game_sandboxie_settings;
+                 DROP TABLE game_launcher_steps;
+                 PRAGMA user_version = 10;",
+            )
+            .unwrap();
+            let (db, _) = prepare_connection(db).unwrap();
+            assert_eq!(read_games(&db).unwrap()[0].game_id, game);
+            assert_eq!(
+                db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                SCHEMA_VERSION
+            );
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM game_launcher_steps", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+
+        #[test]
         fn migrates_schema_eight_preserving_games_and_erogamescape_links() {
             let (db, _) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             db.execute_batch(
@@ -800,6 +1002,8 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE game_brand_overrides;
                  DROP TABLE local_brands;
                  DROP TABLE vndb_vn;
+                 DROP TABLE game_sandboxie_settings;
+                 DROP TABLE game_launcher_steps;
                  PRAGMA user_version = 8;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -828,6 +1032,8 @@ CREATE TABLE game_erogamescape_links (
                  INSERT INTO erogamescape_games (erogamescape_game_id, vndb_id) VALUES (20, 'v17');
                  INSERT INTO game_erogamescape_links VALUES ('game', 20);
                  DROP TABLE vndb_vn;
+                 DROP TABLE game_sandboxie_settings;
+                 DROP TABLE game_launcher_steps;
                  PRAGMA user_version = 9;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -1035,6 +1241,62 @@ CREATE TABLE game_erogamescape_links (
         }
 
         #[test]
+        fn saves_window_titles_without_paired_sandboxie_markers() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let path = r"C:\Games\game.exe";
+            insert_game(&mut db, &flag, path, "[#] タイトル・サブタイトル [#]")
+                .unwrap();
+            let titles = || {
+                db.query_row(
+                    "SELECT registered_window_title, latest_window_title FROM games",
+                    [],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .unwrap()
+            };
+            assert_eq!(
+                titles(),
+                ("タイトル・サブタイトル".into(), "タイトル・サブタイトル".into())
+            );
+            let games = read_games(&db).unwrap();
+            update_latest_titles(
+                &mut db,
+                &flag,
+                &games,
+                &[window("[#] Chapter [#] One [#]", Some(path))],
+                &[],
+            )
+            .unwrap();
+            let latest: String = db
+                .query_row("SELECT latest_window_title FROM games", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(latest, "Chapter [#] One");
+            let games = read_games(&db).unwrap();
+            update_latest_titles(
+                &mut db,
+                &flag,
+                &games,
+                &[window("[#]  [#]", Some(path))],
+                &[],
+            )
+            .unwrap();
+            assert_eq!(
+                db.query_row("SELECT latest_window_title FROM games", [], |row| row.get::<_, String>(0))
+                    .unwrap(),
+                "Chapter [#] One"
+            );
+            assert!(insert_game(&mut db, &flag, r"C:\Games\empty.exe", "[#] [#]").is_err());
+        }
+
+        #[test]
+        fn leaves_unpaired_and_unmarked_window_titles_unchanged() {
+            assert_eq!(stored_window_title("  Normal title  "), "  Normal title  ");
+            assert_eq!(stored_window_title("[#] Only prefix"), "[#] Only prefix");
+            assert_eq!(stored_window_title("Only suffix [#]"), "Only suffix [#]");
+            assert_eq!(stored_window_title("Game [#] title"), "Game [#] title");
+        }
+
+        #[test]
         fn updates_latest_title_only_for_a_single_running_window() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             insert_game(&mut db, &flag, r"C:\Games\Å\game.exe", "Original").unwrap();
@@ -1233,6 +1495,47 @@ CREATE TABLE game_erogamescape_links (
             assert_eq!(result.games.len(), 1);
             assert_eq!(result.games[0].title.as_deref(), Some("Game"));
             assert!(result.incomplete);
+        }
+
+        #[test]
+        fn running_game_paths_distinguish_sandbox_installs_but_share_host_installs() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let host = insert_game(&mut db, &flag, r"C:\Games\host.exe", "Host")
+                .unwrap()
+                .unwrap();
+            let box_a = insert_game(
+                &mut db,
+                &flag,
+                r"C:\Sandbox\User\BoxA\drive\C\Games\game.exe",
+                "Box A",
+            )
+            .unwrap()
+            .unwrap();
+            let box_b = insert_game(
+                &mut db,
+                &flag,
+                r"C:\Sandbox\User\BoxB\drive\C\Games\game.exe",
+                "Box B",
+            )
+            .unwrap()
+            .unwrap();
+            let processes = [
+                processes::ProcessInfo { id: 1, name: "host.exe".into() },
+                processes::ProcessInfo { id: 2, name: "game.exe".into() },
+            ];
+            let result = find_running_games(read_games(&db).unwrap(), &processes, |id| {
+                match id {
+                    1 => Ok(r"C:\Games\host.exe".into()),
+                    2 => Ok(r"C:\Sandbox\User\BoxA\drive\C\Games\game.exe".into()),
+                    _ => unreachable!(),
+                }
+            })
+            .unwrap();
+            let running: Vec<_> = result.games.iter().map(|game| &game.game_id).collect();
+            assert!(running.contains(&&host));
+            assert!(running.contains(&&box_a));
+            assert!(!running.contains(&&box_b));
+            assert!(!result.incomplete);
         }
 
         #[test]
@@ -2500,23 +2803,115 @@ pub(crate) async fn register_game(
     app: tauri::AppHandle,
     exe_path: String,
     title: String,
+    process_id: Option<u32>,
+    allow_unverified: Option<bool>,
 ) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
-        use tauri::Manager;
-        let state = app.state::<crate::erogamescape::ErogamescapeState>();
-        let _operation = state.coordinator.begin_operation()?;
-        let id = storage::register(&app, &exe_path, &title)?;
-        notify_game_data_changed(&app);
-        crate::running_games::request_refresh(&app);
-        Ok(id)
+        tauri::async_runtime::spawn_blocking(move || {
+            use tauri::Manager;
+            let state = app.state::<crate::erogamescape::ErogamescapeState>();
+            let _operation = state.coordinator.begin_operation()?;
+            let config = app.state::<crate::settings::SettingsState>().get()?.sandboxie;
+            let sandboxie = if config.enabled {
+                let detected = (|| -> Result<Option<launcher_storage::SandboxieConfiguration>, String> {
+                    let pid = process_id.ok_or("Window process is unavailable")?;
+                    let current = crate::windows::executable_path(pid)
+                        .map_err(|error| format!("Failed to inspect window process: {error:?}"))?;
+                    if !same_executable(&current, &exe_path)? {
+                        return Err("Window process executable has changed".into());
+                    }
+                    let api = crate::sandboxie::Sandboxie::connect(config.install_dir.as_deref())?;
+                    let result = api.inspect_process(pid, &current)?;
+                    let current_after = crate::windows::executable_path(pid)
+                        .map_err(|error| format!("Failed to recheck window process: {error:?}"))?;
+                    if !same_executable(&current_after, &exe_path)? {
+                        return Err("Window process executable has changed".into());
+                    }
+                    Ok(result.map(|process| launcher_storage::SandboxieConfiguration {
+                        box_name: Some(process.box_name),
+                        virtual_executable_path: process.virtual_executable_path,
+                    }))
+                })();
+                match detected {
+                    Ok(result) => result,
+                    Err(error) => {
+                        eprintln!("Failed to inspect Sandboxie window: {error}");
+                        if allow_unverified.unwrap_or(false) {
+                            None
+                        } else {
+                            return Err("sandboxie_detection_error".to_owned());
+                        }
+                    }
+                }
+            } else {
+                None
+            };
+            let id = storage::register(&app, &exe_path, &title, sandboxie.as_ref())?;
+            notify_game_data_changed(&app);
+            crate::running_games::request_refresh(&app);
+            Ok(id)
+        })
+        .await
+        .map_err(|error| {
+            eprintln!("Game registration task failed: {error}");
+            "database_error".to_owned()
+        })?
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (app, exe_path, title);
+        let _ = (app, exe_path, title, process_id, allow_unverified);
         Err("unsupported_platform".to_owned())
     }
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub(crate) async fn get_game_sandboxie_settings(
+    app: tauri::AppHandle,
+    game_id: String,
+) -> Result<launcher_storage::GameSandboxieSettings, String> {
+    launcher_storage::get(&app, &game_id).map_err(|error| {
+        eprintln!("Failed to load game Sandboxie settings: {error}");
+        "database_error".to_owned()
+    })?.ok_or_else(|| "not_found".to_owned())
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub(crate) async fn set_game_sandboxie_settings(
+    app: tauri::AppHandle,
+    game_id: String,
+    enabled: bool,
+    box_name: Option<String>,
+    virtual_executable_path: String,
+    expected_enabled: bool,
+) -> Result<(), String> {
+    let settings = launcher_storage::SandboxieConfiguration { box_name, virtual_executable_path };
+    match launcher_storage::set(&app, &game_id, enabled, &settings, expected_enabled) {
+        Ok(launcher_storage::SetResult::Updated) => {
+            crate::running_games::request_refresh(&app);
+            Ok(())
+        }
+        Ok(launcher_storage::SetResult::NotFound) => Err("not_found".to_owned()),
+        Ok(launcher_storage::SetResult::Changed) => Err("sandboxie_settings_changed".to_owned()),
+        Err(error) => {
+            eprintln!("Failed to save game Sandboxie settings: {error}");
+            Err("sandboxie_settings_error".to_owned())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub(crate) async fn show_game_in_sandboxie(app: tauri::AppHandle, game_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || launch::show_game_in_sandboxie(&app, &game_id))
+        .await
+        .map_err(|error| {
+            eprintln!("Sandboxie Explorer task failed: {error}");
+            "sandboxie_launch_error".to_owned()
+        })?
 }
 
 #[tauri::command]

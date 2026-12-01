@@ -215,7 +215,22 @@
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out"
   },
+  "sandboxieNotices": {
+    "unavailable": "Sandboxie integration is temporarily paused because its required files could not be verified. Check the Sandboxie installation folder in settings.",
+    "statusError": "Could not check Sandboxie game status.",
+    "actionError": "Could not update the Sandboxie settings for this game.",
+    "switchTitle": "Sandboxie game detected",
+    "switchDescription": "Sandboxie data for \"{{title}}\" was found in {{boxes}}. Switch this game to Sandboxie launch?",
+    "multipleBoxes": "Sandboxie data for \"{{title}}\" was found in multiple boxes: {{boxes}}. Choose a box before switching.",
+    "apply": "Apply",
+    "confirmTitle": "Switch launch mode?",
+    "confirmDescription": "Changing launch modes may make the game's data or changes unavailable in the other mode. Continue?",
+    "confirm": "Switch launch mode"
+  },
   "home": {
+    "sandboxieDetectionTitle": "Sandboxie detection failed",
+    "sandboxieDetectionDescription": "Could not determine whether this game uses Sandboxie. Registering it as a normal game may run it outside Sandboxie. Continue?",
+    "sandboxieRegisterNormal": "Register as a normal game",
     "title": "Home",
     "runningGamesTitle": "Running games",
     "showGameLabel": "Show window",
@@ -271,6 +286,8 @@
     "unsupportedPlatform": "Window listing is only available on Windows."
   },
   "games": {
+    "sandboxieDisabled": "Sandboxie is disabled globally. Enable it in game launch settings before launching this game.",
+    "sandboxieLaunchError": "Could not launch this game in Sandboxie.",
     "title": "Games",
     "unknownTitle": "Unknown title",
     "loading": "Loading games.",
@@ -313,6 +330,28 @@
     "backgroundMuteLoadError": "Could not load per-game automatic mute settings.",
     "backgroundMuteSaveError": "Could not save per-game automatic mute settings.",
     "globalBackgroundMuteLoadError": "Could not load the global automatic mute settings.",
+    "sandboxie": {
+      "title": "Sandboxie settings",
+      "enabled": "Launch this game in Sandboxie",
+      "inherit": "Use the global default box",
+      "box": "Box name",
+      "boxInherited": "The box name cannot be changed while using the default box. To specify a box for this game, turn off the default box option.",
+      "path": "Virtual executable path",
+      "pathDescription": "Use this setting to correct the automatically detected virtual executable path if it is incorrect. Specify the path inside Sandboxie that corresponds to the registered game's executable.\nBox and path settings are retained when disabled.",
+      "globalDisabled": "Sandboxie is disabled globally. Enable it in game launch settings to launch this game.",
+      "loadError": "Could not load this game's Sandboxie settings.",
+      "globalLoadError": "Could not load global Sandboxie settings.",
+      "invalidPath": "Enter a virtual executable path to enable Sandboxie.",
+      "invalidBox": "Enter a box name or use the default box.",
+      "saveError": "Could not save this game's Sandboxie settings.",
+      "discardAndClose": "Discard unsaved changes and close",
+      "changedError": "The game's launch settings changed elsewhere. Close and reopen this screen.",
+      "show": "Show game in Sandboxie",
+      "showError": "Could not show the game in Sandboxie.",
+      "confirmTitle": "Switch to normal launch?",
+      "confirmDescription": "The game will run outside Sandboxie. Data and changes inside the sandbox may not be available in normal mode. Your Sandboxie settings will be retained.",
+      "confirm": "Switch to normal launch"
+    },
     "backgroundMute": {
       "enabledLabel": "Mute in the background",
       "inherit": "Follow global settings",
@@ -361,6 +400,16 @@
     },
     "launch": {
       "title": "Game launch",
+      "sandboxie": {
+        "title": "Sandboxie",
+        "description": "Allow games configured for Sandboxie to launch in a sandbox. Disabled by default.",
+        "installDir": "Sandboxie installation folder",
+        "installDirDescription": "Leave empty to detect automatically, or enter the absolute path to the Sandboxie installation folder containing SbieDll.dll and Start.exe.",
+        "defaultBox": "Default box name",
+        "invalidBox": "Enter a default box name.",
+        "loadError": "Could not load Sandboxie settings.",
+        "saveError": "Could not save Sandboxie settings. Check the installation folder and box name."
+      },
       "backgroundMute": {
         "title": "Automatically mute in the background",
         "description": "Mute the game after it has been inactive for the specified delay.",

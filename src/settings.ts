@@ -34,6 +34,12 @@ export type BackgroundMuteSettings = {
   delaySeconds: number;
 };
 
+export type SandboxieSettings = {
+  enabled: boolean;
+  installDir: string | null;
+  defaultBox: string;
+};
+
 type SaveKey =
   | keyof UiSettings
   | "tray"
@@ -41,13 +47,16 @@ type SaveKey =
   | "playtime"
   | "gamePlaytimeMode"
   | "backgroundMute"
-  | "gameBackgroundMute";
+  | "gameBackgroundMute"
+  | "sandboxie"
+  | "gameSandboxie";
 type SettingsSnapshot = {
   values: UiSettings;
   trayEnabled: boolean | null;
   windowsStartup: WindowsStartupStatus;
   playtime: PlaytimeSettings;
   backgroundMute: BackgroundMuteSettings;
+  sandboxie: SandboxieSettings | null;
   saving: Partial<Record<SaveKey, number>>;
 };
 type SaveNotice = { id: number; message: string };
@@ -57,6 +66,7 @@ let notices: SaveNotice[] = [];
 let nextNoticeId = 0;
 const listeners = new Set<() => void>();
 let pending: Promise<void> = Promise.resolve();
+let sandboxieLoad: Promise<boolean> | null = null;
 
 function notify() {
   for (const listener of listeners) listener();
@@ -68,7 +78,7 @@ function subscribe(listener: () => void) {
 }
 
 export async function initializeSettings() {
-  const [values, trayEnabled, playtime, backgroundMute, windowsStartup] = await Promise.all([
+  const [values, trayEnabled, playtime, backgroundMute, windowsStartup, sandboxie] = await Promise.all([
     invoke<UiSettings>("get_ui_settings"),
     invoke<boolean>("get_tray_enabled"),
     invoke<PlaytimeSettings>("get_playtime_settings"),
@@ -77,8 +87,12 @@ export async function initializeSettings() {
       console.error("Failed to load Windows startup settings:", error);
       return { available: true, enabled: null };
     }),
+    invoke<SandboxieSettings>("get_sandboxie_settings").catch((error: unknown) => {
+      console.error("Failed to load Sandboxie settings:", error);
+      return null;
+    }),
   ]);
-  snapshot = { values, trayEnabled, windowsStartup, playtime, backgroundMute, saving: {} };
+  snapshot = { values, trayEnabled, windowsStartup, playtime, backgroundMute, sandboxie, saving: {} };
 }
 
 export function getUiSettings(): UiSettings {
@@ -207,6 +221,33 @@ export function setBackgroundMuteSettings(backgroundMute: BackgroundMuteSettings
     snapshot = { ...snapshot, backgroundMute };
     notify();
   }, "settings.launch.backgroundMute.saveError");
+}
+
+export function refreshSandboxieSettings(): Promise<boolean> {
+  if (sandboxieLoad) return sandboxieLoad;
+  sandboxieLoad = (async () => {
+    try {
+      const sandboxie = await invoke<SandboxieSettings>("get_sandboxie_settings");
+      snapshot = { ...snapshot, sandboxie };
+      notify();
+      return true;
+    } catch (error) {
+      console.error("Failed to load Sandboxie settings:", error);
+      return false;
+    } finally {
+      sandboxieLoad = null;
+    }
+  })();
+  return sandboxieLoad;
+}
+
+export function setSandboxieSettings(sandboxie: SandboxieSettings): Promise<boolean> {
+  if (isSettingSaving("sandboxie")) return Promise.resolve(false);
+  return trackSettingsSave("sandboxie", async () => {
+    await invoke("set_sandboxie_settings", { settings: sandboxie });
+    snapshot = { ...snapshot, sandboxie };
+    notify();
+  }, "settings.launch.sandboxie.saveError");
 }
 
 export function updateUiSetting<K extends keyof UiSettings>(

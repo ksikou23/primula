@@ -36,6 +36,7 @@ test("queued updates use the latest saved value and retain saving state", async 
           if (command === "get_windows_startup_status") return { available: true, enabled: false };
           if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
           if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
+          if (command === "get_sandboxie_settings") return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
           if (command === "set_ui_setting" && args.setting) {
             if (first) {
               first = false;
@@ -76,6 +77,7 @@ test("running priority stays unchanged on save failure and survives reload after
           if (command === "get_windows_startup_status") return { available: true, enabled: false };
           if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
           if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
+          if (command === "get_sandboxie_settings") return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
           if (command === "set_ui_setting" && args?.setting.key === "prioritizeRunningGames") {
             if (fail) throw new Error("write failed");
             saved.prioritizeRunningGames = args.setting.value;
@@ -110,6 +112,7 @@ test("failed saves remain visible until dismissed and do not block later saves",
           if (command === "get_windows_startup_status") return { available: true, enabled: false };
           if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
           if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
+          if (command === "get_sandboxie_settings") return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
           if (command === "set_ui_setting" && failures > 0) {
             failures -= 1;
             throw new Error("write failed");
@@ -147,6 +150,7 @@ test("changing the sort resets the saved direction without changing it on failur
           if (command === "get_windows_startup_status") return { available: true, enabled: false };
           if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
           if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
+          if (command === "get_sandboxie_settings") return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
           if (command === "set_ui_setting" && args) {
             if (fail) throw new Error("write failed");
             writes.push(args.setting);

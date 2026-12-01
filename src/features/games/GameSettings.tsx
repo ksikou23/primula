@@ -10,6 +10,7 @@ import { isSettingSaving, trackSettingsSave, useSettingsSnapshot } from "@/setti
 import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
 import { GameBackgroundMuteSettings, type GameBackgroundMuteOverride, type GameBackgroundMuteSettingsHandle } from "./GameBackgroundMuteSettings";
 import { GamePlaytimeMode } from "./GamePlaytimeMode";
+import { GameSandboxieSettings } from "./GameSandboxieSettings";
 import { ErogamescapeLinkDialog } from "./ErogamescapeLinkDialog";
 import { gameRegistrationEvents } from "./gameRegistrationEvents";
 import type { PlaytimeGame, PlaytimeMode } from "../playtime/playtime";
@@ -29,7 +30,7 @@ export function GameSettings({ gameId, title, onDeleted, onLinkChanged, onBrandC
   const [playtimeError, setPlaytimeError] = useState(false);
   const [muteError, setMuteError] = useState(false);
   const [globalError, setGlobalError] = useState(false);
-  const [dialog, setDialog] = useState<"playtime" | "mute" | "link" | null>(null);
+  const [dialog, setDialog] = useState<"playtime" | "mute" | "link" | "sandboxie" | null>(null);
   const muteSettings = useRef<GameBackgroundMuteSettingsHandle>(null);
   const [playtimeSaveError, setPlaytimeSaveError] = useState(false);
   const [muteSaveError, setMuteSaveError] = useState(false);
@@ -130,6 +131,9 @@ export function GameSettings({ gameId, title, onDeleted, onLinkChanged, onBrandC
               <Menu.Item className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted" onClick={() => setDialog("mute")}>
                 {t("games.backgroundMute.enabledLabel")}
               </Menu.Item>
+              <Menu.Item className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted" onClick={() => setDialog("sandboxie")}>
+                {t("games.sandboxie.title")}
+              </Menu.Item>
               <Menu.Item className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted" onClick={() => setDialog("link")}>
                 {t("erogamescape.linkTitle")}
               </Menu.Item>
@@ -177,6 +181,7 @@ export function GameSettings({ gameId, title, onDeleted, onLinkChanged, onBrandC
       </Dialog.Root>
       {dialog === "link" && <ErogamescapeLinkDialog gameId={gameId}
         onChanged={onLinkChanged} onClose={() => { setDialog(null); onLinkChanged(); }} />}
+      {dialog === "sandboxie" && <GameSandboxieSettings gameId={gameId} onClose={() => setDialog(null)} />}
       <AlertDialog.Root open={confirm} onOpenChange={(open) => { if (!open && !deletingRef.current) setConfirm(false); }}>
         <AlertDialog.Portal>
           <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />

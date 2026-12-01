@@ -58,6 +58,7 @@ vi.mock("../../src/features/games/useGameTitlesChanged", () => ({
 vi.mock("../../src/features/games/runningGames", () => ({ useRunningGames: () => ({ status: "loaded", gameIds: new Set() }) }));
 vi.mock("@/settings", () => ({
   useSettingsSnapshot: () => ({ playtime: { displayDays: false, displayFormat: "colon" } }),
+  refreshSandboxieSettings: async () => true,
 }));
 vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => <div>cover</div> }));
 vi.mock("../../src/features/games/GameSettings", () => ({ GameSettings: ({ onBrandChange }: {
