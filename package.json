@@ -6,8 +6,8 @@
   "scripts": {
     "predev": "node scripts/copy-kuromoji-dict.mjs",
     "dev": "vite",
-    "prebuild": "node scripts/copy-kuromoji-dict.mjs",
-    "build": "tsc && vite build",
+    "build": "pnpm tauri build",
+    "build:frontend": "node scripts/copy-kuromoji-dict.mjs && tsc && vite build",
     "test": "node --test tests/*.test.ts && vitest run tests/ui && cargo test --manifest-path src-tauri/Cargo.toml",
     "preview": "vite preview",
     "tauri": "tauri"
