@@ -1,0 +1,6 @@
+dist
+src-tauri
+primula-remote
+public/kuromoji-dict
+public/third-party-notices.txt
+pnpm-lock.yaml
