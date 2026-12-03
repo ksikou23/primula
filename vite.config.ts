@@ -76,8 +76,8 @@ export default defineConfig(() => ({
         }
       : undefined,
     watch: {
-      // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      // 3. tell Vite to ignore Rust sources and build outputs
+      ignored: ["**/src-tauri/**", "**/primula-remote/target/**"],
     },
   },
 }));

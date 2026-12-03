@@ -1,0 +1,1387 @@
+use futures_util::StreamExt;
+use gst::prelude::*;
+use gst_plugin_webrtc_signalling::server::async_tungstenite::{
+    tokio::connect_async,
+    tungstenite::{
+        Message,
+        client::IntoClientRequest,
+        http::{HeaderValue, header},
+    },
+};
+use gstreamer as gst;
+#[cfg(windows)]
+use gstreamer_webrtc::{WebRTCDataChannel, WebRTCDataChannelState};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, SocketAddrV4, TcpStream},
+    path::Path,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+const HOST: &str = "primula.example.ts.net";
+const ORIGIN: &str = "https://primula.example.ts.net";
+
+fn add_pwa_assets(assets: &Path) {
+    for (name, body) in [
+        ("manifest.webmanifest", r#"{"display":"standalone"}"#),
+        ("remote-icon-192.png", "icon-192"),
+        ("remote-icon-512.png", "icon-512"),
+    ] {
+        std::fs::write(assets.join(name), body).unwrap();
+    }
+}
+
+struct TestServer {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: BufReader<std::process::ChildStdout>,
+    port: u16,
+}
+
+impl TestServer {
+    fn start(path: &Path) -> Self {
+        Self::start_mode(path, "--tailscale-auth-check", &[])
+    }
+
+    fn start_mode(path: &Path, mode: &str, extra_args: &[&str]) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_primula-remote"))
+            .arg(mode)
+            .arg(ORIGIN)
+            .arg(path)
+            .arg("0")
+            .args(extra_args)
+            .env("GST_DEBUG", "webrtc-signaller:7")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0);
+        let ready: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(ready["event"], "ready");
+        assert!(ready.get("token").is_none());
+        let port = u16::try_from(ready["port"].as_u64().unwrap()).unwrap();
+        Self {
+            child,
+            input: Some(input),
+            output,
+            port,
+        }
+    }
+
+    fn parent(&mut self, command: Value) -> Value {
+        let input = self.input.as_mut().unwrap();
+        writeln!(input, "{command}").unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn stop(mut self, secrets: &[&str]) {
+        drop(self.input.take());
+        let status = self.child.wait().unwrap();
+        assert!(status.success());
+        let mut stderr = String::new();
+        self.child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        assert!(
+            !stderr.contains("Bearer "),
+            "signalling credential was logged"
+        );
+        for secret in secrets {
+            assert!(!stderr.contains(secret), "authentication secret was logged");
+        }
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+struct HttpResponse {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl HttpResponse {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+fn request(port: u16, path: &str, headers: &[(&str, &str)], body: &str) -> HttpResponse {
+    request_method(port, "POST", path, headers, body)
+}
+
+fn request_method(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> HttpResponse {
+    let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+    let mut stream = TcpStream::connect_timeout(&address.into(), Duration::from_secs(5)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    )
+    .unwrap();
+    for (name, value) in headers {
+        write!(stream, "{name}: {value}\r\n").unwrap();
+    }
+    write!(stream, "\r\n{body}").unwrap();
+    stream.flush().unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).unwrap();
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let headers = lines
+        .map(|line| {
+            let (name, value) = line.split_once(':').unwrap();
+            (name.to_owned(), value.trim().to_owned())
+        })
+        .collect();
+    HttpResponse {
+        status,
+        headers,
+        body: body.to_owned(),
+    }
+}
+
+#[test]
+fn client_assets_allow_navigation_without_origin_but_not_untrusted_requests() {
+    let directory = tempfile::tempdir().unwrap();
+    let assets = directory.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    for (name, body) in [
+        ("remote.html", "<html>client</html>"),
+        ("remote.js", "client();"),
+        ("remote.css", "body{}"),
+    ] {
+        std::fs::write(assets.join(name), body).unwrap();
+    }
+    add_pwa_assets(&assets);
+    let path = directory.path().join("devices.sqlite3");
+    let server = TestServer::start_mode(
+        &path,
+        "--tailscale-synthetic-check",
+        &[assets.to_str().unwrap()],
+    );
+    let headers = [("Host", HOST), ("X-Forwarded-Proto", "https")];
+    for (path, body, content_type) in [
+        ("/", "<html>client</html>", "text/html; charset=utf-8"),
+        ("/remote.js", "client();", "text/javascript; charset=utf-8"),
+        ("/remote.css", "body{}", "text/css; charset=utf-8"),
+        ("/manifest.webmanifest", r#"{"display":"standalone"}"#, "application/manifest+json"),
+        ("/remote-icon-192.png", "icon-192", "image/png"),
+        ("/remote-icon-512.png", "icon-512", "image/png"),
+    ] {
+        let response = request_method(server.port, "GET", path, &headers, "");
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, body);
+        assert_eq!(response.header("content-type"), Some(content_type));
+        assert_eq!(response.header("cache-control"), Some("no-store"));
+        let csp = response.header("content-security-policy").unwrap();
+        assert!(csp.contains("script-src 'self'"));
+        assert!(csp.contains("manifest-src 'self'"));
+        assert!(csp.contains("img-src 'self'"));
+        assert!(csp.contains("wss://primula.example.ts.net"));
+    }
+    let invalid_origin = [
+        ("Host", HOST),
+        ("X-Forwarded-Proto", "https"),
+        ("Origin", "https://attacker.example"),
+    ];
+    for path in ["/", "/manifest.webmanifest", "/remote-icon-192.png", "/remote-icon-512.png"] {
+        assert_eq!(request_method(server.port, "GET", path, &invalid_origin, "").status, 403);
+    }
+    assert_eq!(
+        request(server.port, "/api/session", &headers, "{}").status,
+        403
+    );
+    assert_eq!(
+        request_method(server.port, "GET", "/other", &trusted_headers(), "").status,
+        404
+    );
+    server.stop(&[]);
+}
+
+fn trusted_headers() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("Host", HOST),
+        ("Origin", ORIGIN),
+        ("X-Forwarded-Proto", "https"),
+        ("Content-Type", "application/json"),
+    ]
+}
+
+fn pair_test_device(server: &mut TestServer) -> (String, String, String) {
+    let begin = server.parent(json!({ "action": "begin" }));
+    let pin = begin["data"]["pin"].as_str().unwrap().to_owned();
+    let body = json!({ "pin": pin, "name": "Phone" }).to_string();
+    let paired = request(server.port, "/api/pair", &trusted_headers(), &body);
+    assert_eq!(paired.status, 200);
+    let cookie = paired
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let device: Value = serde_json::from_str(&paired.body).unwrap();
+    (
+        pin,
+        cookie,
+        device["device"]["id"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[test]
+fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_requests() {
+    let directory = tempfile::tempdir().unwrap();
+    let assets = directory.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    for (name, body) in [("remote.html", "client"), ("remote.js", "script"), ("remote.css", "style")] {
+        std::fs::write(assets.join(name), body).unwrap();
+    }
+    add_pwa_assets(&assets);
+    let mut server = TestServer::start_mode(
+        &directory.path().join("devices.sqlite3"),
+        "--tailscale-pairing-server",
+        &[assets.to_str().unwrap()],
+    );
+    assert_eq!(request(server.port, "/api/games", &trusted_headers(), r#"{"offset":0}"#).status, 401);
+    assert_eq!(request(server.port, "/api/games/thumbnail", &trusted_headers(), r#"{"gameId":"registered-id"}"#).status, 401);
+    assert_eq!(request(server.port, "/api/stream/prepare", &trusted_headers(), r#"{"gameId":"registered-id"}"#).status, 401);
+    for (path, body) in [
+        ("/api/game/exit/prepare", "{}"),
+        ("/api/game/exit/close", r#"{"targetId":"target"}"#),
+        ("/api/game/exit/terminate", r#"{"targetId":"target"}"#),
+    ] {
+        assert_eq!(request(server.port, path, &trusted_headers(), body).status, 401);
+    }
+    let (pin, cookie, device_id) = pair_test_device(&mut server);
+    let port = server.port;
+    let invalid = {
+        let mut headers = trusted_headers();
+        headers.push(("Cookie", &cookie));
+        request(port, "/api/games/launch", &headers, r#"{"gameId":"x","path":"C:\\bad.exe"}"#)
+    };
+    assert_eq!(invalid.status, 422);
+    let mut headers = trusted_headers();
+    headers.push(("Cookie", &cookie));
+    assert_eq!(request(port, "/api/game/exit/terminate", &headers, r#"{"targetId":"target","pid":123}"#).status, 422);
+
+    let send = |path: &'static str, body: &'static str| {
+        let cookie = cookie.clone();
+        std::thread::spawn(move || {
+            let mut headers = trusted_headers();
+            headers.push(("Cookie", &cookie));
+            request(port, path, &headers, body)
+        })
+    };
+    let first = send("/api/games", r#"{"offset":20}"#);
+    let second = send("/api/games/launch", r#"{"gameId":"registered-id"}"#);
+    let mut events = Vec::new();
+    for _ in 0..2 {
+        let mut line = String::new();
+        assert_ne!(server.output.read_line(&mut line).unwrap(), 0);
+        let event: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(event["event"], "client_request");
+        assert!(event.get("cookie").is_none());
+        events.push(event);
+    }
+    for event in events.iter().rev() {
+        let id = event["id"].as_u64().unwrap();
+        assert_eq!(server.parent(json!({"action":"client_claim","id":id}))["ok"], true);
+        let data = if event["request"]["action"] == "games" {
+            assert_eq!(event["request"]["offset"], 20);
+            json!({"games": [], "more": false, "streamGameId": "registered-id"})
+        } else {
+            assert_eq!(event["request"]["game_id"], "registered-id");
+            json!({})
+        };
+        assert_eq!(server.parent(json!({"action":"client_complete","id":id,"ok":true,"data":data}))["ok"], true);
+    }
+    assert_eq!(serde_json::from_str::<Value>(&first.join().unwrap().body).unwrap(), json!({"games": [], "more": false, "streamGameId": "registered-id"}));
+    assert_eq!(serde_json::from_str::<Value>(&second.join().unwrap().body).unwrap(), json!({}));
+
+    let thumbnail = send("/api/games/thumbnail", r#"{"gameId":"registered-id"}"#);
+    let mut line = String::new();
+    server.output.read_line(&mut line).unwrap();
+    let event: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(event["request"], json!({"action":"thumbnail","game_id":"registered-id"}));
+    assert_eq!(server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"], true);
+    assert_eq!(server.parent(json!({"action":"client_complete","id":event["id"],"ok":true,"data":{"image":null}}))["ok"], true);
+    assert_eq!(serde_json::from_str::<Value>(&thumbnail.join().unwrap().body).unwrap(), json!({"image":null}));
+
+    let prepare = send("/api/stream/prepare", r#"{"gameId":"registered-id"}"#);
+    let mut line = String::new();
+    server.output.read_line(&mut line).unwrap();
+    let event: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(event["request"], json!({"action":"prepare_stream","game_id":"registered-id","confirmation":null}));
+    assert_eq!(server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"], true);
+    assert_eq!(server.parent(json!({"action":"client_complete","id":event["id"],"ok":true,"data":{"status":"stopped"}}))["ok"], true);
+    assert_eq!(serde_json::from_str::<Value>(&prepare.join().unwrap().body).unwrap(), json!({"status":"stopped"}));
+
+    for (path, body, expected, reply) in [
+        ("/api/game/exit/prepare", "{}", json!({"action":"prepare_terminate"}), json!({"targetId":"target","title":"Game"})),
+        ("/api/game/exit/close", r#"{"targetId":"target"}"#, json!({"action":"close_game","target_id":"target"}), json!({})),
+        ("/api/game/exit/terminate", r#"{"targetId":"target"}"#, json!({"action":"terminate","target_id":"target"}), json!({})),
+    ] {
+        let response = send(path, body);
+        let mut line = String::new();
+        server.output.read_line(&mut line).unwrap();
+        let event: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(event["request"], expected);
+        assert_eq!(server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"], true);
+        assert_eq!(server.parent(json!({"action":"client_complete","id":event["id"],"ok":true,"data":reply}))["ok"], true);
+        assert_eq!(serde_json::from_str::<Value>(&response.join().unwrap().body).unwrap(), reply);
+    }
+
+    let waiting = send("/api/stream/start", r#"{"gameId":"registered-id"}"#);
+    let mut line = String::new();
+    server.output.read_line(&mut line).unwrap();
+    let event: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"], true);
+    assert_eq!(
+        server.parent(json!({"action":"client_complete","id":event["id"],"ok":false,"error":"window_not_found"}))["ok"],
+        true
+    );
+    let response = waiting.join().unwrap();
+    assert_eq!(response.status, 409);
+    assert_eq!(serde_json::from_str::<Value>(&response.body).unwrap(), json!({"error":"window_not_found"}));
+
+    let pending = send("/api/games", r#"{"offset":0}"#);
+    let mut line = String::new();
+    server.output.read_line(&mut line).unwrap();
+    let event: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(server.parent(json!({"action":"revoke","id":device_id}))["ok"], true);
+    assert_eq!(server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"], false);
+    assert_eq!(pending.join().unwrap().status, 409);
+    let mut headers = trusted_headers();
+    headers.push(("Cookie", &cookie));
+    assert_eq!(request(port, "/api/games", &headers, r#"{"offset":0}"#).status, 401);
+    server.stop(&[&pin, cookie.split_once('=').unwrap().1]);
+}
+
+#[test]
+fn pairing_server_works_without_a_game_and_keeps_registered_devices() {
+    let directory = tempfile::tempdir().unwrap();
+    let assets = directory.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    for (name, body) in [
+        ("remote.html", "client"),
+        ("remote.js", "script"),
+        ("remote.css", "style"),
+    ] {
+        std::fs::write(assets.join(name), body).unwrap();
+    }
+    add_pwa_assets(&assets);
+    let path = directory.path().join("devices.sqlite3");
+    let mut server = TestServer::start_mode(
+        &path,
+        "--tailscale-pairing-server",
+        &[assets.to_str().unwrap()],
+    );
+    assert_eq!(
+        server.parent(json!({ "action": "stream_status" }))["data"],
+        json!({ "active": false, "error": null })
+    );
+    assert_eq!(
+        server.parent(json!({ "action": "start_stream", "hwnd": 0, "pid": 0 }))["ok"],
+        false
+    );
+    assert_eq!(
+        server.parent(json!({ "action": "start_synthetic" }))["ok"],
+        false
+    );
+    assert_eq!(
+        server.parent(json!({ "action": "stop_stream" }))["ok"],
+        true
+    );
+    assert_eq!(
+        request_method(
+            server.port,
+            "GET",
+            "/",
+            &[("Host", HOST), ("X-Forwarded-Proto", "https")],
+            ""
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        request(server.port, "/api/session", &trusted_headers(), "{}").status,
+        401
+    );
+    let pin_response = server.parent(json!({ "action": "begin" }));
+    let pin = pin_response["data"]["pin"].as_str().unwrap();
+    let paired = request(
+        server.port,
+        "/api/pair",
+        &trusted_headers(),
+        &json!({ "pin": pin, "name": "Phone" }).to_string(),
+    );
+    assert_eq!(paired.status, 200);
+    let body: Value = serde_json::from_str(&paired.body).unwrap();
+    assert_eq!(body["streamAvailable"], false);
+    let cookie = paired
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let token = cookie.split_once('=').unwrap().1;
+    let device_id = body["device"]["id"].as_str().unwrap();
+    let mut headers = trusted_headers();
+    headers.push(("Cookie", &cookie));
+    let session = request(server.port, "/api/session", &headers, "{}");
+    assert_eq!(session.status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&session.body).unwrap()["streamAvailable"],
+        false
+    );
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let error = connect_async(websocket_request(server.port, &cookie)).await.unwrap_err();
+        assert!(matches!(error,
+            gst_plugin_webrtc_signalling::server::async_tungstenite::tungstenite::Error::Http(response)
+                if response.status().as_u16() == 503
+        ));
+    });
+    server.stop(&[pin, token]);
+
+    let mut server = TestServer::start_mode(
+        &path,
+        "--tailscale-pairing-server",
+        &[assets.to_str().unwrap()],
+    );
+    assert_eq!(
+        request(server.port, "/api/session", &headers, "{}").status,
+        200
+    );
+    assert_eq!(
+        server.parent(json!({ "action": "revoke", "id": device_id }))["ok"],
+        true
+    );
+    assert_eq!(
+        request(server.port, "/api/session", &headers, "{}").status,
+        401
+    );
+    server.stop(&[token]);
+}
+
+#[test]
+#[ignore = "takes over 60 seconds to verify managed server lifetime"]
+fn pairing_server_remains_available_past_diagnostic_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let assets = directory.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    for (name, body) in [
+        ("remote.html", "client"),
+        ("remote.js", "script"),
+        ("remote.css", "style"),
+    ] {
+        std::fs::write(assets.join(name), body).unwrap();
+    }
+    add_pwa_assets(&assets);
+    let path = directory.path().join("devices.sqlite3");
+    let mut server = TestServer::start_mode(
+        &path,
+        "--tailscale-pairing-server",
+        &[assets.to_str().unwrap()],
+    );
+    std::thread::sleep(Duration::from_secs(62));
+    let (pin, cookie, _) = pair_test_device(&mut server);
+    let mut headers = trusted_headers();
+    headers.push(("Cookie", &cookie));
+    assert_eq!(
+        request(server.port, "/api/session", &headers, "{}").status,
+        200
+    );
+    server.stop(&[&pin, cookie.split_once('=').unwrap().1]);
+}
+
+fn websocket_request(
+    port: u16,
+    cookie: &str,
+) -> gst_plugin_webrtc_signalling::server::async_tungstenite::tungstenite::http::Request<()> {
+    let url = format!("ws://127.0.0.1:{port}/ws");
+    let mut request = url.as_str().into_client_request().unwrap();
+    let headers = request.headers_mut();
+    headers.insert(header::HOST, HeaderValue::from_static(HOST));
+    headers.insert(header::ORIGIN, HeaderValue::from_static(ORIGIN));
+    headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+    headers.insert(header::COOKIE, HeaderValue::from_str(cookie).unwrap());
+    request
+}
+
+async fn wait_for_producer(port: u16, cookie: &str) {
+    let url = format!("ws://127.0.0.1:{port}/ws");
+    let mut request = url.as_str().into_client_request().unwrap();
+    let headers = request.headers_mut();
+    headers.insert(header::HOST, HeaderValue::from_static(HOST));
+    headers.insert(header::ORIGIN, HeaderValue::from_static(ORIGIN));
+    headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+    headers.insert(header::COOKIE, HeaderValue::from_str(cookie).unwrap());
+    let (mut listener, _) = connect_async(request).await.unwrap();
+    let welcome = listener.next().await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(welcome.to_text().unwrap()).unwrap()["type"],
+        "welcome"
+    );
+    listener
+        .send(Message::text(
+            r#"{"type":"setPeerStatus","roles":["listener"]}"#,
+        ))
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "producer did not register"
+        );
+        listener
+            .send(Message::text(r#"{"type":"list"}"#))
+            .await
+            .unwrap();
+        let message = tokio::time::timeout(Duration::from_secs(3), listener.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if !message.is_text() {
+            continue;
+        }
+        let message: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+        if message["type"] == "list"
+            && message["producers"]
+                .as_array()
+                .is_some_and(|peers| !peers.is_empty())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    listener.close(None).await.unwrap();
+}
+
+struct TestPipeline(gst::Pipeline);
+
+impl Drop for TestPipeline {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.set_state(gst::State::Null) {
+            eprintln!("Failed to stop receiver: {error}");
+        }
+    }
+}
+
+fn receiver(port: u16, cookie: &str) -> (TestPipeline, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    gst::init().unwrap();
+    let pipeline = gst::parse::launch(
+        "webrtcsrc name=receiver connect-to-first-producer=true stun-server=\"\" \
+         receiver.video_0 ! queue ! video/x-raw ! fakesink name=video_check signal-handoffs=true sync=false \
+         receiver.audio_0 ! queue ! audio/x-raw ! fakesink name=audio_check signal-handoffs=true sync=false",
+    )
+    .unwrap()
+    .downcast::<gst::Pipeline>()
+    .unwrap();
+    let pipeline = TestPipeline(pipeline);
+    let receiver = pipeline.0.by_name("receiver").unwrap();
+    let signaller = receiver.property::<gst::glib::Object>("signaller");
+    signaller.set_property("uri", format!("ws://127.0.0.1:{port}/ws"));
+    signaller.set_property(
+        "headers",
+        gst::Structure::builder("headers")
+            .field("Host", HOST)
+            .field("Origin", ORIGIN)
+            .field("X-Forwarded-Proto", "https")
+            .field("Cookie", cookie)
+            .build(),
+    );
+    let video = Arc::new(AtomicUsize::new(0));
+    let audio = Arc::new(AtomicUsize::new(0));
+    for (name, count) in [
+        ("video_check", video.clone()),
+        ("audio_check", audio.clone()),
+    ] {
+        pipeline
+            .0
+            .by_name(name)
+            .unwrap()
+            .connect("handoff", false, move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+                None
+            });
+    }
+    (pipeline, video, audio)
+}
+
+fn wait_for_media(pipeline: &gst::Pipeline, video: &AtomicUsize, audio: &AtomicUsize) {
+    let bus = pipeline.bus().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while video.load(Ordering::Relaxed) < 10 || audio.load(Ordering::Relaxed) < 10 {
+        assert!(
+            Instant::now() < deadline,
+            "media reception timed out: video={} audio={}",
+            video.load(Ordering::Relaxed),
+            audio.load(Ordering::Relaxed)
+        );
+        if let Some(message) = bus.timed_pop_filtered(
+            gst::ClockTime::from_mseconds(100),
+            &[gst::MessageType::Error, gst::MessageType::Eos],
+        ) {
+            panic!("receiver stopped: {message:?}");
+        }
+    }
+}
+
+#[test]
+fn another_viewer_requires_confirmation_and_receives_switch_notice() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut server = TestServer::start_mode(
+        &directory.path().join("devices.sqlite3"), "--tailscale-managed-synthetic-check", &[],
+    );
+    let (pin_a, cookie_a, _) = pair_test_device(&mut server);
+    let (pin_b, cookie_b, device_b) = pair_test_device(&mut server);
+    assert_eq!(server.parent(json!({ "action": "start_synthetic" }))["ok"], true);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let mut socket_request = websocket_request(server.port, &cookie_a);
+        socket_request.headers_mut().insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("primula-v1"));
+        let (mut viewer, response) = connect_async(socket_request).await.unwrap();
+        assert_eq!(response.headers()[header::SEC_WEBSOCKET_PROTOCOL], "primula-v1");
+        let identity: Value = serde_json::from_str(viewer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(identity["type"], "primulaSession");
+        let stream_id = identity["streamId"].as_str().unwrap();
+        let pending = server.parent(json!({ "action": "stop_stream_for_switch", "device_id": device_b }));
+        assert_eq!(pending["data"]["status"], "confirmation_required");
+        let confirmation = pending["data"]["confirmation"].as_str().unwrap();
+        let switched = server.parent(json!({ "action": "stop_stream_for_switch", "device_id": device_b, "confirmation": confirmation }));
+        assert_eq!(switched["data"]["status"], "stopped");
+        let notice = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(message)) = viewer.next().await {
+                if message.is_text() {
+                    let value: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                    if value["type"] == "primulaStreamEnded" { return value; }
+                }
+            }
+            panic!("switch notice was not delivered");
+        }).await.unwrap();
+        assert_eq!(notice["reason"], "switched");
+        assert_eq!(server.parent(json!({ "action": "start_synthetic" }))["ok"], true);
+        let mut headers = trusted_headers();
+        headers.push(("Cookie", &cookie_a));
+        let status: Value = serde_json::from_str(&request(server.port, "/api/session", &headers, "{}").body).unwrap();
+        assert!(status["switchedStreamIds"].as_array().unwrap().iter().any(|id| id == stream_id));
+    });
+    server.stop(&[&pin_a, &pin_b, cookie_a.split_once('=').unwrap().1, cookie_b.split_once('=').unwrap().1]);
+}
+
+#[test]
+fn managed_stream_restarts_without_restarting_authenticated_server() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("devices.sqlite3");
+    let mut server = TestServer::start_mode(&path, "--tailscale-managed-synthetic-check", &[]);
+    let (pin, cookie, _) = pair_test_device(&mut server);
+    let token = cookie.split_once('=').unwrap().1;
+    let mut headers = trusted_headers();
+    headers.push(("Cookie", &cookie));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    for iteration in 0..2 {
+        assert_eq!(
+            serde_json::from_str::<Value>(
+                &request(server.port, "/api/session", &headers, "{}").body
+            )
+            .unwrap()["streamAvailable"],
+            false
+        );
+        assert_eq!(
+            server.parent(json!({ "action": "start_synthetic" }))["ok"],
+            true
+        );
+        assert_eq!(
+            server.parent(json!({ "action": "stream_status" }))["data"],
+            json!({ "active": true, "error": null })
+        );
+        assert_eq!(
+            server.parent(json!({ "action": "start_synthetic" }))["ok"],
+            false
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(
+                &request(server.port, "/api/session", &headers, "{}").body
+            )
+            .unwrap()["streamAvailable"],
+            true
+        );
+        runtime.block_on(wait_for_producer(server.port, &cookie));
+        let (pipeline, video, audio) = receiver(server.port, &cookie);
+        pipeline.0.set_state(gst::State::Playing).unwrap();
+        wait_for_media(&pipeline.0, &video, &audio);
+        runtime.block_on(async {
+            let (mut socket, _) = connect_async(websocket_request(server.port, &cookie))
+                .await
+                .unwrap();
+            socket.next().await.unwrap().unwrap();
+            assert_eq!(
+                server.parent(json!({ "action": "stop_stream" }))["ok"],
+                true
+            );
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(Ok(message)) = socket.next().await {
+                    if message.is_close() {
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        });
+        drop(pipeline);
+        assert_eq!(
+            server.parent(json!({ "action": "stream_status" }))["data"],
+            json!({ "active": false, "error": null }),
+            "iteration {iteration}"
+        );
+        assert_eq!(
+            request(server.port, "/api/session", &headers, "{}").status,
+            200
+        );
+    }
+    assert_eq!(
+        server.parent(json!({ "action": "start_synthetic" }))["ok"],
+        true
+    );
+    runtime.block_on(async {
+        let (mut socket, _) = connect_async(websocket_request(server.port, &cookie))
+            .await
+            .unwrap();
+        socket.next().await.unwrap().unwrap();
+        server.stop(&[&pin, token]);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(message)) = socket.next().await {
+                if message.is_close() {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[cfg(windows)]
+fn attach_input_channel(pipeline: &gst::Pipeline) -> std::sync::mpsc::Receiver<WebRTCDataChannel> {
+    let signaller = pipeline
+        .by_name("receiver")
+        .unwrap()
+        .property::<gst::glib::Object>("signaller");
+    let (channel_tx, channel_rx) = std::sync::mpsc::channel::<WebRTCDataChannel>();
+    signaller.connect("webrtcbin-ready", false, move |values| {
+        let webrtcbin = values[2].get::<gst::Element>().unwrap();
+        let channel_tx = channel_tx.clone();
+        webrtcbin.connect("on-data-channel", false, move |values| {
+            let channel = values[1].get::<WebRTCDataChannel>().unwrap();
+            if channel.label().as_deref() == Some("primula-input") {
+                let _ = channel_tx.send(channel);
+            }
+            None
+        });
+        None
+    });
+    channel_rx
+}
+
+#[cfg(windows)]
+fn wait_for_input_channel(
+    channel_rx: std::sync::mpsc::Receiver<WebRTCDataChannel>,
+) -> WebRTCDataChannel {
+    let channel = channel_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("input data channel was not received");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while channel.ready_state() != WebRTCDataChannelState::Open {
+        assert!(Instant::now() < deadline, "input data channel did not open");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    channel
+}
+
+#[test]
+fn pairing_through_proxy_requires_origin_and_persists_until_revoked() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("devices.sqlite3");
+    let mut server = TestServer::start(&path);
+    let headers = trusted_headers();
+    assert_eq!(server.parent(json!({ "action": "unknown" }))["ok"], false);
+    assert_eq!(
+        request(server.port, "/api/session", &headers, "{}").status,
+        401
+    );
+
+    let begin = server.parent(json!({ "action": "begin" }));
+    let pin = begin["data"]["pin"].as_str().unwrap();
+    let pair_body = json!({ "pin": pin, "name": "Phone" }).to_string();
+    for invalid_headers in [
+        vec![
+            ("Host", HOST),
+            ("Origin", "https://attacker.example"),
+            ("X-Forwarded-Proto", "https"),
+            ("Content-Type", "application/json"),
+        ],
+        vec![
+            ("Host", "localhost"),
+            ("Origin", ORIGIN),
+            ("X-Forwarded-Proto", "https"),
+            ("Content-Type", "application/json"),
+        ],
+        vec![
+            ("Host", HOST),
+            ("Origin", ORIGIN),
+            ("X-Forwarded-Proto", "http"),
+            ("Content-Type", "application/json"),
+        ],
+        vec![
+            ("Host", HOST),
+            ("X-Forwarded-Proto", "https"),
+            ("Content-Type", "application/json"),
+        ],
+        vec![
+            ("Host", HOST),
+            ("Origin", ORIGIN),
+            ("Origin", ORIGIN),
+            ("X-Forwarded-Proto", "https"),
+            ("Content-Type", "application/json"),
+        ],
+    ] {
+        assert_eq!(
+            request(server.port, "/api/pair", &invalid_headers, &pair_body).status,
+            403
+        );
+    }
+    let wrong_pin = if pin == "000000" { "000001" } else { "000000" };
+    let incorrect = json!({ "pin": wrong_pin, "name": "Phone" }).to_string();
+    assert_eq!(
+        request(server.port, "/api/pair", &headers, &incorrect).status,
+        403
+    );
+    let paired = request(server.port, "/api/pair", &headers, &pair_body);
+    assert_eq!(paired.status, 200);
+    assert_eq!(paired.header("cache-control"), Some("no-store"));
+    let set_cookie = paired.header("set-cookie").unwrap();
+    assert!(set_cookie.contains("Secure"));
+    assert!(set_cookie.contains("HttpOnly"));
+    assert!(set_cookie.contains("SameSite=Strict"));
+    assert!(set_cookie.contains("Path=/"));
+    assert!(!set_cookie.contains("Domain="));
+    let cookie = set_cookie.split(';').next().unwrap();
+    let token = cookie.split_once('=').unwrap().1;
+    assert!(!paired.body.contains(token));
+    assert!(!paired.body.contains(pin));
+    let device: Value = serde_json::from_str(&paired.body).unwrap();
+    let id = device["device"]["id"].as_str().unwrap();
+    assert_eq!(
+        request(server.port, "/api/pair", &headers, &pair_body).status,
+        403
+    );
+
+    let mut authenticated_headers = headers.clone();
+    authenticated_headers.push(("Cookie", cookie));
+    assert_eq!(
+        request(server.port, "/api/session", &authenticated_headers, "{}").status,
+        200
+    );
+    authenticated_headers.push(("Cookie", cookie));
+    assert_eq!(
+        request(server.port, "/api/session", &authenticated_headers, "{}").status,
+        401
+    );
+    let duplicate = format!("{cookie}; {cookie}");
+    let mut duplicate_headers = headers.clone();
+    duplicate_headers.push(("Cookie", &duplicate));
+    assert_eq!(
+        request(server.port, "/api/session", &duplicate_headers, "{}").status,
+        401
+    );
+    assert_eq!(
+        request(server.port, "/api/pair", &headers, &"x".repeat(2049)).status,
+        413
+    );
+    server.stop(&[pin, token]);
+
+    let mut server = TestServer::start(&path);
+    let mut headers = trusted_headers();
+    headers.push(("Cookie", cookie));
+    assert_eq!(
+        request(server.port, "/api/session", &headers, "{}").status,
+        200
+    );
+    assert_eq!(
+        server.parent(json!({ "action": "revoke", "id": id }))["ok"],
+        true
+    );
+    assert_eq!(
+        request(server.port, "/api/session", &headers, "{}").status,
+        401
+    );
+    let next = server.parent(json!({ "action": "begin" }));
+    let next_pin = next["data"]["pin"].as_str().unwrap();
+    let wrong = if next_pin == "000000" {
+        "000001"
+    } else {
+        "000000"
+    };
+    let incorrect = json!({ "pin": wrong, "name": "Phone" }).to_string();
+    for _ in 0..5 {
+        assert_eq!(
+            request(server.port, "/api/pair", &headers, &incorrect).status,
+            403
+        );
+    }
+    let correct = json!({ "pin": next_pin, "name": "Phone" }).to_string();
+    assert_eq!(
+        request(server.port, "/api/pair", &headers, &correct).status,
+        403
+    );
+    server.stop(&[pin, token, next_pin]);
+}
+
+#[test]
+fn registered_device_receives_media_and_revocation_ends_signalling() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("devices.sqlite3");
+    let mut server = TestServer::start_mode(&path, "--tailscale-synthetic-check", &[]);
+    let begin = server.parent(json!({ "action": "begin" }));
+    let pin = begin["data"]["pin"].as_str().unwrap();
+    let pair_body = json!({ "pin": pin, "name": "Phone" }).to_string();
+    let paired = request(server.port, "/api/pair", &trusted_headers(), &pair_body);
+    assert_eq!(paired.status, 200);
+    let cookie = paired
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let token = cookie.split_once('=').unwrap().1;
+    let device: Value = serde_json::from_str(&paired.body).unwrap();
+    assert_eq!(device["streamAvailable"], true);
+    let id = device["device"]["id"].as_str().unwrap();
+    let mut headers = trusted_headers();
+    headers.push(("Cookie", cookie));
+    let session = request(server.port, "/api/session", &headers, "{}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&session.body).unwrap()["streamAvailable"],
+        true
+    );
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let url = format!("ws://127.0.0.1:{}/ws", server.port);
+        let make_request = |origin: &str, cookie: Option<&str>, url: &str| {
+            let mut request = url.into_client_request().unwrap();
+            let headers = request.headers_mut();
+            headers.insert(header::HOST, HeaderValue::from_static(HOST));
+            headers.insert(header::ORIGIN, HeaderValue::from_str(origin).unwrap());
+            headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+            if let Some(cookie) = cookie {
+                headers.insert(header::COOKIE, HeaderValue::from_str(cookie).unwrap());
+            }
+            request
+        };
+        for (origin, cookie, url, expected) in [
+            (ORIGIN, None, url.clone(), 401),
+            ("https://attacker.example", Some(cookie), url.clone(), 403),
+            (ORIGIN, Some(cookie), format!("{url}?token=bad"), 400),
+        ] {
+            let error = connect_async(make_request(origin, cookie, &url)).await.unwrap_err();
+            match error {
+                gst_plugin_webrtc_signalling::server::async_tungstenite::tungstenite::Error::Http(response) => {
+                    assert_eq!(response.status().as_u16(), expected);
+                }
+                other => panic!("unexpected handshake failure: {other}"),
+            }
+        }
+        let (mut forbidden, _) = connect_async(make_request(ORIGIN, Some(cookie), &url)).await.unwrap();
+        forbidden.next().await.unwrap().unwrap();
+        forbidden.send(Message::text(r#"{"type":"setPeerStatus","roles":["producer"]}"#)).await.unwrap();
+        let closed = tokio::time::timeout(Duration::from_secs(5), forbidden.next()).await.unwrap();
+        assert!(matches!(closed, None | Some(Err(_)) | Some(Ok(Message::Close(_)))));
+
+        let mut sockets = Vec::new();
+        for _ in 0..8 {
+            let (mut socket, _) = connect_async(make_request(ORIGIN, Some(cookie), &url)).await.unwrap();
+            socket.next().await.unwrap().unwrap();
+            sockets.push(socket);
+        }
+        let error = connect_async(make_request(ORIGIN, Some(cookie), &url)).await.unwrap_err();
+        assert!(matches!(
+            error,
+            gst_plugin_webrtc_signalling::server::async_tungstenite::tungstenite::Error::Http(response)
+                if response.status().as_u16() == 503
+        ));
+        for mut socket in sockets {
+            socket.close(None).await.unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(5), socket.next()).await;
+        }
+
+        wait_for_producer(server.port, cookie).await;
+    });
+
+    let (pipeline, video, audio) = receiver(server.port, cookie);
+    pipeline.0.set_state(gst::State::Playing).unwrap();
+    wait_for_media(&pipeline.0, &video, &audio);
+    runtime.block_on(async {
+        let url = format!("ws://127.0.0.1:{}/ws", server.port);
+        let mut request = url.as_str().into_client_request().unwrap();
+        let headers = request.headers_mut();
+        headers.insert(header::HOST, HeaderValue::from_static(HOST));
+        headers.insert(header::ORIGIN, HeaderValue::from_static(ORIGIN));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        headers.insert(header::COOKIE, HeaderValue::from_str(cookie).unwrap());
+        let (mut socket, _) = connect_async(request).await.unwrap();
+        socket.next().await.unwrap().unwrap();
+        assert_eq!(
+            server.parent(json!({ "action": "revoke", "id": id }))["ok"],
+            true
+        );
+        let closed = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .unwrap();
+        assert!(matches!(
+            closed,
+            None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+        ));
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    let before = (video.load(Ordering::Relaxed), audio.load(Ordering::Relaxed));
+    std::thread::sleep(Duration::from_secs(2));
+    let after = (video.load(Ordering::Relaxed), audio.load(Ordering::Relaxed));
+    assert_eq!(before, after, "media continued after revocation");
+    pipeline.0.set_state(gst::State::Null).unwrap();
+    let mut headers = trusted_headers();
+    headers.push(("Cookie", cookie));
+    assert_eq!(
+        request(server.port, "/api/session", &headers, "{}").status,
+        401
+    );
+    server.stop(&[pin, token]);
+}
+
+#[test]
+#[ignore = "takes over 20 seconds to exercise the heartbeat timeout"]
+fn unresponsive_clients_release_signalling_slots() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("devices.sqlite3");
+    let mut server = TestServer::start_mode(&path, "--tailscale-synthetic-check", &[]);
+    let (pin, cookie, _) = pair_test_device(&mut server);
+    let token = cookie.split_once('=').unwrap().1;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut sockets = Vec::new();
+        for _ in 0..8 {
+            let (mut socket, _) = connect_async(websocket_request(server.port, &cookie))
+                .await
+                .unwrap();
+            socket.next().await.unwrap().unwrap();
+            sockets.push(socket);
+        }
+        let error = connect_async(websocket_request(server.port, &cookie)).await.unwrap_err();
+        assert!(matches!(
+            error,
+            gst_plugin_webrtc_signalling::server::async_tungstenite::tungstenite::Error::Http(response)
+                if response.status().as_u16() == 503
+        ));
+        tokio::time::sleep(Duration::from_secs(23)).await;
+        let (mut replacement, _) = connect_async(websocket_request(server.port, &cookie)).await.unwrap();
+        replacement.next().await.unwrap().unwrap();
+        replacement.close(None).await.unwrap();
+        drop(sockets);
+    });
+    server.stop(&[&pin, token]);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "takes over 60 seconds and requires PRIMULA_TEST_HWND and PRIMULA_TEST_PID"]
+fn managed_window_stream_and_signalling_continue_past_diagnostic_limit() {
+    let hwnd = std::env::var("PRIMULA_TEST_HWND").unwrap();
+    let pid = std::env::var("PRIMULA_TEST_PID").unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let assets = directory.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    for (name, body) in [
+        ("remote.html", "client"),
+        ("remote.js", "client"),
+        ("remote.css", "client"),
+    ] {
+        std::fs::write(assets.join(name), body).unwrap();
+    }
+    add_pwa_assets(&assets);
+    let mut diagnostic = TestServer::start_mode(
+        &directory.path().join("diagnostic.sqlite3"),
+        "--tailscale-synthetic-check",
+        &[],
+    );
+    let mut server = TestServer::start_mode(
+        &directory.path().join("managed.sqlite3"),
+        "--tailscale-window-server",
+        &[&hwnd, &pid, assets.to_str().unwrap()],
+    );
+    let (pin, cookie, id) = pair_test_device(&mut server);
+    let token = cookie.split_once('=').unwrap().1;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(wait_for_producer(server.port, &cookie));
+    let websocket_port = server.port;
+    let websocket_cookie = cookie.clone();
+    let websocket = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (mut socket, _) =
+                connect_async(websocket_request(websocket_port, &websocket_cookie))
+                    .await
+                    .unwrap();
+            socket.next().await.unwrap().unwrap();
+            socket
+                .send(Message::text(
+                    r#"{"type":"setPeerStatus","roles":["listener"]}"#,
+                ))
+                .await
+                .unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(63);
+            let mut pings = 0;
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => break,
+                    message = socket.next() => {
+                        match message.unwrap().unwrap() {
+                            Message::Ping(_) => pings += 1,
+                            Message::Text(_) | Message::Pong(_) => {}
+                            other => panic!("unexpected signalling frame: {other:?}"),
+                        }
+                    }
+                }
+            }
+            assert!(pings >= 5, "signalling heartbeats were not received");
+            socket
+                .send(Message::text(r#"{"type":"list"}"#))
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    match socket.next().await.unwrap().unwrap() {
+                        Message::Text(text) => {
+                            if serde_json::from_str::<Value>(&text).unwrap()["type"] == "list" {
+                                break;
+                            }
+                        }
+                        Message::Ping(_) | Message::Pong(_) => {}
+                        other => panic!("unexpected signalling frame: {other:?}"),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            socket.close(None).await.unwrap();
+        });
+    });
+    let (pipeline, video, audio) = receiver(server.port, &cookie);
+    pipeline.0.set_state(gst::State::Playing).unwrap();
+    wait_for_media(&pipeline.0, &video, &audio);
+    std::thread::sleep(Duration::from_secs(62));
+    assert!(
+        server.child.try_wait().unwrap().is_none(),
+        "managed server stopped"
+    );
+    assert!(
+        diagnostic.child.try_wait().unwrap().is_some(),
+        "diagnostic did not stop"
+    );
+    assert_eq!(server.parent(json!({ "action": "list" }))["ok"], true);
+    let before = (video.load(Ordering::Relaxed), audio.load(Ordering::Relaxed));
+    std::thread::sleep(Duration::from_secs(3));
+    let after = (video.load(Ordering::Relaxed), audio.load(Ordering::Relaxed));
+    assert!(after.0 > before.0 + 10, "video stopped after 60 seconds");
+    assert!(after.1 > before.1 + 10, "audio stopped after 60 seconds");
+    websocket.join().unwrap();
+    assert_eq!(
+        server.parent(json!({ "action": "revoke", "id": id }))["ok"],
+        true
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    let before = (video.load(Ordering::Relaxed), audio.load(Ordering::Relaxed));
+    std::thread::sleep(Duration::from_secs(2));
+    let after = (video.load(Ordering::Relaxed), audio.load(Ordering::Relaxed));
+    assert_eq!(before, after, "media continued after revocation");
+    pipeline.0.set_state(gst::State::Null).unwrap();
+    diagnostic.stop(&[]);
+    server.stop(&[&pin, token]);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires PRIMULA_TEST_HWND and PRIMULA_TEST_PID for a visible window"]
+fn registered_device_receives_window_media_and_input_until_revoked() {
+    let hwnd = std::env::var("PRIMULA_TEST_HWND").unwrap();
+    let pid = std::env::var("PRIMULA_TEST_PID").unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("devices.sqlite3");
+    let mut server = TestServer::start_mode(&path, "--tailscale-window-data-check", &[&hwnd, &pid]);
+    let begin = server.parent(json!({ "action": "begin" }));
+    let pin = begin["data"]["pin"].as_str().unwrap();
+    let paired = request(
+        server.port,
+        "/api/pair",
+        &trusted_headers(),
+        &json!({ "pin": pin, "name": "Phone" }).to_string(),
+    );
+    assert_eq!(paired.status, 200);
+    let cookie = paired
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let token = cookie.split_once('=').unwrap().1;
+    let device: Value = serde_json::from_str(&paired.body).unwrap();
+    let id = device["device"]["id"].as_str().unwrap();
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(wait_for_producer(server.port, cookie));
+
+    let (pipeline, video, audio) = receiver(server.port, cookie);
+    let channel_rx = attach_input_channel(&pipeline.0);
+    pipeline.0.set_state(gst::State::Playing).unwrap();
+    wait_for_media(&pipeline.0, &video, &audio);
+    let channel = wait_for_input_channel(channel_rx);
+    let (response_tx, response_rx) = std::sync::mpsc::channel();
+    channel.connect_on_message_string(move |_, message| {
+        if let Some(message) = message {
+            let _ = response_tx.send(message.to_owned());
+        }
+    });
+    for (command, expected) in [
+        (r#"{"action":"up"}"#, true),
+        (r#"{"action":"unknown"}"#, false),
+        (r#"{"action":"up"}"#, true),
+    ] {
+        channel.send_string_full(Some(command)).unwrap();
+        let response = response_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let response: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(response["ok"], expected);
+    }
+
+    assert_eq!(
+        server.parent(json!({ "action": "revoke", "id": id }))["ok"],
+        true
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    let before = (video.load(Ordering::Relaxed), audio.load(Ordering::Relaxed));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(
+        before,
+        (video.load(Ordering::Relaxed), audio.load(Ordering::Relaxed)),
+        "media continued after revocation"
+    );
+    if channel.send_string_full(Some(r#"{"action":"up"}"#)).is_ok() {
+        assert!(
+            response_rx.recv_timeout(Duration::from_secs(2)).is_err(),
+            "revoked input channel received a response"
+        );
+    }
+    pipeline.0.set_state(gst::State::Null).unwrap();
+
+    let begin = server.parent(json!({ "action": "begin" }));
+    let next_pin = begin["data"]["pin"].as_str().unwrap();
+    let next_device = request(
+        server.port,
+        "/api/pair",
+        &trusted_headers(),
+        &json!({ "pin": next_pin, "name": "Other phone" }).to_string(),
+    );
+    assert_eq!(next_device.status, 200);
+    let next_cookie = next_device
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let next_token = next_cookie.split_once('=').unwrap().1;
+    runtime.block_on(wait_for_producer(server.port, next_cookie));
+    let (next_pipeline, video, audio) = receiver(server.port, next_cookie);
+    let channel_rx = attach_input_channel(&next_pipeline.0);
+    next_pipeline.0.set_state(gst::State::Playing).unwrap();
+    wait_for_media(&next_pipeline.0, &video, &audio);
+    let channel = wait_for_input_channel(channel_rx);
+    let (response_tx, response_rx) = std::sync::mpsc::channel();
+    channel.connect_on_message_string(move |_, message| {
+        if let Some(message) = message {
+            let _ = response_tx.send(message.to_owned());
+        }
+    });
+    channel
+        .send_string_full(Some(r#"{"action":"up"}"#))
+        .unwrap();
+    let response: Value =
+        serde_json::from_str(&response_rx.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
+    assert_eq!(response["ok"], true);
+    next_pipeline.0.set_state(gst::State::Null).unwrap();
+    server.stop(&[pin, token, next_pin, next_token]);
+}

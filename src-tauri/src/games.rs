@@ -5,6 +5,8 @@ mod background_mute_storage;
 #[cfg(target_os = "windows")]
 mod launch;
 #[cfg(target_os = "windows")]
+pub(crate) use launch::{focus_remote_window, remote_game_window};
+#[cfg(target_os = "windows")]
 mod launcher_storage;
 #[cfg(target_os = "windows")]
 mod paths;
@@ -43,6 +45,77 @@ pub(crate) struct GameListItem {
     release_date: Option<String>,
     last_played_at: Option<String>,
     total_playtime_seconds: u64,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemoteGame {
+    game_id: String,
+    title: Option<String>,
+    running: Option<bool>,
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn remote_game_list(
+    app: &tauri::AppHandle,
+    offset: u32,
+    stream_game_id: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    use tauri::Manager;
+    let games = storage::list_for_display(app).map_err(|error| {
+        eprintln!("Failed to retrieve remote game list: {error}");
+        "database_error".to_owned()
+    })?;
+    let snapshot = app.state::<crate::running_games::RunningGamesMonitor>().snapshot()?;
+    let more = games.len() > offset as usize + 20;
+    let games: Vec<_> = games.into_iter().skip(offset as usize).take(20).map(|game| {
+        let running = match &snapshot {
+            crate::running_games::RunningGamesState::Loaded { result, .. } => {
+                if result.games.iter().any(|running| running.game_id == game.game_id) {
+                    Some(true)
+                } else if result.incomplete || result.uncertain_game_ids.contains(&game.game_id) {
+                    None
+                } else {
+                    Some(false)
+                }
+            }
+            _ => None,
+        };
+        let title = game.title.map(|title| {
+            let mut chars = title.chars();
+            let mut shortened: String = chars.by_ref().take(256).collect();
+            if chars.next().is_some() {
+                shortened.push('…');
+            }
+            shortened
+        });
+        RemoteGame { game_id: game.game_id, title, running }
+    }).collect();
+    Ok(serde_json::json!({ "games": games, "more": more, "streamGameId": stream_game_id }))
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn remote_launch_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
+    launch::launch_remote_game(app, game_id)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn remote_game_exists(app: &tauri::AppHandle, game_id: &str) -> Result<bool, String> {
+    storage::list(app).map(|games| games.iter().any(|game| game.game_id == game_id)).map_err(|error| {
+        eprintln!("Failed to retrieve remote game: {error}");
+        "database_error".to_owned()
+    })
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn remote_game_title(app: &tauri::AppHandle, game_id: &str) -> Result<Option<String>, String> {
+    let games = storage::list_for_display(app).map_err(|error| {
+        eprintln!("Failed to retrieve remote game title: {error}");
+        "database_error".to_owned()
+    })?;
+    let game = games.into_iter().find(|game| game.game_id == game_id).ok_or("not_found")?;
+    Ok(game.title.map(|title| title.chars().take(256).collect()))
 }
 
 #[derive(Clone, serde::Serialize)]

@@ -1,0 +1,934 @@
+use crate::pairing::{Device, PIN_LIFETIME, Pairing, PairingRejected};
+use crate::client_requests::{ClientAction, ClientRequests};
+use crate::signalling_proxy::{self, Upstream, UpstreamRegistry};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Request, State, WebSocketUpgrade},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
+use rusqlite::Connection;
+use serde::Deserialize;
+use std::{
+    error::Error,
+    fs::File,
+    io::{self, BufRead, IsTerminal, Read, Write},
+    net::{Ipv4Addr, SocketAddrV4, TcpListener},
+    path::Path,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+use tokio::{
+    runtime::Runtime,
+    sync::{Semaphore, broadcast},
+};
+use url::Url;
+
+const COOKIE_NAME: &str = "__Host-primula_device";
+const MAX_PARENT_COMMAND: u64 = 65_536;
+const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Lifetime {
+    Diagnostic,
+    Managed,
+}
+
+struct StaticAssets {
+    html: Bytes,
+    script: Bytes,
+    style: Bytes,
+    manifest: Bytes,
+    icon_192: Bytes,
+    icon_512: Bytes,
+}
+
+impl StaticAssets {
+    fn load(directory: &Path) -> Result<Self, Box<dyn Error>> {
+        fn read(path: &Path) -> Result<Bytes, Box<dyn Error>> {
+            let mut bytes = Vec::new();
+            File::open(path)?
+                .take(MAX_ASSET_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.is_empty() || bytes.len() as u64 > MAX_ASSET_BYTES {
+                return Err(format!("Invalid remote client asset: {}", path.display()).into());
+            }
+            Ok(bytes.into())
+        }
+        Ok(Self {
+            html: read(&directory.join("remote.html"))?,
+            script: read(&directory.join("remote.js"))?,
+            style: read(&directory.join("remote.css"))?,
+            manifest: read(&directory.join("manifest.webmanifest"))?,
+            icon_192: read(&directory.join("remote-icon-192.png"))?,
+            icon_512: read(&directory.join("remote-icon-512.png"))?,
+        })
+    }
+}
+
+#[derive(Clone)]
+struct AppState {
+    pairing: Arc<Mutex<Pairing>>,
+    origin: String,
+    host: String,
+    port: u16,
+    upstream: Arc<UpstreamRegistry>,
+    revoked: broadcast::Sender<String>,
+    sockets: Arc<Semaphore>,
+    assets: Option<Arc<StaticAssets>>,
+    lifetime: Lifetime,
+    client_requests: Arc<ClientRequests>,
+    client_requests_enabled: bool,
+}
+
+impl AppState {
+    fn new(pairing: Pairing, origin: &str) -> Result<Self, Box<dyn Error>> {
+        let url = Url::parse(origin)?;
+        let host = url.host_str().ok_or("HTTPS origin needs a hostname")?;
+        if url.scheme() != "https"
+            || !host.ends_with(".ts.net")
+            || host == ".ts.net"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.path() != "/"
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.port() == Some(0)
+        {
+            return Err("Expected a Tailscale HTTPS origin without a path".into());
+        }
+        Ok(Self {
+            pairing: Arc::new(Mutex::new(pairing)),
+            origin: url.origin().ascii_serialization(),
+            host: host.to_owned(),
+            port: url.port_or_known_default().ok_or("Missing HTTPS port")?,
+            upstream: Arc::new(UpstreamRegistry::default()),
+            revoked: broadcast::channel(64).0,
+            sockets: Arc::new(Semaphore::new(8)),
+            assets: None,
+            lifetime: Lifetime::Diagnostic,
+            client_requests: Arc::new(ClientRequests::default()),
+            client_requests_enabled: false,
+        })
+    }
+
+    fn accepts_headers(&self, headers: &HeaderMap, require_origin: bool) -> bool {
+        // These checks do not authenticate the proxy; only Serve should expose this loopback service.
+        fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+            let mut values = headers.get_all(name).iter();
+            let value = values.next()?.to_str().ok()?;
+            if values.next().is_some() {
+                return None;
+            }
+            Some(value)
+        }
+        let Some(host) = single(headers, "host")
+            .filter(|value| !value.contains('@'))
+            .and_then(|value| value.parse::<axum::http::uri::Authority>().ok())
+        else {
+            return false;
+        };
+        let port = match host.port() {
+            Some(_) => match host.port_u16() {
+                Some(port) => port,
+                None => return false,
+            },
+            None => 443,
+        };
+        let origin = single(headers, "origin");
+        let valid_origin = if require_origin {
+            origin == Some(self.origin.as_str())
+        } else {
+            !headers.contains_key(header::ORIGIN) || origin == Some(self.origin.as_str())
+        };
+        host.host().eq_ignore_ascii_case(&self.host)
+            && port == self.port
+            && valid_origin
+            && single(headers, "x-forwarded-proto") == Some("https")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacing_upstream_closes_existing_connections_and_keeps_authentication() {
+        use futures_util::StreamExt;
+        use gst_plugin_webrtc_signalling::server::async_tungstenite::{
+            tokio::connect_async,
+            tungstenite::{Error, Message, client::IntoClientRequest},
+        };
+
+        let first = crate::signalling::Signalling::start(0).unwrap();
+        let second = crate::signalling::Signalling::start(0).unwrap();
+        let pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
+        let state = AppState::new(pairing, "https://host.example.ts.net").unwrap();
+        let token = {
+            let mut pairing = state.pairing.lock().unwrap();
+            let pin = pairing.begin(Instant::now()).unwrap();
+            pairing.pair(&pin, "Phone", Instant::now()).unwrap().1
+        };
+        let upstream = |signalling: &crate::signalling::Signalling| Upstream {
+            port: signalling.port,
+            token: signalling.token().to_owned(),
+        };
+        state.upstream.replace(Some(upstream(&first))).unwrap();
+        let runtime = Runtime::new().unwrap();
+        runtime.block_on(async {
+            async fn assert_availability(state: &AppState, token: &str, expected: bool, reason: Option<&str>) {
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    header::COOKIE,
+                    HeaderValue::from_str(&format!("{COOKIE_NAME}={token}")).unwrap(),
+                );
+                let response = session(State(state.clone()), headers, Json(EmptyRequest {})).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(response.into_body(), 2048)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(body["streamAvailable"], expected);
+                assert_eq!(body["streamEndReason"], serde_json::json!(reason));
+            }
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let router = Router::new()
+                .route("/ws", get(signalling_socket))
+                .layer(middleware::from_fn_with_state(state.clone(), guard))
+                .with_state(state.clone());
+            let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let request = || {
+                let mut request = format!("ws://{address}/ws").into_client_request().unwrap();
+                let headers = request.headers_mut();
+                headers.insert(
+                    header::HOST,
+                    HeaderValue::from_static("host.example.ts.net"),
+                );
+                headers.insert(
+                    header::ORIGIN,
+                    HeaderValue::from_static("https://host.example.ts.net"),
+                );
+                headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+                headers.insert(
+                    header::COOKIE,
+                    HeaderValue::from_str(&format!("{COOKIE_NAME}={token}")).unwrap(),
+                );
+                request
+            };
+            let (mut socket, _) = connect_async(request()).await.unwrap();
+            assert_availability(&state, &token, true, None).await;
+            tokio::time::timeout(Duration::from_secs(5), socket.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            state.upstream.end(crate::signalling_proxy::StreamEndReason::WindowClosed).unwrap();
+            assert_availability(&state, &token, false, Some("window_closed")).await;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(Ok(message)) = socket.next().await {
+                    if matches!(message, Message::Close(_)) {
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            let error = connect_async(request()).await.unwrap_err();
+            assert!(matches!(error, Error::Http(response) if response.status().as_u16() == 503));
+            state.upstream.replace(Some(upstream(&second))).unwrap();
+            assert_availability(&state, &token, true, None).await;
+            let (mut replacement, _) = connect_async(request()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), replacement.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            state.upstream.replace(Some(upstream(&first))).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(Ok(message)) = replacement.next().await {
+                    if matches!(message, Message::Close(_)) {
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            let (mut switched, _) = connect_async(request()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), switched.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            switched.close(None).await.unwrap();
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn tailscale_origin_must_be_https_and_have_no_extra_components() {
+        for origin in [
+            "http://host.example.ts.net",
+            "https://example.com",
+            "https://host.example.ts.net/path",
+            "https://host.example.ts.net/?query=1",
+            "https://name@host.example.ts.net",
+            "https://host.example.ts.net:0",
+        ] {
+            let pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
+            assert!(AppState::new(pairing, origin).is_err(), "{origin}");
+        }
+        let pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
+        let state = AppState::new(pairing, "https://host.example.ts.net:8443").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::HOST,
+            HeaderValue::from_static("host.example.ts.net:8443"),
+        );
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://host.example.ts.net:8443"),
+        );
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert!(state.accepts_headers(&headers, true));
+        headers.insert(
+            header::HOST,
+            HeaderValue::from_static("name@host.example.ts.net:8443"),
+        );
+        assert!(!state.accepts_headers(&headers, true));
+        headers.insert(
+            header::HOST,
+            HeaderValue::from_static("host.example.ts.net:999999"),
+        );
+        assert!(!state.accepts_headers(&headers, true));
+    }
+}
+
+async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let static_request = request.method() == Method::GET
+        && matches!(request.uri().path(), "/" | "/remote.js" | "/remote.css"
+            | "/manifest.webmanifest" | "/remote-icon-192.png" | "/remote-icon-512.png");
+    let mut response = if state.accepts_headers(request.headers(), !static_request) {
+        next.run(request).await
+    } else {
+        (StatusCode::FORBIDDEN, "Invalid request origin").into_response()
+    };
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let csp = if static_request && state.assets.is_some() {
+        let websocket_origin = state.origin.replacen("https://", "wss://", 1);
+        HeaderValue::from_str(&format!(
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self' {websocket_origin}; media-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        ))
+        .expect("validated origin is a valid CSP header")
+    } else {
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'")
+    };
+    headers.insert(header::CONTENT_SECURITY_POLICY, csp);
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+async fn client_asset(State(state): State<AppState>, uri: Uri) -> Response {
+    let Some(assets) = &state.assets else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let (body, content_type) = match uri.path() {
+        "/" => (&assets.html, "text/html; charset=utf-8"),
+        "/remote.js" => (&assets.script, "text/javascript; charset=utf-8"),
+        "/remote.css" => (&assets.style, "text/css; charset=utf-8"),
+        "/manifest.webmanifest" => (&assets.manifest, "application/manifest+json"),
+        "/remote-icon-192.png" => (&assets.icon_192, "image/png"),
+        "/remote-icon-512.png" => (&assets.icon_512, "image/png"),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, content_type)], body.clone()).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairRequest {
+    pin: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyRequest {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GamesRequest {
+    offset: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GameRequest {
+    game_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrepareStreamRequest {
+    game_id: String,
+    confirmation: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExitGameRequest {
+    target_id: String,
+}
+
+fn server_error(error: impl std::fmt::Display) -> Response {
+    eprintln!("Remote authentication error: {error}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Authentication unavailable",
+    )
+        .into_response()
+}
+
+async fn pair(State(state): State<AppState>, Json(request): Json<PairRequest>) -> Response {
+    let available = match state.upstream.available() {
+        Ok(available) => available,
+        Err(error) => return server_error(error),
+    };
+    let result = {
+        let mut pairing = match state.pairing.lock() {
+            Ok(pairing) => pairing,
+            Err(error) => return server_error(error),
+        };
+        pairing.pair(&request.pin, &request.name, Instant::now())
+    };
+    match result {
+        Ok((device, token)) => {
+            let cookie = format!(
+                "{COOKIE_NAME}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000"
+            );
+            let Ok(cookie) = HeaderValue::from_str(&cookie) else {
+                return server_error("Invalid device cookie");
+            };
+            let mut response = Json(serde_json::json!({
+                "device": device, "streamAvailable": available
+            }))
+            .into_response();
+            response.headers_mut().insert(header::SET_COOKIE, cookie);
+            response
+        }
+        Err(error) if error.is::<PairingRejected>() => {
+            (StatusCode::FORBIDDEN, "Pairing failed").into_response()
+        }
+        Err(error) => server_error(error),
+    }
+}
+
+fn cookie_token(headers: &HeaderMap) -> Option<&str> {
+    let mut headers = headers.get_all(header::COOKIE).iter();
+    let cookie = headers.next()?.to_str().ok()?;
+    if headers.next().is_some() {
+        return None;
+    }
+    let mut matching = cookie.split(';').filter_map(|part| {
+        let (name, value) = part.trim().split_once('=')?;
+        (name == COOKIE_NAME).then_some(value)
+    });
+    let token = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    Some(token)
+}
+
+async fn session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(_request): Json<EmptyRequest>,
+) -> Response {
+    let Some(token) = cookie_token(&headers) else {
+        return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response();
+    };
+    let device: Option<Device> = match state.pairing.lock() {
+        Ok(pairing) => match pairing.authenticate(token) {
+            Ok(device) => device,
+            Err(error) => return server_error(error),
+        },
+        Err(error) => return server_error(error),
+    };
+    match device {
+        Some(device) => match state.upstream.session_info() {
+                Ok(info) => Json(serde_json::json!({
+                    "device": device, "streamAvailable": info.available, "streamEndReason": info.end_reason,
+                    "streamId": info.stream_id, "switchedStreamIds": info.switched
+                })).into_response(),
+                Err(error) => server_error(error),
+        },
+        None => (StatusCode::UNAUTHORIZED, "Not authenticated").into_response(),
+    }
+}
+
+async fn client_request(state: AppState, headers: HeaderMap, action: ClientAction) -> Response {
+    if !state.client_requests_enabled {
+        return (StatusCode::SERVICE_UNAVAILABLE, "Game management unavailable").into_response();
+    }
+    let Some(token) = cookie_token(&headers) else {
+        return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response();
+    };
+    let device = match state.pairing.lock() {
+        Ok(pairing) => match pairing.authenticate(token) {
+            Ok(Some(device)) => device,
+            Ok(None) => return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response(),
+            Err(error) => return server_error(error),
+        },
+        Err(error) => return server_error(error),
+    };
+    let (_guard, response) = match state.client_requests.submit(device.id, action) {
+        Ok(request) => request,
+        Err(error) => {
+            eprintln!("Failed to submit client request: {error}");
+            return (StatusCode::SERVICE_UNAVAILABLE, "Game management unavailable").into_response();
+        }
+    };
+    match tokio::time::timeout(Duration::from_secs(8), response).await {
+        Ok(Ok(Ok(result))) => Json(result).into_response(),
+        Ok(Ok(Err(error))) => (StatusCode::CONFLICT, Json(serde_json::json!({ "error": error }))).into_response(),
+        Ok(Err(_)) => (StatusCode::SERVICE_UNAVAILABLE, "Game management unavailable").into_response(),
+        Err(_) => (StatusCode::GATEWAY_TIMEOUT, "Request timed out; result may be unknown").into_response(),
+    }
+}
+
+async fn client_games(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<GamesRequest>) -> Response {
+    client_request(state, headers, ClientAction::Games { offset: request.offset }).await
+}
+
+async fn client_launch(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<GameRequest>) -> Response {
+    client_request(state, headers, ClientAction::Launch { game_id: request.game_id }).await
+}
+
+async fn client_thumbnail(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<GameRequest>) -> Response {
+    client_request(state, headers, ClientAction::Thumbnail { game_id: request.game_id }).await
+}
+
+async fn client_start_stream(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<GameRequest>) -> Response {
+    client_request(state, headers, ClientAction::StartStream { game_id: request.game_id }).await
+}
+
+async fn client_prepare_stream(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<PrepareStreamRequest>) -> Response {
+    client_request(state, headers, ClientAction::PrepareStream { game_id: request.game_id, confirmation: request.confirmation }).await
+}
+
+async fn client_stop_stream(State(state): State<AppState>, headers: HeaderMap, Json(_request): Json<EmptyRequest>) -> Response {
+    client_request(state, headers, ClientAction::StopStream {}).await
+}
+
+async fn client_prepare_game_exit(State(state): State<AppState>, headers: HeaderMap, Json(_request): Json<EmptyRequest>) -> Response {
+    client_request(state, headers, ClientAction::PrepareTerminate {}).await
+}
+
+async fn client_close_game(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<ExitGameRequest>) -> Response {
+    client_request(state, headers, ClientAction::CloseGame { target_id: request.target_id }).await
+}
+
+async fn client_terminate_game(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<ExitGameRequest>) -> Response {
+    client_request(state, headers, ClientAction::Terminate { target_id: request.target_id }).await
+}
+
+async fn signalling_socket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if uri.query().is_some() {
+        return (StatusCode::BAD_REQUEST, "Unexpected query").into_response();
+    }
+    let Some(token) = cookie_token(&headers) else {
+        return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response();
+    };
+    let (device_id, revoked) = {
+        let pairing = match state.pairing.lock() {
+            Ok(pairing) => pairing,
+            Err(error) => return server_error(error),
+        };
+        let device = match pairing.authenticate(token) {
+            Ok(Some(device)) => device,
+            Ok(None) => return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response(),
+            Err(error) => return server_error(error),
+        };
+        (device.id, state.revoked.subscribe())
+    };
+    let Ok(permit) = Arc::clone(&state.sockets).try_acquire_owned() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "Too many connections").into_response();
+    };
+    let subscription = match state.upstream.subscribe_viewer(&device_id) {
+        Ok(Some(upstream)) => upstream,
+        Ok(None) => return (StatusCode::SERVICE_UNAVAILABLE, "Signalling unavailable").into_response(),
+        Err(error) => return server_error(error),
+    };
+    let lifetime = state.lifetime;
+    let primula_protocol = headers.get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.split(',').any(|protocol| protocol.trim() == "primula-v1"));
+    upgrade
+        .protocols(["primula-v1"])
+        .max_message_size(65_536)
+        .max_frame_size(65_536)
+        .on_upgrade(move |socket| async move {
+            let _permit = permit;
+            let relay = signalling_proxy::relay(socket, subscription, revoked, device_id, primula_protocol);
+            match lifetime {
+                Lifetime::Diagnostic => {
+                    if tokio::time::timeout(Duration::from_secs(60), relay)
+                        .await
+                        .is_err()
+                    {
+                        eprintln!("Signalling connection expired");
+                    }
+                }
+                Lifetime::Managed => relay.await,
+            }
+        })
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum ParentCommand {
+    Begin {},
+    List {},
+    Revoke { id: String },
+    StartStream { hwnd: usize, pid: u32, owner_device_id: Option<String> },
+    StartSynthetic {},
+    StopStream {},
+    StopStreamForSwitch { device_id: String, confirmation: Option<String> },
+    StreamStatus {},
+    ClientClaim { id: u64 },
+    ClientComplete { id: u64, ok: bool, data: Option<serde_json::Value>, error: Option<String> },
+}
+
+pub(crate) struct StreamRequest {
+    command: ParentCommand,
+    reply: mpsc::Sender<Result<serde_json::Value, String>>,
+}
+
+fn read_parent(
+    state: AppState,
+    events: mpsc::Sender<Result<(), String>>,
+    stream_commands: Option<mpsc::Sender<StreamRequest>>,
+) {
+    let result = (|| -> Result<(), Box<dyn Error>> {
+        let stdin = io::stdin();
+        let mut input = stdin.lock();
+        loop {
+            let mut line = Vec::new();
+            let read = (&mut input)
+                .take(MAX_PARENT_COMMAND + 1)
+                .read_until(b'\n', &mut line)?;
+            if read == 0 {
+                return Ok(());
+            }
+            if read as u64 > MAX_PARENT_COMMAND {
+                return Err("Parent command exceeds size limit".into());
+            }
+            let result = serde_json::from_slice::<ParentCommand>(&line)
+                .map_err(|error| -> Box<dyn Error> { error.into() })
+                .and_then(|command| match command {
+                    ParentCommand::Begin {} => {
+                        let mut pairing =
+                            state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
+                        Ok(serde_json::json!({
+                            "pin": pairing.begin(Instant::now())?,
+                            "expires_in_seconds": PIN_LIFETIME.as_secs(),
+                        }))
+                    }
+                    ParentCommand::List {} => {
+                        let pairing = state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
+                        Ok(serde_json::json!({ "devices": pairing.list()? }))
+                    }
+                    ParentCommand::Revoke { id } => {
+                        let mut pairing =
+                            state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
+                        if !pairing.revoke(&id)? {
+                            return Err("Device not found".into());
+                        }
+                        let _ = state.revoked.send(id);
+                        Ok(serde_json::json!({}))
+                    }
+                    ParentCommand::ClientClaim { id } => {
+                        let device_id = state.client_requests.claim(id, |device_id| {
+                            let pairing = state.pairing.lock().map_err(|error| error.to_string())?;
+                            pairing.list().map(|devices| devices.iter().any(|device| device.id == device_id))
+                                .map_err(|error| error.to_string())
+                        })?;
+                        Ok(serde_json::json!({ "device_id": device_id }))
+                    }
+                    ParentCommand::ClientComplete { id, ok, data, error } => {
+                        let result = match (ok, data, error) {
+                            (true, Some(data), None) => Ok(data),
+                            (false, None, Some(error)) if !error.is_empty() => Err(error),
+                            _ => return Err("Invalid client response".into()),
+                        };
+                        state.client_requests.complete(id, result)?;
+                        Ok(serde_json::json!({}))
+                    }
+                    command @ (ParentCommand::StartStream { .. }
+                    | ParentCommand::StartSynthetic {}
+                    | ParentCommand::StopStream {}
+                    | ParentCommand::StopStreamForSwitch { .. }
+                    | ParentCommand::StreamStatus {}) => {
+                        let sender = stream_commands
+                            .as_ref()
+                            .ok_or("Stream management is unavailable")?;
+                        let (reply, response) = mpsc::channel();
+                        sender
+                            .send(StreamRequest { command, reply })
+                            .map_err(|_| "Stream manager stopped")?;
+                        response
+                            .recv()
+                            .map_err(|_| "Stream manager stopped")?
+                            .map_err(Into::into)
+                    }
+                });
+            let response = match result {
+                Ok(data) => serde_json::json!({ "ok": true, "data": data }),
+                Err(error) => serde_json::json!({ "ok": false, "error": error.to_string() }),
+            };
+            let stdout = io::stdout();
+            let mut output = stdout.lock();
+            serde_json::to_writer(&mut output, &response)?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+        }
+    })()
+    .map_err(|error| error.to_string());
+    let _ = events.send(result);
+}
+
+pub(crate) struct AuthServer {
+    runtime: Option<Runtime>,
+    events: mpsc::Receiver<Result<(), String>>,
+    upstream: Arc<UpstreamRegistry>,
+}
+
+impl AuthServer {
+    pub(crate) fn start(
+        origin: &str,
+        path: &Path,
+        port: u16,
+        upstream: Option<Upstream>,
+        assets: Option<&Path>,
+        lifetime: Lifetime,
+        stream_commands: Option<mpsc::Sender<StreamRequest>>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut state = AppState::new(Pairing::new(Connection::open(path)?)?, origin)?;
+        state.assets = assets.map(StaticAssets::load).transpose()?.map(Arc::new);
+        state.lifetime = lifetime;
+        state.client_requests_enabled = matches!(lifetime, Lifetime::Managed) && stream_commands.is_some();
+        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let (events_tx, events) = mpsc::channel();
+        let server = Self {
+            runtime: Some(runtime),
+            events,
+            upstream: Arc::clone(&state.upstream),
+        };
+        server.set_upstream(upstream)?;
+        {
+            let runtime = server.runtime.as_ref().expect("authentication runtime");
+            let _guard = runtime.enter();
+            let listener = tokio::net::TcpListener::from_std(listener)?;
+            let router = Router::new()
+                .route("/", get(client_asset))
+                .route("/remote.js", get(client_asset))
+                .route("/remote.css", get(client_asset))
+                .route("/manifest.webmanifest", get(client_asset))
+                .route("/remote-icon-192.png", get(client_asset))
+                .route("/remote-icon-512.png", get(client_asset))
+                .route("/api/pair", post(pair))
+                .route("/api/session", post(session))
+                .route("/api/games", post(client_games))
+                .route("/api/games/thumbnail", post(client_thumbnail))
+                .route("/api/games/launch", post(client_launch))
+                .route("/api/stream/prepare", post(client_prepare_stream))
+                .route("/api/stream/start", post(client_start_stream))
+                .route("/api/stream/stop", post(client_stop_stream))
+                .route("/api/game/exit/prepare", post(client_prepare_game_exit))
+                .route("/api/game/exit/close", post(client_close_game))
+                .route("/api/game/exit/terminate", post(client_terminate_game))
+                .route("/ws", get(signalling_socket))
+                .layer(DefaultBodyLimit::max(2048))
+                .layer(middleware::from_fn_with_state(state.clone(), guard))
+                .with_state(state.clone());
+            let server_events = events_tx.clone();
+            runtime.spawn(async move {
+                let permits = Arc::new(Semaphore::new(32));
+                loop {
+                    let (stream, _) = match listener.accept().await {
+                        Ok(connection) => connection,
+                        Err(error) => {
+                            let _ = server_events
+                                .send(Err(format!("Authentication listener failed: {error}")));
+                            return;
+                        }
+                    };
+                    let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+                        continue;
+                    };
+                    let service = TowerToHyperService::new(router.clone());
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let mut builder = http1::Builder::new();
+                        builder
+                            .keep_alive(false)
+                            .timer(TokioTimer::new())
+                            .header_read_timeout(Duration::from_secs(5))
+                            .max_buf_size(16_384);
+                        let connection = builder
+                            .serve_connection(TokioIo::new(stream), service)
+                            .with_upgrades();
+                        match tokio::time::timeout(Duration::from_secs(10), connection).await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => {
+                                eprintln!("Authentication connection failed: {error}")
+                            }
+                            Err(_) => eprintln!("Authentication connection timed out"),
+                        }
+                    });
+                }
+            });
+        }
+        {
+            let mut output = io::stdout().lock();
+            serde_json::to_writer(
+                &mut output,
+                &serde_json::json!({ "event": "ready", "port": port }),
+            )?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+        }
+        thread::spawn(move || read_parent(state, events_tx, stream_commands));
+        Ok(server)
+    }
+
+    pub(crate) fn set_upstream(&self, upstream: Option<Upstream>) -> Result<(), String> {
+        self.upstream.replace(upstream)
+    }
+
+    pub(crate) fn check(&self) -> Result<bool, Box<dyn Error>> {
+        match self.events.try_recv() {
+            Ok(Ok(())) => Ok(true),
+            Ok(Err(error)) => Err(error.into()),
+            Err(mpsc::TryRecvError::Disconnected) => Err("Authentication monitor stopped".into()),
+            Err(mpsc::TryRecvError::Empty) => Ok(false),
+        }
+    }
+}
+
+impl Drop for AuthServer {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+pub fn run(origin: &str, path: &Path, port: u16) -> Result<(), Box<dyn Error>> {
+    serve(origin, path, port, None, Lifetime::Diagnostic)
+}
+
+pub fn serve(
+    origin: &str,
+    path: &Path,
+    port: u16,
+    assets: Option<&Path>,
+    lifetime: Lifetime,
+) -> Result<(), Box<dyn Error>> {
+    serve_inner(origin, path, port, assets, lifetime, false)
+}
+
+pub fn serve_synthetic_diagnostic(
+    origin: &str,
+    path: &Path,
+    port: u16,
+) -> Result<(), Box<dyn Error>> {
+    serve_inner(origin, path, port, None, Lifetime::Diagnostic, true)
+}
+
+fn serve_inner(
+    origin: &str,
+    path: &Path,
+    port: u16,
+    assets: Option<&Path>,
+    lifetime: Lifetime,
+    allow_synthetic: bool,
+) -> Result<(), Box<dyn Error>> {
+    if io::stdout().is_terminal() {
+        return Err("Remote server requires a trusted parent process".into());
+    }
+    let (commands_tx, commands_rx) = mpsc::channel();
+    let server = AuthServer::start(
+        origin,
+        path,
+        port,
+        None,
+        assets,
+        lifetime,
+        Some(commands_tx),
+    )?;
+    let mut streams = crate::webrtc::StreamManager::new(Arc::clone(&server.upstream));
+    while !server.check()? {
+        while let Ok(request) = commands_rx.try_recv() {
+            let result = match request.command {
+                ParentCommand::StartStream { hwnd, pid, owner_device_id } => {
+                    #[cfg(windows)]
+                    {
+                        streams
+                            .start_window(hwnd, pid, owner_device_id)
+                            .map(|()| serde_json::json!({}))
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let _ = (hwnd, pid, owner_device_id);
+                        Err("Window streaming is only supported on Windows".to_owned())
+                    }
+                }
+                ParentCommand::StopStream {} => streams.stop().map(|()| serde_json::json!({})),
+                ParentCommand::StopStreamForSwitch { device_id, confirmation } => {
+                    streams.stop_for_switch(&device_id, confirmation.as_deref())
+                }
+                ParentCommand::StreamStatus {} => Ok(streams.status()),
+                ParentCommand::StartSynthetic {} if allow_synthetic => {
+                    streams.start_synthetic().map(|()| serde_json::json!({}))
+                }
+                ParentCommand::StartSynthetic {} => {
+                    Err("Synthetic streaming is only available in diagnostic mode".to_owned())
+                }
+                _ => Err("Invalid stream command".to_owned()),
+            };
+            if request.reply.send(result).is_err() {
+                return Err("Parent command response receiver stopped".into());
+            }
+        }
+        streams.check()?;
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}

@@ -30,7 +30,7 @@ pub(crate) struct RunningGamesMonitor {
 }
 
 impl RunningGamesMonitor {
-    fn snapshot(&self) -> Result<RunningGamesState, String> {
+    pub(crate) fn snapshot(&self) -> Result<RunningGamesState, String> {
         self.state
             .lock()
             .map(|snapshot| snapshot.clone())
@@ -199,17 +199,48 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     let tracker = Arc::new(Mutex::new(Tracker::new()));
     let refresh_tracker = Arc::clone(&tracker);
     let shutdown_handle = handle.clone();
+    #[cfg(debug_assertions)]
+    let mut first_refresh = true;
     let worker = MonitorWorker::start(
         REFRESH_INTERVAL,
         move || {
+            #[cfg(debug_assertions)]
+            let started = std::time::Instant::now();
             let result = games::list_running_games(&handle);
+            #[cfg(debug_assertions)]
+            if first_refresh {
+                eprintln!(
+                    "[startup/monitor] list running games: {:.1} ms",
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            #[cfg(all(debug_assertions, target_os = "windows"))]
+            let sandboxie_started = std::time::Instant::now();
             #[cfg(target_os = "windows")]
             if let Ok(ref running) = result {
                 games::sandboxie_monitor::refresh(&handle, &running.games);
             }
+            #[cfg(all(debug_assertions, target_os = "windows"))]
+            if first_refresh {
+                eprintln!(
+                    "[startup/monitor] Sandboxie refresh: {:.1} ms",
+                    sandboxie_started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            #[cfg(debug_assertions)]
+            let tracker_started = std::time::Instant::now();
             match refresh_tracker.lock() {
                 Ok(mut tracker) => tracker.refresh(&handle, &result, true),
                 Err(error) => eprintln!("Failed to lock playtime tracker: {error}"),
+            }
+            #[cfg(debug_assertions)]
+            if first_refresh {
+                eprintln!(
+                    "[startup/monitor] playtime refresh: {:.1} ms; total: {:.1} ms",
+                    tracker_started.elapsed().as_secs_f64() * 1000.0,
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+                first_refresh = false;
             }
             let state = match result {
                 Ok(result) => RunningGamesState::Loaded {

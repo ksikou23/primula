@@ -1162,6 +1162,59 @@ pub(crate) async fn get_cached_game_thumbnail(
     .map_err(|error| error.to_string())?
 }
 
+#[derive(Serialize)]
+pub(crate) struct RemoteThumbnail {
+    data: String,
+    source: Option<ThumbnailSource>,
+    wide: bool,
+}
+
+pub(crate) fn remote_cached_thumbnail(
+    app: &tauri::AppHandle,
+    game_id: &str,
+) -> Result<Option<RemoteThumbnail>, String> {
+    let path = cache_path(&cache_directory(app)?, game_id)?;
+    let Some(cache) = read_cache(&path)? else {
+        return Ok(None);
+    };
+    cache.image.map(|data| {
+        let (data, wide) = remote_thumbnail_image(&data)?;
+        Ok(RemoteThumbnail { data, source: cache.source, wide })
+    }).transpose()
+}
+
+fn remote_thumbnail_image(data: &str) -> Result<(String, bool), String> {
+    let (_, encoded) = data.split_once(";base64,").ok_or("Invalid cached thumbnail")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err("Cached thumbnail exceeds image size limit".to_owned());
+    }
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| error.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().map_err(|error| error.to_string())?;
+    let wide = image.width() >= image.height();
+    let image = image.thumbnail(160, 240).to_rgb8();
+    let mut output = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, 60)
+        .encode_image(&image)
+        .map_err(|error| error.to_string())?;
+    if output.len() > 40_000 {
+        return Err("Remote thumbnail exceeds size limit".to_owned());
+    }
+    Ok((format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(output)
+    ), wide))
+}
+
 #[tauri::command]
 pub(crate) async fn get_game_thumbnail(
     app: tauri::AppHandle,
@@ -1173,6 +1226,32 @@ pub(crate) async fn get_game_thumbnail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_thumbnail_is_resized_and_bounded_for_ipc() {
+        let image = image::RgbImage::from_fn(400, 600, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 80]));
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, ImageFormat::Png).unwrap();
+        let data = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.into_inner()));
+        let (result, wide) = remote_thumbnail_image(&data).unwrap();
+        assert!(!wide);
+        assert!(result.len() < 65_536);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(result.strip_prefix("data:image/jpeg;base64,").unwrap()).unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (160, 240));
+        let image = image::RgbImage::new(1000, 1001);
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, ImageFormat::Png).unwrap();
+        let data = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.into_inner()));
+        assert!(!remote_thumbnail_image(&data).unwrap().1);
+        let image = image::RgbImage::new(10, 10);
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, ImageFormat::Png).unwrap();
+        let data = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.into_inner()));
+        assert!(remote_thumbnail_image(&data).unwrap().1);
+        assert!(remote_thumbnail_image("invalid").is_err());
+    }
 
     fn invalidate_cache(
         directory: &std::path::Path,

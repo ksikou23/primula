@@ -21,6 +21,7 @@ it("reports game database initialization errors instead of showing the app", asy
     if (command === "get_audio_shutdown_status") return { shutdownFailed: true };
     if (command === "get_playtime_status") return { games: [], notices: [], shutdownFailed: false };
     if (command === "resolve_audio_shutdown") return;
+    if (command === "log_startup_timings") return;
     throw new Error(`Unexpected command: ${command}`);
   });
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -33,6 +34,9 @@ it("reports game database initialization errors instead of showing the app", asy
     expect(mocks.invoke).toHaveBeenCalledWith("check_game_database");
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("common.databaseLoadError");
     expect(container.textContent).not.toContain("App");
+    expect(mocks.invoke).toHaveBeenCalledWith("log_startup_timings", {
+      timings: expect.objectContaining({ outcome: "database_error", databaseCheckMs: expect.any(Number) }),
+    });
     const quit = Array.from(document.querySelectorAll("button"))
       .find((button) => button.textContent === "audio.quitAnyway");
     expect(quit).toBeDefined();

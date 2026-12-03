@@ -10,6 +10,8 @@ mod erogamescape;
 mod foreground;
 mod games;
 mod playtime;
+#[cfg(target_os = "windows")]
+pub mod remote_process;
 mod running_games;
 #[cfg(target_os = "windows")]
 mod sandboxie;
@@ -24,6 +26,56 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "windows")]
 use tauri::Manager;
+
+macro_rules! startup_step {
+    ($name:literal, $operation:expr) => {{
+        #[cfg(debug_assertions)]
+        let started = std::time::Instant::now();
+        let result = $operation;
+        #[cfg(debug_assertions)]
+        eprintln!(
+            "[startup/native] {}: {:.1} ms",
+            $name,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        result
+    }};
+}
+
+#[cfg(debug_assertions)]
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StartupOutcome {
+    Ready,
+    SettingsError,
+    DatabaseError,
+}
+
+#[cfg(debug_assertions)]
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FrontendStartupTimings {
+    time_origin_ms: f64,
+    module_loaded_ms: f64,
+    settings_ms: Option<f64>,
+    language_theme_ms: Option<f64>,
+    database_check_ms: Option<f64>,
+    game_data_ms: Option<f64>,
+    running_games_ms: Option<f64>,
+    app_committed_ms: Option<f64>,
+    outcome: StartupOutcome,
+}
+
+#[cfg(debug_assertions)]
+#[tauri::command]
+fn log_startup_timings(timings: FrontendStartupTimings) {
+    eprintln!(
+        "[startup/frontend] origin={:.0} ms, module={:.1} ms, settings={:?} ms, language_theme={:?} ms, database_check={:?} ms, game_data={:?} ms, running_games={:?} ms, app_commit={:?} ms, outcome={:?}",
+        timings.time_origin_ms, timings.module_loaded_ms, timings.settings_ms,
+        timings.language_theme_ms, timings.database_check_ms, timings.game_data_ms,
+        timings.running_games_ms, timings.app_committed_ms, timings.outcome,
+    );
+}
 
 #[cfg(not(target_os = "windows"))]
 #[tauri::command]
@@ -48,6 +100,18 @@ fn get_erogamescape_update_status() -> serde_json::Value {
 #[tauri::command]
 fn resolve_erogamescape_update_start() -> bool {
     true
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn get_remote_status() -> Result<Option<()>, String> {
+    Err("unsupported_platform".to_owned())
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn get_remote_startup_status() -> serde_json::Value {
+    serde_json::json!({ "starting": false, "error": null })
 }
 
 #[derive(Default)]
@@ -117,6 +181,16 @@ fn stop_before_exit<E>(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(debug_assertions)]
+    let startup_started = std::time::Instant::now();
+    #[cfg(debug_assertions)]
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(time) => eprintln!(
+            "[startup/native] run started: {} ms since Unix epoch",
+            time.as_millis()
+        ),
+        Err(error) => eprintln!("[startup/native] cannot read wall clock: {error}"),
+    }
     let builder = tauri::Builder::default();
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -132,37 +206,62 @@ pub fn run() {
     let mut shutdown = Shutdown::default();
     builder
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
-            settings::setup(app)?;
-            startup::setup(app)?;
-            games::setup_database(app);
+        .setup(move |app| {
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "[startup/native] setup started: {:.1} ms after run",
+                startup_started.elapsed().as_secs_f64() * 1000.0
+            );
+            startup_step!("settings", settings::setup(app))?;
+            startup_step!("show window", startup::setup(app))?;
+            startup_step!("game database", games::setup_database(app));
             #[cfg(target_os = "windows")]
-            erogamescape::setup(app)?;
+            startup_step!("erogamescape", erogamescape::setup(app))?;
             #[cfg(target_os = "windows")]
-            vndb::setup(app)?;
+            startup_step!("vndb", vndb::setup(app))?;
             #[cfg(target_os = "windows")]
-            erogamescape::thumbnail::setup(app)?;
-            tray::setup(app)?;
-            playtime::setup(app)?;
-            audio_notices::setup(app);
+            startup_step!("thumbnails", erogamescape::thumbnail::setup(app))?;
+            startup_step!("tray", tray::setup(app))?;
+            startup_step!("playtime", playtime::setup(app))?;
+            startup_step!("audio notices", audio_notices::setup(app));
+            #[cfg(target_os = "windows")]
+            app.manage(remote_process::RemoteSupervisor::default());
             #[cfg(target_os = "windows")]
             app.manage(games::sandboxie_monitor::SandboxieNotices::default());
             #[cfg(target_os = "windows")]
-            foreground::setup(app);
+            startup_step!("foreground monitor", foreground::setup(app));
             #[cfg(target_os = "windows")]
-            audio::setup(app)?;
-            running_games::setup(app)?;
+            startup_step!("audio", audio::setup(app))?;
+            startup_step!("running games monitor", running_games::setup(app))?;
             #[cfg(target_os = "windows")]
-            erogamescape::thumbnail::start(app.handle().clone());
+            startup_step!(
+                "remote startup",
+                remote_process::start_on_launch(app.handle().clone())
+            );
+            #[cfg(target_os = "windows")]
+            startup_step!(
+                "thumbnail worker",
+                erogamescape::thumbnail::start(app.handle().clone())
+            );
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "[startup/native] setup complete: {:.1} ms after run",
+                startup_started.elapsed().as_secs_f64() * 1000.0
+            );
             Ok(())
         })
         .on_window_event(tray::on_window_event)
         .invoke_handler(tauri::generate_handler![
+            #[cfg(debug_assertions)]
+            log_startup_timings,
             settings::get_ui_settings,
             settings::open_settings_folder,
             settings::set_ui_setting,
             settings::get_background_mute_settings,
             settings::set_background_mute_settings,
+            settings::get_remote_port,
+            settings::get_remote_settings,
+            settings::set_remote_port,
             settings::get_sandboxie_settings,
             settings::set_sandboxie_settings,
             settings::get_default_hidden_executables,
@@ -244,7 +343,31 @@ pub fn run() {
             audio_notices::resolve_audio_shutdown,
             running_games::refresh_running_games_for_update,
             running_games::get_running_games,
-            running_games::get_running_games_snapshot
+            running_games::get_running_games_snapshot,
+            #[cfg(target_os = "windows")]
+            remote_process::start_remote,
+            #[cfg(target_os = "windows")]
+            remote_process::set_remote_origin,
+            #[cfg(target_os = "windows")]
+            remote_process::get_remote_startup_status,
+            #[cfg(not(target_os = "windows"))]
+            get_remote_startup_status,
+            #[cfg(target_os = "windows")]
+            remote_process::get_remote_status,
+            #[cfg(not(target_os = "windows"))]
+            get_remote_status,
+            #[cfg(target_os = "windows")]
+            remote_process::stop_remote,
+            #[cfg(target_os = "windows")]
+            remote_process::start_remote_stream,
+            #[cfg(target_os = "windows")]
+            remote_process::stop_remote_stream,
+            #[cfg(target_os = "windows")]
+            remote_process::begin_remote_pairing,
+            #[cfg(target_os = "windows")]
+            remote_process::list_remote_devices,
+            #[cfg(target_os = "windows")]
+            remote_process::revoke_remote_device
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -336,6 +459,12 @@ pub fn run() {
                     },
                     move || {
                         #[cfg(target_os = "windows")]
+                        if let Err(error) =
+                            exit_app.state::<remote_process::RemoteSupervisor>().stop()
+                        {
+                            eprintln!("Failed to stop remote process: {error}");
+                        }
+                        #[cfg(target_os = "windows")]
                         erogamescape::thumbnail::stop(&exit_app);
                         exit_app.exit(code.unwrap_or(0))
                     },
@@ -365,6 +494,29 @@ mod tests {
     use std::cell::RefCell;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn frontend_startup_timings_accept_expected_reports() {
+        let report = serde_json::json!({
+            "timeOriginMs": 1.0,
+            "moduleLoadedMs": 2.0,
+            "settingsMs": 3.0,
+            "appCommittedMs": 4.0,
+            "outcome": "ready"
+        });
+        let timings: FrontendStartupTimings = serde_json::from_value(report.clone()).unwrap();
+        assert_eq!(timings.settings_ms, Some(3.0));
+        assert_eq!(timings.database_check_ms, None);
+        for outcome in ["settings_error", "database_error"] {
+            let mut failed = report.clone();
+            failed["outcome"] = outcome.into();
+            assert!(serde_json::from_value::<FrontendStartupTimings>(failed).is_ok());
+        }
+        let mut unexpected = report;
+        unexpected["gameName"] = "not logged".into();
+        assert!(serde_json::from_value::<FrontendStartupTimings>(unexpected).is_err());
+    }
 
     #[test]
     fn shutdown_resumes_audio_if_running_games_fails() {

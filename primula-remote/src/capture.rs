@@ -1,0 +1,198 @@
+use gst::prelude::*;
+use gstreamer as gst;
+use serde::Serialize;
+use std::{
+    error::Error,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy)]
+pub enum CaptureSource {
+    Synthetic,
+    Window { hwnd: usize, pid: u32 },
+}
+
+#[derive(Serialize)]
+pub struct CaptureResult {
+    pub video_buffers: usize,
+    pub audio_buffers: usize,
+}
+
+pub(crate) fn sources(source: CaptureSource) -> (String, String) {
+    match source {
+        CaptureSource::Synthetic => (
+            "videotestsrc name=video_source is-live=true ! video/x-raw,width=640,height=360,framerate=30/1"
+                .to_owned(),
+            "audiotestsrc is-live=true".to_owned(),
+        ),
+        CaptureSource::Window { hwnd, pid } => (
+            format!(
+                "d3d11screencapturesrc name=video_source capture-api=wgc window-handle={hwnd} window-capture-mode=client ! d3d11download ! video/x-raw,framerate=60/1"
+            ),
+            format!(
+                "wasapi2src loopback=true loopback-mode=include-process-tree loopback-target-pid={pid}"
+            ),
+        ),
+    }
+}
+
+fn pipeline_description(source: CaptureSource) -> String {
+    let (video, audio) = sources(source);
+    format!(
+        "{video} ! queue ! videoconvert ! fakesink name=video_check signal-handoffs=true sync=false \
+         {audio} ! queue ! audioconvert ! audioresample ! fakesink name=audio_check signal-handoffs=true sync=false"
+    )
+}
+
+#[cfg(windows)]
+pub(crate) fn window_closed(hwnd: usize, pid: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
+    let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
+    let mut actual_pid = 0;
+    unsafe {
+        IsWindow(hwnd) == 0
+            || GetWindowThreadProcessId(hwnd, &mut actual_pid) == 0
+            || actual_pid != pid
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn validate_window(hwnd: usize, pid: u32) -> Result<(), Box<dyn Error>> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    };
+    let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
+    let mut actual_pid = 0;
+    // Both the handle and process ID are checked because Windows may reuse window handles.
+    unsafe {
+        if IsWindow(hwnd) == 0
+            || IsWindowVisible(hwnd) == 0
+            || IsIconic(hwnd) != 0
+            || GetWindowThreadProcessId(hwnd, &mut actual_pid) == 0
+            || actual_pid != pid
+        {
+            return Err(
+                "The selected window is unavailable, minimized, or has a different process ID"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn validate_window(_hwnd: usize, _pid: u32) -> Result<(), Box<dyn Error>> {
+    Err("Window capture is only supported on Windows".into())
+}
+
+struct PlayingPipeline(gst::Pipeline);
+
+impl Drop for PlayingPipeline {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.set_state(gst::State::Null) {
+            eprintln!("Failed to stop capture pipeline: {error}");
+        }
+    }
+}
+
+pub fn check(source: CaptureSource) -> Result<CaptureResult, Box<dyn Error>> {
+    if let CaptureSource::Window { hwnd, pid } = source {
+        validate_window(hwnd, pid)?;
+    }
+    gst::init()?;
+    let pipeline = gst::parse::launch(&pipeline_description(source))?
+        .downcast::<gst::Pipeline>()
+        .map_err(|_| "Capture pipeline could not be created")?;
+    let pipeline = PlayingPipeline(pipeline);
+    let video_buffers = Arc::new(AtomicUsize::new(0));
+    let audio_buffers = Arc::new(AtomicUsize::new(0));
+    for (name, count) in [
+        ("video_check", Arc::clone(&video_buffers)),
+        ("audio_check", Arc::clone(&audio_buffers)),
+    ] {
+        let sink = pipeline
+            .0
+            .by_name(name)
+            .ok_or("Capture check sink missing")?;
+        sink.connect("handoff", false, move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            None
+        });
+    }
+    let bus = pipeline.0.bus().ok_or("Capture pipeline has no bus")?;
+    pipeline.0.set_state(gst::State::Playing)?;
+    let deadline = Instant::now() + CAPTURE_TIMEOUT;
+    loop {
+        if let Some(message) = bus.timed_pop_filtered(
+            gst::ClockTime::from_mseconds(50),
+            &[gst::MessageType::Error, gst::MessageType::Eos],
+        ) {
+            match message.view() {
+                gst::MessageView::Error(error) => {
+                    return Err(format!(
+                        "Capture pipeline error: {} ({:?})",
+                        error.error(),
+                        error.debug()
+                    )
+                    .into());
+                }
+                gst::MessageView::Eos(_) => {
+                    return Err("Capture pipeline ended unexpectedly".into());
+                }
+                _ => unreachable!(),
+            }
+        }
+        let result = CaptureResult {
+            video_buffers: video_buffers.load(Ordering::Relaxed),
+            audio_buffers: audio_buffers.load(Ordering::Relaxed),
+        };
+        if result.video_buffers > 0 && result.audio_buffers > 0 {
+            return Ok(result);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "Capture timed out: video buffers={}, audio buffers={}",
+                result.video_buffers, result.audio_buffers
+            )
+            .into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn window_capture_requests_sixty_frames_per_second() {
+        gst::init().unwrap();
+        let (video, _) = sources(CaptureSource::Window { hwnd: 1, pid: 1 });
+        let pipeline = gst::parse::launch(&format!("{video} ! fakesink name=video_check"))
+            .unwrap().downcast::<gst::Pipeline>().unwrap();
+        let source = pipeline.by_name("video_source").unwrap();
+        let source_caps = source.static_pad("src").unwrap().peer().unwrap().query_caps(None);
+        assert_eq!(source_caps.structure(0).unwrap().get::<gst::Fraction>("framerate").unwrap(), gst::Fraction::new(60, 1));
+        let sink = pipeline.by_name("video_check").unwrap();
+        let caps = sink.static_pad("sink").unwrap().peer().unwrap().query_caps(None);
+        assert_eq!(caps.structure(0).unwrap().get::<gst::Fraction>("framerate").unwrap(), gst::Fraction::new(60, 1));
+    }
+
+    #[test]
+    fn synthetic_capture_produces_video_and_audio() {
+        let result = check(CaptureSource::Synthetic).unwrap();
+        assert!(result.video_buffers > 0);
+        assert!(result.audio_buffers > 0);
+    }
+
+    #[test]
+    fn rejects_invalid_window() {
+        assert!(check(CaptureSource::Window { hwnd: 0, pid: 0 }).is_err());
+    }
+}

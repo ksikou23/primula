@@ -1,0 +1,1059 @@
+use crate::capture::validate_window;
+use serde::{Deserialize, Serialize};
+use std::{
+    error::Error,
+    io::{self, BufRead, Read, Write},
+    mem::size_of,
+    sync::{Arc, Mutex, OnceLock, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::{HWND, POINT, RECT},
+    Graphics::Gdi::{
+        ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
+    },
+    UI::{
+        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE,
+            MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+            MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+            VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+        },
+        WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetClientRect, GetClipCursor, GetCursorPos, GetForegroundWindow,
+            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+            SM_YVIRTUALSCREEN, SetForegroundWindow, WindowFromPoint,
+        },
+    },
+};
+
+pub(crate) const MAX_COMMAND_BYTES: u64 = 65_536;
+const CLICK_HOLD_DURATION: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+enum Command {
+    Click { x: f64, y: f64 },
+    Right { x: f64, y: f64 },
+    Down { x: f64, y: f64 },
+    Move { x: f64, y: f64 },
+    Scroll { x: f64, y: f64, delta: i32 },
+    Up {},
+}
+
+#[derive(Serialize)]
+struct Response<'a> {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+}
+
+fn normalized_coordinate(value: f64, size: i32) -> Result<i32, Box<dyn Error>> {
+    if !valid_coordinate(value) || size <= 0 {
+        return Err("Invalid coordinates or client area".into());
+    }
+    Ok((value * f64::from(size - 1)).round() as i32)
+}
+
+fn valid_coordinate(value: f64) -> bool {
+    value.is_finite() && (0.0..=1.0).contains(&value)
+}
+
+fn desktop_coordinate(position: i32, origin: i32, size: i32) -> Result<i32, Box<dyn Error>> {
+    let offset = i64::from(position) - i64::from(origin);
+    if size <= 1 || offset < 0 || offset >= i64::from(size) {
+        return Err("Position is outside the virtual desktop".into());
+    }
+    Ok(((offset * 65_535 + i64::from(size - 1) / 2) / i64::from(size - 1)) as i32)
+}
+
+fn mouse_input(flags: u32, dx: i32, dy: i32, data: u32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: data,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    }
+}
+
+fn send_mouse(flags: u32, dx: i32, dy: i32, data: u32) -> Result<(), Box<dyn Error>> {
+    let input = mouse_input(flags, dx, dy, data);
+    if unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) } != 1 {
+        return Err(format!(
+            "SendInput failed; the target may have higher privileges: {}",
+            io::Error::last_os_error()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn request_foreground(
+    mut request: impl FnMut() -> Result<Option<&'static str>, Box<dyn Error>>,
+    prime: impl FnOnce() -> Result<(), Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    if request()?.is_none() {
+        return Ok(());
+    }
+    prime()?;
+    if let Some(error) = request()? {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+fn nudge_inputs(
+    point: POINT,
+    monitor: RECT,
+    clip: RECT,
+    desktop: RECT,
+) -> Result<[INPUT; 2], Box<dyn Error>> {
+    let left = monitor.left.max(clip.left).max(desktop.left);
+    let right = monitor.right.min(clip.right).min(desktop.right);
+    let top = monitor.top.max(clip.top).max(desktop.top);
+    let bottom = monitor.bottom.min(clip.bottom).min(desktop.bottom);
+    let width = desktop
+        .right
+        .checked_sub(desktop.left)
+        .ok_or("foreground_cursor_unavailable")?;
+    let height = desktop
+        .bottom
+        .checked_sub(desktop.top)
+        .ok_or("foreground_cursor_unavailable")?;
+    if width > 65_536
+        || height > 65_536
+        || point.x < left
+        || point.x >= right
+        || point.y < top
+        || point.y >= bottom
+        || i64::from(right) - i64::from(left) < 2
+    {
+        return Err("foreground_cursor_unavailable".into());
+    }
+    let next_x = if i64::from(point.x) + 1 < i64::from(right) {
+        point.x + 1
+    } else {
+        point.x - 1
+    };
+    let flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+    let y = desktop_coordinate(point.y, desktop.top, height)?;
+    let next = desktop_coordinate(next_x, desktop.left, width)?;
+    let original = desktop_coordinate(point.x, desktop.left, width)?;
+    Ok([
+        mouse_input(flags, next, y, 0),
+        mouse_input(flags, original, y, 0),
+    ])
+}
+
+fn send_nudge(
+    inputs: &[INPUT; 2],
+    mut send: impl FnMut(&[INPUT]) -> u32,
+) -> Result<(), Box<dyn Error>> {
+    let sent = send(inputs);
+    if sent == 2 {
+        return Ok(());
+    }
+    eprintln!("Failed to send both foreground mouse movements: {sent} of 2");
+    if sent == 1 && send(&inputs[1..]) != 1 {
+        eprintln!("Failed to restore the cursor after partial foreground mouse movement");
+    }
+    Err("foreground_input_failed".into())
+}
+
+fn prime_foreground() -> Result<(), Box<dyn Error>> {
+    if [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+        .into_iter()
+        .any(|key| unsafe { GetAsyncKeyState(i32::from(key)) } < 0)
+    {
+        return Err("foreground_mouse_busy".into());
+    }
+    let mut point = POINT::default();
+    let mut clip = RECT::default();
+    if unsafe { GetCursorPos(&mut point) } == 0 || unsafe { GetClipCursor(&mut clip) } == 0 {
+        eprintln!("Failed to inspect cursor: {}", io::Error::last_os_error());
+        return Err("foreground_cursor_unavailable".into());
+    }
+    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONULL) };
+    if monitor.is_null() {
+        return Err("foreground_cursor_unavailable".into());
+    }
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        eprintln!(
+            "Failed to inspect cursor monitor: {}",
+            io::Error::last_os_error()
+        );
+        return Err("foreground_cursor_unavailable".into());
+    }
+    let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    let top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    let right = left
+        .checked_add(unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) })
+        .ok_or("foreground_cursor_unavailable")?;
+    let bottom = top
+        .checked_add(unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) })
+        .ok_or("foreground_cursor_unavailable")?;
+    let inputs = nudge_inputs(
+        point,
+        info.rcMonitor,
+        clip,
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        },
+    )?;
+    send_nudge(&inputs, |events| unsafe {
+        SendInput(
+            events.len() as u32,
+            events.as_ptr(),
+            size_of::<INPUT>() as i32,
+        )
+    })
+}
+
+trait MouseBackend {
+    fn prepare_target(&self) -> Result<(), Box<dyn Error>>;
+    fn move_to(&self, x: f64, y: f64) -> Result<(), Box<dyn Error>>;
+    fn send(&self, flags: u32, data: u32) -> Result<(), Box<dyn Error>>;
+    fn target_available(&self) -> bool;
+}
+
+struct WindowBackend {
+    game: usize,
+    hwnd: usize,
+    pid: u32,
+}
+
+impl WindowBackend {
+    fn validate_target(&self) -> Result<(), Box<dyn Error>> {
+        validate_window(self.hwnd, self.pid)?;
+        let current = crate::dialog_capture::find(self.game, self.pid)?;
+        if current.unwrap_or(self.game) != self.hwnd {
+            return Err("stale_view".into());
+        }
+        Ok(())
+    }
+}
+
+impl MouseBackend for WindowBackend {
+    fn prepare_target(&self) -> Result<(), Box<dyn Error>> {
+        self.validate_target()?;
+        let hwnd = self.hwnd as HWND;
+        if unsafe { GetForegroundWindow() } == hwnd {
+            return Ok(());
+        }
+        request_foreground(
+            || {
+                self.validate_target()?;
+                if unsafe { GetForegroundWindow() } == hwnd {
+                    return Ok(None);
+                }
+                if unsafe { SetForegroundWindow(hwnd) } == 0 {
+                    return Ok(Some("foreground_request_denied"));
+                }
+                let deadline = Instant::now() + Duration::from_millis(500);
+                loop {
+                    self.validate_target()?;
+                    if unsafe { GetForegroundWindow() } == hwnd {
+                        return Ok(None);
+                    }
+                    if Instant::now() >= deadline {
+                        return Ok(Some("foreground_activation_timeout"));
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+            },
+            || {
+                self.validate_target()?;
+                if unsafe { GetForegroundWindow() } == hwnd {
+                    return Ok(());
+                }
+                prime_foreground()
+            },
+        )?;
+        Ok(())
+    }
+
+    fn move_to(&self, x: f64, y: f64) -> Result<(), Box<dyn Error>> {
+        self.validate_target()?;
+        let hwnd = self.hwnd as HWND;
+        if unsafe { GetForegroundWindow() } != hwnd {
+            return Err("foreground_lost".into());
+        }
+        let mut rect = RECT::default();
+        let mut origin = POINT::default();
+        if unsafe { GetClientRect(hwnd, &mut rect) } == 0
+            || unsafe { ClientToScreen(hwnd, &mut origin) } == 0
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+        let width = rect
+            .right
+            .checked_sub(rect.left)
+            .ok_or("Invalid client width")?;
+        let height = rect
+            .bottom
+            .checked_sub(rect.top)
+            .ok_or("Invalid client height")?;
+        let point = POINT {
+            x: origin
+                .x
+                .checked_add(normalized_coordinate(x, width)?)
+                .ok_or("Invalid horizontal position")?,
+            y: origin
+                .y
+                .checked_add(normalized_coordinate(y, height)?)
+                .ok_or("Invalid vertical position")?,
+        };
+        let hit = unsafe { WindowFromPoint(point) };
+        if unsafe { GetAncestor(hit, GA_ROOT) } != hwnd {
+            return Err("The selected game window is covered at the input position".into());
+        }
+        let dx = desktop_coordinate(
+            point.x,
+            unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) },
+            unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) },
+        )?;
+        let dy = desktop_coordinate(
+            point.y,
+            unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) },
+            unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) },
+        )?;
+        send_mouse(
+            MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE,
+            dx,
+            dy,
+            0,
+        )
+    }
+
+    fn send(&self, flags: u32, data: u32) -> Result<(), Box<dyn Error>> {
+        if flags & (MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_RIGHTDOWN | MOUSEEVENTF_WHEEL) != 0
+            && !self.target_available()
+        {
+            return Err("foreground_lost".into());
+        }
+        send_mouse(flags, 0, 0, data)
+    }
+
+    fn target_available(&self) -> bool {
+        (unsafe { GetForegroundWindow() }) == self.hwnd as HWND
+            && self.validate_target().is_ok()
+    }
+}
+
+struct Controller<B: MouseBackend> {
+    backend: B,
+    left_pressed: bool,
+    right_pressed: bool,
+}
+
+impl<B: MouseBackend> Controller<B> {
+    fn release(&mut self) -> Result<(), Box<dyn Error>> {
+        if self.left_pressed {
+            self.backend.send(MOUSEEVENTF_LEFTUP, 0)?;
+            self.left_pressed = false;
+        }
+        if self.right_pressed {
+            self.backend.send(MOUSEEVENTF_RIGHTUP, 0)?;
+            self.right_pressed = false;
+        }
+        Ok(())
+    }
+
+    fn release_if_unavailable(&mut self) -> Result<(), Box<dyn Error>> {
+        if (self.left_pressed || self.right_pressed) && !self.backend.target_available() {
+            self.release()?;
+        }
+        Ok(())
+    }
+
+    fn handle(&mut self, command: Command) -> Result<(), Box<dyn Error>> {
+        match command {
+            Command::Up {} => self.release(),
+            command => {
+                let (x, y) = match command {
+                    Command::Click { x, y }
+                    | Command::Right { x, y }
+                    | Command::Down { x, y }
+                    | Command::Move { x, y }
+                    | Command::Scroll { x, y, .. } => (x, y),
+                    Command::Up {} => unreachable!(),
+                };
+                if !valid_coordinate(x) || !valid_coordinate(y) {
+                    return Err("Invalid coordinates or client area".into());
+                }
+                if matches!(command, Command::Scroll { delta, .. } if delta != 120 && delta != -120)
+                {
+                    return Err("Invalid wheel delta".into());
+                }
+                self.release_if_unavailable()?;
+                if self.left_pressed
+                    && matches!(command, Command::Click { .. } | Command::Right { .. })
+                {
+                    return Err("Cannot click while dragging".into());
+                }
+                if matches!(command, Command::Move { .. }) {
+                    if !self.backend.target_available() {
+                        return Err("foreground_lost".into());
+                    }
+                } else {
+                    self.backend.prepare_target()?;
+                }
+                self.backend.move_to(x, y)?;
+                match command {
+                    Command::Click { .. } => {
+                        self.backend.send(MOUSEEVENTF_LEFTDOWN, 0)?;
+                        self.left_pressed = true;
+                        thread::sleep(CLICK_HOLD_DURATION);
+                        self.release()
+                    }
+                    Command::Right { .. } => {
+                        self.backend.send(MOUSEEVENTF_RIGHTDOWN, 0)?;
+                        self.right_pressed = true;
+                        thread::sleep(CLICK_HOLD_DURATION);
+                        self.release()
+                    }
+                    Command::Down { .. } if !self.left_pressed => {
+                        self.backend.send(MOUSEEVENTF_LEFTDOWN, 0)?;
+                        self.left_pressed = true;
+                        Ok(())
+                    }
+                    Command::Scroll { delta, .. } => {
+                        self.backend.send(MOUSEEVENTF_WHEEL, delta as u32)
+                    }
+                    _ => Ok(()),
+                }
+            }
+        }
+    }
+}
+
+impl<B: MouseBackend> Drop for Controller<B> {
+    fn drop(&mut self) {
+        if let Err(error) = self.release() {
+            eprintln!("Failed to release mouse button: {error}");
+        }
+    }
+}
+
+fn handle_message<B: MouseBackend>(
+    controller: &mut Controller<B>,
+    message: &[u8],
+) -> Result<Result<(), Box<dyn Error>>, Box<dyn Error>> {
+    let result = serde_json::from_slice::<Command>(message)
+        .map_err(|error| -> Box<dyn Error> { error.into() })
+        .and_then(|command| controller.handle(command));
+    if result.is_err() {
+        controller.release()?;
+    }
+    Ok(result)
+}
+
+pub(crate) struct WindowController(Controller<WindowBackend>);
+
+fn enable_dpi_awareness() -> Result<(), String> {
+    static RESULT: OnceLock<Result<(), String>> = OnceLock::new();
+    RESULT
+        .get_or_init(|| {
+            if unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
+                == 0
+            {
+                Err(format!(
+                    "Failed to enable per-monitor DPI awareness: {}",
+                    io::Error::last_os_error()
+                ))
+            } else {
+                Ok(())
+            }
+        })
+        .clone()
+}
+
+impl WindowController {
+    pub(crate) fn new(hwnd: usize, pid: u32) -> Result<Self, Box<dyn Error>> {
+        enable_dpi_awareness()?;
+        validate_window(hwnd, pid)?;
+        Ok(Self(Controller {
+            backend: WindowBackend { game: hwnd, hwnd, pid },
+            left_pressed: false,
+            right_pressed: false,
+        }))
+    }
+
+    pub(crate) fn handle_message(
+        &mut self,
+        message: &[u8],
+    ) -> Result<Result<(), Box<dyn Error>>, Box<dyn Error>> {
+        handle_message(&mut self.0, message)
+    }
+
+    pub(crate) fn release_if_unavailable(&mut self) -> Result<(), Box<dyn Error>> {
+        self.0.release_if_unavailable()
+    }
+
+    pub(crate) fn release(&mut self) -> Result<(), Box<dyn Error>> {
+        self.0.release()
+    }
+
+    pub(crate) fn set_target(&mut self, hwnd: usize) -> Result<(), Box<dyn Error>> {
+        self.0.release()?;
+        self.0.backend.hwnd = hwnd;
+        Ok(())
+    }
+}
+
+pub fn run(hwnd: usize, pid: u32) -> Result<(), Box<dyn Error>> {
+    let controller = Arc::new(Mutex::new(WindowController::new(hwnd, pid)?));
+    let (stop, stop_signal) = mpsc::channel::<()>();
+    let monitored = Arc::clone(&controller);
+    let monitor = thread::spawn(move || {
+        let mut failure_reported = false;
+        while let Err(mpsc::RecvTimeoutError::Timeout) =
+            stop_signal.recv_timeout(Duration::from_millis(100))
+        {
+            let Ok(mut controller) = monitored.lock() else {
+                eprintln!("Mouse input monitor stopped: controller lock poisoned");
+                return;
+            };
+            if let Err(error) = controller.release_if_unavailable() {
+                if !failure_reported {
+                    eprintln!("Failed to release mouse button after focus loss: {error}");
+                    failure_reported = true;
+                }
+            } else {
+                failure_reported = false;
+            }
+        }
+    });
+    let result = input_loop(&controller);
+    drop(stop);
+    let monitor_result = monitor.join();
+    let release_result = controller
+        .lock()
+        .map_err(|_| "Mouse controller lock poisoned")?
+        .release();
+    if monitor_result.is_err() {
+        return Err("Mouse input monitor panicked".into());
+    }
+    release_result?;
+    result
+}
+
+fn input_loop(controller: &Mutex<WindowController>) -> Result<(), Box<dyn Error>> {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+    loop {
+        let mut line = Vec::new();
+        let read = (&mut input)
+            .take(MAX_COMMAND_BYTES + 1)
+            .read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Ok(());
+        }
+        if read as u64 > MAX_COMMAND_BYTES {
+            return Err("Input command exceeds size limit".into());
+        }
+        let mut controller = controller
+            .lock()
+            .map_err(|_| "Mouse controller lock poisoned")?;
+        let result = controller.handle_message(&line)?;
+        drop(controller);
+        let message = result.as_ref().err().map(|error| error.to_string());
+        serde_json::to_writer(
+            &mut output,
+            &Response {
+                ok: result.is_ok(),
+                error: message.as_deref(),
+            },
+        )?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+
+    #[test]
+    fn dpi_awareness_can_be_initialized_for_multiple_streams() {
+        enable_dpi_awareness().unwrap();
+        enable_dpi_awareness().unwrap();
+    }
+
+    #[test]
+    fn foreground_retry_only_primes_after_a_denied_request() {
+        let calls = RefCell::new(Vec::new());
+        request_foreground(
+            || {
+                calls.borrow_mut().push("request");
+                Ok(None)
+            },
+            || {
+                calls.borrow_mut().push("prime");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(*calls.borrow(), ["request"]);
+
+        calls.borrow_mut().clear();
+        let attempts = Cell::new(0);
+        request_foreground(
+            || {
+                calls.borrow_mut().push("request");
+                attempts.set(attempts.get() + 1);
+                Ok((attempts.get() != 2).then_some("foreground_request_denied"))
+            },
+            || {
+                calls.borrow_mut().push("prime");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(*calls.borrow(), ["request", "prime", "request"]);
+
+        calls.borrow_mut().clear();
+        let error = request_foreground(
+            || {
+                calls.borrow_mut().push("request");
+                Ok(Some("foreground_request_denied"))
+            },
+            || {
+                calls.borrow_mut().push("prime");
+                Err("foreground_mouse_busy".into())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "foreground_mouse_busy");
+        assert_eq!(*calls.borrow(), ["request", "prime"]);
+
+        calls.borrow_mut().clear();
+        let error = request_foreground(
+            || {
+                calls.borrow_mut().push("request");
+                Ok(Some("foreground_request_denied"))
+            },
+            || {
+                calls.borrow_mut().push("prime");
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "foreground_request_denied");
+        assert_eq!(*calls.borrow(), ["request", "prime", "request"]);
+
+        calls.borrow_mut().clear();
+        let error = request_foreground(
+            || {
+                calls.borrow_mut().push("request");
+                Ok(Some("foreground_activation_timeout"))
+            },
+            || {
+                calls.borrow_mut().push("prime");
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "foreground_activation_timeout");
+        assert_eq!(*calls.borrow(), ["request", "prime", "request"]);
+
+        calls.borrow_mut().clear();
+        let error = request_foreground(
+            || {
+                calls.borrow_mut().push("request");
+                Err("target unavailable".into())
+            },
+            || {
+                calls.borrow_mut().push("prime");
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "target unavailable");
+        assert_eq!(*calls.borrow(), ["request"]);
+    }
+
+    #[test]
+    fn foreground_nudge_stays_inside_current_monitor_and_clip() {
+        let desktop = RECT {
+            left: -100,
+            top: -50,
+            right: 200,
+            bottom: 150,
+        };
+        let monitor = RECT {
+            left: -100,
+            top: -50,
+            right: 0,
+            bottom: 150,
+        };
+        let clip = RECT {
+            left: -30,
+            top: 0,
+            right: 0,
+            bottom: 100,
+        };
+        let point = POINT { x: -1, y: 30 };
+        let inputs = nudge_inputs(point, monitor, clip, desktop).unwrap();
+        let next = unsafe { inputs[0].Anonymous.mi };
+        let original = unsafe { inputs[1].Anonymous.mi };
+        assert_eq!(
+            next.dwFlags,
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+        );
+        assert_eq!(next.dx, desktop_coordinate(-2, -100, 300).unwrap());
+        assert_eq!(original.dx, desktop_coordinate(-1, -100, 300).unwrap());
+        assert_eq!(next.dy, original.dy);
+        assert_eq!(next.mouseData, 0);
+        assert_eq!(original.mouseData, 0);
+        let one_pixel_clip = RECT {
+            left: -1,
+            right: 0,
+            ..clip
+        };
+        assert!(nudge_inputs(point, monitor, one_pixel_clip, desktop).is_err());
+        let outside = POINT { x: 1, y: 30 };
+        assert!(nudge_inputs(outside, monitor, clip, desktop).is_err());
+    }
+
+    #[test]
+    fn partial_foreground_nudge_attempts_to_restore_cursor_and_fails() {
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: 100,
+            bottom: 100,
+        };
+        let inputs = nudge_inputs(POINT { x: 50, y: 50 }, bounds, bounds, bounds).unwrap();
+        let mut lengths = Vec::new();
+        send_nudge(&inputs, |events| {
+            lengths.push(events.len());
+            2
+        })
+        .unwrap();
+        assert_eq!(lengths, [2]);
+        lengths.clear();
+        let result = send_nudge(&inputs, |events| {
+            lengths.push(events.len());
+            1
+        });
+        assert_eq!(result.unwrap_err().to_string(), "foreground_input_failed");
+        assert_eq!(lengths, [2, 1]);
+        lengths.clear();
+        assert!(
+            send_nudge(&inputs, |events| {
+                lengths.push(events.len());
+                0
+            })
+            .is_err()
+        );
+        assert_eq!(lengths, [2]);
+    }
+
+    #[derive(Default)]
+    struct FakeBackend {
+        available: Rc<Cell<bool>>,
+        can_focus: Rc<Cell<bool>>,
+        focus_attempts: Rc<Cell<usize>>,
+        events: Rc<RefCell<Vec<(u32, u32)>>>,
+        event_times: Rc<RefCell<Vec<Instant>>>,
+    }
+
+    impl MouseBackend for FakeBackend {
+        fn prepare_target(&self) -> Result<(), Box<dyn Error>> {
+            if !self.available.get() {
+                self.focus_attempts.set(self.focus_attempts.get() + 1);
+                if !self.can_focus.get() {
+                    return Err("target unavailable".into());
+                }
+                self.available.set(true);
+            }
+            Ok(())
+        }
+
+        fn move_to(&self, x: f64, y: f64) -> Result<(), Box<dyn Error>> {
+            normalized_coordinate(x, 100)?;
+            normalized_coordinate(y, 100)?;
+            if !self.target_available() {
+                return Err("target unavailable".into());
+            }
+            Ok(())
+        }
+
+        fn send(&self, flags: u32, data: u32) -> Result<(), Box<dyn Error>> {
+            self.events.borrow_mut().push((flags, data));
+            self.event_times.borrow_mut().push(Instant::now());
+            Ok(())
+        }
+
+        fn target_available(&self) -> bool {
+            self.available.get()
+        }
+    }
+
+    #[test]
+    fn releases_drag_when_focus_is_lost() {
+        let backend = FakeBackend::default();
+        let available = backend.available.clone();
+        let events = backend.events.clone();
+        available.set(true);
+        let mut controller = Controller {
+            backend,
+            left_pressed: false,
+            right_pressed: false,
+        };
+        controller.handle(Command::Down { x: 0.5, y: 0.5 }).unwrap();
+        controller.handle(Command::Down { x: 0.5, y: 0.5 }).unwrap();
+        available.set(false);
+        controller.release_if_unavailable().unwrap();
+        controller.release_if_unavailable().unwrap();
+        assert_eq!(
+            *events.borrow(),
+            vec![(MOUSEEVENTF_LEFTDOWN, 0), (MOUSEEVENTF_LEFTUP, 0)]
+        );
+    }
+
+    #[test]
+    fn input_attempts_to_focus_before_sending_and_rejects_failures() {
+        let backend = FakeBackend::default();
+        let can_focus = backend.can_focus.clone();
+        let attempts = backend.focus_attempts.clone();
+        let events = backend.events.clone();
+        let mut controller = Controller {
+            backend,
+            left_pressed: false,
+            right_pressed: false,
+        };
+        assert!(
+            controller
+                .handle(Command::Click { x: 0.5, y: 0.5 })
+                .is_err()
+        );
+        assert_eq!(attempts.get(), 1);
+        assert!(events.borrow().is_empty());
+        can_focus.set(true);
+        controller
+            .handle(Command::Click { x: 0.5, y: 0.5 })
+            .unwrap();
+        assert_eq!(attempts.get(), 2);
+        assert_eq!(
+            *events.borrow(),
+            vec![(MOUSEEVENTF_LEFTDOWN, 0), (MOUSEEVENTF_LEFTUP, 0)]
+        );
+    }
+
+    #[test]
+    fn releases_drag_before_reacquiring_focus() {
+        let backend = FakeBackend::default();
+        let available = backend.available.clone();
+        let events = backend.events.clone();
+        available.set(true);
+        backend.can_focus.set(true);
+        let mut controller = Controller {
+            backend,
+            left_pressed: false,
+            right_pressed: false,
+        };
+        controller.handle(Command::Down { x: 0.5, y: 0.5 }).unwrap();
+        available.set(false);
+        controller
+            .handle(Command::Click { x: 0.5, y: 0.5 })
+            .unwrap();
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                (MOUSEEVENTF_LEFTDOWN, 0),
+                (MOUSEEVENTF_LEFTUP, 0),
+                (MOUSEEVENTF_LEFTDOWN, 0),
+                (MOUSEEVENTF_LEFTUP, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn invalid_input_and_release_do_not_activate_a_window() {
+        let backend = FakeBackend::default();
+        let attempts = backend.focus_attempts.clone();
+        let mut controller = Controller {
+            backend,
+            left_pressed: false,
+            right_pressed: false,
+        };
+        assert!(
+            controller
+                .handle(Command::Click { x: -0.5, y: 0.5 })
+                .is_err()
+        );
+        assert!(
+            controller
+                .handle(Command::Scroll {
+                    x: 0.5,
+                    y: 0.5,
+                    delta: 7
+                })
+                .is_err()
+        );
+        controller.handle(Command::Up {}).unwrap();
+        assert!(controller.handle(Command::Move { x: 0.5, y: 0.5 }).is_err());
+        assert_eq!(attempts.get(), 0);
+    }
+
+    #[test]
+    fn move_reports_lost_foreground_without_sending_input() {
+        let backend = FakeBackend::default();
+        let events = backend.events.clone();
+        let attempts = backend.focus_attempts.clone();
+        let mut controller = Controller {
+            backend,
+            left_pressed: false,
+            right_pressed: false,
+        };
+        let result =
+            handle_message(&mut controller, br#"{"action":"move","x":0.5,"y":0.5}"#).unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "foreground_lost");
+        assert!(events.borrow().is_empty());
+        assert_eq!(attempts.get(), 0);
+    }
+
+    #[test]
+    fn clicks_and_scroll_use_expected_mouse_events() {
+        let backend = FakeBackend::default();
+        let events = backend.events.clone();
+        backend.available.set(true);
+        let mut controller = Controller {
+            backend,
+            left_pressed: false,
+            right_pressed: false,
+        };
+        controller
+            .handle(Command::Click { x: 0.0, y: 1.0 })
+            .unwrap();
+        controller
+            .handle(Command::Right { x: 0.0, y: 1.0 })
+            .unwrap();
+        controller
+            .handle(Command::Scroll {
+                x: 0.5,
+                y: 0.5,
+                delta: -120,
+            })
+            .unwrap();
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                (MOUSEEVENTF_LEFTDOWN, 0),
+                (MOUSEEVENTF_LEFTUP, 0),
+                (MOUSEEVENTF_RIGHTDOWN, 0),
+                (MOUSEEVENTF_RIGHTUP, 0),
+                (MOUSEEVENTF_WHEEL, (-120_i32) as u32),
+            ]
+        );
+    }
+
+    #[test]
+    fn clicks_remain_pressed_long_enough_for_polling_games() {
+        let backend = FakeBackend::default();
+        let events = backend.events.clone();
+        let times = backend.event_times.clone();
+        backend.available.set(true);
+        let mut controller = Controller {
+            backend,
+            left_pressed: false,
+            right_pressed: false,
+        };
+        controller.handle(Command::Click { x: 0.5, y: 0.5 }).unwrap();
+        controller.handle(Command::Right { x: 0.5, y: 0.5 }).unwrap();
+        assert_eq!(*events.borrow(), vec![
+            (MOUSEEVENTF_LEFTDOWN, 0), (MOUSEEVENTF_LEFTUP, 0),
+            (MOUSEEVENTF_RIGHTDOWN, 0), (MOUSEEVENTF_RIGHTUP, 0),
+        ]);
+        let times = times.borrow();
+        assert!(times[1].duration_since(times[0]) >= CLICK_HOLD_DURATION);
+        assert!(times[3].duration_since(times[2]) >= CLICK_HOLD_DURATION);
+        assert!(!controller.left_pressed && !controller.right_pressed);
+    }
+
+    #[test]
+    fn maps_video_and_negative_desktop_coordinates() {
+        assert_eq!(normalized_coordinate(0.0, 100).unwrap(), 0);
+        assert_eq!(normalized_coordinate(1.0, 100).unwrap(), 99);
+        assert!(normalized_coordinate(-0.1, 100).is_err());
+        assert!(normalized_coordinate(f64::NAN, 100).is_err());
+        assert_eq!(desktop_coordinate(-1920, -1920, 3840).unwrap(), 0);
+        assert_eq!(desktop_coordinate(1919, -1920, 3840).unwrap(), 65_535);
+        assert!(desktop_coordinate(1920, -1920, 3840).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_commands() {
+        assert!(serde_json::from_str::<Command>(r#"{"action":"up","x":0}"#).is_err());
+        assert!(serde_json::from_str::<Command>(r#"{"action":"click","x":0}"#).is_err());
+        assert!(serde_json::from_str::<Command>(r#"{"action":"unknown"}"#).is_err());
+    }
+
+    #[test]
+    fn invalid_message_releases_pressed_button() {
+        let backend = FakeBackend::default();
+        let events = backend.events.clone();
+        backend.available.set(true);
+        let mut controller = Controller {
+            backend,
+            left_pressed: false,
+            right_pressed: false,
+        };
+        assert!(
+            handle_message(&mut controller, br#"{"action":"down","x":0.5,"y":0.5}"#)
+                .unwrap()
+                .is_ok()
+        );
+        assert!(
+            handle_message(&mut controller, b"invalid")
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(
+            *events.borrow(),
+            vec![(MOUSEEVENTF_LEFTDOWN, 0), (MOUSEEVENTF_LEFTUP, 0)]
+        );
+    }
+
+    #[test]
+    fn dropping_controller_releases_pressed_button() {
+        let backend = FakeBackend::default();
+        let events = backend.events.clone();
+        backend.available.set(true);
+        {
+            let mut controller = Controller {
+                backend,
+                left_pressed: false,
+                right_pressed: false,
+            };
+            controller.handle(Command::Down { x: 0.5, y: 0.5 }).unwrap();
+        }
+        assert_eq!(
+            *events.borrow(),
+            vec![(MOUSEEVENTF_LEFTDOWN, 0), (MOUSEEVENTF_LEFTUP, 0)]
+        );
+    }
+}

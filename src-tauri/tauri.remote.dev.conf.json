@@ -1,0 +1,5 @@
+{
+  "build": {
+    "beforeDevCommand": "pnpm build:remote && node scripts/build-remote-sidecar.mjs --dev && pnpm dev"
+  }
+}

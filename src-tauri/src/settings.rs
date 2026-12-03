@@ -1,4 +1,5 @@
 use std::io::{self, Write};
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -8,6 +9,10 @@ use tauri::{Manager, State};
 use crate::playtime::PlaytimeSettings;
 
 const SETTINGS_FILE: &str = "settings.json";
+
+fn default_remote_port() -> NonZeroU16 {
+    NonZeroU16::new(10039).expect("default remote port is nonzero")
+}
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -204,6 +209,13 @@ pub(crate) fn valid_sandboxie_box_name(name: &str) -> bool {
     !name.is_empty() && !name.contains('\0') && !name.eq_ignore_ascii_case("__ask__")
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemoteSettings {
+    pub(crate) enabled: bool,
+    pub(crate) origin: String,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AppSettings {
@@ -213,6 +225,10 @@ pub(crate) struct AppSettings {
     pub(crate) background_mute: BackgroundMuteSettings,
     #[serde(default)]
     pub(crate) sandboxie: SandboxieSettings,
+    #[serde(default = "default_remote_port")]
+    pub(crate) remote_port: NonZeroU16,
+    #[serde(default)]
+    pub(crate) remote: RemoteSettings,
     ui: UiSettings,
 }
 
@@ -223,6 +239,8 @@ impl Default for AppSettings {
             playtime: PlaytimeSettings::default(),
             background_mute: BackgroundMuteSettings::default(),
             sandboxie: SandboxieSettings::default(),
+            remote_port: default_remote_port(),
+            remote: RemoteSettings::default(),
             ui: UiSettings::default(),
         }
     }
@@ -490,6 +508,27 @@ pub(crate) fn set_background_mute_settings(
 }
 
 #[tauri::command]
+pub(crate) fn get_remote_port(state: State<'_, SettingsState>) -> Result<NonZeroU16, String> {
+    Ok(state.get()?.remote_port)
+}
+
+#[tauri::command]
+pub(crate) fn get_remote_settings(state: State<'_, SettingsState>) -> Result<RemoteSettings, String> {
+    Ok(state.get()?.remote)
+}
+
+#[tauri::command]
+pub(crate) fn set_remote_port(
+    state: State<'_, SettingsState>,
+    port: NonZeroU16,
+) -> Result<(), String> {
+    state.update(|current| {
+        current.remote_port = port;
+        Ok(())
+    })
+}
+
+#[tauri::command]
 pub(crate) fn get_sandboxie_settings(
     state: State<'_, SettingsState>,
 ) -> Result<SandboxieSettings, String> {
@@ -587,6 +626,65 @@ mod tests {
         assert_eq!(loaded.sandboxie.default_box, "Games");
         assert!(loaded.sandboxie.install_dir.is_none());
         assert!(loaded.tray_enabled);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn remote_port_is_persisted_and_rejects_invalid_values() {
+        let directory =
+            std::env::temp_dir().join(format!("primula-remote-port-{}", uuid::Uuid::new_v4()));
+        let path = directory.join(SETTINGS_FILE);
+        let state = SettingsState {
+            path: path.clone(),
+            settings: Mutex::new(Ok(AppSettings::default())),
+        };
+        assert_eq!(state.get().unwrap().remote_port.get(), 10039);
+        state
+            .update(|settings| {
+                settings.remote_port = NonZeroU16::new(4321).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            load_settings(&path).unwrap().remote_port.get(),
+            4321
+        );
+        assert!(serde_json::from_str::<NonZeroU16>("0").is_err());
+        assert!(serde_json::from_str::<NonZeroU16>("65536").is_err());
+        let mut existing = serde_json::to_value(AppSettings::default()).unwrap();
+        existing.as_object_mut().unwrap().remove("remotePort");
+        let existing: AppSettings = serde_json::from_value(existing).unwrap();
+        assert_eq!(existing.remote_port.get(), 10039);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn remote_enabled_state_and_origin_are_persisted() {
+        let directory =
+            std::env::temp_dir().join(format!("primula-remote-settings-{}", uuid::Uuid::new_v4()));
+        let path = directory.join(SETTINGS_FILE);
+        let state = SettingsState {
+            path: path.clone(),
+            settings: Mutex::new(Ok(AppSettings::default())),
+        };
+        assert!(!state.get().unwrap().remote.enabled);
+        state.update(|settings| {
+            settings.remote.enabled = true;
+            settings.remote.origin = "https://device.tailnet.ts.net".to_owned();
+            Ok(())
+        }).unwrap();
+        let loaded = load_settings(&path).unwrap();
+        assert!(loaded.remote.enabled);
+        assert_eq!(loaded.remote.origin, "https://device.tailnet.ts.net");
+        state.update(|settings| {
+            settings.remote.enabled = false;
+            Ok(())
+        }).unwrap();
+        let loaded = load_settings(&path).unwrap();
+        assert!(!loaded.remote.enabled);
+        assert_eq!(loaded.remote.origin, "https://device.tailnet.ts.net");
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(directory).unwrap();
     }

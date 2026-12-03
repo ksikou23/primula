@@ -12,6 +12,7 @@ import { featureRegistry, type FeatureId } from "./features/featureRegistry";
 import { PlaytimeNotifications } from "./features/playtime/PlaytimeNotifications";
 import { AudioNotifications } from "./features/audio/AudioNotifications";
 import { SettingsNotifications } from "./features/settings/SettingsNotifications";
+import { RemoteStartupNotification } from "./features/settings/remote/RemoteStartupNotification";
 import { SandboxieNotifications } from "./features/games/SandboxieNotifications";
 import { GameDetailFeature, type InitialGameDetails } from "./features/games/GameDetailFeature";
 import { SearchBar } from "./features/search/SearchBar";
@@ -119,6 +120,7 @@ function App() {
           <PlaytimeNotifications />
           <AudioNotifications />
           <SettingsNotifications />
+          <RemoteStartupNotification />
           <SandboxieNotifications />
           {(Boolean(gameData.error) || gameData.notificationError) && <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
             <span>{t(gameData.notificationError ? "history.autoUpdateError" : "common.databaseLoadError")}</span>

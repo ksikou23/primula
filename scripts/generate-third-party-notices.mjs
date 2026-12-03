@@ -101,14 +101,14 @@ function hostTarget() {
   return host.trim();
 }
 
-async function collectCargoPackages() {
+async function collectCargoPackages(manifest, target) {
   const output = execFileSync(
     "cargo",
     [
       "metadata",
       "--format-version", "1",
-      "--filter-platform", hostTarget(),
-      "--manifest-path", path.join(projectRoot, "src-tauri", "Cargo.toml"),
+      "--filter-platform", target,
+      "--manifest-path", manifest,
     ],
     { encoding: "utf8", maxBuffer: 512 * 1024 * 1024 },
   );
@@ -147,6 +147,7 @@ async function collectCargoPackages() {
       }
     }
     packages.push({
+      id: item.id,
       name: item.name,
       version: item.version,
       license: item.license ?? (item.license_file ? "SEE LICENSE FILE" : "UNKNOWN"),
@@ -189,7 +190,16 @@ function renderSection(title, packages) {
   return `${"#".repeat(80)}\n# ${title} (${packages.length} packages)\n${"#".repeat(80)}\n\n${blocks.join(`\n\n${"=".repeat(80)}\n\n`)}`;
 }
 
-const [npmPackages, cargoPackages] = await Promise.all([collectNpmPackages(), collectCargoPackages()]);
+const cargoTarget = process.env.TAURI_ENV_TARGET_TRIPLE ?? hostTarget();
+const manifests = [path.join(projectRoot, "src-tauri", "Cargo.toml")];
+if (cargoTarget.includes("-windows-")) {
+  manifests.push(path.join(projectRoot, "primula-remote", "Cargo.toml"));
+}
+const [npmPackages, ...cargoGroups] = await Promise.all([
+  collectNpmPackages(),
+  ...manifests.map((manifest) => collectCargoPackages(manifest, cargoTarget)),
+]);
+const cargoPackages = [...new Map(cargoGroups.flat().map((item) => [item.id, item])).values()];
 const content = [
   "Primula includes the following third-party software.",
   "Each component is distributed under the license shown with it.",

@@ -1,0 +1,16 @@
+{
+  "build": {
+    "beforeBuildCommand": "pnpm build:remote && node scripts/build-remote-sidecar.mjs && pnpm build:frontend"
+  },
+  "bundle": {
+    "externalBin": ["binaries/primula-remote"],
+    "resources": {
+      "../primula-remote/remote-dist/remote.html": "remote/remote.html",
+      "../primula-remote/remote-dist/remote.js": "remote/remote.js",
+      "../primula-remote/remote-dist/remote.css": "remote/remote.css",
+      "../primula-remote/remote-dist/manifest.webmanifest": "remote/manifest.webmanifest",
+      "../primula-remote/remote-dist/remote-icon-192.png": "remote/remote-icon-192.png",
+      "../primula-remote/remote-dist/remote-icon-512.png": "remote/remote-icon-512.png"
+    }
+  }
+}

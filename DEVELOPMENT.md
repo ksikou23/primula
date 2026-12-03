@@ -1,0 +1,53 @@
+# Development
+
+On Windows x64, install Node.js, pnpm, Rust and the GStreamer MSVC x86_64 development files. Set `GSTREAMER_1_0_ROOT_MSVC_X86_64` to the GStreamer installation directory.
+
+If the remote service reports a missing DLL, check the GStreamer runtime and its configuration as well as other required runtimes. If the configured GStreamer directory is invalid, correct `GSTREAMER_1_0_ROOT_MSVC_X86_64` and restart Primula.
+
+To develop Primula and the remote service together:
+
+```powershell
+pnpm dev:remote
+```
+
+This builds the remote browser assets and a debug sidecar before starting Tauri. The first build can take time; subsequent Rust builds reuse the build cache. The application UI and Rust code use Tauri's usual development reload.
+
+Debug builds print startup timings in the terminal with `[startup/native]`, `[startup/monitor]`, and `[startup/frontend]` prefixes. Native setup times are measured individually, with setup start and completion relative to `run`; monitor times cover the first running-game check. Frontend `origin` is the page navigation time in milliseconds since the Unix epoch, `module` and `app_commit` are elapsed from that origin, and the other frontend values are individual operation durations. Compare `origin` with the native `run started` timestamp to identify time before WebView navigation. `app_commit` is React's first application commit, not a guarantee that the window has been painted. Missing values mean a step had not completed when an error was reported. These logs do not include game names, paths, or credentials and are not enabled in release builds.
+
+Changes to the remote sidecar or remote browser UI are not reloaded automatically. Stop the development command with Ctrl+C and run `pnpm dev:remote` again to rebuild and restart them. Refresh the browser after the service restarts.
+
+On iOS, open the remote HTTPS address in Safari and use Share > Add to Home Screen to launch it as a standalone web app. The home-screen app may have separate browser storage, so register it with a new PIN if prompted. It does not work offline; the remote service and network connection must be available.
+
+The remote page's mute button controls playback on that device only. Each connection starts muted and asks whether to enable audio when an audio track arrives, regardless of the previous choice. If playback fails, the retry button restarts it without changing the mute state.
+
+Input errors clear when a subsequent position-based operation succeeds; releasing a pressed button alone does not clear them.
+
+The stream statistics overlay shows received video resolution, presentation FPS, separate video and audio receive bitrates, and the selected WebRTC remote candidate address when available. The address can be unavailable or obfuscated, and does not identify whether Tailscale uses a direct or relayed connection. FPS counts frames submitted to the device's compositor, not the game's source FPS; it may be unavailable in older browsers. Bitrates are calculated from WebRTC media payload bytes and exclude protocol overhead. Values update about once a second.
+
+Game window capture requests 60 FPS. Actual delivery depends on the game, hardware and network; bitrate adaptation may reduce the frame rate.
+
+For image quality comparison, WebRTC congestion control currently uses a maximum target bitrate of 65.536 Mbps. This is not a hard cap on short-term received bitrate.
+
+Opus audio uses a target bitrate of 256 kbps. Actual audio bitrate varies with the content.
+
+The stream page has a mouse cursor movement setting for hover interactions, enabled by default. It resets to enabled when the page reloads. Movement is sent only within the video image while the device has control; it does not bring the game to the foreground. A mouse click can request foreground activation as usual. iOS mouse event support depends on the device and must be verified with the mouse in use.
+
+Touch and mouse input on the black bars is sent to the center of the game by default. This can be disabled on the stream page and resets to enabled when the page reloads.
+
+The stream page can independently reverse mouse wheel and vertical swipe scrolling, including on the black bars. Both options are off by default and reset when the page reloads.
+
+The stream page can stop streaming and return to the game list without closing the game. It also offers a confirmation for exiting the currently streamed game. Normal exit sends a window close request and may require an in-game confirmation. Force exit terminates the captured window's process and can lose unsaved data; it does not terminate unrelated processes or the whole process tree. If the target changes before confirmation, the operation is rejected.
+
+Primula's remote settings list the required external software and its download pages, manage the service, connection settings and registered devices, and show the current stream without providing stream controls. To register a device, open the Tailscale HTTPS address on it and enter a PIN issued in the settings. Start or stop game streaming from a registered remote device.
+
+The remote settings show a copyable Tailscale Serve command based on the active service's local port and HTTPS address, or the saved settings when stopped. Run it manually on the PC; it remains active until separately disabled.
+
+When a game disables its main window for a visible, enabled, owned Windows dialog in the same process, the remote page displays the dialog separately while the game video and audio continue. Restarting a stream in this state captures the owning game window and focuses the dialog. Input is blocked during transitions and until the dialog image has loaded. Only standard Windows dialogs are supported; ambiguous, unsupported, oversized, or unresponsive dialogs show an error instead. Operate those on the PC, or force-close the game if needed.
+
+Multiple registered devices can watch the same stream. Only one connection controls it at a time; viewers can explicitly take control. Switching to another game warns if another device is watching, and disconnects the previous viewers without closing their game. The switching device has priority to claim control for 60 seconds after the new stream starts.
+
+When launching a game after it closes, the remote page waits for a window or for the previous process to exit before launching it again. After launching, it retries a failed capture pipeline start up to three times. It does not repeat a successful launch or retry a request with an unknown outcome. If the game is already running, launching it focuses its window instead.
+
+To develop without building the remote service, use `pnpm tauri dev`. If remote access is enabled, start with `pnpm dev:remote` at least once to prepare the development sidecar.
+
+Development and installed builds use the same settings, game data and remote port. Exit the installed app, including from the system tray, before starting the development app. Starting the development app can automatically start the remote service if remote access is enabled.

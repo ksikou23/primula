@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ImageOff } from "lucide-react";
 import { useSettingsSnapshot } from "@/settings";
+import { thumbnailDisplay } from "./thumbnailDisplay";
 import {
   beginThumbnailCacheRead, peekThumbnail, peekThumbnailLayout, rememberCachedThumbnail, rememberThumbnail,
   rememberThumbnailLayout, requestThumbnail, setThumbnailPriority, thumbnailCacheDiskReadCurrent,
@@ -29,6 +30,7 @@ export function GameThumbnail({ gameId, revision, compact = false, deferUntilVis
     ? imageLayout.wide
     : peekThumbnailLayout(gameId, priority, image.data);
   const wideImage = layout ?? false;
+  const display = thumbnailDisplay(image?.source ?? null, wideImage);
 
   useEffect(() => {
     if (!deferUntilVisible || activated || !element.current) return;
@@ -148,15 +150,15 @@ export function GameThumbnail({ gameId, revision, compact = false, deferUntilVis
             setImageLayout({ data: image.data, wide });
           }}
           onError={() => setImageLayout({ data: image.data, wide: false })}
-          className={`${image.source !== "fanza" && image.source !== "exe" && layout === undefined ? "invisible " : ""}${compact
-            ? image.source === "fanza"
+          className={`${display !== "cover" && display !== "icon" && layout === undefined ? "invisible " : ""}${compact
+            ? display === "cover"
               ? "h-full w-full scale-105 object-cover"
-              : image.source === "exe"
+              : display === "icon"
                 ? "max-h-full max-w-full object-contain"
                 : `rounded-md object-contain ${wideImage ? "h-auto max-h-full w-full" : "h-full w-auto max-w-full"}`
-            : image.source === "fanza"
+            : display === "cover"
               ? "h-full w-full scale-105 object-cover"
-              : image.source === "exe"
+              : display === "icon"
                 ? "max-h-32 max-w-32"
                 : `rounded-md ${wideImage ? "h-auto w-full" : "h-full w-auto max-w-none"}`}`}
         />

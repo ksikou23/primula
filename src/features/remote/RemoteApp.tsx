@@ -1,0 +1,1074 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
+import { useTranslation } from "react-i18next";
+import { calculateReceivedBitrates, connectRemote, type ReceivedBitrates, type ReceivedMediaSample, type RemoteConnection, type RemoteDialog, type RemoteInput } from "./remoteConnection";
+import { RemoteInputController, type PointerInput, type Position } from "./remoteInput";
+import { RemoteGames } from "./RemoteGames";
+
+type Registration = "checking" | "pair" | "ready" | "error";
+type DisplayMode = "normal" | "expanded" | "fullscreen";
+type VideoInfo = { width: number; height: number; fps: number | null; fpsAvailable: boolean };
+
+function videoPosition(video: HTMLVideoElement, clientX: number, clientY: number, image?: HTMLImageElement | null): Position | null {
+  const box = video.getBoundingClientRect();
+  const sourceWidth = image ? image.naturalWidth : video.videoWidth;
+  const sourceHeight = image ? image.naturalHeight : video.videoHeight;
+  if (!sourceWidth || !sourceHeight || !box.width || !box.height) return null;
+  const scale = Math.min(box.width / sourceWidth, box.height / sourceHeight);
+  const width = sourceWidth * scale;
+  const height = sourceHeight * scale;
+  const x = (clientX - box.left - (box.width - width) / 2) / width;
+  const y = (clientY - box.top - (box.height - height) / 2) / height;
+  return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : null;
+}
+
+function withinVideoBox(video: HTMLVideoElement, clientX: number, clientY: number): boolean {
+  const box = video.getBoundingClientRect();
+  return box.width > 0 && box.height > 0 && video.videoWidth > 0 && video.videoHeight > 0 &&
+    clientX >= box.left && clientX <= box.right && clientY >= box.top && clientY <= box.bottom;
+}
+
+async function post(path: string, body: object, signal?: AbortSignal): Promise<Response> {
+  return fetch(path, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+async function streamAvailable(response: Response): Promise<boolean> {
+  const result: unknown = await response.json();
+  if (!result || typeof result !== "object" || !("streamAvailable" in result) || typeof result.streamAvailable !== "boolean") {
+    throw new Error("Invalid remote session response");
+  }
+  return result.streamAvailable;
+}
+
+async function sessionStatus(response: Response): Promise<{ available: boolean; endReason: "window_closed" | "stopped" | "switched" | "failed" | null; switchedStreamIds: string[] }> {
+  const result: unknown = await response.json();
+  if (!result || typeof result !== "object" || !("streamAvailable" in result) || typeof result.streamAvailable !== "boolean"
+    || !("streamEndReason" in result)
+    || (result.streamEndReason !== null && result.streamEndReason !== "window_closed"
+      && result.streamEndReason !== "stopped" && result.streamEndReason !== "switched" && result.streamEndReason !== "failed")
+    || !("switchedStreamIds" in result) || !Array.isArray(result.switchedStreamIds)
+    || !result.switchedStreamIds.every((id: unknown) => typeof id === "string")
+    || (result.streamAvailable && result.streamEndReason !== null)) {
+    throw new Error("Invalid remote session response");
+  }
+  return { available: result.streamAvailable, endReason: result.streamEndReason, switchedStreamIds: result.switchedStreamIds };
+}
+
+export function RemoteApp() {
+  const { t } = useTranslation();
+  const [registration, setRegistration] = useState<Registration>("checking");
+  const [name, setName] = useState("");
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const [inputReady, setInputReady] = useState(false);
+  const [controlChannel, setControlChannel] = useState(false);
+  const [available, setAvailable] = useState(false);
+  const [connectAfterStart, setConnectAfterStart] = useState(false);
+  const [screen, setScreen] = useState<"library" | "stream">("library");
+  const [error, setError] = useState("");
+  const [inputError, setInputError] = useState("");
+  const [connectionError, setConnectionError] = useState("");
+  const [playbackError, setPlaybackError] = useState<"" | "playError" | "audioBlocked">("");
+  const [audioPrompt, setAudioPrompt] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [sessionError, setSessionError] = useState("");
+  const [endNotice, setEndNotice] = useState("");
+  const [displayMode, setDisplayMode] = useState<DisplayMode>("normal");
+  const [displayError, setDisplayError] = useState("");
+  const [showStreamStats, setShowStreamStats] = useState(false);
+  const [videoInfo, setVideoInfo] = useState<VideoInfo | null>(null);
+  const [bitrates, setBitrates] = useState<ReceivedBitrates | null>(null);
+  const [remoteAddress, setRemoteAddress] = useState<string | null | undefined>(undefined);
+  const [statsError, setStatsError] = useState(false);
+  const [blackBarClick, setBlackBarClick] = useState(true);
+  const [mouseHover, setMouseHover] = useState(true);
+  const [reverseWheel, setReverseWheel] = useState(false);
+  const [reverseSwipe, setReverseSwipe] = useState(false);
+  const [gameExitTarget, setGameExitTarget] = useState<{ targetId: string; title: string | null } | null>(null);
+  const [gameExitBusy, setGameExitBusy] = useState(false);
+  const [gameExitNotice, setGameExitNotice] = useState("");
+  const [stopBusy, setStopBusy] = useState(false);
+  const [dialog, setDialog] = useState<RemoteDialog | null>(null);
+  const display = useRef<HTMLDivElement>(null);
+  const video = useRef<HTMLVideoElement>(null);
+  const dialogImage = useRef<HTMLImageElement>(null);
+  const dialogView = useRef<number | null>(0);
+  const dialogState = useRef<RemoteDialog | null>(null);
+  const audioDialog = useRef<HTMLDialogElement>(null);
+  const gameExitDialog = useRef<HTMLDialogElement>(null);
+  const gameExitPending = useRef(false);
+  const stopPending = useRef(false);
+  const connection = useRef<RemoteConnection | null>(null);
+  const stream = useRef<MediaStream | null>(null);
+  const generation = useRef(0);
+  const playbackAttempt = useRef(0);
+  const audioPromptOffered = useRef(false);
+  const mutedByUser = useRef(false);
+  const displayRequest = useRef(0);
+  const streamRevision = useRef(0);
+  const streamIdentity = useRef<string | null>(null);
+  const availableRef = useRef(available);
+  availableRef.current = available;
+  const sendInput = useRef<(input: RemoteInput) => boolean>(() => false);
+  const controls = useRef<RemoteInputController | null>(null);
+  const touches = useRef(new Set<number>());
+  const suppressTouches = useRef(false);
+  const middlePress = useRef<{ id: number; x: number; y: number; timer: number } | null>(null);
+  if (!controls.current) controls.current = new RemoteInputController((input) => sendInput.current(input));
+
+  const clearMiddlePress = useCallback(() => {
+    if (middlePress.current) window.clearTimeout(middlePress.current.timer);
+    middlePress.current = null;
+  }, []);
+
+  const exitDisplay = useCallback(async () => {
+    displayRequest.current++;
+    controls.current?.cancel();
+    clearMiddlePress();
+    if (display.current && document.fullscreenElement === display.current) {
+      try {
+        await document.exitFullscreen();
+      } catch (reason) {
+        console.error("Failed to exit fullscreen:", reason);
+        setDisplayError(t("remote.fullscreenExitError"));
+        return;
+      }
+    }
+    setDisplayMode("normal");
+    setDisplayError("");
+  }, [clearMiddlePress, t]);
+
+  const clearMedia = useCallback(() => {
+    playbackAttempt.current++;
+    audioPromptOffered.current = false;
+    mutedByUser.current = false;
+    setAudioPrompt(false);
+    setMuted(false);
+    controls.current?.cancel(false);
+    clearMiddlePress();
+    touches.current.clear();
+    suppressTouches.current = false;
+    dialogView.current = 0;
+    dialogState.current = null;
+    setDialog(null);
+    stream.current?.getTracks().forEach((track) => track.stop());
+    stream.current = null;
+    if (video.current) video.current.srcObject = null;
+  }, [clearMiddlePress]);
+
+  const disconnect = useCallback(() => {
+    setGameExitTarget(null);
+    controls.current?.cancel();
+    generation.current++;
+    connection.current?.close();
+    connection.current = null;
+    streamIdentity.current = null;
+    clearMedia();
+    setConnecting(false);
+    setConnected(false);
+    setInputReady(false);
+    setControlChannel(false);
+    setPlaybackError("");
+    setConnectionError("");
+    setInputError("");
+    void exitDisplay();
+  }, [clearMedia, exitDisplay]);
+
+  const streamChanged = useCallback((active: boolean) => {
+    streamRevision.current++;
+    if (active) setEndNotice("");
+    if (!active) {
+      disconnect();
+      setConnectAfterStart(false);
+      setScreen("library");
+    }
+    setAvailable(active);
+  }, [disconnect]);
+
+  const streamReady = useCallback(() => {
+    streamChanged(true);
+    setScreen("stream");
+    setConnectAfterStart(true);
+  }, [streamChanged]);
+
+  const unauthorized = useCallback(() => {
+    streamRevision.current++;
+    disconnect();
+    setConnectAfterStart(false);
+    setAvailable(false);
+    setEndNotice("");
+    setRegistration("pair");
+    setScreen("library");
+  }, [disconnect]);
+
+  const streamSwitched = useCallback(() => {
+    streamRevision.current++;
+    streamIdentity.current = null;
+    disconnect();
+    setConnectAfterStart(false);
+    setScreen("library");
+    setEndNotice(t("remote.streamSwitched"));
+  }, [disconnect, t]);
+
+  sendInput.current = (input) => {
+    if (dialogView.current === null) return false;
+    try {
+      if (!connection.current) throw new Error("Input channel is not available");
+      connection.current.sendInput(input, dialogView.current);
+      return true;
+    } catch (reason) {
+      connection.current?.close();
+      setInputError(`${t("remote.inputError")}: ${reason instanceof Error ? reason.message : String(reason)}`);
+      return false;
+    }
+  };
+
+  useEffect(() => {
+    const cancel = () => controls.current?.cancel();
+    const visibility = () => { if (document.hidden) cancel(); };
+    window.addEventListener("blur", cancel);
+    window.addEventListener("pagehide", disconnect);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      window.removeEventListener("blur", cancel);
+      window.removeEventListener("pagehide", disconnect);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [disconnect]);
+
+  useEffect(() => {
+    const fullscreenChanged = () => {
+      if (document.fullscreenElement === display.current && display.current) {
+        setDisplayMode("fullscreen");
+      } else {
+        displayRequest.current++;
+        setDisplayMode((current) => current === "fullscreen" ? "normal" : current);
+        controls.current?.cancel();
+      }
+    };
+    const keyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && displayMode !== "normal") {
+        event.preventDefault();
+        void exitDisplay();
+      }
+    };
+    document.addEventListener("fullscreenchange", fullscreenChanged);
+    window.addEventListener("keydown", keyDown);
+    return () => {
+      document.removeEventListener("fullscreenchange", fullscreenChanged);
+      window.removeEventListener("keydown", keyDown);
+    };
+  }, [displayMode, exitDisplay]);
+
+  useLayoutEffect(() => {
+    const element = display.current;
+    const viewport = window.visualViewport;
+    if (displayMode !== "expanded" || !element || !viewport) return;
+    const update = () => {
+      element.style.left = `${viewport.offsetLeft}px`;
+      element.style.top = `${viewport.offsetTop}px`;
+      element.style.width = `${viewport.width}px`;
+      element.style.height = `${viewport.height}px`;
+    };
+    update();
+    viewport.addEventListener("resize", update);
+    viewport.addEventListener("scroll", update);
+    window.addEventListener("resize", update);
+    return () => {
+      viewport.removeEventListener("resize", update);
+      viewport.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+      element.style.removeProperty("left");
+      element.style.removeProperty("top");
+      element.style.removeProperty("width");
+      element.style.removeProperty("height");
+    };
+  }, [displayMode, available, registration]);
+
+  useLayoutEffect(() => {
+    if (dialog?.status === "game" && dialogState.current?.view === dialog.view) {
+      dialogView.current = dialog.view;
+    }
+  }, [dialog]);
+
+  useLayoutEffect(() => {
+    const dialog = audioDialog.current;
+    if (!audioPrompt || !dialog) return;
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+    return () => {
+      if (typeof dialog.close === "function") dialog.close();
+      else dialog.removeAttribute("open");
+    };
+  }, [audioPrompt]);
+
+  useLayoutEffect(() => {
+    const dialog = gameExitDialog.current;
+    if (!gameExitTarget || !dialog) return;
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+    return () => {
+      if (typeof dialog.close === "function") dialog.close();
+      else dialog.removeAttribute("open");
+    };
+  }, [gameExitTarget]);
+
+  useEffect(() => {
+    const element = video.current;
+    if (!element || !inputReady) return;
+    const wheel = (event: WheelEvent) => {
+      const position = videoPosition(element, event.clientX, event.clientY, dialogState.current?.status === "image" ? dialogImage.current : null) ??
+        (blackBarClick && withinVideoBox(element, event.clientX, event.clientY) ? { x: 0.5, y: 0.5 } : null);
+      if (!position || !event.deltaY) return;
+      event.preventDefault();
+      controls.current?.wheel(position, event.deltaY, reverseWheel);
+    };
+    element.addEventListener("wheel", wheel, { passive: false });
+    return () => element.removeEventListener("wheel", wheel);
+  }, [registration, inputReady, blackBarClick, reverseWheel]);
+
+  const checkSession = useCallback(async (signal?: AbortSignal) => {
+    setRegistration("checking");
+    setError("");
+    setConnectionError("");
+    setSessionError("");
+    try {
+      const response = await post("/api/session", {}, signal);
+      if (signal?.aborted) return;
+      if (response.ok) {
+        const { available: canStream } = await sessionStatus(response);
+        if (signal?.aborted) return;
+        setAvailable(canStream);
+        setRegistration("ready");
+      }
+      else if (response.status === 401) setRegistration("pair");
+      else throw new Error(`HTTP ${response.status}`);
+    } catch (reason) {
+      if (signal?.aborted) return;
+      console.error("Failed to check remote session:", reason);
+      setRegistration("error");
+      setError(t("remote.sessionError"));
+    }
+  }, [t]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void checkSession(controller.signal);
+    return () => {
+      controller.abort();
+      generation.current++;
+      connection.current?.close();
+      connection.current = null;
+      clearMedia();
+    };
+  }, [checkSession, clearMedia]);
+
+  useEffect(() => {
+    if (registration !== "ready") return;
+    const controller = new AbortController();
+    let timer: number;
+    const refresh = async () => {
+      const revision = streamRevision.current;
+      const request = new AbortController();
+      const abort = () => request.abort();
+      controller.signal.addEventListener("abort", abort, { once: true });
+      const timeout = window.setTimeout(abort, 10000);
+      try {
+        const response = await post("/api/session", {}, request.signal);
+        if (controller.signal.aborted) return;
+        if (response.status === 401) {
+          unauthorized();
+          setSessionError("");
+          return;
+        }
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const { available: canStream, endReason } = await sessionStatus(response);
+        if (controller.signal.aborted) return;
+        if (revision === streamRevision.current) {
+          if (!canStream && availableRef.current && (endReason === "window_closed" || endReason === "stopped" || endReason === "switched")) {
+            setEndNotice(t(endReason === "window_closed" ? "remote.windowClosed" : endReason === "switched" ? "remote.streamSwitched" : "remote.streamStopped"));
+            setConnectionError("");
+            setScreen("library");
+          }
+          if (!canStream && connection.current) disconnect();
+          if (!canStream && availableRef.current && endReason !== "window_closed" && endReason !== "stopped" && endReason !== "switched") {
+            setConnectionError(t("remote.streamFailed"));
+          }
+          setAvailable(canStream);
+        }
+        setSessionError("");
+      } catch (reason) {
+        if (controller.signal.aborted) return;
+        console.error("Failed to refresh remote session:", reason);
+        setSessionError(t("remote.sessionError"));
+      } finally {
+        window.clearTimeout(timeout);
+        controller.signal.removeEventListener("abort", abort);
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(() => void refresh(), 3000);
+    };
+    timer = window.setTimeout(() => void refresh(), 3000);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [registration, disconnect, unauthorized, t]);
+
+  async function pair(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const response = await post("/api/pair", { pin, name });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      setAvailable(await streamAvailable(response));
+      setPin("");
+      setRegistration("ready");
+    } catch (reason) {
+      console.error("Failed to pair remote device:", reason);
+      setError(t("remote.pairError"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remoteActionRequest(path: string, body: object): Promise<unknown> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12000);
+    try {
+      const response = await post(path, body, controller.signal);
+      if (response.status === 401) {
+        unauthorized();
+        throw new Error("unauthorized");
+      }
+      if (response.status === 504) throw new Error("unknown_outcome");
+      if (!response.ok) {
+        if (response.status === 409) {
+          const value: unknown = await response.json();
+          if (value && typeof value === "object" && "error" in value && typeof value.error === "string") {
+            throw new Error(value.error);
+          }
+        }
+        throw new Error(`HTTP ${response.status}`);
+      }
+      return await response.json();
+    } catch (reason) {
+      if (controller.signal.aborted || reason instanceof TypeError) throw new Error("unknown_outcome");
+      throw reason;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  async function stopStream() {
+    if (stopPending.current) return;
+    stopPending.current = true;
+    setStopBusy(true);
+    setError("");
+    const revision = streamRevision.current;
+    try {
+      await remoteActionRequest("/api/stream/stop", {});
+      if (revision === streamRevision.current) streamChanged(false);
+    } catch (reason) {
+      if (revision !== streamRevision.current) return;
+      console.error("Failed to stop remote stream:", reason);
+      const code = reason instanceof Error ? reason.message : "";
+      if (code !== "unauthorized") setError(t(code === "unknown_outcome" ? "remote.gameErrors.unknown_outcome" : "remote.stopStreamError"));
+    } finally {
+      stopPending.current = false;
+      setStopBusy(false);
+    }
+  }
+
+  function reportGameExitError(reason: unknown) {
+    console.error("Remote game exit failed:", reason);
+    const code = reason instanceof Error ? reason.message : "";
+    if (code === "unauthorized") return;
+    const known = ["game_not_running", "game_exit_unavailable", "game_target_changed",
+      "game_window_changed", "game_terminate_timeout", "unknown_outcome"];
+    setError(t(known.includes(code) ? `remote.gameErrors.${code}` : "remote.gameExitError"));
+  }
+
+  async function prepareGameExit() {
+    if (gameExitPending.current) return;
+    gameExitPending.current = true;
+    setGameExitBusy(true);
+    setGameExitNotice("");
+    setError("");
+    const current = generation.current;
+    try {
+      const value = await remoteActionRequest("/api/game/exit/prepare", {});
+      if (current !== generation.current) return;
+      if (!value || typeof value !== "object" || !("targetId" in value) || typeof value.targetId !== "string"
+        || !("title" in value) || (value.title !== null && typeof value.title !== "string")) {
+        throw new Error("Invalid game exit target");
+      }
+      setGameExitTarget({ targetId: value.targetId, title: value.title });
+    } catch (reason) {
+      if (current === generation.current) reportGameExitError(reason);
+    } finally {
+      gameExitPending.current = false;
+      setGameExitBusy(false);
+    }
+  }
+
+  async function exitGame(force: boolean) {
+    if (!gameExitTarget || gameExitPending.current) return;
+    const targetId = gameExitTarget.targetId;
+    gameExitPending.current = true;
+    setGameExitBusy(true);
+    setGameExitTarget(null);
+    setGameExitNotice("");
+    setError("");
+    try {
+      await remoteActionRequest(force ? "/api/game/exit/terminate" : "/api/game/exit/close", { targetId });
+      setGameExitNotice(t(force ? "remote.gameTerminated" : "remote.gameCloseRequested"));
+    } catch (reason) {
+      reportGameExitError(reason);
+    } finally {
+      gameExitPending.current = false;
+      setGameExitBusy(false);
+    }
+  }
+
+  const play = useCallback((enableAudio: boolean) => {
+    const element = video.current;
+    const activeStream = stream.current;
+    if (!element || !activeStream) return;
+    const attempt = ++playbackAttempt.current;
+    if (enableAudio) {
+      mutedByUser.current = false;
+      element.muted = false;
+      setMuted(false);
+    }
+    const current = () => stream.current === activeStream && playbackAttempt.current === attempt;
+    const played = (audioBlocked = false) => {
+      if (!current()) return;
+      setPlaybackError(audioBlocked ? "audioBlocked" : "");
+      if (element.muted && !mutedByUser.current && !enableAudio && activeStream.getAudioTracks().length > 0 && !audioPromptOffered.current) {
+        audioPromptOffered.current = true;
+        setAudioPrompt(true);
+      }
+    };
+    void element.play().then(() => {
+      played();
+    }).catch((reason: unknown) => {
+      if (!current()) return;
+      console.error("Remote video playback failed:", reason);
+      if (!element.muted && reason instanceof DOMException && reason.name === "NotAllowedError") {
+        element.muted = true;
+        setMuted(true);
+        void element.play().then(() => played(true)).catch((mutedReason: unknown) => {
+          if (!current()) return;
+          console.error("Muted remote video playback failed:", mutedReason);
+          setPlaybackError("playError");
+        });
+      } else {
+        setPlaybackError("playError");
+      }
+    });
+  }, []);
+
+  function toggleMute() {
+    const element = video.current;
+    if (!element || !stream.current) return;
+    if (element.muted) {
+      play(true);
+    } else {
+      mutedByUser.current = true;
+      element.muted = true;
+      setMuted(true);
+      play(false);
+    }
+  }
+
+  const reportConnectionError = useCallback(async (reason: Error, current: number) => {
+    const revision = streamRevision.current;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 5000);
+    try {
+      while (!controller.signal.aborted && current === generation.current && revision === streamRevision.current) {
+        const response = await post("/api/session", {}, controller.signal);
+        if (response.status === 401) {
+          if (current === generation.current && revision === streamRevision.current) unauthorized();
+          return;
+        }
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const status = await sessionStatus(response);
+        if (current !== generation.current || revision !== streamRevision.current) return;
+        if (controller.signal.aborted) break;
+        if (streamIdentity.current && status.switchedStreamIds.includes(streamIdentity.current)) {
+          streamSwitched();
+          setAvailable(status.available);
+          return;
+        }
+        if (!status.available) {
+          if (status.endReason === "window_closed" || status.endReason === "stopped" || status.endReason === "switched") {
+            disconnect();
+            setAvailable(false);
+            setEndNotice(t(status.endReason === "window_closed" ? "remote.windowClosed" : status.endReason === "switched" ? "remote.streamSwitched" : "remote.streamStopped"));
+            setScreen("library");
+            return;
+          }
+          break;
+        }
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 200));
+      }
+    } catch (checkError) {
+      if (!controller.signal.aborted) console.error("Failed to check the remote stream after disconnect:", checkError);
+    } finally {
+      window.clearTimeout(timeout);
+    }
+    if (current === generation.current && revision === streamRevision.current) {
+      setConnectionError(`${t("remote.connectionError")}: ${reason.message}`);
+    }
+  }, [disconnect, streamSwitched, t, unauthorized]);
+
+  const connect = useCallback(() => {
+    if (connection.current) return;
+    streamIdentity.current = null;
+    setError("");
+    setInputError("");
+    setConnectionError("");
+    setEndNotice("");
+    setPlaybackError("");
+    setConnecting(true);
+    const current = ++generation.current;
+    try {
+      const media = new MediaStream();
+      stream.current = media;
+      setMuted(true);
+      if (video.current) {
+        video.current.muted = true;
+        video.current.srcObject = media;
+      }
+      connection.current = connectRemote({
+        onTrack(track) {
+          if (current !== generation.current) return;
+          media.addTrack(track);
+          play(false);
+        },
+        onConnectionState(state) {
+          if (current !== generation.current) return;
+          if (state === "connected") {
+            setConnecting(false);
+            setConnected(true);
+          } else if (state === "closed") {
+            connection.current = null;
+            clearMedia();
+            setConnecting(false);
+            setConnected(false);
+            setInputReady(false);
+            setControlChannel(false);
+            setPlaybackError("");
+            void exitDisplay();
+          } else if (state === "disconnected") {
+            setConnected(false);
+            setConnecting(true);
+          }
+        },
+        onInputState(available) {
+          if (current === generation.current) {
+            if (!available) controls.current?.cancel(false);
+            setInputReady(available);
+          }
+        },
+        onControlChannel(available) {
+          if (current === generation.current) setControlChannel(available);
+        },
+        onDialog(next) {
+          if (current !== generation.current) return;
+          const previous = dialogState.current;
+          if (previous?.view !== next.view || next.status !== "image" && next.status !== "game" ||
+              next.status === "image" && previous?.image !== next.image) {
+            controls.current?.cancel();
+            dialogView.current = null;
+          }
+          dialogState.current = next;
+          setDialog(next);
+        },
+        onStreamIdentity(id) {
+          if (current === generation.current) streamIdentity.current = id;
+        },
+        onStreamSwitched() {
+          if (current === generation.current) streamSwitched();
+        },
+        onInputResult(result) {
+          if (current !== generation.current) return;
+          if (result.ok) {
+            if (result.action && result.action !== "up") setInputError("");
+          } else {
+            controls.current?.cancel();
+            if (result.error === "control_reserved") {
+              setError(t("remote.controlReserved"));
+              return;
+            }
+            if (result.error === "not_controller") {
+              setInputReady(false);
+              return;
+            }
+            if (result.error === "stale_view") return;
+            const focusErrors = ["foreground_request_denied", "foreground_activation_timeout", "foreground_lost",
+              "foreground_mouse_busy", "foreground_cursor_unavailable", "foreground_input_failed"];
+            const detail = result.error && focusErrors.includes(result.error)
+              ? t(`remote.focusErrors.${result.error}`) : result.error ?? "";
+            setInputError(`${t("remote.inputError")}: ${detail}`);
+          }
+        },
+        onError(reason) {
+          if (current === generation.current) void reportConnectionError(reason, current);
+        },
+      });
+    } catch (reason) {
+      clearMedia();
+      setConnecting(false);
+      setConnectionError(`${t("remote.connectionError")}: ${reason instanceof Error ? reason.message : String(reason)}`);
+    }
+  }, [clearMedia, exitDisplay, play, reportConnectionError, streamSwitched, t]);
+
+  useEffect(() => {
+    if (!connectAfterStart || !available || registration !== "ready") return;
+    setConnectAfterStart(false);
+    connect();
+  }, [available, connect, connectAfterStart, registration]);
+
+  useEffect(() => {
+    setVideoInfo(null);
+    const element = video.current;
+    if (!showStreamStats || !connected || screen !== "stream" || !available || !element) return;
+
+    const fpsAvailable = typeof element.requestVideoFrameCallback === "function";
+    let active = true;
+    let request: number | undefined;
+    let latestFrames: number | undefined;
+    let previousFrames: number | undefined;
+    let previousTime: number | undefined;
+    if (fpsAvailable) {
+      const onFrame: VideoFrameRequestCallback = (now, metadata) => {
+        if (!active) return;
+        latestFrames = metadata.presentedFrames;
+        if (previousFrames === undefined) {
+          previousFrames = latestFrames;
+          previousTime = now;
+        }
+        request = element.requestVideoFrameCallback(onFrame);
+      };
+      request = element.requestVideoFrameCallback(onFrame);
+    }
+
+    const update = () => {
+      const now = performance.now();
+      let fps: number | null = null;
+      if (latestFrames !== undefined && previousFrames !== undefined && previousTime !== undefined && now > previousTime) {
+        if (latestFrames >= previousFrames) fps = (latestFrames - previousFrames) * 1000 / (now - previousTime);
+        previousFrames = latestFrames;
+        previousTime = now;
+      }
+      setVideoInfo({ width: element.videoWidth, height: element.videoHeight, fps, fpsAvailable });
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      if (request !== undefined && typeof element.cancelVideoFrameCallback === "function") {
+        element.cancelVideoFrameCallback(request);
+      }
+    };
+  }, [showStreamStats, connected, screen, available]);
+
+  useEffect(() => {
+    setBitrates(null);
+    setRemoteAddress(undefined);
+    setStatsError(false);
+    const current = connection.current;
+    if (!showStreamStats || !connected || screen !== "stream" || !available || !current) return;
+    let active = true;
+    let timeout: number | undefined;
+    let previous: ReceivedMediaSample[] | null = null;
+    let errorReported = false;
+    const sample = async () => {
+      try {
+        const next = await current.getReceivedStats();
+        if (!active) return;
+        setBitrates(previous ? calculateReceivedBitrates(previous, next.samples) : null);
+        setRemoteAddress(next.remoteAddress);
+        previous = next.samples;
+        setStatsError(false);
+        errorReported = false;
+      } catch (reason) {
+        if (!active) return;
+        if (!errorReported) console.error("Failed to read stream statistics:", reason);
+        errorReported = true;
+        previous = null;
+        setBitrates(null);
+        setRemoteAddress(undefined);
+        setStatsError(true);
+      }
+      if (active) timeout = window.setTimeout(() => void sample(), 1000);
+    };
+    void sample();
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+    };
+  }, [showStreamStats, connected, screen, available]);
+
+  function pointerInput(event: PointerEvent<HTMLVideoElement>): PointerInput {
+    const position = videoPosition(event.currentTarget, event.clientX, event.clientY, dialogState.current?.status === "image" ? dialogImage.current : null);
+    return {
+      id: event.pointerId,
+      kind: event.pointerType,
+      button: event.button,
+      x: event.clientX,
+      y: event.clientY,
+      position,
+      blackBar: blackBarClick && !position && withinVideoBox(event.currentTarget, event.clientX, event.clientY),
+    };
+  }
+
+  function pointerDown(event: PointerEvent<HTMLVideoElement>) {
+    if (displayMode !== "normal" && event.pointerType === "mouse" && event.button === 1) {
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      clearMiddlePress();
+      const { pointerId, clientX, clientY } = event;
+      middlePress.current = {
+        id: pointerId, x: clientX, y: clientY,
+        timer: window.setTimeout(() => { middlePress.current = null; void exitDisplay(); }, 600),
+      };
+      return;
+    }
+    if (event.pointerType === "touch") {
+      if (displayMode === "normal" && !inputReady) return;
+      touches.current.add(event.pointerId);
+      if (displayMode !== "normal" || inputReady) event.currentTarget.setPointerCapture(event.pointerId);
+      if (displayMode !== "normal" && touches.current.size >= 3) {
+        event.preventDefault();
+        suppressTouches.current = true;
+        void exitDisplay();
+        return;
+      }
+      if (suppressTouches.current) return;
+    }
+    if (!inputReady || (event.button !== 0 && !(event.pointerType === "mouse" && event.button === 2))) return;
+    event.preventDefault();
+    if (event.pointerType !== "touch") event.currentTarget.setPointerCapture(event.pointerId);
+    controls.current?.down(pointerInput(event));
+  }
+
+  function pointerMove(event: PointerEvent<HTMLVideoElement>) {
+    const middle = middlePress.current;
+    if (middle?.id === event.pointerId) {
+      if (Math.hypot(event.clientX - middle.x, event.clientY - middle.y) > 10) clearMiddlePress();
+      return;
+    }
+    if (!suppressTouches.current) {
+      controls.current?.move(pointerInput(event), inputReady && mouseHover && event.buttons === 0, reverseSwipe);
+    }
+  }
+
+  function pointerUp(event: PointerEvent<HTMLVideoElement>, cancelled = false) {
+    if (middlePress.current?.id === event.pointerId) {
+      clearMiddlePress();
+      return;
+    }
+    if (event.pointerType === "touch") {
+      touches.current.delete(event.pointerId);
+      if (suppressTouches.current) {
+        if (touches.current.size === 0) suppressTouches.current = false;
+        return;
+      }
+    }
+    controls.current?.up(pointerInput(event), cancelled);
+  }
+
+  function expandDisplay() {
+    displayRequest.current++;
+    controls.current?.cancel();
+    setDisplayError("");
+    setDisplayMode("expanded");
+  }
+
+  async function fullscreenDisplay() {
+    const element = display.current;
+    if (!element || !element.requestFullscreen) {
+      setDisplayError(t("remote.fullscreenUnavailable"));
+      return;
+    }
+    controls.current?.cancel();
+    setDisplayError("");
+    const current = generation.current;
+    const request = ++displayRequest.current;
+    try {
+      await element.requestFullscreen();
+      if (request !== displayRequest.current || current !== generation.current || !availableRef.current) await exitDisplay();
+      else setDisplayMode("fullscreen");
+    } catch (reason) {
+      console.error("Failed to enter fullscreen:", reason);
+      if (request === displayRequest.current) setDisplayError(t("remote.fullscreenError"));
+    }
+  }
+
+  return (
+    <main>
+      <div inert={displayMode !== "normal" ? true : undefined}>
+        <h1>{t("remote.title")}</h1>
+        <div className="controls">
+          <button onClick={() => window.location.reload()}>{t("remote.reloadPage")}</button>
+          {registration === "ready" && screen === "library" && available &&
+            <button onClick={() => { setScreen("stream"); connect(); }}>{t("remote.openStream")}</button>}
+        </div>
+        {error && <p role="alert">{error}</p>}
+        {inputError && <p role="alert">{inputError}</p>}
+        {connectionError && <p role="alert">{connectionError}</p>}
+        {playbackError && <p role="alert">{t(`remote.${playbackError}`)}</p>}
+        {sessionError && <p role="alert">{sessionError}</p>}
+        {endNotice && <p role="status">{endNotice}</p>}
+        {gameExitNotice && <p role="status">{gameExitNotice}</p>}
+        {displayError && displayMode === "normal" && <p role="alert">{displayError}</p>}
+        {registration === "checking" && <p>{t("remote.checking")}</p>}
+        {registration === "error" && <button onClick={() => void checkSession()}>{t("remote.retry")}</button>}
+        {registration === "pair" && <form onSubmit={(event) => void pair(event)}>
+          <h2>{t("remote.pairTitle")}</h2>
+          <label>{t("remote.deviceName")}<input value={name} onChange={(event) => setName(event.target.value)} required maxLength={128} autoComplete="off" /></label>
+          <label>{t("remote.pin")}<input value={pin} onChange={(event) => setPin(event.target.value)} required pattern="[0-9]{6}" inputMode="numeric" autoComplete="off" /></label>
+          <button disabled={busy}>{t("remote.pair")}</button>
+        </form>}
+        {registration === "ready" && <>
+          <div hidden={screen !== "library"}>
+            <RemoteGames available={available} onStreamChanged={streamChanged} onStreamReady={streamReady} onUnauthorized={unauthorized} />
+          </div>
+          <div hidden={screen !== "stream"}>
+          <button disabled={stopBusy} onClick={() => { disconnect(); setScreen("library"); }}>{t("remote.backToGames")}</button>
+          <div className="controls">
+            {available && (!connecting && !connected
+              ? <button onClick={connect}>{t("remote.connect")}</button>
+              : <button onClick={disconnect}>{t("remote.disconnect")}</button>)}
+            {available && playbackError === "playError" && <button onClick={() => play(false)} disabled={!connecting && !connected}>{t("remote.retryPlayback")}</button>}
+            {available && <button onClick={toggleMute} disabled={!connecting && !connected}>{t(muted ? "remote.unmute" : "remote.mute")}</button>}
+            {available && controlChannel && !inputReady && <button onClick={() => {
+              try {
+                if (!connection.current) throw new Error("Input channel is not available");
+                setError("");
+                connection.current.takeControl();
+              } catch (reason) {
+                console.error("Failed to request remote control:", reason);
+                setError(t("remote.inputError"));
+              }
+            }}>{t("remote.takeControl")}</button>}
+            {available && <button onClick={expandDisplay} disabled={!connecting && !connected}>{t("remote.expand")}</button>}
+            {available && <button onClick={() => void fullscreenDisplay()} disabled={!connecting && !connected}>{t("remote.fullscreen")}</button>}
+            {available && <button onClick={() => void stopStream()} disabled={stopBusy || gameExitBusy}>{t("remote.stopStream")}</button>}
+            {available && <button disabled={gameExitBusy || stopBusy} onClick={() => void prepareGameExit()}>{t("remote.exitGame")}</button>}
+            <button disabled={stopBusy} onClick={() => { disconnect(); void checkSession(); }}>{t("remote.retry")}</button>
+            {available && <button aria-pressed={showStreamStats} onClick={() => setShowStreamStats((show) => !show)}>{t(showStreamStats ? "remote.hideStreamStats" : "remote.showStreamStats")}</button>}
+          </div>
+          {available && <>
+            <p role="status">{t(connected ? "remote.connected" : connecting ? "remote.connecting" : "remote.disconnected")}</p>
+            <p>{t(inputReady ? "remote.inputReady" : "remote.inputUnavailable")}</p>
+            <label className="remote-black-bar-option">
+              <input type="checkbox" checked={blackBarClick} onChange={(event) => {
+                controls.current?.cancel();
+                setBlackBarClick(event.target.checked);
+              }} />
+              {t("remote.blackBarClick")}
+            </label>
+            <label className="remote-black-bar-option">
+              <input type="checkbox" checked={mouseHover} onChange={(event) => setMouseHover(event.target.checked)} />
+              {t("remote.mouseHover")}
+            </label>
+            <label className="remote-black-bar-option">
+              <input type="checkbox" checked={reverseWheel} onChange={(event) => setReverseWheel(event.target.checked)} />
+              {t("remote.reverseWheel")}
+            </label>
+            <label className="remote-black-bar-option">
+              <input type="checkbox" checked={reverseSwipe} onChange={(event) => setReverseSwipe(event.target.checked)} />
+              {t("remote.reverseSwipe")}
+            </label>
+            <p>{t("remote.expandHint")}</p>
+          </>}
+          {gameExitTarget && <dialog ref={gameExitDialog} aria-labelledby="remote-game-exit-title"
+            onCancel={(event) => { event.preventDefault(); setGameExitTarget(null); }}>
+            <p id="remote-game-exit-title">{t("remote.gameExitConfirmation", { title: gameExitTarget.title || t("remote.untitledGame") })}</p>
+            <p>{t("remote.gameExitWarning")}</p>
+            <div className="controls">
+              <button autoFocus onClick={() => setGameExitTarget(null)}>{t("remote.cancelExitGame")}</button>
+              <button onClick={() => void exitGame(false)}>{t("remote.closeGame")}</button>
+              <button onClick={() => void exitGame(true)}>{t("remote.forceExitGame")}</button>
+            </div>
+          </dialog>}
+          </div>
+        </>}
+      </div>
+      {registration === "ready" && available && <div hidden={screen !== "stream"} ref={display} className={displayMode === "expanded" ? "remote-display expanded" : "remote-display"}>
+        {displayMode !== "normal" && (displayError || error || inputError || connectionError || playbackError || sessionError) &&
+          <div className="remote-display-error">
+            {displayError && <p role="alert">{displayError}</p>}
+            {error && <p role="alert">{error}</p>}
+            {inputError && <p role="alert">{inputError}</p>}
+            {connectionError && <p role="alert">{connectionError}</p>}
+            {playbackError && <p role="alert">{t(`remote.${playbackError}`)}</p>}
+            {playbackError === "playError" && <button onClick={() => play(false)} disabled={!connecting && !connected}>{t("remote.retryPlayback")}</button>}
+            {sessionError && <p role="alert">{sessionError}</p>}
+          </div>}
+        <div className="remote-video-container">
+          <video ref={video} aria-label={t("remote.video")} playsInline autoPlay
+            onPointerDown={pointerDown}
+            onPointerUp={(event) => pointerUp(event)}
+            onPointerMove={pointerMove}
+            onPointerCancel={(event) => pointerUp(event, true)}
+            onLostPointerCapture={(event) => pointerUp(event, true)}
+            onContextMenu={(event) => { if (inputReady) event.preventDefault(); }} />
+          {dialog && dialog.status !== "game" && <div className="remote-dialog-overlay">
+            {dialog.status === "image" && dialog.image
+              ? <img ref={dialogImage} alt={t("remote.gameDialog")} src={`data:image/png;base64,${dialog.image}`}
+                onLoad={() => {
+                  if (dialogState.current?.view === dialog.view && dialogState.current.image === dialog.image) {
+                    dialogView.current = dialog.view;
+                    setError((message) => message === t("remote.dialogUnavailable") ? "" : message);
+                  }
+                }}
+                onError={() => {
+                  if (dialogState.current?.view === dialog.view && dialogState.current.image === dialog.image) {
+                    dialogView.current = null;
+                    setError(t("remote.dialogUnavailable"));
+                  }
+                }} />
+              : <p role="status">{t(dialog.status === "pending" ? "remote.dialogLoading" : "remote.dialogUnavailable")}</p>}
+          </div>}
+          {showStreamStats && <div className="remote-stream-stats">
+            {!videoInfo ? t("remote.videoInfoWaiting") : <>
+              <div>{t("remote.videoResolution")}: {videoInfo.width && videoInfo.height
+                ? `${videoInfo.width} × ${videoInfo.height}` : t("remote.videoInfoWaiting")}</div>
+              <div>{t("remote.videoFps")}: {!videoInfo.fpsAvailable
+                ? t("remote.videoFpsUnavailable") : videoInfo.fps === null
+                  ? t("remote.videoInfoWaiting") : `${videoInfo.fps.toFixed(1)} fps`}</div>
+              {statsError ? <div role="alert">{t("remote.streamStatsError")}</div> : <>
+                <div>{t("remote.videoBitrate")}: {bitrates?.video == null
+                  ? t("remote.videoInfoWaiting") : `${(bitrates.video / 1_000_000).toFixed(2)} Mbps`}</div>
+                <div>{t("remote.audioBitrate")}: {bitrates?.audio == null
+                  ? t("remote.videoInfoWaiting") : `${(bitrates.audio / 1000).toFixed(1)} kbps`}</div>
+                <div>{t("remote.remoteAddress")}: {remoteAddress === undefined
+                  ? t("remote.videoInfoWaiting") : remoteAddress ?? t("remote.remoteAddressUnavailable")}</div>
+              </>}
+            </>}
+          </div>}
+        </div>
+        {audioPrompt && <dialog ref={audioDialog} aria-labelledby="remote-audio-prompt-title"
+          onCancel={(event) => { event.preventDefault(); mutedByUser.current = true; setAudioPrompt(false); }}>
+          <p id="remote-audio-prompt-title">{t("remote.audioPrompt")}</p>
+          <div className="controls">
+            <button autoFocus onClick={() => { setAudioPrompt(false); play(true); }}>{t("remote.enableAudio")}</button>
+            <button onClick={() => { mutedByUser.current = true; setAudioPrompt(false); }}>{t("remote.continueMuted")}</button>
+          </div>
+        </dialog>}
+      </div>}
+    </main>
+  );
+}

@@ -1,0 +1,1533 @@
+use crate::{
+    H264_ENCODERS, capture,
+    signalling::Signalling,
+    signalling_proxy::{StreamEndReason, Upstream, UpstreamRegistry},
+    tailscale_auth::{AuthServer, Lifetime},
+};
+use gst::prelude::*;
+use gstreamer as gst;
+#[cfg(windows)]
+use std::io::BufRead;
+use std::{
+    error::Error,
+    io::{self, IsTerminal, Read, Write},
+    path::Path,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+const TEST_DURATION: Duration = Duration::from_secs(60);
+const WINDOW_UNAVAILABLE_GRACE: Duration = Duration::from_secs(3);
+const RESIZE_STALL_TIMEOUT: Duration = Duration::from_secs(2);
+const RESIZE_RECOVERY_WINDOW: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct CaptureProgress {
+    size: Option<(i32, i32)>,
+    resized_at: Option<Instant>,
+    last_frame: Option<Instant>,
+    recovery_attempted: bool,
+}
+
+impl CaptureProgress {
+    fn caps(&mut self, size: (i32, i32), now: Instant) {
+        if self.size.is_some_and(|previous| previous != size) {
+            self.resized_at = Some(now);
+            self.recovery_attempted = false;
+        }
+        self.size = Some(size);
+    }
+
+    fn frame(&mut self, now: Instant) {
+        self.last_frame = Some(now);
+    }
+
+    fn should_recover(&mut self, now: Instant) -> bool {
+        let Some(resized_at) = self.resized_at else {
+            return false;
+        };
+        if self.recovery_attempted || now.duration_since(resized_at) > RESIZE_RECOVERY_WINDOW {
+            return false;
+        }
+        let last_progress = self.last_frame.map_or(resized_at, |frame| frame.max(resized_at));
+        if now.duration_since(last_progress) < RESIZE_STALL_TIMEOUT {
+            return false;
+        }
+        self.recovery_attempted = true;
+        true
+    }
+}
+
+fn restart_video_source(source: &gst::Element) -> Result<(), Box<dyn Error>> {
+    source.set_state(gst::State::Null)
+        .map_err(|error| format!("Failed to stop video capture for recovery: {error}"))?;
+    source.sync_state_with_parent()
+        .map_err(|error| format!("Failed to restart video capture: {error}"))?;
+    Ok(())
+}
+
+fn monitor_video_source(source: &gst::Element) -> Result<Arc<Mutex<CaptureProgress>>, Box<dyn Error>> {
+    let pad = source.static_pad("src").ok_or("Video capture source pad missing")?;
+    let progress = Arc::new(Mutex::new(CaptureProgress::default()));
+    if let Some(caps) = pad.current_caps()
+        && let Some(caps) = caps.structure(0)
+        && let (Ok(width), Ok(height)) = (caps.get::<i32>("width"), caps.get::<i32>("height"))
+    {
+        progress.lock().map_err(|error| format!("Failed to monitor video capture: {error}"))?
+            .caps((width, height), Instant::now());
+    }
+    let progress_for_probe = Arc::clone(&progress);
+    pad.add_probe(gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+        let mut progress = match progress_for_probe.lock() {
+            Ok(progress) => progress,
+            Err(error) => {
+                eprintln!("Failed to monitor video capture: {error}");
+                return gst::PadProbeReturn::Remove;
+            }
+        };
+        match &info.data {
+            Some(gst::PadProbeData::Buffer(_)) => progress.frame(Instant::now()),
+            Some(gst::PadProbeData::Event(event)) => {
+                if let gst::EventView::Caps(event) = event.view()
+                    && let Some(caps) = event.caps().structure(0)
+                    && let (Ok(width), Ok(height)) = (caps.get::<i32>("width"), caps.get::<i32>("height"))
+                {
+                    eprintln!(
+                        "Remote capture: {width}x{height}, pixel aspect {}",
+                        caps.get::<gst::Fraction>("pixel-aspect-ratio").unwrap_or(gst::Fraction::new(1, 1))
+                    );
+                    progress.caps((width, height), Instant::now());
+                }
+            }
+            _ => {}
+        }
+        gst::PadProbeReturn::Ok
+    }).ok_or("Failed to monitor video capture")?;
+    Ok(progress)
+}
+
+fn monitor_encoder_format(encoder: &gst::Element, requests: mpsc::Sender<Result<gst::Pad, String>>) -> Result<(), String> {
+    let pad = encoder.static_pad("src").ok_or("Video encoder source pad missing")?;
+    let previous_size = Mutex::new(None);
+    pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |pad, info| {
+        if let Some(gst::PadProbeData::Event(event)) = &info.data
+            && let gst::EventView::Caps(event) = event.view()
+            && let Some(caps) = event.caps().structure(0)
+            && let (Ok(width), Ok(height)) = (caps.get::<i32>("width"), caps.get::<i32>("height"))
+        {
+            let aspect = caps.get::<gst::Fraction>("pixel-aspect-ratio")
+                .unwrap_or(gst::Fraction::new(1, 1));
+            let size = (width, height, aspect);
+            let Ok(mut previous_size) = previous_size.lock() else {
+                eprintln!("Failed to monitor video encoder format");
+                return gst::PadProbeReturn::Remove;
+            };
+            if *previous_size != Some(size) {
+                eprintln!("Remote encoded video: {width}x{height}, pixel aspect {aspect}");
+            }
+            // A new keyframe carries the updated H.264 headers to existing viewers.
+            if previous_size.is_some_and(|previous| previous != size)
+                && requests.send(Ok(pad.clone())).is_err()
+            {
+                eprintln!("Failed to request a keyframe after video resize");
+                return gst::PadProbeReturn::Remove;
+            }
+            *previous_size = Some(size);
+        }
+        gst::PadProbeReturn::Ok
+    }).ok_or("Failed to monitor video encoder format")?;
+    Ok(())
+}
+
+fn video_mitigation_caps(info: &gstreamer_video::VideoInfo, bitrate: i32, downscaled: bool, downsampled: bool) -> gst::Caps {
+    let mut structure = gst::Structure::new_empty("video/x-raw");
+    structure.set("pixel-aspect-ratio", gst::Fraction::new(1, 1));
+    structure.set("width", gst::IntRange::with_step(2, i32::MAX - 1, 2));
+    // Keep the sink's bitrate thresholds while allowing the scaler to follow the current aspect ratio.
+    if downscaled {
+        let height = if bitrate < 1_000_000 {
+            360
+        } else if bitrate < 2_000_000 {
+            720
+        } else {
+            info.height() as i32
+        };
+        structure.set("height", gst::IntRange::new(1, height.min(info.height() as i32)));
+    }
+    if bitrate < 500_000 && downsampled {
+        let fps = info.fps() * gst::Fraction::new(1, 2);
+        if fps.numer() != 0 {
+            structure.set("framerate", fps);
+        }
+    }
+    gst::Caps::builder_full_with_any_features().structure(structure).build()
+}
+
+#[derive(Debug)]
+struct WindowClosed;
+
+impl std::fmt::Display for WindowClosed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("The selected game window was closed")
+    }
+}
+
+impl Error for WindowClosed {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InputMode {
+    None,
+    #[cfg(windows)]
+    Parent,
+    #[cfg(windows)]
+    DataChannel,
+}
+
+pub struct AuthConfig<'a> {
+    pub origin: &'a str,
+    pub database: &'a Path,
+    pub port: u16,
+    pub assets: Option<&'a Path>,
+}
+
+fn video_encoder_rank(name: &str) -> gst::Rank {
+    H264_ENCODERS
+        .iter()
+        .position(|allowed| *allowed == name)
+        .map(|index| gst::Rank::from(300 - index as i32))
+        .unwrap_or(gst::Rank::NONE)
+}
+
+fn configure_video_encoders() -> Result<(), Box<dyn Error>> {
+    let factories = gst::ElementFactory::factories_with_type(
+        gst::ElementFactoryType::VIDEO_ENCODER,
+        gst::Rank::NONE,
+    );
+    for factory in factories {
+        let name = factory.name();
+        factory.set_rank(video_encoder_rank(name.as_str()));
+    }
+
+    if !H264_ENCODERS
+        .iter()
+        .any(|name| gst::ElementFactory::find(name).is_some())
+    {
+        return Err("No supported H.264 encoder factory is available".into());
+    }
+    Ok(())
+}
+
+struct RunningPipeline(gst::Pipeline);
+
+#[derive(Debug)]
+struct PipelineStartError(String);
+
+impl std::fmt::Display for PipelineStartError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl Error for PipelineStartError {}
+
+impl Drop for RunningPipeline {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.set_state(gst::State::Null) {
+            eprintln!("Failed to stop WebRTC pipeline: {error}");
+        }
+    }
+}
+
+fn start_pipeline(pipeline: &gst::Pipeline, bus: &gst::Bus) -> Result<(), Box<dyn Error>> {
+    if let Err(error) = pipeline.set_state(gst::State::Playing) {
+        if let Some(message) = bus.pop_filtered(&[gst::MessageType::Error])
+            && let gst::MessageView::Error(details) = message.view()
+        {
+            return Err(Box::new(PipelineStartError(format!(
+                "WebRTC pipeline failed to start: {} ({:?}, source: {})",
+                details.error(),
+                details.debug(),
+                message.src().map(|source| source.path_string()).unwrap_or_default()
+            ))));
+        }
+        return Err(Box::new(PipelineStartError(format!("WebRTC pipeline failed to start: {error}"))));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_input_commands(
+    mut input: impl BufRead,
+    sender: mpsc::SyncSender<io::Result<Option<Vec<u8>>>>,
+) {
+    loop {
+        let mut line = Vec::new();
+        let result = (&mut input)
+            .take(crate::input::MAX_COMMAND_BYTES + 1)
+            .read_until(b'\n', &mut line)
+            .and_then(|read| {
+                if read as u64 > crate::input::MAX_COMMAND_BYTES {
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Input command exceeds size limit",
+                    ))
+                } else if read == 0 {
+                    Ok(None)
+                } else {
+                    Ok(Some(line))
+                }
+            });
+        let finished = !matches!(result, Ok(Some(_)));
+        if sender.send(result).is_err() || finished {
+            break;
+        }
+    }
+}
+
+pub fn run(
+    source: capture::CaptureSource,
+    port: u16,
+    input_mode: InputMode,
+    auth_config: Option<AuthConfig<'_>>,
+) -> Result<(), Box<dyn Error>> {
+    run_with_lifetime(source, port, input_mode, auth_config, Lifetime::Diagnostic)
+}
+
+#[cfg(windows)]
+pub fn serve_window(
+    hwnd: usize,
+    pid: u32,
+    auth_config: AuthConfig<'_>,
+) -> Result<(), Box<dyn Error>> {
+    run_with_lifetime(
+        capture::CaptureSource::Window { hwnd, pid },
+        0,
+        InputMode::DataChannel,
+        Some(auth_config),
+        Lifetime::Managed,
+    )
+}
+
+struct Stream {
+    #[cfg(windows)]
+    data_input: Option<crate::data_input::DataInput>,
+    pipeline: RunningPipeline,
+    signalling: Signalling,
+    #[cfg(windows)]
+    controller: Option<crate::input::WindowController>,
+    source: capture::CaptureSource,
+    input_mode: InputMode,
+    bus: gst::Bus,
+    unexpected_rx: mpsc::Receiver<String>,
+    keyframe_rx: mpsc::Receiver<Result<gst::Pad, String>>,
+    capture_progress: Option<Arc<Mutex<CaptureProgress>>>,
+    unavailable_since: Option<Instant>,
+    stopped: bool,
+}
+
+impl Stream {
+    fn start(
+        source: capture::CaptureSource,
+        port: u16,
+        input_mode: InputMode,
+        registry: Option<Arc<UpstreamRegistry>>,
+        preferred_device: Option<String>,
+    ) -> Result<Self, Box<dyn Error>> {
+        #[cfg(windows)]
+        let mut controller = if input_mode != InputMode::None {
+            match source {
+                capture::CaptureSource::Window { hwnd, pid } => {
+                    Some(crate::input::WindowController::new(hwnd, pid)?)
+                }
+                capture::CaptureSource::Synthetic => {
+                    return Err("Synthetic video does not support input".into());
+                }
+            }
+        } else {
+            None
+        };
+        if let capture::CaptureSource::Window { hwnd, pid } = source {
+            capture::validate_window(hwnd, pid)?;
+        }
+        gst::init()?;
+        // The signaller logs request headers at high GStreamer debug levels.
+        gst::log::set_threshold_for_name("webrtc-signaller", gst::DebugLevel::Warning);
+        configure_video_encoders()?;
+        let signalling = Signalling::start(port)?;
+        let (video, audio) = capture::sources(source);
+        let description = format!(
+            "webrtcsink name=s stun-server=\"\" video-caps=\"video/x-h264\" max-bitrate=65536000 \
+         {video} ! queue ! videoconvert ! s. \
+         {audio} ! queue ! audioconvert ! audioresample ! s."
+        );
+        let pipeline = gst::parse::launch(&description)?
+            .downcast::<gst::Pipeline>()
+            .map_err(|_| "WebRTC pipeline could not be created")?;
+        let pipeline = RunningPipeline(pipeline);
+        let sink = pipeline.0.by_name("s").ok_or("WebRTC sink missing")?;
+        let mitigation_property = sink.find_property("enable-mitigation-modes").ok_or("WebRTC mitigation modes missing")?;
+        let mitigation_flags = gst::glib::FlagsClass::with_type(mitigation_property.value_type())
+            .ok_or("Invalid WebRTC mitigation modes")?;
+        if mitigation_flags.value_by_nick("downscaled").is_none()
+            || mitigation_flags.value_by_nick("downsampled").is_none()
+        {
+            return Err("Unsupported WebRTC mitigation modes".into());
+        }
+        sink.connect("configure-mitigation-caps", false, move |values| {
+            let info = values[2].get::<gstreamer_video::VideoInfo>().expect("mitigation video info");
+            let bitrate = values[3].get::<i32>().expect("mitigation bitrate");
+            Some(video_mitigation_caps(
+                &info,
+                bitrate,
+                mitigation_flags.is_set_by_nick(&values[4], "downscaled"),
+                mitigation_flags.is_set_by_nick(&values[4], "downsampled"),
+            ).to_value())
+        });
+        let capture_progress = if matches!(source, capture::CaptureSource::Window { .. }) {
+            let video_source = pipeline.0.by_name("video_source").ok_or("Video capture source missing")?;
+            Some(monitor_video_source(&video_source)?)
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        let data_input = if input_mode == InputMode::DataChannel {
+            let capture::CaptureSource::Window { hwnd, pid } = source else {
+                return Err("Window input requires a window source".into());
+            };
+            Some(crate::data_input::DataInput::new(
+                controller.take().ok_or("Input controller missing")?,
+                &sink,
+                registry,
+                preferred_device,
+                hwnd,
+                pid,
+            ))
+        } else {
+            None
+        };
+        let signaller = sink.property::<gst::glib::Object>("signaller");
+        signaller.set_property("uri", format!("ws://127.0.0.1:{}", signalling.port));
+        let headers = gst::Structure::builder("headers")
+            .field("Authorization", format!("Bearer {}", signalling.token()))
+            .build();
+        signaller.set_property("headers", headers);
+        let (unexpected_tx, unexpected_rx) = mpsc::channel::<String>();
+        let (keyframe_tx, keyframe_rx) = mpsc::channel();
+        sink.connect("encoder-setup", false, move |values| {
+            let consumer = values[1].get::<String>().expect("encoder-setup consumer");
+            let pad_name = values[2].get::<String>().expect("encoder-setup pad name");
+            let encoder = values[3]
+                .get::<gst::Element>()
+                .expect("encoder-setup element");
+            let name = encoder
+                .factory()
+                .map(|factory| factory.name().to_string())
+                .unwrap_or_else(|| "<unknown>".to_owned());
+            eprintln!("encoder: pad={pad_name} element={name}");
+            if pad_name.starts_with("audio_") && name == "opusenc" {
+                encoder.set_property("bitrate", 256_000_i32);
+            }
+            if pad_name.starts_with("video_") && !H264_ENCODERS.contains(&name.as_str()) {
+                let _ = unexpected_tx.send(name);
+            } else if pad_name.starts_with("video_") && consumer != "discovery"
+                && let Err(error) = monitor_encoder_format(&encoder, keyframe_tx.clone())
+            {
+                let _ = keyframe_tx.send(Err(error));
+            }
+            Some(false.to_value())
+        });
+        let bus = pipeline.0.bus().ok_or("WebRTC pipeline has no bus")?;
+        if let Err(error) = start_pipeline(&pipeline.0, &bus) {
+            if let Err(cleanup) = pipeline.0.set_state(gst::State::Null) {
+                return Err(format!("{error}; failed to stop pipeline after startup failure: {cleanup}").into());
+            }
+            return Err(error);
+        }
+        Ok(Self {
+            #[cfg(windows)]
+            data_input,
+            pipeline,
+            signalling,
+            #[cfg(windows)]
+            controller,
+            source,
+            input_mode,
+            bus,
+            unexpected_rx,
+            keyframe_rx,
+            capture_progress,
+            unavailable_since: None,
+            stopped: false,
+        })
+    }
+
+    fn upstream(&self) -> Result<Upstream, String> {
+        if self.stopped {
+            return Err("WebRTC stream is stopped".to_owned());
+        }
+        Ok(Upstream {
+            port: self.signalling.port,
+            token: self.signalling.token().to_owned(),
+        })
+    }
+
+    fn window_closed(&self) -> bool {
+        #[cfg(windows)]
+        if let capture::CaptureSource::Window { hwnd, pid } = self.source {
+            return capture::window_closed(hwnd, pid);
+        }
+        false
+    }
+
+    fn check(&mut self) -> Result<(), Box<dyn Error>> {
+        if self.stopped {
+            return Err("WebRTC stream is stopped".into());
+        }
+        self.signalling.check()?;
+        #[cfg(windows)]
+        if let Some(controller) = self.controller.as_mut() {
+            controller.release_if_unavailable()?;
+        }
+        #[cfg(windows)]
+        if let Some(data_input) = self.data_input.as_mut() {
+            data_input.check()?;
+        }
+        if let Ok(name) = self.unexpected_rx.try_recv() {
+            return Err(format!("Unexpected video encoder selected: {name}").into());
+        }
+        for request in self.keyframe_rx.try_iter() {
+            let pad = request?;
+            let event = gstreamer_video::UpstreamForceKeyUnitEvent::builder()
+                .all_headers(true)
+                .build();
+            if !pad.send_event(event) {
+                eprintln!("Video encoder did not accept the keyframe request");
+            }
+        }
+        if let capture::CaptureSource::Window { hwnd, pid } = self.source {
+            if self.window_closed() {
+                return Err(Box::new(WindowClosed));
+            }
+            if let Err(error) = capture::validate_window(hwnd, pid) {
+                if self.window_closed() {
+                    return Err(Box::new(WindowClosed));
+                }
+                let since = self.unavailable_since.get_or_insert_with(Instant::now);
+                if since.elapsed() < WINDOW_UNAVAILABLE_GRACE {
+                    return Ok(());
+                }
+                return Err(error);
+            }
+            self.unavailable_since = None;
+        }
+        if let Some(progress) = &self.capture_progress {
+            let should_recover = progress.lock()
+                .map_err(|error| format!("Failed to monitor video capture: {error}"))?
+                .should_recover(Instant::now());
+            if should_recover {
+                eprintln!("Video capture stalled after a size change; restarting capture");
+                let source = self.pipeline.0.by_name("video_source").ok_or("Video capture source missing")?;
+                restart_video_source(&source)?;
+            }
+        }
+        if let Some(message) = self.bus.timed_pop_filtered(
+            gst::ClockTime::from_mseconds(if self.input_mode != InputMode::None {
+                10
+            } else {
+                100
+            }),
+            &[gst::MessageType::Error, gst::MessageType::Eos],
+        ) {
+            match message.view() {
+                gst::MessageView::Error(error) => {
+                    if self.window_closed() {
+                        eprintln!(
+                            "WebRTC pipeline stopped as the game window closed: {} ({:?})",
+                            error.error(),
+                            error.debug()
+                        );
+                        return Err(Box::new(WindowClosed));
+                    }
+                    return Err(format!(
+                        "WebRTC pipeline error: {} ({:?})",
+                        error.error(),
+                        error.debug()
+                    )
+                    .into());
+                }
+                gst::MessageView::Eos(_) if self.window_closed() => {
+                    return Err(Box::new(WindowClosed));
+                }
+                gst::MessageView::Eos(_) => return Err("WebRTC pipeline ended unexpectedly".into()),
+                _ => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        if self.stopped {
+            return Ok(());
+        }
+        self.stopped = true;
+        let mut errors = Vec::new();
+        #[cfg(windows)]
+        if let Some(data_input) = &self.data_input
+            && let Err(error) = data_input.stop()
+        {
+            errors.push(format!("Failed to release data-channel input: {error}"));
+        }
+        #[cfg(windows)]
+        if let Some(controller) = self.controller.as_mut()
+            && let Err(error) = controller.release()
+        {
+            errors.push(format!("Failed to release parent input: {error}"));
+        }
+        if let Err(error) = self.pipeline.0.set_state(gst::State::Null) {
+            errors.push(format!("Failed to stop WebRTC pipeline: {error}"));
+        }
+        self.signalling.stop();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        if let Err(error) = self.stop() {
+            eprintln!("{error}");
+        }
+    }
+}
+
+pub(crate) struct StreamManager {
+    upstream: Arc<UpstreamRegistry>,
+    stream: Option<Stream>,
+    error: Option<String>,
+}
+
+impl StreamManager {
+    pub(crate) fn new(upstream: Arc<UpstreamRegistry>) -> Self {
+        Self {
+            upstream,
+            stream: None,
+            error: None,
+        }
+    }
+
+    fn start(&mut self, source: capture::CaptureSource, mode: InputMode, preferred_device: Option<String>) -> Result<(), String> {
+        if self.stream.is_some() {
+            return Err("A stream is already running".to_owned());
+        }
+        let stream = Stream::start(source, 0, mode, Some(Arc::clone(&self.upstream)), preferred_device)
+            .map_err(|error| {
+                if error.is::<PipelineStartError>() {
+                    eprintln!("{error}");
+                    "stream_start_failed".to_owned()
+                } else {
+                    error.to_string()
+                }
+            })?;
+        self.upstream.replace(Some(stream.upstream()?))?;
+        self.stream = Some(stream);
+        self.error = None;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn start_window(&mut self, hwnd: usize, pid: u32, preferred_device: Option<String>) -> Result<(), String> {
+        if hwnd == 0 || pid == 0 {
+            return Err("Window handle and process ID must be nonzero".to_owned());
+        }
+        self.start(
+            capture::CaptureSource::Window { hwnd, pid },
+            InputMode::DataChannel,
+            preferred_device,
+        )
+    }
+
+    pub(crate) fn start_synthetic(&mut self) -> Result<(), String> {
+        self.start(capture::CaptureSource::Synthetic, InputMode::None, None)
+    }
+
+    pub(crate) fn stop(&mut self) -> Result<(), String> {
+        self.stop_with_reason(StreamEndReason::Stopped)
+    }
+
+    pub(crate) fn stop_for_switch(&mut self, device_id: &str, confirmation: Option<&str>) -> Result<serde_json::Value, String> {
+        if self.stream.is_none() {
+            return Err("No active stream".to_owned());
+        }
+        if let Some(revision) = self.upstream.prepare_switch(device_id, confirmation)? {
+            return Ok(serde_json::json!({ "status": "confirmation_required", "confirmation": revision }));
+        }
+        if let Some(mut stream) = self.stream.take() && let Err(error) = stream.stop() {
+            self.upstream.end(StreamEndReason::Failed)?;
+            return Err(error);
+        }
+        self.error = None;
+        Ok(serde_json::json!({ "status": "stopped" }))
+    }
+
+    fn stop_with_reason(&mut self, reason: StreamEndReason) -> Result<(), String> {
+        let unpublished = if self.stream.is_some() {
+            self.upstream.end(reason)
+        } else {
+            self.upstream.replace(None)
+        };
+        let stopped = match self.stream.take() {
+            Some(mut stream) => stream.stop(),
+            None => Ok(()),
+        };
+        if let Err(error) = stopped {
+            if let Err(reset_error) = self.upstream.end(StreamEndReason::Failed) {
+                return Err(format!("{error}; failed to report stream failure: {reset_error}"));
+            }
+            if let Err(unpublish_error) = unpublished {
+                return Err(format!("{unpublish_error}; {error}"));
+            }
+            return Err(error);
+        }
+        unpublished?;
+        self.error = None;
+        Ok(())
+    }
+
+    pub(crate) fn check(&mut self) -> Result<(), String> {
+        if let Some(stream) = self.stream.as_mut()
+            && let Err(error) = stream.check()
+        {
+            let window_closed = error.is::<WindowClosed>() || stream.window_closed();
+            if window_closed {
+                eprintln!("WebRTC stream ended because the game window closed: {error}");
+            } else {
+                eprintln!("WebRTC stream failed: {error}");
+            }
+            let mut reason = error.to_string();
+            let end_reason = if window_closed {
+                StreamEndReason::WindowClosed
+            } else {
+                StreamEndReason::Failed
+            };
+            if let Err(error) = self.stop_with_reason(end_reason) {
+                reason.push_str(&format!("; failed to stop stream: {error}"));
+                self.error = Some(reason);
+                return Err(error);
+            }
+            if !window_closed {
+                self.error = Some(reason);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn status(&self) -> serde_json::Value {
+        serde_json::json!({ "active": self.stream.is_some(), "error": self.error })
+    }
+}
+
+impl Drop for StreamManager {
+    fn drop(&mut self) {
+        if let Err(error) = self.stop() {
+            eprintln!("Failed to stop managed stream: {error}");
+        }
+    }
+}
+
+fn run_with_lifetime(
+    source: capture::CaptureSource,
+    port: u16,
+    input_mode: InputMode,
+    auth_config: Option<AuthConfig<'_>>,
+    lifetime: Lifetime,
+) -> Result<(), Box<dyn Error>> {
+    if io::stdout().is_terminal() {
+        return Err(
+            "WebRTC test requires stdout to be connected to a trusted parent process".into(),
+        );
+    }
+    let mut stream = Stream::start(source, port, input_mode, None, None)?;
+    let auth_server = match auth_config {
+        Some(config) => Some(AuthServer::start(
+            config.origin,
+            config.database,
+            config.port,
+            Some(stream.upstream()?),
+            config.assets,
+            lifetime,
+            None,
+        )?),
+        None => None,
+    };
+    if auth_server.is_none() {
+        let mut output = io::stdout().lock();
+        let ready = serde_json::json!({
+            "event": "signalling",
+            "port": stream.signalling.port,
+            "token": stream.signalling.token(),
+        });
+        serde_json::to_writer(&mut output, &ready)?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+    }
+    let stop_rx = if auth_server.is_none() {
+        let (stop_tx, stop_rx) = mpsc::sync_channel::<io::Result<Option<Vec<u8>>>>(8);
+        thread::spawn(move || {
+            #[cfg(windows)]
+            if input_mode == InputMode::Parent {
+                read_input_commands(io::stdin().lock(), stop_tx);
+                return;
+            }
+            let mut byte = [0];
+            let result = io::stdin().read(&mut byte).map(|_| None);
+            let _ = stop_tx.send(result);
+        });
+        Some(stop_rx)
+    } else {
+        None
+    };
+    let deadline = match lifetime {
+        Lifetime::Diagnostic => Some(Instant::now() + TEST_DURATION),
+        Lifetime::Managed => None,
+    };
+    let result = (|| -> Result<(), Box<dyn Error>> {
+        while deadline.is_none_or(|deadline| Instant::now() < deadline) {
+            if let Some(stop_rx) = &stop_rx {
+                match stop_rx.try_recv() {
+                    Ok(Ok(None)) => return Ok(()),
+                    #[cfg(windows)]
+                    Ok(Ok(Some(message))) => {
+                        let controller =
+                            stream.controller.as_mut().ok_or("Input is not enabled")?;
+                        let result = controller.handle_message(&message)?;
+                        let error = result.as_ref().err().map(|error| error.to_string());
+                        let mut output = io::stdout().lock();
+                        serde_json::to_writer(
+                            &mut output,
+                            &serde_json::json!({
+                                "event": "input",
+                                "ok": result.is_ok(),
+                                "error": error,
+                            }),
+                        )?;
+                        output.write_all(b"\n")?;
+                        output.flush()?;
+                    }
+                    #[cfg(not(windows))]
+                    Ok(Ok(Some(_))) => {
+                        return Err("Window input is only supported on Windows".into());
+                    }
+                    Ok(Err(error)) => return Err(error.into()),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err("Parent input monitor stopped".into());
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            if let Some(auth_server) = &auth_server
+                && auth_server.check()?
+            {
+                return Ok(());
+            }
+            stream.check()?;
+        }
+        Ok(())
+    })();
+    let stopped = stream.stop();
+    if let Err(error) = result {
+        if let Err(stop_error) = stopped {
+            eprintln!("{stop_error}");
+        }
+        return Err(error);
+    }
+    stopped.map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mitigation_keeps_square_pixels_and_bitrate_limits() {
+        gst::init().unwrap();
+        let info = gstreamer_video::VideoInfo::builder(gstreamer_video::VideoFormat::I420, 1920, 1080)
+            .fps(gst::Fraction::new(30, 1)).build().unwrap();
+        for (bitrate, max_height, fps) in [
+            (499_999, 360, Some(gst::Fraction::new(15, 1))),
+            (1_000_000, 720, None),
+            (2_000_000, 1080, None),
+        ] {
+            let caps = video_mitigation_caps(&info, bitrate, true, true);
+            let structure = caps.structure(0).unwrap();
+            assert_eq!(structure.get::<gst::Fraction>("pixel-aspect-ratio").unwrap(), gst::Fraction::new(1, 1));
+            assert_eq!(structure.get::<gst::IntRange<i32>>("height").unwrap().max(), max_height);
+            assert_eq!(structure.get::<gst::Fraction>("framerate").ok(), fps);
+        }
+        let caps = video_mitigation_caps(&info, 300_000, false, false);
+        let structure = caps.structure(0).unwrap();
+        assert!(!structure.has_field("height"));
+        assert!(!structure.has_field("framerate"));
+
+        let info = gstreamer_video::VideoInfo::builder(gstreamer_video::VideoFormat::I420, 1920, 1080)
+            .fps(gst::Fraction::new(60, 1)).build().unwrap();
+        let caps = video_mitigation_caps(&info, 499_999, true, true);
+        assert_eq!(caps.structure(0).unwrap().get::<gst::Fraction>("framerate").unwrap(), gst::Fraction::new(30, 1));
+    }
+
+    #[test]
+    fn mitigation_scales_within_bitrate_limit_without_upscaling() {
+        gst::init().unwrap();
+        let info = gstreamer_video::VideoInfo::builder(gstreamer_video::VideoFormat::I420, 1920, 1080)
+            .fps(gst::Fraction::new(30, 1)).build().unwrap();
+        for (source_width, source_height, bitrate, expected_width, expected_height) in [
+            (1920, 1080, 900_000, 640, 360),
+            (1440, 1080, 1_500_000, 960, 720),
+            (640, 360, 2_000_000, 640, 360),
+        ] {
+            let description = format!(
+                "videotestsrc num-buffers=1 ! video/x-raw,width={source_width},height={source_height},framerate=30/1 \
+                 ! videoscale ! capsfilter name=limit ! fakesink"
+            );
+            let pipeline = gst::parse::launch(&description).unwrap().downcast::<gst::Pipeline>().unwrap();
+            let pipeline = RunningPipeline(pipeline);
+            let filter = pipeline.0.by_name("limit").unwrap();
+            filter.set_property("caps", video_mitigation_caps(&info, bitrate, true, true));
+            pipeline.0.set_state(gst::State::Playing).unwrap();
+            let message = pipeline.0.bus().unwrap()
+                .timed_pop_filtered(gst::ClockTime::from_seconds(10), &[gst::MessageType::Eos, gst::MessageType::Error])
+                .expect("scaling pipeline timed out");
+            assert_eq!(message.type_(), gst::MessageType::Eos, "{message:?}");
+            let caps = filter.static_pad("src").unwrap().current_caps().unwrap();
+            let caps = caps.structure(0).unwrap();
+            assert_eq!(caps.get::<i32>("width").unwrap(), expected_width);
+            assert_eq!(caps.get::<i32>("height").unwrap(), expected_height);
+            assert_eq!(caps.get::<gst::Fraction>("pixel-aspect-ratio").unwrap(), gst::Fraction::new(1, 1));
+        }
+    }
+
+    #[test]
+    fn encoder_requests_keyframe_when_pixel_aspect_changes() {
+        gst::init().unwrap();
+        let pipeline = gst::parse::launch("identity name=encoder ! fakesink sync=false")
+            .unwrap().downcast::<gst::Pipeline>().unwrap();
+        let pipeline = RunningPipeline(pipeline);
+        let encoder = pipeline.0.by_name("encoder").unwrap();
+        let pad = encoder.static_pad("src").unwrap();
+        let (sender, requests) = mpsc::channel();
+        monitor_encoder_format(&encoder, sender).unwrap();
+        pipeline.0.set_state(gst::State::Playing).unwrap();
+        assert!(pad.push_event(gst::event::StreamStart::new("test")));
+        let caps = |aspect| gst::Caps::builder("video/x-h264")
+            .field("width", 800_i32).field("height", 600_i32)
+            .field("pixel-aspect-ratio", aspect).build();
+        assert!(pad.push_event(gst::event::Caps::new(&caps(gst::Fraction::new(1, 1)))));
+        assert!(requests.try_recv().is_err());
+        assert!(pad.push_event(gst::event::Caps::new(&caps(gst::Fraction::new(4, 9)))));
+        assert_eq!(requests.try_recv().unwrap().unwrap(), pad);
+        assert!(pad.push_event(gst::event::Caps::new(&caps(gst::Fraction::new(1, 1)))));
+        assert_eq!(requests.try_recv().unwrap().unwrap(), pad);
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn stalled_resize_is_recovered_once_per_size_change() {
+        let mut progress = CaptureProgress::default();
+        let start = Instant::now();
+        progress.caps((1920, 1080), start);
+        progress.frame(start);
+        assert!(!progress.should_recover(start + Duration::from_secs(20)));
+
+        let resized = start + Duration::from_secs(21);
+        progress.caps((2560, 1440), resized);
+        assert!(!progress.should_recover(resized + Duration::from_millis(1999)));
+        assert!(progress.should_recover(resized + Duration::from_secs(2)));
+        progress.caps((2560, 1440), resized + Duration::from_secs(2));
+        assert!(!progress.should_recover(resized + Duration::from_secs(9)));
+
+        let resized_again = resized + Duration::from_secs(10);
+        progress.caps((1280, 720), resized_again);
+        progress.frame(resized_again + Duration::from_secs(5));
+        assert!(!progress.should_recover(resized_again + Duration::from_millis(6999)));
+        assert!(progress.should_recover(resized_again + Duration::from_secs(7)));
+
+        let resized_again = resized_again + Duration::from_secs(14);
+        progress.caps((1920, 1080), resized_again);
+        assert!(!progress.should_recover(resized_again + RESIZE_RECOVERY_WINDOW + Duration::from_secs(1)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires PRIMULA_TEST_HWND and PRIMULA_TEST_PID for a visible window"]
+    fn window_capture_restart_resumes_frames() {
+        let hwnd = std::env::var("PRIMULA_TEST_HWND").unwrap().parse().unwrap();
+        let pid = std::env::var("PRIMULA_TEST_PID").unwrap().parse().unwrap();
+        let mut stream = Stream::start(
+            capture::CaptureSource::Window { hwnd, pid }, 0, InputMode::None, None, None,
+        ).unwrap();
+        let progress = Arc::clone(stream.capture_progress.as_ref().unwrap());
+        let wait_for_frame = |stream: &mut Stream, after: Instant| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !progress.lock().unwrap().last_frame.is_some_and(|frame| frame > after) {
+                assert!(Instant::now() < deadline, "window capture did not produce a frame");
+                stream.check().unwrap();
+            }
+        };
+        wait_for_frame(&mut stream, Instant::now());
+        let source = stream.pipeline.0.by_name("video_source").unwrap();
+        restart_video_source(&source).unwrap();
+        wait_for_frame(&mut stream, Instant::now());
+        stream.stop().unwrap();
+    }
+
+    #[test]
+    fn pipeline_start_error_includes_the_element_diagnostic() {
+        gst::init().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let source = gst::ElementFactory::make("filesrc")
+            .property("location", directory.path().join("missing").to_str().unwrap())
+            .build().unwrap();
+        let sink = gst::ElementFactory::make("fakesink").build().unwrap();
+        let pipeline = gst::Pipeline::new();
+        pipeline.add_many([&source, &sink]).unwrap();
+        source.link(&sink).unwrap();
+        let bus = pipeline.bus().unwrap();
+        let error = start_pipeline(&pipeline, &bus).unwrap_err();
+        assert!(error.is::<PipelineStartError>());
+        let error = error.to_string();
+        pipeline.set_state(gst::State::Null).unwrap();
+        assert!(error.contains("WebRTC pipeline failed to start"), "{error}");
+        assert!(error.contains("filesrc"), "{error}");
+        assert!(!error.contains("Element failed to change its state"), "{error}");
+    }
+
+    #[test]
+    fn managed_stream_unpublishes_on_stop_and_failure() {
+        let upstream = Arc::new(UpstreamRegistry::default());
+        let mut manager = StreamManager::new(Arc::clone(&upstream));
+        assert_eq!(
+            manager.status(),
+            serde_json::json!({ "active": false, "error": null })
+        );
+        manager
+            .start(capture::CaptureSource::Synthetic, InputMode::None, None)
+            .unwrap();
+        assert!(upstream.available().unwrap());
+        let (_, stopped) = upstream.subscribe().unwrap().unwrap();
+        assert!(
+            manager
+                .start(capture::CaptureSource::Synthetic, InputMode::None, None)
+                .is_err()
+        );
+        manager.stop().unwrap();
+        assert!(!upstream.available().unwrap());
+        assert_eq!(upstream.status().unwrap(), (false, Some(StreamEndReason::Stopped)));
+        assert_eq!(*stopped.borrow(), Some(StreamEndReason::Stopped));
+        assert_eq!(
+            manager.status(),
+            serde_json::json!({ "active": false, "error": null })
+        );
+        manager
+            .start(capture::CaptureSource::Synthetic, InputMode::None, None)
+            .unwrap();
+        manager
+            .stream
+            .as_ref()
+            .unwrap()
+            .bus
+            .post(gst::message::Eos::new())
+            .unwrap();
+        manager.check().unwrap();
+        assert!(!upstream.available().unwrap());
+        assert_eq!(upstream.status().unwrap(), (false, Some(StreamEndReason::Failed)));
+        assert_eq!(manager.status()["active"], false);
+        assert!(
+            manager.status()["error"]
+                .as_str()
+                .unwrap()
+                .contains("ended unexpectedly")
+        );
+        manager
+            .start(capture::CaptureSource::Synthetic, InputMode::None, None)
+            .unwrap();
+        assert_eq!(
+            manager.status(),
+            serde_json::json!({ "active": true, "error": null })
+        );
+        manager.stop().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closed_window_ends_stream_without_reporting_a_failure() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let title: Vec<u16> = "Primula stream test\0".encode_utf16().collect();
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                0, 0, 320, 240,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let upstream = Arc::new(UpstreamRegistry::default());
+        let mut manager = StreamManager::new(Arc::clone(&upstream));
+        manager.start_synthetic().unwrap();
+        manager.stream.as_mut().unwrap().source = capture::CaptureSource::Window {
+            hwnd: hwnd as usize,
+            pid: std::process::id(),
+        };
+        unsafe { ShowWindow(hwnd, SW_HIDE) };
+        manager.check().unwrap();
+        assert_eq!(upstream.status().unwrap(), (true, None));
+        assert_eq!(manager.status(), serde_json::json!({ "active": true, "error": null }));
+        unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        manager.check().unwrap();
+        assert!(manager.stream.as_ref().unwrap().unavailable_since.is_none());
+        unsafe { ShowWindow(hwnd, SW_HIDE) };
+        manager.check().unwrap();
+        manager.stream.as_mut().unwrap().unavailable_since =
+            Some(Instant::now() - WINDOW_UNAVAILABLE_GRACE);
+        manager.check().unwrap();
+        assert_eq!(upstream.status().unwrap(), (false, Some(StreamEndReason::Failed)));
+        assert!(manager.status()["error"].is_string());
+        unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        manager.start_synthetic().unwrap();
+        manager.stream.as_mut().unwrap().source = capture::CaptureSource::Window {
+            hwnd: hwnd as usize,
+            pid: std::process::id(),
+        };
+        unsafe { ShowWindow(hwnd, SW_HIDE) };
+        manager.check().unwrap();
+        assert_eq!(upstream.status().unwrap(), (true, None));
+        assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
+        manager.check().unwrap();
+        assert_eq!(upstream.status().unwrap(), (false, Some(StreamEndReason::WindowClosed)));
+        assert_eq!(manager.status(), serde_json::json!({ "active": false, "error": null }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closed_window_takes_precedence_over_a_signalling_monitor_failure() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+        fn stop_signalling(stream: &mut Stream) {
+            stream.signalling.stop();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while stream.signalling.check().is_ok() {
+                assert!(Instant::now() < deadline, "signalling monitor did not stop");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let title: Vec<u16> = "Primula stream test\0".encode_utf16().collect();
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), title.as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 320, 240,
+                std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let upstream = Arc::new(UpstreamRegistry::default());
+        let mut manager = StreamManager::new(Arc::clone(&upstream));
+        manager.start_synthetic().unwrap();
+        let stream = manager.stream.as_mut().unwrap();
+        stream.source = capture::CaptureSource::Window {
+            hwnd: hwnd as usize,
+            pid: std::process::id(),
+        };
+        stop_signalling(stream);
+        manager.check().unwrap();
+        assert_eq!(upstream.status().unwrap(), (false, Some(StreamEndReason::Failed)));
+        assert!(manager.status()["error"].is_string());
+        manager.start_synthetic().unwrap();
+        let stream = manager.stream.as_mut().unwrap();
+        stream.source = capture::CaptureSource::Window {
+            hwnd: hwnd as usize,
+            pid: std::process::id(),
+        };
+        stop_signalling(stream);
+        assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
+        manager.check().unwrap();
+        assert_eq!(upstream.status().unwrap(), (false, Some(StreamEndReason::WindowClosed)));
+        assert_eq!(manager.status(), serde_json::json!({ "active": false, "error": null }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn window_closed_while_waiting_for_pipeline_is_not_a_stream_failure() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+        let upstream = Arc::new(UpstreamRegistry::default());
+        let mut manager = StreamManager::new(Arc::clone(&upstream));
+        manager.start_synthetic().unwrap();
+        let bus = manager.stream.as_ref().unwrap().bus.clone();
+        let (window_tx, window_rx) = mpsc::channel();
+        let (close_tx, close_rx) = mpsc::channel();
+        let window_thread = thread::spawn(move || {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let title: Vec<u16> = "Primula stream test\0".encode_utf16().collect();
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), title.as_ptr(),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 320, 240,
+                    std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            window_tx.send(hwnd as usize).unwrap();
+            close_rx.recv().unwrap();
+            thread::sleep(Duration::from_millis(30));
+            assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
+            bus.post(gst::message::Eos::new()).unwrap();
+        });
+        let hwnd = window_rx.recv().unwrap();
+        manager.stream.as_mut().unwrap().source = capture::CaptureSource::Window {
+            hwnd,
+            pid: std::process::id(),
+        };
+        close_tx.send(()).unwrap();
+        manager.check().unwrap();
+        window_thread.join().unwrap();
+        assert_eq!(upstream.status().unwrap(), (false, Some(StreamEndReason::WindowClosed)));
+        assert_eq!(manager.status(), serde_json::json!({ "active": false, "error": null }));
+    }
+
+    #[test]
+    fn stream_stops_and_restarts_with_new_signalling_credentials() {
+        use futures_util::StreamExt;
+        use gst_plugin_webrtc_signalling::server::async_tungstenite::{
+            tokio::connect_async,
+            tungstenite::{
+                Message,
+                client::IntoClientRequest,
+                http::{HeaderValue, header::AUTHORIZATION},
+            },
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        fn receive_media(stream: &mut Stream, stop_after_receiving: bool) {
+            assert_eq!(stream.pipeline.0.by_name("s").unwrap().property::<u32>("max-bitrate"), 65_536_000);
+            let upstream = stream.upstream().unwrap();
+            stream.pipeline.0.by_name("video_source").unwrap().set_property_from_str("pattern", "white");
+            let non_square = Arc::new(AtomicUsize::new(0));
+            let reported = Arc::clone(&non_square);
+            let audio_encoder = Arc::new(Mutex::new(None));
+            let configured_audio_encoder = Arc::clone(&audio_encoder);
+            stream.pipeline.0.by_name("s").unwrap().connect("encoder-setup", false, move |values| {
+                let consumer = values[1].get::<String>().unwrap();
+                let pad_name = values[2].get::<String>().unwrap();
+                if consumer != "discovery" && pad_name.starts_with("audio_") {
+                    *configured_audio_encoder.lock().unwrap() = Some(values[3].get::<gst::Element>().unwrap());
+                }
+                if consumer != "discovery" && pad_name.starts_with("video_") {
+                    let encoder = values[3].get::<gst::Element>().unwrap();
+                    let reported = Arc::clone(&reported);
+                    encoder.static_pad("src").unwrap().add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+                        if let Some(gst::PadProbeData::Event(event)) = &info.data
+                            && let gst::EventView::Caps(event) = event.view()
+                            && let Some(caps) = event.caps().structure(0)
+                            && let Ok(par) = caps.get::<gst::Fraction>("pixel-aspect-ratio")
+                            && par != gst::Fraction::new(1, 1)
+                        {
+                            reported.fetch_add(1, Ordering::Relaxed);
+                        }
+                        gst::PadProbeReturn::Ok
+                    }).unwrap();
+                }
+                Some(false.to_value())
+            });
+            let receiver = gst::parse::launch(
+                "webrtcsrc name=receiver connect-to-first-producer=true stun-server=\"\" \
+                 receiver.video_0 ! queue ! videoconvert ! video/x-raw,format=RGB ! fakesink name=video signal-handoffs=true sync=false \
+                 receiver.audio_0 ! queue ! audio/x-raw ! fakesink name=audio signal-handoffs=true sync=false",
+            )
+            .unwrap()
+            .downcast::<gst::Pipeline>()
+            .unwrap();
+            let receiver = RunningPipeline(receiver);
+            let signaller = receiver
+                .0
+                .by_name("receiver")
+                .unwrap()
+                .property::<gst::glib::Object>("signaller");
+            signaller.set_property("uri", format!("ws://127.0.0.1:{}", upstream.port));
+            signaller.set_property(
+                "headers",
+                gst::Structure::builder("headers")
+                    .field("Authorization", format!("Bearer {}", upstream.token))
+                    .build(),
+            );
+            let video = Arc::new(AtomicUsize::new(0));
+            let audio = Arc::new(AtomicUsize::new(0));
+            let video_size = Arc::new(Mutex::new(None));
+            for (name, count) in [("video", video.clone()), ("audio", audio.clone())] {
+                let video_size = Arc::clone(&video_size);
+                receiver
+                    .0
+                    .by_name(name)
+                    .unwrap()
+                    .connect("handoff", false, move |values| {
+                        count.fetch_add(1, Ordering::Relaxed);
+                        if name == "video"
+                            && let Ok(pad) = values[2].get::<gst::Pad>()
+                            && let Some(caps) = pad.current_caps()
+                            && let Some(caps) = caps.structure(0)
+                            && let (Ok(width), Ok(height)) = (caps.get::<i32>("width"), caps.get::<i32>("height"))
+                            && let Ok(buffer) = values[1].get::<gst::Buffer>()
+                            && let Ok(map) = buffer.map_readable()
+                        {
+                            let par = caps.get::<gst::Fraction>("pixel-aspect-ratio")
+                                .unwrap_or(gst::Fraction::new(1, 1));
+                            let stride = (width as usize * 3 + 3) & !3;
+                            let pixel = |x: usize, y: usize| map.as_slice().get(y * stride + x * 3).copied();
+                            let w = width as usize;
+                            let h = height as usize;
+                            let edges = [pixel(w / 2, h / 20), pixel(w / 2, h * 19 / 20),
+                                pixel(w / 20, h / 2), pixel(w * 19 / 20, h / 2)];
+                            *video_size.lock().unwrap() = Some((width, height, par, edges));
+                        }
+                        None
+                    });
+            }
+            receiver.0.set_state(gst::State::Playing).unwrap();
+            let bus = receiver.0.bus().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while video.load(Ordering::Relaxed) < 10 || audio.load(Ordering::Relaxed) < 10 {
+                assert!(
+                    Instant::now() < deadline,
+                    "stream media reception timed out: video={} audio={}",
+                    video.load(Ordering::Relaxed),
+                    audio.load(Ordering::Relaxed)
+                );
+                stream.check().unwrap();
+                if let Some(message) = bus.timed_pop_filtered(
+                    gst::ClockTime::from_mseconds(100),
+                    &[gst::MessageType::Error, gst::MessageType::Eos],
+                ) {
+                    panic!("receiver stopped: {message:?}");
+                }
+            }
+            let encoder = audio_encoder.lock().unwrap().clone().expect("audio encoder was not configured");
+            assert_eq!(encoder.factory().unwrap().name(), "opusenc");
+            assert_eq!(encoder.property::<i32>("bitrate"), 256_000);
+            if !stop_after_receiving {
+                let source = stream.pipeline.0.by_name("video_source").unwrap();
+                let progress = monitor_video_source(&source).unwrap();
+                stream.capture_progress = Some(Arc::clone(&progress));
+                let filter = stream.pipeline.0.iterate_elements().into_iter()
+                    .map(|element| element.unwrap())
+                    .find(|element| element.factory().is_some_and(|factory| factory.name() == "capsfilter"))
+                    .unwrap();
+                filter.set_property("caps", gst::Caps::builder("video/x-raw")
+                    .field("width", 800_i32).field("height", 600_i32)
+                    .field("framerate", gst::Fraction::new(30, 1)).build());
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while progress.lock().unwrap().size != Some((800, 600)) {
+                    assert!(Instant::now() < deadline, "video size change was not observed");
+                    stream.check().unwrap();
+                }
+                source.set_state(gst::State::Null).unwrap();
+                let deadline = Instant::now() + RESIZE_STALL_TIMEOUT + Duration::from_secs(10);
+                while !progress.lock().unwrap().recovery_attempted {
+                    assert!(Instant::now() < deadline, "stalled capture was not restarted");
+                    stream.check().unwrap();
+                }
+                let video_target = video.load(Ordering::Relaxed) + 60;
+                let audio_target = audio.load(Ordering::Relaxed) + 60;
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while video.load(Ordering::Relaxed) < video_target || audio.load(Ordering::Relaxed) < audio_target {
+                    assert!(
+                        Instant::now() < deadline,
+                        "media reception after capture restart timed out: video={} audio={}",
+                        video.load(Ordering::Relaxed),
+                        audio.load(Ordering::Relaxed)
+                    );
+                    stream.check().unwrap();
+                    if let Some(message) = bus.timed_pop_filtered(
+                        gst::ClockTime::from_mseconds(100),
+                        &[gst::MessageType::Error, gst::MessageType::Eos],
+                    ) {
+                        panic!("receiver stopped: {message:?}");
+                    }
+                }
+                assert_eq!(stream.upstream().unwrap().token, upstream.token);
+                for (width, height) in [(640, 360), (640, 1080), (1920, 1080), (1440, 1080), (640, 1080), (800, 600)] {
+                    filter.set_property("caps", gst::Caps::builder("video/x-raw")
+                        .field("width", width).field("height", height)
+                        .field("framerate", gst::Fraction::new(30, 1)).build());
+                    thread::sleep(Duration::from_millis(50));
+                    stream.check().unwrap();
+                }
+                for (width, height) in [(800, 600), (640, 360), (800, 600), (640, 360)] {
+                    let start_video = video.load(Ordering::Relaxed);
+                    filter.set_property("caps", gst::Caps::builder("video/x-raw")
+                        .field("width", width).field("height", height)
+                        .field("framerate", gst::Fraction::new(30, 1)).build());
+                    let start_audio = audio.load(Ordering::Relaxed);
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    loop {
+                        let size = *video_size.lock().unwrap();
+                        if progress.lock().unwrap().size == Some((width, height))
+                            && video.load(Ordering::Relaxed) > start_video
+                            && size.is_some_and(|(w, h, par, edges)| {
+                                par == gst::Fraction::new(1, 1) && w <= width && h <= height
+                                    && (i64::from(w) * i64::from(par.numer()) * i64::from(height)
+                                    - i64::from(h) * i64::from(par.denom()) * i64::from(width)).abs()
+                                    <= i64::from(height) * i64::from(par.denom()) * 2
+                                    && edges.iter().all(|edge| edge.is_some_and(|value| value > 180))
+                            })
+                            && audio.load(Ordering::Relaxed) > start_audio
+                        {
+                            break;
+                        }
+                        assert_eq!(non_square.load(Ordering::Relaxed), 0, "encoder emitted non-square pixel aspect");
+                        assert!(Instant::now() < deadline, "incorrect received aspect ratio: {size:?}, expected {width}x{height}");
+                        stream.check().unwrap();
+                    }
+                }
+            }
+            if stop_after_receiving {
+                stream.stop().unwrap();
+            }
+        }
+
+        fn verify_media(stream: &mut Stream, stop_after_receiving: bool) {
+            let upstream = stream.upstream().unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut request = format!("ws://127.0.0.1:{}", upstream.port)
+                    .into_client_request()
+                    .unwrap();
+                request.headers_mut().insert(
+                    AUTHORIZATION,
+                    HeaderValue::from_str(&format!("Bearer {}", upstream.token)).unwrap(),
+                );
+                let (mut socket, _) = connect_async(request).await.unwrap();
+                socket.next().await.unwrap().unwrap();
+                socket
+                    .send(Message::text(
+                        r#"{"type":"setPeerStatus","roles":["listener"],"meta":null}"#,
+                    ))
+                    .await
+                    .unwrap();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+                loop {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "producer did not register"
+                    );
+                    socket
+                        .send(Message::text(r#"{"type":"list"}"#))
+                        .await
+                        .unwrap();
+                    let message = tokio::time::timeout(Duration::from_secs(3), socket.next())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                    let message: serde_json::Value =
+                        serde_json::from_str(message.to_text().unwrap()).unwrap();
+                    if message["type"] == "list"
+                        && message["producers"]
+                            .as_array()
+                            .is_some_and(|peers| !peers.is_empty())
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                socket.close(None).await.unwrap();
+            });
+            receive_media(stream, stop_after_receiving);
+        }
+
+        let mut first =
+            Stream::start(capture::CaptureSource::Synthetic, 0, InputMode::None, None, None).unwrap();
+        let upstream = first.upstream().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut socket = runtime.block_on(async {
+            let mut request = format!("ws://127.0.0.1:{}", upstream.port)
+                .into_client_request()
+                .unwrap();
+            request.headers_mut().insert(
+                AUTHORIZATION,
+                HeaderValue::from_str(&format!("Bearer {}", upstream.token)).unwrap(),
+            );
+            let (mut socket, _) = connect_async(request).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), socket.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            socket
+        });
+        verify_media(&mut first, true);
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(Ok(message)) = socket.next().await {
+                    if message.is_close() {
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        });
+        assert!(first.check().is_err());
+        assert!(first.upstream().is_err());
+        first.stop().unwrap();
+        let mut second =
+            Stream::start(capture::CaptureSource::Synthetic, 0, InputMode::None, None, None).unwrap();
+        assert_ne!(second.upstream().unwrap().token, upstream.token);
+        verify_media(&mut second, false);
+        second.stop().unwrap();
+    }
+
+    #[test]
+    fn disables_unapproved_encoders_and_prioritizes_hardware() {
+        assert_eq!(video_encoder_rank("x264enc"), gst::Rank::NONE);
+        assert_eq!(video_encoder_rank("openh264enc"), gst::Rank::NONE);
+        assert!(video_encoder_rank("nvh264enc") > video_encoder_rank("qsvh264enc"));
+        assert!(video_encoder_rank("qsvh264enc") > video_encoder_rank("amfh264enc"));
+        assert!(video_encoder_rank("amfh264enc") > video_encoder_rank("mfh264enc"));
+        assert!(video_encoder_rank("mfh264enc") > gst::Rank::NONE);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn input_reader_rejects_oversized_commands() {
+        let input = vec![b'x'; crate::input::MAX_COMMAND_BYTES as usize + 1];
+        let (sender, receiver) = mpsc::sync_channel(1);
+        read_input_commands(input.as_slice(), sender);
+        let error = receiver.recv().unwrap().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+}

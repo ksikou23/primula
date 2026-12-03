@@ -1,6 +1,7 @@
 import { AppearanceSettings } from "./appearance/AppearanceSettings";
 import { GeneralSettings } from "./general/GeneralSettings";
 import { GameLaunchSettings } from "./launch/GameLaunchSettings";
+import { RemoteSettings } from "./remote/RemoteSettings";
 import {
   Tabs,
   TabsIndicator,
@@ -26,6 +27,11 @@ const settingsTabs = [
     value: "gameLaunch",
     titleKey: "settings.launch.title",
     Component: GameLaunchSettings,
+  },
+  {
+    value: "remote",
+    titleKey: "remoteAdmin.title",
+    Component: RemoteSettings,
   },
 ] as const;
 

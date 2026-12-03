@@ -41,6 +41,7 @@ vi.mock("../../src/components/Sidebar", () => ({ Sidebar: ({ onFeatureSelect }: 
 vi.mock("../../src/features/playtime/PlaytimeNotifications", () => ({ PlaytimeNotifications: () => null }));
 vi.mock("../../src/features/audio/AudioNotifications", () => ({ AudioNotifications: () => null }));
 vi.mock("../../src/features/settings/SettingsNotifications", () => ({ SettingsNotifications: () => null }));
+vi.mock("../../src/features/settings/remote/RemoteStartupNotification", () => ({ RemoteStartupNotification: () => null }));
 vi.mock("../../src/features/settings/general/ErogamescapeUpdateDialog", () => ({ ErogamescapeUpdateDialog: () => null }));
 vi.mock("../../src/features/settings/general/erogamescapeUpdate", () => ({
   useErogamescapeUpdate: () => ({ ready: true, starting: false, pending: mocks.pending, vndbUpdateError: mocks.vndbUpdateError, update: { status: "idle", generation: 0 } }),

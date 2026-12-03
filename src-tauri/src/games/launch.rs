@@ -7,12 +7,14 @@ use std::sync::{Mutex, OnceLock};
 use tauri::Manager;
 use windows_sys::Win32::Foundation::{ERROR_CANCELLED, GetLastError, HWND};
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDNEXT, GetTopWindow, GetWindow, IsIconic, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow,
-    ShowWindowAsync,
+    GW_HWNDNEXT, GW_OWNER, GetClassNameW, GetForegroundWindow, GetLastActivePopup, GetTopWindow,
+    GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL,
+    SetForegroundWindow, ShowWindowAsync,
 };
 
 use super::{Game, launcher_storage, running, storage};
@@ -50,6 +52,18 @@ impl Drop for LaunchGuard {
 }
 
 pub(super) fn launch_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
+    launch_game_with_window_error(app, game_id, "focus_error")
+}
+
+pub(super) fn launch_remote_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
+    launch_game_with_window_error(app, game_id, "window_not_found")
+}
+
+fn launch_game_with_window_error(
+    app: &tauri::AppHandle,
+    game_id: &str,
+    missing_window_error: &'static str,
+) -> Result<(), String> {
     let _guard = LaunchGuard::begin(game_id)?;
     let game = registered_game(app, game_id)?;
 
@@ -63,7 +77,7 @@ pub(super) fn launch_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), S
             "running_check_error".to_owned()
         })?;
     if !running.games.is_empty() {
-        focus_game(app, &game)
+        focus_game(app, &game, missing_window_error)
     } else if !running.uncertain_game_ids.is_empty() {
         Err("running_check_error".to_owned())
     } else {
@@ -155,7 +169,7 @@ fn run_sandboxie_start(command: &mut std::process::Command) -> Result<(), String
 pub(super) fn show_running_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
     let _guard = LaunchGuard::begin(game_id)?;
     let game = registered_game(app, game_id)?;
-    focus_game(app, &game)
+    focus_game(app, &game, "focus_error")
 }
 
 fn registered_game(app: &tauri::AppHandle, game_id: &str) -> Result<Game, String> {
@@ -169,7 +183,112 @@ fn registered_game(app: &tauri::AppHandle, game_id: &str) -> Result<Game, String
         .ok_or_else(|| "not_found".to_owned())
 }
 
-fn focus_game(app: &tauri::AppHandle, game: &Game) -> Result<(), String> {
+fn focus_game(app: &tauri::AppHandle, game: &Game, missing_window_error: &str) -> Result<(), String> {
+    let (window_id, _) = game_window(app, game)?.ok_or(missing_window_error)?;
+    focus_window(window_id as HWND)
+}
+
+fn focus_window(hwnd: HWND) -> Result<(), String> {
+    if unsafe { IsIconic(hwnd) } != 0 && unsafe { ShowWindowAsync(hwnd, SW_RESTORE) } == 0 {
+        return Err("focus_error".to_owned());
+    }
+    if unsafe { GetForegroundWindow() } != hwnd && unsafe { SetForegroundWindow(hwnd) } == 0 {
+        return Err("focus_error".to_owned());
+    }
+    Ok(())
+}
+
+pub(crate) fn focus_remote_window(window_id: usize, pid: u32) -> Result<(), String> {
+    let game = window_id as HWND;
+    let mut actual_pid = 0;
+    if unsafe { GetWindowThreadProcessId(game, &mut actual_pid) } == 0 || actual_pid != pid {
+        return Err("focus_error".to_owned());
+    }
+    let popup = unsafe { GetLastActivePopup(game) };
+    let hwnd = remote_focus_target(game, popup, pid)?;
+    focus_window(hwnd)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        if unsafe { GetWindowThreadProcessId(hwnd, &mut actual_pid) } == 0 || actual_pid != pid {
+            return Err("focus_error".to_owned());
+        }
+        if hwnd != game && capture_window(hwnd as usize, pid).map_err(|_| "focus_error".to_owned())? != window_id {
+            return Err("focus_error".to_owned());
+        }
+        if unsafe { GetForegroundWindow() } == hwnd && unsafe { IsIconic(hwnd) } == 0 {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("focus_error".to_owned());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn remote_focus_target(game: HWND, popup: HWND, pid: u32) -> Result<HWND, String> {
+    if unsafe { IsWindowEnabled(game) } == 0 && popup != game && !popup.is_null()
+        && unsafe { IsWindowVisible(popup) } != 0 && unsafe { IsWindowEnabled(popup) } != 0
+        && capture_window(popup as usize, pid).map_err(|_| "focus_error".to_owned())? == game as usize
+    {
+        Ok(popup)
+    } else {
+        Ok(game)
+    }
+}
+
+pub(crate) fn remote_game_window(
+    app: &tauri::AppHandle,
+    game_id: &str,
+) -> Result<(usize, u32), String> {
+    let game = registered_game(app, game_id)?;
+    let (hwnd, pid) = game_window(app, &game)?.ok_or("window_not_found")?;
+    Ok((capture_window(hwnd, pid)?, pid))
+}
+
+fn capture_window(window_id: usize, pid: u32) -> Result<usize, String> {
+    let mut hwnd = window_id as HWND;
+    let mut actual_pid = 0;
+    if unsafe { GetWindowThreadProcessId(hwnd, &mut actual_pid) } == 0 || actual_pid != pid
+        || unsafe { IsWindowVisible(hwnd) } == 0
+    {
+        return Err("window_not_found".to_owned());
+    }
+    if unsafe { IsWindowEnabled(hwnd) } == 0 {
+        return Ok(window_id);
+    }
+    for _ in 0..16 {
+        if unsafe { GetWindowThreadProcessId(hwnd, &mut actual_pid) } == 0 || actual_pid != pid
+            || unsafe { IsWindowVisible(hwnd) } == 0
+        {
+            return Err("window_not_found".to_owned());
+        }
+        let mut class = [0u16; 64];
+        let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+        if length == 0 {
+            return Err("window_not_found".to_owned());
+        }
+        if String::from_utf16_lossy(&class[..length as usize]) != "#32770" {
+            return Ok(hwnd as usize);
+        }
+        let owner = unsafe { GetWindow(hwnd, GW_OWNER) };
+        if owner.is_null() {
+            return Ok(hwnd as usize);
+        }
+        let mut owner_pid = 0;
+        if unsafe { GetWindowThreadProcessId(owner, &mut owner_pid) } == 0 {
+            return Err("window_not_found".to_owned());
+        }
+        if owner_pid != pid || unsafe { IsWindowVisible(owner) } == 0
+            || unsafe { IsIconic(owner) } != 0 || unsafe { IsWindowEnabled(owner) } != 0
+        {
+            return Ok(hwnd as usize);
+        }
+        hwnd = owner;
+    }
+    Err("window_not_found".to_owned())
+}
+
+fn game_window(app: &tauri::AppHandle, game: &Game) -> Result<Option<(usize, u32)>, String> {
     let mut windows = enumerate_windows().map_err(|error| {
         eprintln!("Failed to enumerate game windows: {error}");
         "focus_error".to_owned()
@@ -180,10 +299,24 @@ fn focus_game(app: &tauri::AppHandle, game: &Game) -> Result<(), String> {
             eprintln!("Failed to rank game windows: {error}");
             "focus_error".to_owned()
         })?;
+    let candidates = matching_game_windows(windows, &game.executable_path)?;
+    let mut z_order = Vec::new();
+    let mut hwnd = unsafe { GetTopWindow(std::ptr::null_mut()) };
+    while !hwnd.is_null() {
+        z_order.push(hwnd as usize);
+        hwnd = unsafe { GetWindow(hwnd, GW_HWNDNEXT) };
+    }
+    Ok(select_window(&candidates, &z_order).map(|window| (window.window_id, window.process_id)))
+}
+
+fn matching_game_windows(
+    windows: Vec<WindowInfo>,
+    executable_path: &str,
+) -> Result<Vec<WindowInfo>, String> {
     let mut candidates = Vec::new();
     for window in windows {
         if let Some(path) = &window.exe_path {
-            if super::same_executable(path, &game.executable_path).map_err(|error| {
+            if super::same_executable(path, executable_path).map_err(|error| {
                 eprintln!("Failed to compare game window executable: {error}");
                 "focus_error".to_owned()
             })? {
@@ -191,21 +324,7 @@ fn focus_game(app: &tauri::AppHandle, game: &Game) -> Result<(), String> {
             }
         }
     }
-    let mut z_order = Vec::new();
-    let mut hwnd = unsafe { GetTopWindow(std::ptr::null_mut()) };
-    while !hwnd.is_null() {
-        z_order.push(hwnd as usize);
-        hwnd = unsafe { GetWindow(hwnd, GW_HWNDNEXT) };
-    }
-    let window = select_window(&candidates, &z_order).ok_or("focus_error")?;
-    let hwnd = window.window_id as HWND;
-    if unsafe { IsIconic(hwnd) } != 0 && unsafe { ShowWindowAsync(hwnd, SW_RESTORE) } == 0 {
-        return Err("focus_error".to_owned());
-    }
-    if unsafe { SetForegroundWindow(hwnd) } == 0 {
-        return Err("focus_error".to_owned());
-    }
-    Ok(())
+    Ok(candidates)
 }
 
 fn select_window<'a>(windows: &'a [WindowInfo], z_order: &[usize]) -> Option<&'a WindowInfo> {
@@ -266,6 +385,54 @@ fn wide(value: &OsStr) -> Vec<u16> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn remote_focus_rejects_an_invalid_window() {
+        assert_eq!(focus_remote_window(0, 0), Err("focus_error".to_owned()));
+    }
+
+    #[test]
+    fn remote_capture_uses_disabled_owner_of_standard_modal_dialog() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+        };
+
+        struct TestWindow(HWND);
+        impl Drop for TestWindow {
+            fn drop(&mut self) {
+                unsafe { DestroyWindow(self.0); }
+            }
+        }
+        fn create(class: &str, owner: HWND) -> TestWindow {
+            let class: Vec<u16> = class.encode_utf16().chain(Some(0)).collect();
+            let title: Vec<u16> = "Primula capture test".encode_utf16().chain(Some(0)).collect();
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), title.as_ptr(),
+                    WS_POPUP | WS_VISIBLE, -30000, -30000, 300, 120, owner,
+                    std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            TestWindow(hwnd)
+        }
+
+        let pid = std::process::id();
+        let game = create("STATIC", std::ptr::null_mut());
+        let dialog = create("#32770", game.0);
+        assert_eq!(capture_window(dialog.0 as usize, pid).unwrap(), dialog.0 as usize);
+        assert_eq!(remote_focus_target(game.0, dialog.0, pid).unwrap(), game.0);
+        unsafe { EnableWindow(game.0, 0); }
+        assert_eq!(capture_window(game.0 as usize, pid).unwrap(), game.0 as usize);
+        assert_eq!(capture_window(dialog.0 as usize, pid).unwrap(), game.0 as usize);
+        assert_eq!(remote_focus_target(game.0, dialog.0, pid).unwrap(), dialog.0);
+        unsafe { EnableWindow(dialog.0, 0); }
+        let nested = create("#32770", dialog.0);
+        assert_eq!(capture_window(nested.0 as usize, pid).unwrap(), game.0 as usize);
+        assert_eq!(remote_focus_target(game.0, nested.0, pid).unwrap(), nested.0);
+        assert!(capture_window(nested.0 as usize, 0).is_err());
+    }
+
     fn window(id: usize, last_active: Option<u64>) -> WindowInfo {
         WindowInfo {
             title: String::new(),
@@ -289,6 +456,41 @@ mod tests {
         let windows = [window(1, None), window(2, None)];
         assert_eq!(select_window(&windows, &[3, 2, 1]).unwrap().window_id, 2);
         assert!(select_window(&windows, &[3]).is_none());
+    }
+
+    #[test]
+    fn selects_only_matching_executable_using_existing_window_priority() {
+        let mut unrelated = window(1, Some(99));
+        unrelated.exe_path = Some(r"C:\Other\game.exe".to_owned());
+        unrelated.process_id = 10;
+        let mut older = window(2, Some(3));
+        older.exe_path = Some(r"C:\Games\game.exe".to_owned());
+        older.process_id = 20;
+        let mut recent = window(3, Some(7));
+        recent.exe_path = Some(r"\\?\C:\games\GAME.exe".to_owned());
+        recent.process_id = 30;
+        let unknown = window(4, Some(100));
+        let matches = matching_game_windows(
+            vec![unrelated, older, recent, unknown],
+            r"C:\Games\game.exe",
+        )
+        .unwrap();
+        let selected = select_window(&matches, &[1, 2, 3, 4]).unwrap();
+        assert_eq!((selected.window_id, selected.process_id), (3, 30));
+    }
+
+    #[test]
+    fn rejects_missing_or_invalid_game_window_matches() {
+        let mut other = window(1, None);
+        other.exe_path = Some(r"C:\Other\game.exe".to_owned());
+        let matches = matching_game_windows(vec![other], r"C:\Games\game.exe").unwrap();
+        assert!(select_window(&matches, &[1]).is_none());
+        let mut invalid = window(2, None);
+        invalid.exe_path = Some("relative.exe".to_owned());
+        assert!(matches!(
+            matching_game_windows(vec![invalid], r"C:\Games\game.exe"),
+            Err(error) if error == "focus_error"
+        ));
     }
 
     #[test]
