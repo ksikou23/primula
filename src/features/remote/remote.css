@@ -32,7 +32,6 @@ button svg { width: 1.1rem; height: 1.1rem; flex: none; }
 .remote-games-toolbar > button { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.75rem; }
 .remote-games .remote-sort { display: flex; align-items: center; gap: .5rem; margin: 0; }
 .remote-sort select { min-height: 2.75rem; min-width: 11rem; color: inherit; background: #252a33; border: 1px solid #454c58; border-radius: .6rem; }
-.remote-games .remote-switch { display: inline-flex; align-items: center; gap: .5rem; margin: 0; cursor: pointer; }
 .remote-settings { margin: 1.5rem 0; }
 .remote-settings-header { display: flex; align-items: center; gap: .75rem; }
 .remote-settings-header h2 { margin: 0; font-size: 1.5rem; }

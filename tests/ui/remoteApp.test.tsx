@@ -1251,7 +1251,7 @@ it.each([500, 401, 504])("handles a stream stop failure with status %s", async (
 
 it("loads every game page, sorts by the saved preference, and refreshes running badges", async () => {
   vi.useFakeTimers();
-  localStorage.setItem("primula.remote.gameSort", JSON.stringify({ sort: "title_ascending", reversed: false, prioritizeRunning: true }));
+  localStorage.setItem("primula.remote.gameSort", JSON.stringify({ sort: "title_ascending", reversed: false }));
   let statusCalls = 0;
   const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
@@ -1301,13 +1301,10 @@ it("loads every game page, sorts by the saved preference, and refreshes running 
     delete (document as { visibilityState?: unknown }).visibilityState;
     expect(statusCalls).toBe(2);
 
-    const prioritize = container.querySelector<HTMLInputElement>('.remote-games .remote-switch input')!;
-    await act(async () => prioritize.click());
-    expect(order()).toEqual(["a", "b", "c"]);
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="games.sort.switchToDescending"]')!.click());
     expect(order()).toEqual(["c", "b", "a"]);
     expect(JSON.parse(localStorage.getItem("primula.remote.gameSort")!))
-      .toEqual({ sort: "title_ascending", reversed: true, prioritizeRunning: false });
+      .toEqual({ sort: "title_ascending", reversed: true });
   } finally {
     await act(async () => root.unmount());
     container.remove();

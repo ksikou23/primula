@@ -19,7 +19,7 @@ type Game = {
 type GamePage = { games: Game[]; more: boolean; streamGameId: string | null };
 type GameStatus = { runningGameIds: Set<string>; uncertainGameIds: Set<string>; incomplete: boolean; streamGameId: string | null };
 type Thumbnail = { data: string; source: ThumbnailSource | null; wide: boolean };
-type SortPreferences = { sort: GameSort; reversed: boolean; prioritizeRunning: boolean };
+type SortPreferences = { sort: GameSort; reversed: boolean };
 const WINDOW_WAIT_MS = 60_000;
 const WINDOW_RETRY_MS = 1_000;
 const STREAM_START_RETRIES = 3;
@@ -37,7 +37,7 @@ const SORT_LABELS: Record<GameSort, string> = {
   release_date_descending: "games.sort.releaseDate",
   total_playtime_descending: "games.sort.totalPlaytime",
 };
-const DEFAULT_SORT: SortPreferences = { sort: "recently_played", reversed: false, prioritizeRunning: false };
+const DEFAULT_SORT: SortPreferences = { sort: "recently_played", reversed: false };
 
 function isGameSort(value: unknown): value is GameSort {
   return typeof value === "string" && (SORTS as readonly string[]).includes(value);
@@ -47,9 +47,8 @@ function loadSortPreferences(): SortPreferences {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(SORT_STORAGE_KEY) ?? "null");
     if (value && typeof value === "object" && "sort" in value && isGameSort(value.sort)
-      && "reversed" in value && typeof value.reversed === "boolean"
-      && "prioritizeRunning" in value && typeof value.prioritizeRunning === "boolean") {
-      return { sort: value.sort, reversed: value.reversed, prioritizeRunning: value.prioritizeRunning };
+      && "reversed" in value && typeof value.reversed === "boolean") {
+      return { sort: value.sort, reversed: value.reversed };
     }
   } catch (reason) {
     console.error("Failed to read remote game sort preferences:", reason);
@@ -413,7 +412,7 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
       return state === true || (state === null && previous.has(game.gameId));
     }).map((game) => game.gameId));
     retainedRunning.current = running;
-    return preferences.prioritizeRunning ? prioritizeRunningGames(sorted, running) : sorted;
+    return prioritizeRunningGames(sorted, running);
   }, [games, locale, preferences, status, t]);
 
   const searchCandidates = useMemo(() => (games ?? []).map((game) => ({
@@ -557,11 +556,6 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
             {ascending ? <ArrowUp aria-hidden="true" /> : <ArrowDown aria-hidden="true" />}
             {t(ascending ? "games.sort.ascending" : "games.sort.descending")}
           </button>
-          <label className="remote-switch">
-            <input type="checkbox" role="switch" checked={preferences.prioritizeRunning}
-              onChange={(event) => updatePreferences({ ...preferences, prioritizeRunning: event.target.checked })} />
-            <span>{t("games.prioritizeRunning")}</span>
-          </label>
         </div>}
         {searching && visibleGames.length === 0 && <p role="status">{t("remote.searchNoResults")}</p>}
         <ul className="remote-game-grid">
