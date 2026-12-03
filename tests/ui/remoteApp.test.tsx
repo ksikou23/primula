@@ -316,7 +316,7 @@ it("continues loading covers when the game list refreshes", async () => {
 });
 
 it("opens remote settings over the stream and keeps input settings on this device", async () => {
-  localStorage.setItem("primula.remote.inputSettings", JSON.stringify({ reverseSwipe: true, mouseHover: "invalid" }));
+  localStorage.setItem("primula.remote.settings", JSON.stringify({ reverseSwipe: true, mouseHover: "invalid" }));
   vi.stubGlobal("fetch", vi.fn(async (_path: string) => successResponse(true)));
   vi.stubGlobal("MediaStream", FakeMediaStream);
   const close = vi.fn();
@@ -338,8 +338,8 @@ it("opens remote settings over the stream and keeps input settings on this devic
     expect(option("remote.reverseSwipe").checked).toBe(true);
     expect(option("remote.mouseHover").checked).toBe(true);
     await act(async () => option("remote.reverseWheel").click());
-    expect(JSON.parse(localStorage.getItem("primula.remote.inputSettings")!))
-      .toEqual({ blackBarClick: true, mouseHover: true, reverseWheel: true, reverseSwipe: true });
+    expect(JSON.parse(localStorage.getItem("primula.remote.settings")!))
+      .toEqual({ blackBarClick: true, mouseHover: true, reverseWheel: true, reverseSwipe: true, autoDisplay: "none" });
     await act(async () => button(container, "remote.closeSettings").click());
     expect(settings.hidden).toBe(true);
     expect(button(container, "remote.backToGames").closest("[hidden]")).toBeNull();
@@ -347,6 +347,71 @@ it("opens remote settings over the stream and keeps input settings on this devic
     expect(close).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it.each([
+  ["expanded", false, false],
+  ["fullscreen", true, false],
+  ["fullscreen", true, true],
+] as const)("opens the stream with the saved %s display (fullscreen accepted: %s, rejected: %s)", async (mode, supported, rejected) => {
+  localStorage.setItem("primula.remote.settings", JSON.stringify({ autoDisplay: mode }));
+  vi.stubGlobal("fetch", vi.fn(async (_path: string) => successResponse(true)));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
+  let fullscreen: Element | null = null;
+  const requestFullscreen = vi.fn(async function (this: Element) {
+    if (rejected) throw new Error("not allowed");
+    fullscreen = this;
+  });
+  if (supported) {
+    Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true });
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fullscreen });
+    Object.defineProperty(HTMLElement.prototype, "requestFullscreen", { configurable: true, value: requestFullscreen });
+  }
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    const display = container.querySelector(".remote-display")!;
+    expect(requestFullscreen).toHaveBeenCalledTimes(mode === "fullscreen" ? 1 : 0);
+    expect(fullscreen).toBe(mode === "fullscreen" && !rejected ? display : null);
+    expect(display.classList.contains("expanded")).toBe(mode === "expanded" || rejected);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled;
+    delete (document as { fullscreenElement?: Element | null }).fullscreenElement;
+    delete (HTMLElement.prototype as { requestFullscreen?: unknown }).requestFullscreen;
+    container.remove();
+  }
+});
+
+it("disables the fullscreen option on iOS and falls back to the expanded view", async () => {
+  localStorage.setItem("primula.remote.settings", JSON.stringify({ autoDisplay: "fullscreen" }));
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)");
+  Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true });
+  vi.stubGlobal("fetch", vi.fn(async (_path: string) => successResponse(false)));
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const radio = (mode: string) => container.querySelector<HTMLInputElement>(`input[name="remote-auto-display"][value="${mode}"]`)!;
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.settings").click());
+    expect(radio("fullscreen").disabled).toBe(true);
+    expect(radio("expanded").checked).toBe(true);
+    expect(container.textContent).toContain("remote.fullscreenNotSupported");
+    await act(async () => radio("none").click());
+    expect(JSON.parse(localStorage.getItem("primula.remote.settings")!).autoDisplay).toBe("none");
+  } finally {
+    await act(async () => root.unmount());
+    delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled;
     container.remove();
   }
 });

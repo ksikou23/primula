@@ -8,30 +8,48 @@ import { ArrowLeft, RotateCw, Settings } from "lucide-react";
 type Registration = "checking" | "pair" | "ready" | "error";
 type DisplayMode = "normal" | "expanded" | "fullscreen";
 type VideoInfo = { width: number; height: number; fps: number | null; fpsAvailable: boolean };
-type InputSettings = { blackBarClick: boolean; mouseHover: boolean; reverseWheel: boolean; reverseSwipe: boolean };
+type AutoDisplay = "none" | "expanded" | "fullscreen";
+type RemoteSettings = { blackBarClick: boolean; mouseHover: boolean; reverseWheel: boolean; reverseSwipe: boolean; autoDisplay: AutoDisplay };
 
-const INPUT_SETTINGS_STORAGE_KEY = "primula.remote.inputSettings";
-const DEFAULT_INPUT_SETTINGS: InputSettings = { blackBarClick: true, mouseHover: true, reverseWheel: false, reverseSwipe: false };
+const SETTINGS_STORAGE_KEY = "primula.remote.settings";
+const AUTO_DISPLAYS: readonly AutoDisplay[] = ["none", "expanded", "fullscreen"];
+const DEFAULT_SETTINGS: RemoteSettings = { blackBarClick: true, mouseHover: true, reverseWheel: false, reverseSwipe: false, autoDisplay: "none" };
 
-function loadInputSettings(): InputSettings {
+function loadSettings(): RemoteSettings {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(INPUT_SETTINGS_STORAGE_KEY) ?? "null");
+    const value: unknown = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) ?? "null");
     if (value && typeof value === "object") {
       const stored = value as Record<string, unknown>;
-      return Object.fromEntries(Object.entries(DEFAULT_INPUT_SETTINGS).map(([key, fallback]) =>
-        [key, typeof stored[key] === "boolean" ? stored[key] : fallback])) as InputSettings;
+      const flag = (key: Exclude<keyof RemoteSettings, "autoDisplay">) =>
+        typeof stored[key] === "boolean" ? stored[key] : DEFAULT_SETTINGS[key];
+      return {
+        blackBarClick: flag("blackBarClick"),
+        mouseHover: flag("mouseHover"),
+        reverseWheel: flag("reverseWheel"),
+        reverseSwipe: flag("reverseSwipe"),
+        autoDisplay: AUTO_DISPLAYS.includes(stored.autoDisplay as AutoDisplay) ? stored.autoDisplay as AutoDisplay : DEFAULT_SETTINGS.autoDisplay,
+      };
     }
   } catch (reason) {
-    console.error("Failed to read remote input settings:", reason);
+    console.error("Failed to read remote settings:", reason);
   }
-  return DEFAULT_INPUT_SETTINGS;
+  return DEFAULT_SETTINGS;
 }
 
-function saveInputSettings(settings: InputSettings) {
+// iPadOS Safari reports a Mac user agent, so touch support distinguishes it from a Mac.
+function isAppleMobile(): boolean {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+function fullscreenSupported(): boolean {
+  return !isAppleMobile() && document.fullscreenEnabled === true && typeof HTMLElement.prototype.requestFullscreen === "function";
+}
+
+function saveSettings(settings: RemoteSettings) {
   try {
-    localStorage.setItem(INPUT_SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
   } catch (reason) {
-    console.error("Failed to save remote input settings:", reason);
+    console.error("Failed to save remote settings:", reason);
   }
 }
 
@@ -114,11 +132,14 @@ export function RemoteApp() {
   const [bitrates, setBitrates] = useState<ReceivedBitrates | null>(null);
   const [remoteAddress, setRemoteAddress] = useState<string | null | undefined>(undefined);
   const [statsError, setStatsError] = useState(false);
-  const [initialInputSettings] = useState(loadInputSettings);
-  const [blackBarClick, setBlackBarClick] = useState(initialInputSettings.blackBarClick);
-  const [mouseHover, setMouseHover] = useState(initialInputSettings.mouseHover);
-  const [reverseWheel, setReverseWheel] = useState(initialInputSettings.reverseWheel);
-  const [reverseSwipe, setReverseSwipe] = useState(initialInputSettings.reverseSwipe);
+  const [initialSettings] = useState(loadSettings);
+  const [blackBarClick, setBlackBarClick] = useState(initialSettings.blackBarClick);
+  const [mouseHover, setMouseHover] = useState(initialSettings.mouseHover);
+  const [reverseWheel, setReverseWheel] = useState(initialSettings.reverseWheel);
+  const [reverseSwipe, setReverseSwipe] = useState(initialSettings.reverseSwipe);
+  const [canFullscreen] = useState(fullscreenSupported);
+  const [autoDisplay, setAutoDisplay] = useState<AutoDisplay>(() =>
+    initialSettings.autoDisplay === "fullscreen" && !canFullscreen ? "expanded" : initialSettings.autoDisplay);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gameExitTarget, setGameExitTarget] = useState<{ targetId: string; title: string | null } | null>(null);
   const [gameExitBusy, setGameExitBusy] = useState(false);
@@ -141,6 +162,7 @@ export function RemoteApp() {
   const audioPromptOffered = useRef(false);
   const mutedByUser = useRef(false);
   const displayRequest = useRef(0);
+  const pendingAutoDisplay = useRef(false);
   const streamRevision = useRef(0);
   const streamIdentity = useRef<string | null>(null);
   const availableRef = useRef(available);
@@ -223,6 +245,7 @@ export function RemoteApp() {
 
   const streamReady = useCallback(() => {
     streamChanged(true);
+    pendingAutoDisplay.current = true;
     setScreen("stream");
     setConnectAfterStart(true);
   }, [streamChanged]);
@@ -239,8 +262,8 @@ export function RemoteApp() {
   }, [disconnect]);
 
   useEffect(() => {
-    saveInputSettings({ blackBarClick, mouseHover, reverseWheel, reverseSwipe });
-  }, [blackBarClick, mouseHover, reverseWheel, reverseSwipe]);
+    saveSettings({ blackBarClick, mouseHover, reverseWheel, reverseSwipe, autoDisplay });
+  }, [blackBarClick, mouseHover, reverseWheel, reverseSwipe, autoDisplay]);
 
   const streamSwitched = useCallback(() => {
     streamRevision.current++;
@@ -929,10 +952,11 @@ export function RemoteApp() {
     setDisplayMode("expanded");
   }
 
-  async function fullscreenDisplay() {
+  async function fullscreenDisplay(fallbackToExpanded = false) {
     const element = display.current;
     if (!element || !element.requestFullscreen) {
-      setDisplayError(t("remote.fullscreenUnavailable"));
+      if (fallbackToExpanded) expandDisplay();
+      else setDisplayError(t("remote.fullscreenUnavailable"));
       return;
     }
     controls.current?.cancel();
@@ -944,10 +968,27 @@ export function RemoteApp() {
       if (request !== displayRequest.current || current !== generation.current || !availableRef.current) await exitDisplay();
       else setDisplayMode("fullscreen");
     } catch (reason) {
-      console.error("Failed to enter fullscreen:", reason);
-      if (request === displayRequest.current) setDisplayError(t("remote.fullscreenError"));
+      if (request !== displayRequest.current) return;
+      // Automatic requests can arrive after the user's tap stops counting as activation, so use the in-page view instead.
+      if (fallbackToExpanded) expandDisplay();
+      else {
+        console.error("Failed to enter fullscreen:", reason);
+        setDisplayError(t("remote.fullscreenError"));
+      }
     }
   }
+
+  useEffect(() => {
+    if (screen !== "stream") {
+      pendingAutoDisplay.current = false;
+      return;
+    }
+    if (!pendingAutoDisplay.current || settingsOpen || !available || (!connecting && !connected) || !display.current) return;
+    pendingAutoDisplay.current = false;
+    if (displayMode !== "normal" || autoDisplay === "none") return;
+    if (autoDisplay === "fullscreen") void fullscreenDisplay(true);
+    else expandDisplay();
+  });
 
   return (
     <main>
@@ -966,7 +1007,7 @@ export function RemoteApp() {
           </div>
         </header>
         {!settingsOpen && registration === "ready" && screen === "library" && available && <div className="controls">
-          <button onClick={() => { setScreen("stream"); connect(); }}>{t("remote.openStream")}</button>
+          <button onClick={() => { pendingAutoDisplay.current = true; setScreen("stream"); connect(); }}>{t("remote.openStream")}</button>
         </div>}
         {error && <p role="alert">{error}</p>}
         {inputError && <p role="alert">{inputError}</p>}
@@ -1013,6 +1054,18 @@ export function RemoteApp() {
               <input type="checkbox" role="switch" checked={reverseSwipe} onChange={(event) => setReverseSwipe(event.target.checked)} />
               <span>{t("remote.reverseSwipe")}</span>
             </label>
+            <h3 id="remote-auto-display-title">{t("remote.autoDisplay")}</h3>
+            <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-auto-display-title">
+              {AUTO_DISPLAYS.map((mode) => {
+                const disabled = mode === "fullscreen" && !canFullscreen;
+                return <label key={mode} className="remote-choice" aria-disabled={disabled || undefined}>
+                  <input type="radio" name="remote-auto-display" value={mode} disabled={disabled}
+                    checked={autoDisplay === mode} onChange={() => setAutoDisplay(mode)} />
+                  <span>{t(`remote.autoDisplayModes.${mode}`)}</span>
+                </label>;
+              })}
+            </div>
+            {!canFullscreen && <p className="remote-settings-note">{t("remote.fullscreenNotSupported")}</p>}
           </section>
           <div hidden={settingsOpen || screen !== "library"}>
             <RemoteGames visible={!settingsOpen && screen === "library"} available={available} onStreamChanged={streamChanged} onStreamReady={streamReady} onUnauthorized={unauthorized} />

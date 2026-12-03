@@ -13,6 +13,13 @@
     "settings": "Remote settings",
     "closeSettings": "Close settings",
     "inputSettings": "Controls",
+    "autoDisplay": "Display when opening a stream",
+    "autoDisplayModes": {
+      "none": "Don't expand",
+      "expanded": "Expand in browser",
+      "fullscreen": "Fullscreen (Fullscreen API)"
+    },
+    "fullscreenNotSupported": "Fullscreen is not available in this device's browser.",
     "connect": "Connect",
     "disconnect": "Disconnect",
     "retryPlayback": "Retry playback",

@@ -13,6 +13,13 @@
     "settings": "リモート設定",
     "closeSettings": "設定を閉じる",
     "inputSettings": "操作",
+    "autoDisplay": "配信を開いたときの表示",
+    "autoDisplayModes": {
+      "none": "拡大しない",
+      "expanded": "ブラウザ内で拡大",
+      "fullscreen": "全画面表示（Fullscreen API）"
+    },
+    "fullscreenNotSupported": "この端末のブラウザでは全画面表示を使用できません。",
     "connect": "接続",
     "disconnect": "切断",
     "retryPlayback": "再生を再試行",
