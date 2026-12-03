@@ -69,6 +69,32 @@ button svg { width: 1.1rem; height: 1.1rem; flex: none; }
 .remote-game-title { display: -webkit-box; margin-top: .5rem; overflow: hidden; line-height: 1.35; font-weight: 500; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
 .remote-game-unknown { margin-top: .25rem; color: #c0c6d2; font-size: .8rem; }
 .remote-display { margin-top: 1rem; }
+.remote-stream-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; margin: 1rem 0 .75rem; }
+.remote-stream-bar button { display: inline-flex; align-items: center; gap: .45rem; box-sizing: border-box; min-height: 2.75rem; padding: 0 .85rem; }
+.remote-stream-bar .remote-icon-button { justify-content: center; padding: 0; }
+.remote-stream-bar .remote-stream-primary { background: #3b4f9a; border-color: #5b74d6; }
+@media (max-width: 599px) {
+  .remote-stream-bar .remote-stream-primary { order: 1; flex: 1 0 100%; justify-content: center; }
+}
+.remote-stream-state { display: inline-flex; align-items: center; gap: .45rem; margin: 0; padding: .3rem .75rem; border-radius: 999px; background: #1c2230; color: #c0c6d2; font-size: .85rem; }
+.remote-stream-state-dot { width: .55rem; height: .55rem; border-radius: 50%; background: #6b7280; }
+.remote-stream-state[data-state="connected"] { color: #bbf7d0; }
+.remote-stream-state[data-state="connected"] .remote-stream-state-dot { background: #4ade80; }
+.remote-stream-state[data-state="connecting"] .remote-stream-state-dot { background: #facc15; }
+.remote-stream-actions { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
+.remote-stream-group { display: flex; flex-wrap: wrap; gap: .4rem; }
+.remote-stream-actions button, .remote-stream-danger button { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: .3rem; box-sizing: border-box; min-width: 4.5rem; min-height: 3.5rem; padding: .45rem .5rem; font-size: .75rem; line-height: 1.2; white-space: nowrap; }
+.remote-stream-actions button svg, .remote-stream-danger button svg { width: 1.25rem; height: 1.25rem; }
+.remote-stream-group:not(.remote-stream-danger) button { width: 4.75rem; padding-inline: .3rem; white-space: normal; }
+.remote-stream-actions button[aria-pressed="true"], .remote-stream-actions .remote-stream-active { background: #3a4458; border-color: #6b7a99; }
+.remote-stream-danger { margin-left: auto; }
+.remote-stream-danger button { color: #fca5a5; border-color: #7f3b3b; }
+.remote-stream-hints { margin: .5rem 0 0; color: #9aa3b2; font-size: .8rem; line-height: 1.5; }
+.remote-stream-hints summary { width: fit-content; padding: .4rem 0; cursor: pointer; }
+.remote-stream-hints p { margin: 0 0 .25rem; }
+.remote-stream-hints .remote-stream-hints-note { color: #fcd34d; }
+.remote-stream-hints h3 { margin: .5rem 0 .15rem; color: #d7dce5; font-size: .8rem; }
+.remote-stream-hints ul { margin: 0 0 .25rem; padding-left: 1.2rem; }
 .remote-video-container { position: relative; }
 .remote-dialog-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; pointer-events: none; }
 .remote-dialog-overlay img { width: 100%; height: 100%; object-fit: contain; }
@@ -83,4 +109,13 @@ video { display: block; width: 100%; max-height: 75vh; background: #000; object-
 .remote-display-error { flex: none; max-height: 40%; overflow-y: auto; background: #111; }
 dialog { max-width: min(90vw, 25rem); color: #fff; background: #222; border: 1px solid #888; }
 dialog::backdrop { background: #000a; }
+.remote-confirm { padding: 1.25rem; border-radius: .8rem; }
+.remote-confirm h2 { margin: 0 0 .75rem; font-size: 1.05rem; line-height: 1.4; overflow-wrap: anywhere; }
+.remote-confirm p { margin: 0 0 1rem; color: #b8bfcc; font-size: .85rem; line-height: 1.5; }
+.remote-confirm dl { margin: 0 0 1rem; font-size: .85rem; line-height: 1.5; }
+.remote-confirm dt { font-weight: 700; }
+.remote-confirm dd { margin: 0 0 .5rem; color: #b8bfcc; }
+.remote-confirm .controls { justify-content: flex-end; }
+.remote-confirm-primary { background: #3b4f9a; border-color: #5b74d6; }
+.remote-confirm-danger { color: #fca5a5; border-color: #7f3b3b; }
 [role="alert"] { color: #ffb4a9; overflow-wrap: anywhere; }

@@ -3,7 +3,10 @@ import { useTranslation } from "react-i18next";
 import { calculateReceivedBitrates, connectRemote, type ReceivedBitrates, type ReceivedMediaSample, type RemoteConnection, type RemoteDialog, type RemoteInput } from "./remoteConnection";
 import { RemoteInputController, type PointerInput, type Position } from "./remoteInput";
 import { RemoteGames } from "./RemoteGames";
-import { ArrowLeft, Radio, RotateCw, Settings } from "lucide-react";
+import {
+  Activity, ArrowLeft, Fullscreen, Hand, Maximize2, Play, Plug, Power, Radio, RefreshCw, RotateCw, Settings, Square,
+  Unplug, Volume2, VolumeX,
+} from "lucide-react";
 
 type Registration = "checking" | "pair" | "ready" | "error";
 type DisplayMode = "normal" | "expanded" | "fullscreen";
@@ -116,6 +119,7 @@ export function RemoteApp() {
   const [controlChannel, setControlChannel] = useState(false);
   const [available, setAvailable] = useState(false);
   const [connectAfterStart, setConnectAfterStart] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
   const [screen, setScreen] = useState<"library" | "stream">("library");
   const [error, setError] = useState("");
   const [inputError, setInputError] = useState("");
@@ -138,6 +142,7 @@ export function RemoteApp() {
   const [reverseWheel, setReverseWheel] = useState(initialSettings.reverseWheel);
   const [reverseSwipe, setReverseSwipe] = useState(initialSettings.reverseSwipe);
   const [canFullscreen] = useState(fullscreenSupported);
+  const [appleMobile] = useState(isAppleMobile);
   const [autoDisplay, setAutoDisplay] = useState<AutoDisplay>(() =>
     initialSettings.autoDisplay === "fullscreen" && !canFullscreen ? "expanded" : initialSettings.autoDisplay);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -360,6 +365,7 @@ export function RemoteApp() {
     if (!audioPrompt || !dialog) return;
     if (typeof dialog.showModal === "function") dialog.showModal();
     else dialog.setAttribute("open", "");
+    dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
     return () => {
       if (typeof dialog.close === "function") dialog.close();
       else dialog.removeAttribute("open");
@@ -371,6 +377,7 @@ export function RemoteApp() {
     if (!gameExitTarget || !dialog) return;
     if (typeof dialog.showModal === "function") dialog.showModal();
     else dialog.setAttribute("open", "");
+    dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
     return () => {
       if (typeof dialog.close === "function") dialog.close();
       else dialog.removeAttribute("open");
@@ -391,29 +398,43 @@ export function RemoteApp() {
     return () => element.removeEventListener("wheel", wheel);
   }, [registration, inputReady, blackBarClick, reverseWheel]);
 
-  const checkSession = useCallback(async (signal?: AbortSignal) => {
-    setRegistration("checking");
+  const checkSession = useCallback(async (signal?: AbortSignal, background = false) => {
+    if (!background) setRegistration("checking");
     setError("");
     setConnectionError("");
     setSessionError("");
     try {
       const response = await post("/api/session", {}, signal);
-      if (signal?.aborted) return;
+      if (signal?.aborted) return false;
       if (response.ok) {
         const { available: canStream } = await sessionStatus(response);
-        if (signal?.aborted) return;
+        if (signal?.aborted) return false;
         setAvailable(canStream);
         setRegistration("ready");
+        return canStream;
       }
       else if (response.status === 401) setRegistration("pair");
       else throw new Error(`HTTP ${response.status}`);
     } catch (reason) {
-      if (signal?.aborted) return;
+      if (signal?.aborted) return false;
       console.error("Failed to check remote session:", reason);
       setRegistration("error");
       setError(t("remote.sessionError"));
     }
+    return false;
   }, [t]);
+
+  const recheckStream = useCallback(async () => {
+    disconnect();
+    const current = generation.current;
+    setRechecking(true);
+    try {
+      // Keep the stream screen mounted while checking, and skip reconnecting if the user left or reconnected meanwhile.
+      if (await checkSession(undefined, true) && current === generation.current) setConnectAfterStart(true);
+    } finally {
+      setRechecking(false);
+    }
+  }, [checkSession, disconnect]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1075,14 +1096,17 @@ export function RemoteApp() {
             <RemoteGames visible={!settingsOpen && screen === "library"} available={available} onStreamChanged={streamChanged} onStreamReady={streamReady} onUnauthorized={unauthorized} />
           </div>
           <div hidden={settingsOpen || screen !== "stream"}>
-          <button disabled={stopBusy} onClick={() => { disconnect(); setScreen("library"); }}>{t("remote.backToGames")}</button>
-          <div className="controls">
-            {available && (!connecting && !connected
-              ? <button onClick={connect}>{t("remote.connect")}</button>
-              : <button onClick={disconnect}>{t("remote.disconnect")}</button>)}
-            {available && playbackError === "playError" && <button onClick={() => play(false)} disabled={!connecting && !connected}>{t("remote.retryPlayback")}</button>}
-            {available && <button onClick={toggleMute} disabled={!connecting && !connected}>{t(muted ? "remote.unmute" : "remote.mute")}</button>}
-            {available && controlChannel && !inputReady && <button onClick={() => {
+          <div className="remote-stream-bar">
+            <button className="remote-icon-button" disabled={stopBusy} aria-label={t("remote.backToGames")} title={t("remote.backToGames")}
+              onClick={() => { disconnect(); setScreen("library"); }}>
+              <ArrowLeft aria-hidden="true" />
+            </button>
+            {available && <p role="status" className="remote-stream-state"
+              data-state={connected ? "connected" : connecting ? "connecting" : "disconnected"}>
+              <span className="remote-stream-state-dot" aria-hidden="true" />
+              {t(connected ? "remote.connected" : connecting ? "remote.connecting" : "remote.disconnected")}
+            </p>}
+            {available && controlChannel && !inputReady && <button className="remote-stream-primary" onClick={() => {
               try {
                 if (!connection.current) throw new Error("Input channel is not available");
                 setError("");
@@ -1091,27 +1115,77 @@ export function RemoteApp() {
                 console.error("Failed to request remote control:", reason);
                 setError(t("remote.inputError"));
               }
-            }}>{t("remote.takeControl")}</button>}
-            {available && <button onClick={expandDisplay} disabled={!connecting && !connected}>{t("remote.expand")}</button>}
-            {available && <button onClick={() => void fullscreenDisplay()} disabled={!connecting && !connected}>{t("remote.fullscreen")}</button>}
-            {available && <button onClick={() => void stopStream()} disabled={stopBusy || gameExitBusy}>{t("remote.stopStream")}</button>}
-            {available && <button disabled={gameExitBusy || stopBusy} onClick={() => void prepareGameExit()}>{t("remote.exitGame")}</button>}
-            <button disabled={stopBusy} onClick={() => { disconnect(); void checkSession(); }}>{t("remote.retry")}</button>
-            {available && <button aria-pressed={showStreamStats} onClick={() => setShowStreamStats((show) => !show)}>{t(showStreamStats ? "remote.hideStreamStats" : "remote.showStreamStats")}</button>}
+            }}><Hand aria-hidden="true" />{t("remote.takeControl")}</button>}
+            {available && <div className="remote-stream-group remote-stream-danger">
+              <button onClick={() => void stopStream()} disabled={stopBusy || gameExitBusy}>
+                <Square aria-hidden="true" /><span>{t("remote.stopStream")}</span>
+              </button>
+              <button disabled={gameExitBusy || stopBusy} onClick={() => void prepareGameExit()}>
+                <Power aria-hidden="true" /><span>{t("remote.exitGame")}</span>
+              </button>
+            </div>}
           </div>
-          {available && <>
-            <p role="status">{t(connected ? "remote.connected" : connecting ? "remote.connecting" : "remote.disconnected")}</p>
-            <p>{t(inputReady ? "remote.inputReady" : "remote.inputUnavailable")}</p>
-            <p>{t("remote.expandHint")}</p>
-          </>}
-          {gameExitTarget && <dialog ref={gameExitDialog} aria-labelledby="remote-game-exit-title"
+          <div className="remote-stream-actions">
+            {available && <div className="remote-stream-group">
+              <button aria-label={t("remote.expand")} title={t("remote.expand")} onClick={expandDisplay}
+                disabled={!connecting && !connected}><Maximize2 aria-hidden="true" /><span>{t("remote.expandShort")}</span></button>
+              <button onClick={() => void fullscreenDisplay()} disabled={appleMobile || !connecting && !connected}
+                title={appleMobile ? t("remote.fullscreenNotSupported") : undefined}>
+                <Fullscreen aria-hidden="true" /><span>{t("remote.fullscreen")}</span>
+              </button>
+              <button aria-label={t(showStreamStats ? "remote.hideStreamStats" : "remote.showStreamStats")}
+                title={t(showStreamStats ? "remote.hideStreamStats" : "remote.showStreamStats")}
+                aria-pressed={showStreamStats} onClick={() => setShowStreamStats((show) => !show)}>
+                <Activity aria-hidden="true" /><span>{t("remote.streamStatsShort")}</span>
+              </button>
+              <button aria-label={t(muted ? "remote.unmute" : "remote.mute")} title={t(muted ? "remote.unmute" : "remote.mute")}
+                className={muted ? "remote-stream-active" : undefined} onClick={toggleMute} disabled={!connecting && !connected}>
+                {muted ? <VolumeX aria-hidden="true" /> : <Volume2 aria-hidden="true" />}<span aria-hidden="true">{t("remote.mute")}</span>
+              </button>
+            </div>}
+            <div className="remote-stream-group">
+              {available && (!connecting && !connected
+                ? <button onClick={connect}><Plug aria-hidden="true" /><span>{t("remote.connect")}</span></button>
+                : <button onClick={disconnect}><Unplug aria-hidden="true" /><span>{t("remote.disconnect")}</span></button>)}
+              {available && playbackError === "playError" && <button aria-label={t("remote.retryPlayback")} title={t("remote.retryPlayback")}
+                onClick={() => play(false)} disabled={!connecting && !connected}>
+                <Play aria-hidden="true" /><span>{t("remote.retryPlaybackShort")}</span>
+              </button>}
+              <button disabled={stopBusy || rechecking} onClick={() => void recheckStream()}>
+                <RefreshCw aria-hidden="true" /><span>{t("remote.reconnect")}</span>
+              </button>
+            </div>
+          </div>
+          {available && <details className="remote-stream-hints">
+            <summary>{t("remote.controlsHelp")}</summary>
+            {!inputReady && <p className="remote-stream-hints-note">{t(controlChannel ? "remote.noControlHint" : "remote.inputUnavailable")}</p>}
+            <h3>{t("remote.controlsGuide.inputTitle")}</h3>
+            <ul>
+              <li>{t("remote.controlsGuide.tap")}</li>
+              <li>{t("remote.controlsGuide.hold")}</li>
+              <li>{t("remote.controlsGuide.swipe")}</li>
+              <li>{t("remote.controlsGuide.twoFingers")}</li>
+            </ul>
+            <h3>{t("remote.controlsGuide.displayTitle")}</h3>
+            <ul>
+              <li>{t("remote.controlsGuide.displayExit")}</li>
+              <li>{t("remote.controlsGuide.displayCaution")}</li>
+              {appleMobile && <li>{t("remote.controlsGuide.fullscreenUnsupported")}</li>}
+            </ul>
+          </details>}
+          {gameExitTarget && <dialog ref={gameExitDialog} className="remote-confirm" aria-labelledby="remote-game-exit-title"
             onCancel={(event) => { event.preventDefault(); setGameExitTarget(null); }}>
-            <p id="remote-game-exit-title">{t("remote.gameExitConfirmation", { title: gameExitTarget.title || t("remote.untitledGame") })}</p>
-            <p>{t("remote.gameExitWarning")}</p>
+            <h2 id="remote-game-exit-title">{t("remote.gameExitConfirmation", { title: gameExitTarget.title || t("remote.untitledGame") })}</h2>
+            <dl>
+              <dt>{t("remote.closeGame")}</dt>
+              <dd>{t("remote.closeGameHint")}</dd>
+              <dt>{t("remote.forceExitGame")}</dt>
+              <dd>{t("remote.forceExitGameHint")}</dd>
+            </dl>
             <div className="controls">
-              <button autoFocus onClick={() => setGameExitTarget(null)}>{t("remote.cancelExitGame")}</button>
+              <button data-autofocus onClick={() => setGameExitTarget(null)}>{t("remote.cancelExitGame")}</button>
               <button onClick={() => void exitGame(false)}>{t("remote.closeGame")}</button>
-              <button onClick={() => void exitGame(true)}>{t("remote.forceExitGame")}</button>
+              <button className="remote-confirm-danger" onClick={() => void exitGame(true)}>{t("remote.forceExitGame")}</button>
             </div>
           </dialog>}
           </div>
@@ -1171,12 +1245,14 @@ export function RemoteApp() {
             </>}
           </div>}
         </div>
-        {audioPrompt && <dialog ref={audioDialog} aria-labelledby="remote-audio-prompt-title"
+        {audioPrompt && <dialog ref={audioDialog} className="remote-confirm" aria-labelledby="remote-audio-prompt-title"
+          aria-describedby="remote-audio-prompt-description"
           onCancel={(event) => { event.preventDefault(); mutedByUser.current = true; setAudioPrompt(false); }}>
-          <p id="remote-audio-prompt-title">{t("remote.audioPrompt")}</p>
+          <h2 id="remote-audio-prompt-title">{t("remote.audioPrompt")}</h2>
+          <p id="remote-audio-prompt-description">{t("remote.audioPromptHint")}</p>
           <div className="controls">
-            <button autoFocus onClick={() => { setAudioPrompt(false); play(true); }}>{t("remote.enableAudio")}</button>
             <button onClick={() => { mutedByUser.current = true; setAudioPrompt(false); }}>{t("remote.continueMuted")}</button>
+            <button data-autofocus className="remote-confirm-primary" onClick={() => { setAudioPrompt(false); play(true); }}>{t("remote.enableAudio")}</button>
           </div>
         </dialog>}
       </div>}

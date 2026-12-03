@@ -447,6 +447,48 @@ it("connects when opening an existing stream and reconnects after returning to t
   }
 });
 
+it("reconnects after rechecking an available stream", async () => {
+  vi.useFakeTimers();
+  let streaming = true;
+  let release: (() => void) | null = null;
+  let holdSession = false;
+  vi.stubGlobal("fetch", vi.fn(async (_path: string) => {
+    if (!holdSession) return successResponse(streaming);
+    return new Promise((resolve) => { release = () => resolve(successResponse(streaming)); });
+  }));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  const close = vi.fn();
+  mocks.connect.mockReturnValue({ sendInput: vi.fn(), close });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    expect(mocks.connect).toHaveBeenCalledOnce();
+    holdSession = true;
+    await act(async () => button(container, "remote.reconnect").click());
+    expect(container.textContent).not.toContain("remote.checking");
+    expect(button(container, "remote.reconnect").disabled).toBe(true);
+    holdSession = false;
+    await act(async () => release!());
+    expect(close).toHaveBeenCalledOnce();
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    streaming = false;
+    await act(async () => button(container, "remote.reconnect").click());
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    streaming = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(3500); });
+    expect(button(container, "remote.connect")).toBeDefined();
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("keeps the stream screen visible when streaming fails", async () => {
   vi.useFakeTimers();
   let failed = false;
@@ -518,6 +560,7 @@ it.each([
     await act(async () => { callbacks.onTrack({ kind: "audio" } as MediaStreamTrack); });
     expect(video.muted).toBe(true);
     expect(container.querySelector("dialog[open]")?.textContent).toContain("remote.audioPrompt");
+    expect(document.activeElement).toBe(button(container, "remote.enableAudio"));
     await act(async () => button(container, choice === "muted" ? "remote.continueMuted" : "remote.enableAudio").click());
     expect(video.muted).toBe(choice === "muted");
 
@@ -1666,7 +1709,6 @@ it("shows stream statistics and measured presentation fps", async () => {
     });
     vi.useFakeTimers();
     const statsButton = button(container, "remote.showStreamStats");
-    expect(statsButton.parentElement?.lastElementChild).toBe(statsButton);
     await act(async () => statsButton.click());
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("1280 × 720");
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("remote.videoInfoWaiting");
@@ -2303,6 +2345,32 @@ it("sends mouse hover only when enabled and controlling the video", async () => 
   }
 });
 
+it("disables the fullscreen button on iOS while connected", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)");
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.connect").click());
+    await act(async () => { callbacks.onConnectionState("connected"); });
+    expect(button(container, "remote.fullscreen").disabled).toBe(true);
+    expect(button(container, "remote.expand").disabled).toBe(false);
+    expect(container.querySelector(".remote-stream-hints")?.textContent).toContain("remote.controlsGuide.fullscreenUnsupported");
+   } finally {
+     await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("supports fullscreen and exits without reconnecting", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
   vi.stubGlobal("MediaStream", FakeMediaStream);
@@ -2672,7 +2740,7 @@ it("allows pairing without presenting unavailable streaming controls", async () 
     expect(container.querySelector(".remote-games")).not.toBeNull();
     expect(container.querySelector("video")).toBeNull();
     expect(mocks.connect).not.toHaveBeenCalled();
-    await act(async () => { button(container, "remote.retry").click(); });
+    await act(async () => { button(container, "remote.reconnect").click(); });
     expect(container.textContent).not.toContain("remote.pairingOnly");
     expect(container.querySelector('[aria-label="remote.openStream"]')).toBeNull();
   } finally {
