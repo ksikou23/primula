@@ -116,6 +116,20 @@ dialog::backdrop { background: #000a; }
 .remote-confirm dt { font-weight: 700; }
 .remote-confirm dd { margin: 0 0 .5rem; color: #b8bfcc; }
 .remote-confirm .controls { justify-content: flex-end; }
+.remote-text-panel { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; margin-top: .5rem; padding: .5rem; background: #1b1f26; border: 1px solid #454c58; border-radius: .6rem; }
+.remote-display.expanded .remote-text-panel, .remote-display:fullscreen .remote-text-panel { margin: 0; border-radius: 0; padding-bottom: max(.5rem, env(safe-area-inset-bottom)); }
+/* Inline top/left/width/height follow visualViewport so the panel stays above the software keyboard. */
+.remote-display.keyboard:not([hidden]) { position: fixed; right: auto; bottom: auto; z-index: 10; display: flex; flex-direction: column; box-sizing: border-box; margin: 0; padding: 0; background: #000; }
+.remote-display.keyboard .remote-video-container { flex: 1 1 0; min-height: 0; }
+.remote-display.keyboard video { height: 100%; max-height: none; }
+.remote-display.keyboard .remote-text-panel { margin: 0; border-radius: 0; padding-bottom: .5rem; }
+.remote-text-row { display: flex; gap: .4rem; }
+.remote-text-row input { flex: 1 1 auto; min-width: 0; box-sizing: border-box; min-height: 2.75rem; color: inherit; background: #252a33; border: 1px solid #454c58; border-radius: .6rem; font-size: 1rem; }
+.remote-text-row input:focus-visible { outline: 2px solid #aebeff; outline-offset: 2px; }
+.remote-text-row button { flex: none; min-height: 2.75rem; }
+.remote-edit-keys { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .4rem; }
+.remote-edit-keys button { display: inline-grid; place-items: center; min-height: 2.75rem; padding: 0; font-size: .8rem; font-weight: 700; touch-action: manipulation; }
+.remote-edit-keys svg { width: 1.2rem; height: 1.2rem; }
 .remote-confirm-primary { background: #3b4f9a; border-color: #5b74d6; }
 .remote-confirm-danger { color: #fca5a5; border-color: #7f3b3b; }
 [role="alert"] { color: #ffb4a9; overflow-wrap: anywhere; }

@@ -1,7 +1,11 @@
 export type RemoteInput =
   | { action: "click" | "right" | "down" | "move"; x: number; y: number }
   | { action: "scroll"; x: number; y: number; delta: number }
-  | { action: "up" };
+  | { action: "up" }
+  | { action: "text"; text: string }
+  | { action: "key"; key: RemoteEditKey };
+
+export type RemoteEditKey = "backspace" | "delete" | "left" | "right" | "up" | "down";
 
 export type RemoteDialog = { view: number; status: "game" | "pending" | "image" | "unavailable"; image: string | null };
 export type ReceivedMediaSample = { id: string; kind: "audio" | "video"; bytes: number; timestamp: number };
@@ -303,7 +307,8 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
         if (!isRecord(result) || typeof result.ok !== "boolean" ||
             (result.error != null && typeof result.error !== "string") ||
             (result.action !== undefined && result.action !== "click" && result.action !== "right" &&
-              result.action !== "down" && result.action !== "move" && result.action !== "scroll" && result.action !== "up") ||
+              result.action !== "down" && result.action !== "move" && result.action !== "scroll" && result.action !== "up" &&
+              result.action !== "text" && result.action !== "key") ||
             (result.ok && result.action === undefined)) {
           throw new Error("Invalid input response");
         }

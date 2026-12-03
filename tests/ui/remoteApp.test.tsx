@@ -2080,6 +2080,80 @@ it("ignores successful input from an old connection", async () => {
   }
 });
 
+it("sends text and editing keys from the text input panel only while controlling the game", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  const sendInput = vi.fn();
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput, close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.connect").click());
+    expect(button(container, "remote.textInput").disabled).toBe(true);
+    await act(async () => { callbacks.onInputState(true); });
+    const panel = () => container.querySelector<HTMLFormElement>(".remote-text-panel");
+    await act(async () => button(container, "remote.textInput").click());
+    const input = panel()!.querySelector<HTMLInputElement>("input[type=text]")!;
+    expect(button(container, "remote.sendText").disabled).toBe(true);
+    await act(async () => {
+      button(container, "remote.editKeyNames.backspace").click();
+      button(container, "remote.editKeyNames.left").click();
+    });
+    expect(sendInput.mock.calls.map(([value]) => value)).toEqual([
+      { action: "key", key: "backspace" }, { action: "key", key: "left" },
+    ]);
+    sendInput.mockClear();
+    await act(async () => change(input, "あ\nb😀"));
+    await act(async () => button(container, "remote.sendText").click());
+    expect(sendInput).toHaveBeenCalledWith({ action: "text", text: "あb😀" }, 0);
+    expect(panel()).not.toBeNull();
+    expect(input.value).toBe("");
+    const viewport = Object.assign(new EventTarget(), { width: 800, height: 300, offsetTop: 40, offsetLeft: 0, scale: 1 });
+    vi.stubGlobal("visualViewport", viewport);
+    Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: 700 });
+    const streamDisplay = container.querySelector<HTMLElement>(".remote-display")!;
+    try {
+      await act(async () => button(container, "remote.closeTextInput").click());
+      await act(async () => button(container, "remote.textInput").click());
+      expect(streamDisplay.classList.contains("keyboard")).toBe(true);
+      expect(streamDisplay.style.top).toBe("40px");
+      expect(streamDisplay.style.height).toBe("300px");
+      await act(async () => callbacks.onInputResult({ ok: false, error: "Not focused" }));
+      expect(streamDisplay.querySelector(".remote-display-error")?.textContent).toBe("remote.inputError: Not focused");
+      viewport.height = 650;
+      await act(async () => { viewport.dispatchEvent(new Event("resize")); });
+      expect(streamDisplay.classList.contains("keyboard")).toBe(false);
+      viewport.height = 300;
+      await act(async () => { viewport.dispatchEvent(new Event("resize")); });
+      expect(streamDisplay.classList.contains("keyboard")).toBe(true);
+      await act(async () => button(container, "remote.closeTextInput").click());
+      expect(streamDisplay.classList.contains("keyboard")).toBe(false);
+      expect(streamDisplay.style.top).toBe("");
+    } finally {
+      delete (document.documentElement as { clientHeight?: unknown }).clientHeight;
+    }
+    await act(async () => button(container, "remote.textInput").click());
+    await act(async () => button(container, "remote.closeTextInput").click());
+    expect(panel()).toBeNull();
+    await act(async () => button(container, "remote.textInput").click());
+    expect(panel()).not.toBeNull();
+    await act(async () => { callbacks.onInputState(false); });
+    expect(panel()).toBeNull();
+    expect(button(container, "remote.textInput").disabled).toBe(true);
+    expect(sendInput).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("blocks input until a dialog image is displayed and restores game coordinates afterwards", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
   vi.stubGlobal("MediaStream", FakeMediaStream);

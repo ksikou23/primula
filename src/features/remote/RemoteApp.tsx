@@ -1,15 +1,23 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { calculateReceivedBitrates, connectRemote, type ReceivedBitrates, type ReceivedMediaSample, type RemoteConnection, type RemoteDialog, type RemoteInput } from "./remoteConnection";
+import { calculateReceivedBitrates, connectRemote, type ReceivedBitrates, type ReceivedMediaSample, type RemoteConnection, type RemoteDialog, type RemoteEditKey, type RemoteInput } from "./remoteConnection";
 import { RemoteInputController, type PointerInput, type Position } from "./remoteInput";
 import { RemoteGames } from "./RemoteGames";
 import {
-  Activity, ArrowLeft, Fullscreen, Hand, Maximize2, Play, Plug, Power, Radio, RefreshCw, RotateCw, Settings, Square,
-  Unplug, Volume2, VolumeX,
+  Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Delete, Fullscreen, Hand, Keyboard, Maximize2, Play, Plug, Power, Radio,
+  RefreshCw, RotateCw, Settings, Square, Unplug, Volume2, VolumeX, X, type LucideIcon,
 } from "lucide-react";
 
 type Registration = "checking" | "pair" | "ready" | "error";
 type DisplayMode = "normal" | "expanded" | "fullscreen";
+const editKeys: { key: RemoteEditKey; Icon: LucideIcon | null }[] = [
+  { key: "backspace", Icon: Delete },
+  { key: "delete", Icon: null },
+  { key: "left", Icon: ArrowLeft },
+  { key: "up", Icon: ArrowUp },
+  { key: "down", Icon: ArrowDown },
+  { key: "right", Icon: ArrowRight },
+];
 type VideoInfo = { width: number; height: number; fps: number | null; fpsAvailable: boolean };
 type AutoDisplay = "none" | "expanded" | "fullscreen";
 type RemoteSettings = { blackBarClick: boolean; mouseHover: boolean; reverseWheel: boolean; reverseSwipe: boolean; autoDisplay: AutoDisplay };
@@ -147,6 +155,9 @@ export function RemoteApp() {
     initialSettings.autoDisplay === "fullscreen" && !canFullscreen ? "expanded" : initialSettings.autoDisplay);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gameExitTarget, setGameExitTarget] = useState<{ targetId: string; title: string | null } | null>(null);
+  const [textInputOpen, setTextInputOpen] = useState(false);
+  const [textInput, setTextInput] = useState("");
+  const [keyboardFrame, setKeyboardFrame] = useState<{ top: number; left: number; width: number; height: number } | null>(null);
   const [gameExitBusy, setGameExitBusy] = useState(false);
   const [gameExitNotice, setGameExitNotice] = useState("");
   const [stopBusy, setStopBusy] = useState(false);
@@ -158,6 +169,7 @@ export function RemoteApp() {
   const dialogState = useRef<RemoteDialog | null>(null);
   const audioDialog = useRef<HTMLDialogElement>(null);
   const gameExitDialog = useRef<HTMLDialogElement>(null);
+  const textInputField = useRef<HTMLInputElement>(null);
   const gameExitPending = useRef(false);
   const stopPending = useRef(false);
   const connection = useRef<RemoteConnection | null>(null);
@@ -418,6 +430,54 @@ export function RemoteApp() {
       else dialog.removeAttribute("open");
     };
   }, [gameExitTarget]);
+
+  useLayoutEffect(() => {
+    if (textInputOpen) textInputField.current?.focus();
+  }, [textInputOpen]);
+
+  // iOS Safari does not reliably scroll the field above the software keyboard, especially in landscape,
+  // so pin the video and panel to the visible area while the keyboard covers the page.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!textInputOpen || !viewport) return;
+    let timer: number | undefined;
+    const update = () => {
+      const covered = document.documentElement.clientHeight - viewport.height;
+      const next = viewport.scale <= 1.05 && covered > 80
+        ? { top: viewport.offsetTop, left: viewport.offsetLeft, width: viewport.width, height: viewport.height }
+        : null;
+      setKeyboardFrame((current) => current && next && current.top === next.top && current.left === next.left &&
+        current.width === next.width && current.height === next.height ? current : next);
+    };
+    const changed = () => {
+      update();
+      window.clearTimeout(timer);
+      timer = window.setTimeout(update, 300);
+    };
+    update();
+    viewport.addEventListener("resize", changed);
+    viewport.addEventListener("scroll", changed);
+    return () => {
+      window.clearTimeout(timer);
+      viewport.removeEventListener("resize", changed);
+      viewport.removeEventListener("scroll", changed);
+      setKeyboardFrame(null);
+    };
+  }, [textInputOpen]);
+
+  useEffect(() => {
+    if (!inputReady || screen !== "stream") setTextInputOpen(false);
+  }, [inputReady, screen]);
+
+  // Keeps the iOS software keyboard open while editing keys or Send are pressed.
+  const keepTextFocus = (event: { preventDefault: () => void }) => event.preventDefault();
+
+  const submitTextInput = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const text = textInput.replace(/\p{Cc}/gu, "");
+    if (!text || !sendInput.current({ action: "text", text })) return;
+    setTextInput("");
+  };
 
   useEffect(() => {
     const element = video.current;
@@ -1233,6 +1293,9 @@ export function RemoteApp() {
                 className={muted ? "remote-stream-active" : undefined} onClick={toggleMute} disabled={!connecting && !connected}>
                 {muted ? <VolumeX aria-hidden="true" /> : <Volume2 aria-hidden="true" />}<span aria-hidden="true">{t("remote.mute")}</span>
               </button>
+              <button onClick={() => setTextInputOpen((open) => !open)} disabled={!inputReady} aria-pressed={textInputOpen}>
+                <Keyboard aria-hidden="true" /><span>{t("remote.textInput")}</span>
+              </button>
             </div>}
             <div className="remote-stream-group">
               {available && (!connecting && !connected
@@ -1256,6 +1319,11 @@ export function RemoteApp() {
               <li>{t("remote.controlsGuide.hold")}</li>
               <li>{t("remote.controlsGuide.swipe")}</li>
               <li>{t("remote.controlsGuide.twoFingers")}</li>
+            </ul>
+            <h3>{t("remote.controlsGuide.textTitle")}</h3>
+            <ul>
+              <li>{t("remote.controlsGuide.textUsage")}</li>
+              <li>{t("remote.controlsGuide.textPurpose")}</li>
             </ul>
             <h3>{t("remote.controlsGuide.displayTitle")}</h3>
             <ul>
@@ -1282,8 +1350,9 @@ export function RemoteApp() {
           </div>
         </>}
       </div>
-      {registration === "ready" && available && <div hidden={settingsOpen || screen !== "stream"} ref={display} className={displayMode === "expanded" ? "remote-display expanded" : "remote-display"}>
-        {displayMode !== "normal" && (displayError || error || inputError || connectionError || playbackError || sessionError) &&
+      {registration === "ready" && available && <div hidden={settingsOpen || screen !== "stream"} ref={display} className={`${displayMode === "expanded" ? "remote-display expanded" : "remote-display"}${keyboardFrame ? " keyboard" : ""}`}
+        style={keyboardFrame ? { top: keyboardFrame.top, left: keyboardFrame.left, width: keyboardFrame.width, height: keyboardFrame.height } : undefined}>
+        {(displayMode !== "normal" || keyboardFrame) && (displayError || error || inputError || connectionError || playbackError || sessionError) &&
           <div className="remote-display-error">
             {displayError && <p role="alert">{displayError}</p>}
             {error && <p role="alert">{error}</p>}
@@ -1336,6 +1405,25 @@ export function RemoteApp() {
             </>}
           </div>}
         </div>
+        {textInputOpen && <form className="remote-text-panel" aria-label={t("remote.textInputTitle")} onSubmit={submitTextInput}
+          onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setTextInputOpen(false); } }}>
+          <div className="remote-edit-keys" role="group" aria-label={t("remote.editKeys")}>
+            {editKeys.map(({ key, Icon }) => <button key={key} type="button"
+              aria-label={t(`remote.editKeyNames.${key}`)} title={t(`remote.editKeyNames.${key}`)}
+              onPointerDown={keepTextFocus} onMouseDown={keepTextFocus}
+              onClick={() => sendInput.current({ action: "key", key })}>
+              {Icon ? <Icon aria-hidden="true" /> : <span aria-hidden="true">Del</span>}
+            </button>)}
+          </div>
+          <div className="remote-text-row">
+            <input ref={textInputField} type="text" value={textInput} maxLength={200} enterKeyHint="send"
+              aria-label={t("remote.textInputTitle")} autoComplete="off" onChange={(event) => setTextInput(event.target.value)} />
+            <button type="submit" className="remote-confirm-primary" disabled={!textInput.replace(/\p{Cc}/gu, "")}
+              onPointerDown={keepTextFocus} onMouseDown={keepTextFocus}>{t("remote.sendText")}</button>
+            <button type="button" className="remote-icon-button" aria-label={t("remote.closeTextInput")} title={t("remote.closeTextInput")}
+              onClick={() => setTextInputOpen(false)}><X aria-hidden="true" /></button>
+          </div>
+        </form>}
         {audioPrompt && <dialog ref={audioDialog} className="remote-confirm" aria-labelledby="remote-audio-prompt-title"
           aria-describedby="remote-audio-prompt-description"
           onCancel={(event) => { event.preventDefault(); mutedByUser.current = true; setAudioPrompt(false); }}>

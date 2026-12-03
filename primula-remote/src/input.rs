@@ -16,10 +16,12 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE,
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE,
             MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
             MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
-            VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+            VK_BACK, VK_DELETE, VK_DOWN, VK_LBUTTON, VK_LEFT, VK_MBUTTON, VK_RBUTTON, VK_RIGHT,
+            VK_UP, VK_XBUTTON1, VK_XBUTTON2,
         },
         WindowsAndMessaging::{
             GA_ROOT, GetAncestor, GetClientRect, GetClipCursor, GetCursorPos, GetForegroundWindow,
@@ -31,6 +33,7 @@ use windows_sys::Win32::{
 
 pub(crate) const MAX_COMMAND_BYTES: u64 = 65_536;
 const CLICK_HOLD_DURATION: Duration = Duration::from_millis(50);
+const MAX_TEXT_CHARS: usize = 200;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
@@ -40,7 +43,69 @@ enum Command {
     Down { x: f64, y: f64 },
     Move { x: f64, y: f64 },
     Scroll { x: f64, y: f64, delta: i32 },
+    Text { text: String },
+    Key { key: EditKey },
     Up {},
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum EditKey {
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+fn validate_text(text: &str) -> Result<(), Box<dyn Error>> {
+    let count = text.chars().count();
+    if count == 0 || count > MAX_TEXT_CHARS || text.chars().any(char::is_control) {
+        return Err("Invalid text input".into());
+    }
+    Ok(())
+}
+
+// Each UTF-16 unit is sent as a key press and release so no key remains held after the batch.
+fn text_inputs(text: &str) -> Vec<INPUT> {
+    text.encode_utf16()
+        .flat_map(|unit| {
+            [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP].map(|flags| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wScan: unit,
+                        dwFlags: flags,
+                        ..Default::default()
+                    },
+                },
+            })
+        })
+        .collect()
+}
+
+fn key_inputs(key: EditKey) -> [INPUT; 2] {
+    // Scan codes are included for games that read raw keyboard scan codes.
+    let (vk, scan, extended) = match key {
+        EditKey::Backspace => (VK_BACK, 0x0e, 0),
+        EditKey::Delete => (VK_DELETE, 0x53, KEYEVENTF_EXTENDEDKEY),
+        EditKey::Left => (VK_LEFT, 0x4b, KEYEVENTF_EXTENDEDKEY),
+        EditKey::Right => (VK_RIGHT, 0x4d, KEYEVENTF_EXTENDEDKEY),
+        EditKey::Up => (VK_UP, 0x48, KEYEVENTF_EXTENDEDKEY),
+        EditKey::Down => (VK_DOWN, 0x50, KEYEVENTF_EXTENDEDKEY),
+    };
+    [extended, extended | KEYEVENTF_KEYUP].map(|flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: scan,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    })
 }
 
 #[derive(Serialize)]
@@ -228,6 +293,8 @@ trait MouseBackend {
     fn prepare_target(&self) -> Result<(), Box<dyn Error>>;
     fn move_to(&self, x: f64, y: f64) -> Result<(), Box<dyn Error>>;
     fn send(&self, flags: u32, data: u32) -> Result<(), Box<dyn Error>>;
+    fn type_text(&self, text: &str) -> Result<(), Box<dyn Error>>;
+    fn press_key(&self, key: EditKey) -> Result<(), Box<dyn Error>>;
     fn target_available(&self) -> bool;
 }
 
@@ -349,9 +416,40 @@ impl MouseBackend for WindowBackend {
         send_mouse(flags, 0, 0, data)
     }
 
+    fn type_text(&self, text: &str) -> Result<(), Box<dyn Error>> {
+        self.send_keyboard(&text_inputs(text))
+    }
+
+    fn press_key(&self, key: EditKey) -> Result<(), Box<dyn Error>> {
+        self.send_keyboard(&key_inputs(key))
+    }
+
     fn target_available(&self) -> bool {
         (unsafe { GetForegroundWindow() }) == self.hwnd as HWND
             && self.validate_target().is_ok()
+    }
+}
+
+impl WindowBackend {
+    fn send_keyboard(&self, inputs: &[INPUT]) -> Result<(), Box<dyn Error>> {
+        if !self.target_available() {
+            return Err("foreground_lost".into());
+        }
+        let sent = unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                size_of::<INPUT>() as i32,
+            )
+        };
+        if sent as usize != inputs.len() {
+            return Err(format!(
+                "SendInput failed; the target may have higher privileges: {}",
+                io::Error::last_os_error()
+            )
+            .into());
+        }
+        Ok(())
     }
 }
 
@@ -381,9 +479,26 @@ impl<B: MouseBackend> Controller<B> {
         Ok(())
     }
 
+    fn prepare_keyboard(&mut self) -> Result<(), Box<dyn Error>> {
+        self.release_if_unavailable()?;
+        if self.left_pressed || self.right_pressed {
+            return Err("Cannot type while dragging".into());
+        }
+        self.backend.prepare_target()
+    }
+
     fn handle(&mut self, command: Command) -> Result<(), Box<dyn Error>> {
         match command {
             Command::Up {} => self.release(),
+            Command::Text { text } => {
+                validate_text(&text)?;
+                self.prepare_keyboard()?;
+                self.backend.type_text(&text)
+            }
+            Command::Key { key } => {
+                self.prepare_keyboard()?;
+                self.backend.press_key(key)
+            }
             command => {
                 let (x, y) = match command {
                     Command::Click { x, y }
@@ -391,7 +506,7 @@ impl<B: MouseBackend> Controller<B> {
                     | Command::Down { x, y }
                     | Command::Move { x, y }
                     | Command::Scroll { x, y, .. } => (x, y),
-                    Command::Up {} => unreachable!(),
+                    Command::Up {} | Command::Text { .. } | Command::Key { .. } => unreachable!(),
                 };
                 if !valid_coordinate(x) || !valid_coordinate(y) {
                     return Err("Invalid coordinates or client area".into());
@@ -778,6 +893,8 @@ mod tests {
         focus_attempts: Rc<Cell<usize>>,
         events: Rc<RefCell<Vec<(u32, u32)>>>,
         event_times: Rc<RefCell<Vec<Instant>>>,
+        texts: Rc<RefCell<Vec<String>>>,
+        keys: Rc<RefCell<Vec<EditKey>>>,
     }
 
     impl MouseBackend for FakeBackend {
@@ -804,6 +921,22 @@ mod tests {
         fn send(&self, flags: u32, data: u32) -> Result<(), Box<dyn Error>> {
             self.events.borrow_mut().push((flags, data));
             self.event_times.borrow_mut().push(Instant::now());
+            Ok(())
+        }
+
+        fn type_text(&self, text: &str) -> Result<(), Box<dyn Error>> {
+            if !self.target_available() {
+                return Err("target unavailable".into());
+            }
+            self.texts.borrow_mut().push(text.to_owned());
+            Ok(())
+        }
+
+        fn press_key(&self, key: EditKey) -> Result<(), Box<dyn Error>> {
+            if !self.target_available() {
+                return Err("target unavailable".into());
+            }
+            self.keys.borrow_mut().push(key);
             Ok(())
         }
 
@@ -1010,6 +1143,116 @@ mod tests {
         assert!(serde_json::from_str::<Command>(r#"{"action":"up","x":0}"#).is_err());
         assert!(serde_json::from_str::<Command>(r#"{"action":"click","x":0}"#).is_err());
         assert!(serde_json::from_str::<Command>(r#"{"action":"unknown"}"#).is_err());
+    }
+
+    #[test]
+    fn types_valid_text_after_focusing_the_target() {
+        let backend = FakeBackend::default();
+        let can_focus = backend.can_focus.clone();
+        let attempts = backend.focus_attempts.clone();
+        let texts = backend.texts.clone();
+        can_focus.set(true);
+        let mut controller = Controller {
+            backend,
+            left_pressed: false,
+            right_pressed: false,
+        };
+        for text in ["", "a\nb", "\u{7f}", &"あ".repeat(MAX_TEXT_CHARS + 1)] {
+            assert!(
+                handle_message(
+                    &mut controller,
+                    serde_json::json!({ "action": "text", "text": text })
+                        .to_string()
+                        .as_bytes()
+                )
+                .unwrap()
+                .is_err()
+            );
+        }
+        assert_eq!(attempts.get(), 0);
+        let name = "あ".repeat(MAX_TEXT_CHARS);
+        controller
+            .handle(Command::Text { text: name.clone() })
+            .unwrap();
+        assert_eq!(attempts.get(), 1);
+        controller.handle(Command::Down { x: 0.5, y: 0.5 }).unwrap();
+        assert!(
+            controller
+                .handle(Command::Text {
+                    text: "b".to_owned()
+                })
+                .is_err()
+        );
+        assert_eq!(*texts.borrow(), vec![name]);
+    }
+
+    #[test]
+    fn presses_only_allowed_edit_keys_after_focusing_the_target() {
+        let backend = FakeBackend::default();
+        let attempts = backend.focus_attempts.clone();
+        let keys = backend.keys.clone();
+        backend.can_focus.set(true);
+        let mut controller = Controller {
+            backend,
+            left_pressed: false,
+            right_pressed: false,
+        };
+        for key in ["enter", "tab", "escape", "Backspace"] {
+            let message = serde_json::json!({ "action": "key", "key": key }).to_string();
+            assert!(handle_message(&mut controller, message.as_bytes()).unwrap().is_err());
+        }
+        assert_eq!(attempts.get(), 0);
+        let message = r#"{"action":"key","key":"backspace"}"#;
+        handle_message(&mut controller, message.as_bytes()).unwrap().unwrap();
+        assert_eq!(attempts.get(), 1);
+        controller.handle(Command::Down { x: 0.5, y: 0.5 }).unwrap();
+        assert!(controller.handle(Command::Key { key: EditKey::Left }).is_err());
+        assert_eq!(*keys.borrow(), vec![EditKey::Backspace]);
+    }
+
+    #[test]
+    fn sends_edit_keys_as_released_virtual_keys() {
+        let keys: Vec<(u16, u16, u32)> = [EditKey::Backspace, EditKey::Delete, EditKey::Left]
+            .into_iter()
+            .flat_map(key_inputs)
+            .map(|input| {
+                assert_eq!(input.r#type, INPUT_KEYBOARD);
+                let key = unsafe { input.Anonymous.ki };
+                (key.wVk, key.wScan, key.dwFlags)
+            })
+            .collect();
+        let ext = KEYEVENTF_EXTENDEDKEY;
+        assert_eq!(keys, vec![
+            (VK_BACK, 0x0e, 0), (VK_BACK, 0x0e, KEYEVENTF_KEYUP),
+            (VK_DELETE, 0x53, ext), (VK_DELETE, 0x53, ext | KEYEVENTF_KEYUP),
+            (VK_LEFT, 0x4b, ext), (VK_LEFT, 0x4b, ext | KEYEVENTF_KEYUP),
+        ]);
+    }
+
+    #[test]
+    fn sends_each_text_unit_as_a_released_unicode_key() {
+        let inputs = text_inputs("a😀");
+        let keys: Vec<(u16, u32)> = inputs
+            .iter()
+            .map(|input| {
+                assert_eq!(input.r#type, INPUT_KEYBOARD);
+                let key = unsafe { input.Anonymous.ki };
+                assert_eq!(key.wVk, 0);
+                (key.wScan, key.dwFlags)
+            })
+            .collect();
+        let up = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+        assert_eq!(
+            keys,
+            vec![
+                (0x61, KEYEVENTF_UNICODE),
+                (0x61, up),
+                (0xd83d, KEYEVENTF_UNICODE),
+                (0xd83d, up),
+                (0xde00, KEYEVENTF_UNICODE),
+                (0xde00, up),
+            ]
+        );
     }
 
     #[test]
