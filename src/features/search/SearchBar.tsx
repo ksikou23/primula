@@ -41,25 +41,31 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBa
     setIndexing(true);
     setIndexError(false);
     setReadingError(false);
-    void buildSearchIndex(data, japaneseReading).then((result) => {
-      if (cancelled) return;
-      setCandidates(result.candidates);
-      setReadingError(result.readingError);
-      const games = result.candidates.flatMap((candidate) =>
-        candidate.kind === "game" ? [{ gameId: candidate.id, terms: candidate.terms }] : []);
-      invoke("set_remote_search_terms", { games }).catch((error: unknown) => {
-        console.error("Failed to share search readings with remote play:", error);
+    void buildSearchIndex(data, japaneseReading)
+      .then((result) => {
+        if (cancelled) return;
+        setCandidates(result.candidates);
+        setReadingError(result.readingError);
+        const games = result.candidates.flatMap((candidate) =>
+          candidate.kind === "game" ? [{ gameId: candidate.id, terms: candidate.terms }] : [],
+        );
+        invoke("set_remote_search_terms", { games }).catch((error: unknown) => {
+          console.error("Failed to share search readings with remote play:", error);
+        });
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        console.error("Failed to build the search index:", error);
+        setCandidates([]);
+        setIndexError(true);
+      })
+      .finally(() => {
+        if (!cancelled) setIndexing(false);
       });
-    }).catch((error: unknown) => {
-      if (cancelled) return;
-      console.error("Failed to build the search index:", error);
-      setCandidates([]);
-      setIndexError(true);
-    }).finally(() => {
-      if (!cancelled) setIndexing(false);
-    });
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [data]);
 
   useEffect(() => {
@@ -109,8 +115,13 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBa
   return (
     <div className="sticky top-0 z-30 -mx-10 -mt-8 mb-6 bg-background/95 px-10 pb-3 pt-4 backdrop-blur">
       <div ref={wrapperRef} className="relative mx-auto w-full max-w-[1856px]">
-        <label htmlFor="global-search" className="sr-only">{t("search.label")}</label>
-        <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+        <label htmlFor="global-search" className="sr-only">
+          {t("search.label")}
+        </label>
+        <Search
+          aria-hidden="true"
+          className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+        />
         <Input
           ref={inputRef}
           id="global-search"
@@ -157,33 +168,43 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBa
             className="absolute inset-x-0 top-full z-50 mt-1 max-h-[min(60vh,24rem)] overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md"
           >
             {dataError || indexError ? (
-              <p role="alert" className="px-3 py-2 text-sm text-destructive">{t("search.unavailable")}</p>
+              <p role="alert" className="px-3 py-2 text-sm text-destructive">
+                {t("search.unavailable")}
+              </p>
             ) : !data || indexing ? (
-              <p role="status" className="px-3 py-2 text-sm text-muted-foreground">{t("search.indexing")}</p>
+              <p role="status" className="px-3 py-2 text-sm text-muted-foreground">
+                {t("search.indexing")}
+              </p>
             ) : results.length === 0 ? (
-              <p role="status" className="px-3 py-2 text-sm text-muted-foreground">{t("search.noResults")}</p>
-            ) : results.map((candidate, index) => (
-              <button
-                key={`${candidate.kind}:${candidate.id}`}
-                id={`${listboxId}-${index}`}
-                type="button"
-                role="option"
-                aria-selected={index === activeIndex}
-                onMouseDown={(event) => event.preventDefault()}
-                onMouseEnter={() => setActiveIndex(index)}
-                onClick={() => choose(candidate)}
-                className="flex w-full items-center justify-between gap-3 rounded-sm px-3 py-2 text-left text-sm outline-none hover:bg-accent aria-selected:bg-accent"
-              >
-                <span className="min-w-0 truncate">{displayTitle(candidate)}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  {t(candidate.kind === "game" ? "search.game" : "search.brand")}
-                </span>
-              </button>
-            ))}
+              <p role="status" className="px-3 py-2 text-sm text-muted-foreground">
+                {t("search.noResults")}
+              </p>
+            ) : (
+              results.map((candidate, index) => (
+                <button
+                  key={`${candidate.kind}:${candidate.id}`}
+                  id={`${listboxId}-${index}`}
+                  type="button"
+                  role="option"
+                  aria-selected={index === activeIndex}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => setActiveIndex(index)}
+                  onClick={() => choose(candidate)}
+                  className="flex w-full items-center justify-between gap-3 rounded-sm px-3 py-2 text-left text-sm outline-none hover:bg-accent aria-selected:bg-accent"
+                >
+                  <span className="min-w-0 truncate">{displayTitle(candidate)}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {t(candidate.kind === "game" ? "search.game" : "search.brand")}
+                  </span>
+                </button>
+              ))
+            )}
           </div>
         )}
         {readingError && (
-          <p role="alert" className="mt-2 text-sm text-destructive">{t("search.readingError")}</p>
+          <p role="alert" className="mt-2 text-sm text-destructive">
+            {t("search.readingError")}
+          </p>
         )}
       </div>
     </div>

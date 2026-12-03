@@ -27,7 +27,9 @@ export function useThumbnailRefreshSnapshot() {
   return useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      return () => {
+        listeners.delete(listener);
+      };
     },
     () => snapshot,
   );

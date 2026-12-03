@@ -22,7 +22,9 @@ export function activityRanges(bytes: number[]): ActivityRange[] {
 }
 
 export function formatMinute(minute: number): string {
-  return `${Math.floor(minute / 60).toString().padStart(2, "0")}:${(minute % 60).toString().padStart(2, "0")}`;
+  return `${Math.floor(minute / 60)
+    .toString()
+    .padStart(2, "0")}:${(minute % 60).toString().padStart(2, "0")}`;
 }
 
 export function activityTicks(zoom: number): number[] {

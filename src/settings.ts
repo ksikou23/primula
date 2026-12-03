@@ -74,7 +74,9 @@ function notify() {
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export async function initializeSettings() {
@@ -159,16 +161,20 @@ export async function refreshTrayEnabled(): Promise<boolean> {
 
 export function setTrayEnabled(enabled: boolean): Promise<boolean> {
   if (isSettingSaving("tray")) return Promise.resolve(false);
-  return trackSettingsSave("tray", async () => {
-    try {
-      await invoke("set_tray_enabled", { enabled });
-      snapshot = { ...snapshot, trayEnabled: enabled };
-    } catch (error) {
-      await refreshTrayEnabled();
-      throw error;
-    }
-    notify();
-  }, "settings.general.tray.saveError");
+  return trackSettingsSave(
+    "tray",
+    async () => {
+      try {
+        await invoke("set_tray_enabled", { enabled });
+        snapshot = { ...snapshot, trayEnabled: enabled };
+      } catch (error) {
+        await refreshTrayEnabled();
+        throw error;
+      }
+      notify();
+    },
+    "settings.general.tray.saveError",
+  );
 }
 
 export async function refreshWindowsStartup(): Promise<boolean> {
@@ -190,37 +196,49 @@ export async function refreshWindowsStartup(): Promise<boolean> {
 
 export function setWindowsStartupEnabled(enabled: boolean): Promise<boolean> {
   if (isSettingSaving("windowsStartup")) return Promise.resolve(false);
-  return trackSettingsSave("windowsStartup", async () => {
-    try {
-      await invoke("set_windows_startup_enabled", { enabled });
-      snapshot = {
-        ...snapshot,
-        windowsStartup: { ...snapshot.windowsStartup, enabled },
-      };
-    } catch (error) {
-      await refreshWindowsStartup();
-      throw error;
-    }
-    notify();
-  }, "settings.general.tray.startupSaveError");
+  return trackSettingsSave(
+    "windowsStartup",
+    async () => {
+      try {
+        await invoke("set_windows_startup_enabled", { enabled });
+        snapshot = {
+          ...snapshot,
+          windowsStartup: { ...snapshot.windowsStartup, enabled },
+        };
+      } catch (error) {
+        await refreshWindowsStartup();
+        throw error;
+      }
+      notify();
+    },
+    "settings.general.tray.startupSaveError",
+  );
 }
 
 export function setPlaytimeSettings(playtime: PlaytimeSettings): Promise<boolean> {
   if (isSettingSaving("playtime")) return Promise.resolve(false);
-  return trackSettingsSave("playtime", async () => {
-    await invoke("set_playtime_settings", { settings: playtime });
-    snapshot = { ...snapshot, playtime };
-    notify();
-  }, "playtime.saveSettingsError");
+  return trackSettingsSave(
+    "playtime",
+    async () => {
+      await invoke("set_playtime_settings", { settings: playtime });
+      snapshot = { ...snapshot, playtime };
+      notify();
+    },
+    "playtime.saveSettingsError",
+  );
 }
 
 export function setBackgroundMuteSettings(backgroundMute: BackgroundMuteSettings): Promise<boolean> {
   if (isSettingSaving("backgroundMute")) return Promise.resolve(false);
-  return trackSettingsSave("backgroundMute", async () => {
-    await invoke("set_background_mute_settings", { settings: backgroundMute });
-    snapshot = { ...snapshot, backgroundMute };
-    notify();
-  }, "settings.launch.backgroundMute.saveError");
+  return trackSettingsSave(
+    "backgroundMute",
+    async () => {
+      await invoke("set_background_mute_settings", { settings: backgroundMute });
+      snapshot = { ...snapshot, backgroundMute };
+      notify();
+    },
+    "settings.launch.backgroundMute.saveError",
+  );
 }
 
 export function refreshSandboxieSettings(): Promise<boolean> {
@@ -243,11 +261,15 @@ export function refreshSandboxieSettings(): Promise<boolean> {
 
 export function setSandboxieSettings(sandboxie: SandboxieSettings): Promise<boolean> {
   if (isSettingSaving("sandboxie")) return Promise.resolve(false);
-  return trackSettingsSave("sandboxie", async () => {
-    await invoke("set_sandboxie_settings", { settings: sandboxie });
-    snapshot = { ...snapshot, sandboxie };
-    notify();
-  }, "settings.launch.sandboxie.saveError");
+  return trackSettingsSave(
+    "sandboxie",
+    async () => {
+      await invoke("set_sandboxie_settings", { settings: sandboxie });
+      snapshot = { ...snapshot, sandboxie };
+      notify();
+    },
+    "settings.launch.sandboxie.saveError",
+  );
 }
 
 export function updateUiSetting<K extends keyof UiSettings>(
@@ -268,7 +290,10 @@ export function updateUiSetting<K extends keyof UiSettings>(
     };
     notify();
   });
-  pending = operation.then(() => undefined, () => undefined);
+  pending = operation.then(
+    () => undefined,
+    () => undefined,
+  );
   return trackSettingsSave(key, () => operation, message);
 }
 

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  getRetainedRunningGames, updateRetainedRunningGames, watchRunningGames, type RunningGamesStatus,
+  getRetainedRunningGames,
+  updateRetainedRunningGames,
+  watchRunningGames,
+  type RunningGamesStatus,
 } from "../src/features/games/runningGames.ts";
 
 type Snapshot =
@@ -17,13 +20,22 @@ function setup(invoke: (command: string) => Promise<Snapshot>) {
   Object.assign(globalThis, {
     window: {
       __TAURI_INTERNALS__: { invoke },
-      setInterval(callback: () => void) { tick = callback; return 1; },
-      clearInterval() { cleared = true; },
+      setInterval(callback: () => void) {
+        tick = callback;
+        return 1;
+      },
+      clearInterval() {
+        cleared = true;
+      },
     },
     document: {
       visibilityState: "visible",
-      addEventListener(_name: string, callback: () => void) { visibilityChange = callback; },
-      removeEventListener() { removed = true; },
+      addEventListener(_name: string, callback: () => void) {
+        visibilityChange = callback;
+      },
+      removeEventListener() {
+        removed = true;
+      },
     },
   });
   return {
@@ -82,7 +94,9 @@ test("does not overlap requests or update after the list is closed", async () =>
   let finish: (snapshot: Snapshot) => void = () => {};
   const env = setup(async () => {
     calls++;
-    return new Promise<Snapshot>((resolve) => { finish = resolve; });
+    return new Promise<Snapshot>((resolve) => {
+      finish = resolve;
+    });
   });
   const states: RunningGamesStatus[] = [];
   const stop = watchRunningGames((state) => states.push(state));
@@ -118,11 +132,7 @@ test("retries rejected requests and distinguishes loading from an empty result",
     await settle();
     env.visible();
     await settle();
-    assert.deepEqual(states, [
-      { status: "error" },
-      { status: "loading" },
-      { status: "loaded", gameIds: new Set() },
-    ]);
+    assert.deepEqual(states, [{ status: "error" }, { status: "loading" }, { status: "loaded", gameIds: new Set() }]);
     assert.equal(errors.length, 1);
   } finally {
     stop();
@@ -143,7 +153,10 @@ test("reports incomplete changes even when confirmed games stay the same", async
 
   const states: RunningGamesStatus[] = [];
   const completeness: boolean[] = [];
-  const stop = watchRunningGames((state) => states.push(state), (_ids, incomplete) => completeness.push(incomplete));
+  const stop = watchRunningGames(
+    (state) => states.push(state),
+    (_ids, incomplete) => completeness.push(incomplete),
+  );
   try {
     await settle();
     env.tick();
@@ -158,7 +171,10 @@ test("reports incomplete changes even when confirmed games stay the same", async
 test("retains only previously running games whose current status is uncertain", async () => {
   updateRetainedRunningGames(new Set(), new Set());
   const snapshots: Snapshot[] = [
-    { status: "loaded", result: { games: [{ gameId: "a" }, { gameId: "b" }], incomplete: false, uncertainGameIds: [] } },
+    {
+      status: "loaded",
+      result: { games: [{ gameId: "a" }, { gameId: "b" }], incomplete: false, uncertainGameIds: [] },
+    },
     { status: "loaded", result: { games: [{ gameId: "c" }], incomplete: true, uncertainGameIds: ["a", "unknown"] } },
     { status: "error", error: "monitor unavailable" },
     { status: "loaded", result: { games: [{ gameId: "c" }], incomplete: false, uncertainGameIds: [] } },
@@ -170,9 +186,12 @@ test("retains only previously running games whose current status is uncertain", 
   });
   const originalError = console.error;
   console.error = () => {};
-  const stop = watchRunningGames(() => {}, (confirmed, _incomplete, uncertain) => {
-    updateRetainedRunningGames(confirmed, uncertain);
-  });
+  const stop = watchRunningGames(
+    () => {},
+    (confirmed, _incomplete, uncertain) => {
+      updateRetainedRunningGames(confirmed, uncertain);
+    },
+  );
   try {
     await settle();
     assert.deepEqual(getRetainedRunningGames(), new Set(["a", "b"]));

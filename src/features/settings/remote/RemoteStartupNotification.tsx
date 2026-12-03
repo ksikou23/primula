@@ -29,13 +29,22 @@ export function RemoteStartupNotification() {
       }
     }
     void check();
-    return () => { active = false; window.clearTimeout(timer); };
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, []);
 
   if (!error || dismissed) return null;
   const errorKey = remoteErrorKey(error);
-  return <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
-    <span className="break-all">{t("remoteAdmin.autoStartError")}: {errorKey ? t(errorKey) : error}</span>
-    <Button type="button" variant="outline" size="sm" onClick={() => setDismissed(true)}>{t("common.close")}</Button>
-  </div>;
+  return (
+    <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
+      <span className="break-all">
+        {t("remoteAdmin.autoStartError")}: {errorKey ? t(errorKey) : error}
+      </span>
+      <Button type="button" variant="outline" size="sm" onClick={() => setDismissed(true)}>
+        {t("common.close")}
+      </Button>
+    </div>
+  );
 }

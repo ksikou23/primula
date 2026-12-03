@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  beginThumbnailCacheRead, invalidateThumbnailCache, peekThumbnail, peekThumbnailLayout, prefetchThumbnails,
-  rememberCachedThumbnail, rememberThumbnail, rememberThumbnailLayout, requestThumbnail,
-  setThumbnailCachePriority, setThumbnailCacheTargets, setThumbnailPriority, thumbnailCacheDiskReadCurrent,
+  beginThumbnailCacheRead,
+  invalidateThumbnailCache,
+  peekThumbnail,
+  peekThumbnailLayout,
+  prefetchThumbnails,
+  rememberCachedThumbnail,
+  rememberThumbnail,
+  rememberThumbnailLayout,
+  requestThumbnail,
+  setThumbnailCachePriority,
+  setThumbnailCacheTargets,
+  setThumbnailPriority,
+  thumbnailCacheDiskReadCurrent,
 } from "../src/features/games/thumbnailRequests.ts";
 
 const preparedImages: MockImage[] = [];
@@ -156,7 +166,8 @@ test("cached images are prepared and their layout survives matching cache update
   assert.equal(peekThumbnailLayout("layout-game", priority, "wide"), true);
 
   rememberCachedThumbnail("layout-game", priority, beginThumbnailCacheRead("layout-game"), {
-    ...result, needsRefresh: false,
+    ...result,
+    needsRefresh: false,
   });
   assert.equal(preparedImages.at(-1), prepared);
   assert.equal(peekThumbnailLayout("layout-game", priority, "wide"), true);
@@ -173,7 +184,8 @@ test("late layout results do not affect replacement or invalidated images", () =
   rememberThumbnail("layout-race-game", priority, beginThumbnailCacheRead("layout-race-game"), result);
   const old = preparedImages.at(-1)!;
   rememberThumbnail("layout-race-game", priority, beginThumbnailCacheRead("layout-race-game"), {
-    ...result, image: { ...result.image, data: "new" },
+    ...result,
+    image: { ...result.image, data: "new" },
   });
   const current = preparedImages.at(-1)!;
   old.naturalWidth = 300;
@@ -198,9 +210,15 @@ test("prefetch ignores a disk result when its target was removed and added again
         invoke(command: string) {
           assert.equal(command, "get_cached_game_thumbnail");
           calls++;
-          if (calls === 1) return new Promise((resolve) => { finish = resolve; });
+          if (calls === 1)
+            return new Promise((resolve) => {
+              finish = resolve;
+            });
           return Promise.resolve({
-            image: { data: "new", source: "steam" }, failed: false, refreshAfterSeconds: 600, needsRefresh: false,
+            image: { data: "new", source: "steam" },
+            failed: false,
+            refreshAfterSeconds: 600,
+            needsRefresh: false,
           });
         },
       },
@@ -221,7 +239,12 @@ test("prefetch ignores a disk result when its target was removed and added again
 
 test("a delayed disk read cannot replace a completed refresh", () => {
   const priority = "disk-race";
-  const stale = { image: { data: "old", source: "steam" as const }, failed: false, refreshAfterSeconds: 1, needsRefresh: true };
+  const stale = {
+    image: { data: "old", source: "steam" as const },
+    failed: false,
+    refreshAfterSeconds: 1,
+    needsRefresh: true,
+  };
   const fresh = { image: { data: "new", source: "steam" as const }, failed: false, refreshAfterSeconds: 600 };
   setThumbnailCachePriority(priority);
   setThumbnailCacheTargets(["disk-race-game"], []);
@@ -236,7 +259,12 @@ test("a delayed disk read cannot replace a completed refresh", () => {
 
 test("a refresh replaces a disk result that completed while it was in flight", () => {
   const priority = "refresh-race";
-  const stale = { image: { data: "old", source: "steam" as const }, failed: false, refreshAfterSeconds: 1, needsRefresh: true };
+  const stale = {
+    image: { data: "old", source: "steam" as const },
+    failed: false,
+    refreshAfterSeconds: 1,
+    needsRefresh: true,
+  };
   const fresh = { image: { data: "new", source: "steam" as const }, failed: false, refreshAfterSeconds: 600 };
   setThumbnailCachePriority(priority);
   setThumbnailCacheTargets(["refresh-race-game"], []);
@@ -256,7 +284,9 @@ test("prefetch discards a delayed disk result after a refresh completes", async 
       __TAURI_INTERNALS__: {
         invoke(command: string) {
           assert.equal(command, "get_cached_game_thumbnail");
-          return new Promise((resolve) => { finish = resolve; });
+          return new Promise((resolve) => {
+            finish = resolve;
+          });
         },
       },
     },
@@ -267,7 +297,9 @@ test("prefetch discards a delayed disk result after a refresh completes", async 
   prefetchThumbnails();
   const refresh = beginThumbnailCacheRead("prefetch-race-game");
   rememberThumbnail("prefetch-race-game", priority, refresh, {
-    image: { data: "new", source: "steam" }, failed: false, refreshAfterSeconds: 600,
+    image: { data: "new", source: "steam" },
+    failed: false,
+    refreshAfterSeconds: 600,
   });
   finish({ image: { data: "old", source: "steam" }, failed: false, refreshAfterSeconds: 1, needsRefresh: true });
   await new Promise((resolve) => setImmediate(resolve));
@@ -278,17 +310,30 @@ test("prefetch discards a delayed disk result after a refresh completes", async 
 test("prefetch retries its disk read when another stale disk result was stored", async () => {
   let finish: (value: unknown) => void = () => {};
   let diskReads = 0;
-  const stale = { image: { data: "old", source: "steam" as const }, failed: false, refreshAfterSeconds: 1, needsRefresh: true };
+  const stale = {
+    image: { data: "old", source: "steam" as const },
+    failed: false,
+    refreshAfterSeconds: 1,
+    needsRefresh: true,
+  };
   Object.assign(globalThis, {
     window: {
       __TAURI_INTERNALS__: {
         invoke(command: string) {
           if (command === "get_game_thumbnail") {
-            return Promise.resolve({ image: { data: "new", source: "steam" }, failed: false, refreshAfterSeconds: 600 });
+            return Promise.resolve({
+              image: { data: "new", source: "steam" },
+              failed: false,
+              refreshAfterSeconds: 600,
+            });
           }
           assert.equal(command, "get_cached_game_thumbnail");
           diskReads++;
-          return diskReads === 1 ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve(stale);
+          return diskReads === 1
+            ? new Promise((resolve) => {
+                finish = resolve;
+              })
+            : Promise.resolve(stale);
         },
       },
     },

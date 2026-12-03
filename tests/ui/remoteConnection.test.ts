@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { calculateReceivedBitrates, connectRemote, type RemoteConnectionEvents } from "../../src/features/remote/remoteConnection";
+import {
+  calculateReceivedBitrates,
+  connectRemote,
+  type RemoteConnectionEvents,
+} from "../../src/features/remote/remoteConnection";
 
 class FakeSocket {
   static OPEN = 1;
@@ -9,7 +13,9 @@ class FakeSocket {
   onerror: (() => void) | null = null;
   onclose: (() => void) | null = null;
   sent: unknown[] = [];
-  close = vi.fn(() => { this.readyState = 3; });
+  close = vi.fn(() => {
+    this.readyState = 3;
+  });
 
   constructor(public url: URL) {
     FakeSocket.instances.push(this);
@@ -94,15 +100,20 @@ afterEach(() => {
 describe("remote WebRTC connection", () => {
   it("extracts received audio and video byte counters", async () => {
     const connection = connectRemote(events());
-    FakePeer.instances[0].getStats.mockResolvedValue(new Map([
-      ["video", { id: "video", type: "inbound-rtp", kind: "video", bytesReceived: 2000, timestamp: 1000 }],
-      ["audio", { id: "audio", type: "inbound-rtp", mediaType: "audio", bytesReceived: 100, timestamp: 1000 }],
-      ["other", { id: "other", type: "outbound-rtp", kind: "video", bytesReceived: 123, timestamp: 1000 }],
-    ]));
-    await expect(connection.getReceivedStats()).resolves.toEqual({ samples: [
-      { id: "video", kind: "video", bytes: 2000, timestamp: 1000 },
-      { id: "audio", kind: "audio", bytes: 100, timestamp: 1000 },
-    ], remoteAddress: null });
+    FakePeer.instances[0].getStats.mockResolvedValue(
+      new Map([
+        ["video", { id: "video", type: "inbound-rtp", kind: "video", bytesReceived: 2000, timestamp: 1000 }],
+        ["audio", { id: "audio", type: "inbound-rtp", mediaType: "audio", bytesReceived: 100, timestamp: 1000 }],
+        ["other", { id: "other", type: "outbound-rtp", kind: "video", bytesReceived: 123, timestamp: 1000 }],
+      ]),
+    );
+    await expect(connection.getReceivedStats()).resolves.toEqual({
+      samples: [
+        { id: "video", kind: "video", bytes: 2000, timestamp: 1000 },
+        { id: "audio", kind: "audio", bytes: 100, timestamp: 1000 },
+      ],
+      remoteAddress: null,
+    });
     connection.close();
   });
 
@@ -132,21 +143,28 @@ describe("remote WebRTC connection", () => {
       { id: "v", kind: "video" as const, bytes: 1000, timestamp: 1000 },
       { id: "a", kind: "audio" as const, bytes: 100, timestamp: 1000 },
     ];
-    expect(calculateReceivedBitrates(previous, [
-      { id: "v", kind: "video", bytes: 501000, timestamp: 2000 },
-      { id: "a", kind: "audio", bytes: 16100, timestamp: 2000 },
-    ])).toEqual({ video: 4_000_000, audio: 128_000 });
-    expect(calculateReceivedBitrates(previous, [
-      { id: "v", kind: "video", bytes: 0, timestamp: 2000 },
-      { id: "other", kind: "audio", bytes: 16100, timestamp: 2000 },
-    ])).toEqual({ video: null, audio: null });
-    expect(calculateReceivedBitrates(previous, [
-      { id: "v", kind: "video", bytes: 101000, timestamp: 1500 },
-    ])).toEqual({ video: 1_600_000, audio: null });
-    expect(calculateReceivedBitrates(previous, [
-      { id: "v", kind: "video", bytes: 1000, timestamp: 1000 },
-      { id: "a", kind: "audio", bytes: 100, timestamp: 2000 },
-    ])).toEqual({ video: null, audio: 0 });
+    expect(
+      calculateReceivedBitrates(previous, [
+        { id: "v", kind: "video", bytes: 501000, timestamp: 2000 },
+        { id: "a", kind: "audio", bytes: 16100, timestamp: 2000 },
+      ]),
+    ).toEqual({ video: 4_000_000, audio: 128_000 });
+    expect(
+      calculateReceivedBitrates(previous, [
+        { id: "v", kind: "video", bytes: 0, timestamp: 2000 },
+        { id: "other", kind: "audio", bytes: 16100, timestamp: 2000 },
+      ]),
+    ).toEqual({ video: null, audio: null });
+    expect(calculateReceivedBitrates(previous, [{ id: "v", kind: "video", bytes: 101000, timestamp: 1500 }])).toEqual({
+      video: 1_600_000,
+      audio: null,
+    });
+    expect(
+      calculateReceivedBitrates(previous, [
+        { id: "v", kind: "video", bytes: 1000, timestamp: 1000 },
+        { id: "a", kind: "audio", bytes: 100, timestamp: 2000 },
+      ]),
+    ).toEqual({ video: null, audio: 0 });
   });
 
   it("validates dialog state and tags input with the displayed view", async () => {
@@ -257,7 +275,11 @@ describe("remote WebRTC connection", () => {
     expect(peer.addIceCandidate).toHaveBeenCalledWith({ candidate: "remote", sdpMLineIndex: 0 });
     expect(peer.addIceCandidate).toHaveBeenCalledWith({ candidate: "", sdpMLineIndex: 0 });
     peer.onicecandidate?.({ candidate: { toJSON: () => ({ candidate: "", sdpMLineIndex: 0 }) } });
-    expect(socket.sent).toContainEqual({ type: "peer", sessionId: "session", ice: { candidate: "", sdpMLineIndex: 0 } });
+    expect(socket.sent).toContainEqual({
+      type: "peer",
+      sessionId: "session",
+      ice: { candidate: "", sdpMLineIndex: 0 },
+    });
     expect(callbacks.onError).not.toHaveBeenCalled();
     connection.close();
   });
@@ -299,7 +321,12 @@ describe("remote WebRTC connection", () => {
     const socket = FakeSocket.instances[0];
     const peer = FakePeer.instances[0];
     let finish!: () => void;
-    peer.setRemoteDescription.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    peer.setRemoteDescription.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
     socket.receive({ type: "welcome", peerId: "consumer" });
     socket.receive({ type: "list", producers: [{ id: "producer" }] });
     socket.receive({ type: "sessionStarted", peerId: "producer", sessionId: "session" });

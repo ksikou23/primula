@@ -2,10 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import {
-  SidebarInset,
-  SidebarProvider,
-} from "@/components/ui/sidebar";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Sidebar } from "./components/Sidebar";
 import { featureRegistry, type FeatureId } from "./features/featureRegistry";
@@ -20,13 +17,24 @@ import { useGameData, reloadGameData } from "./gameData";
 import { useThumbnailCache } from "./features/games/useThumbnailCache";
 import { ErogamescapeUpdateDialog } from "./features/settings/general/ErogamescapeUpdateDialog";
 import {
-  dismissOperationError, dismissVndbLinkNotice, dismissVndbUpdateError, refreshErogamescapeUpdateStatus, useErogamescapeUpdate,
+  dismissOperationError,
+  dismissVndbLinkNotice,
+  dismissVndbUpdateError,
+  refreshErogamescapeUpdateStatus,
+  useErogamescapeUpdate,
 } from "./features/settings/general/erogamescapeUpdate";
 import "./App.css";
 
 type Screen =
   | { type: "feature"; feature: FeatureId }
-  | { type: "gameDetail"; feature: FeatureId; gameId: string; initialGame?: InitialGameDetails; returnTo: Screen; returnScrollY?: number };
+  | {
+      type: "gameDetail";
+      feature: FeatureId;
+      gameId: string;
+      initialGame?: InitialGameDetails;
+      returnTo: Screen;
+      returnScrollY?: number;
+    };
 
 function featureLabelKey(id: FeatureId) {
   const feature = featureRegistry.find((item) => item.id === id);
@@ -45,8 +53,7 @@ function App() {
   const { t } = useTranslation();
   const update = useErogamescapeUpdate();
   const gameData = useGameData();
-  useThumbnailCache(screen.type === "feature" &&
-    (screen.feature === "games" || screen.feature === "brands"));
+  useThumbnailCache(screen.type === "feature" && (screen.feature === "games" || screen.feature === "brands"));
 
   useLayoutEffect(() => {
     if (pendingScrollY.current === null) return;
@@ -86,29 +93,26 @@ function App() {
   return (
     <TooltipProvider>
       <SidebarProvider>
-        <Sidebar
-          activeFeature={screen.feature}
-          onFeatureSelect={selectFeature}
-        />
+        <Sidebar activeFeature={screen.feature} onFeatureSelect={selectFeature} />
 
         <SidebarInset className="main-content">
           <SearchBar
             data={gameData.data}
             dataError={!gameData.data && Boolean(gameData.error)}
-            onOpenGame={(game) => setScreen({
-              type: "gameDetail",
-              feature: screen.feature,
-              gameId: game.gameId,
-              initialGame: {
-                title: game.title,
-                executablePath: game.executablePath,
-                linkedId: game.linkedId,
-              },
-              returnTo: screen,
-              returnScrollY: screen.type === "feature" && screen.feature === "games"
-                ? window.scrollY
-                : undefined,
-            })}
+            onOpenGame={(game) =>
+              setScreen({
+                type: "gameDetail",
+                feature: screen.feature,
+                gameId: game.gameId,
+                initialGame: {
+                  title: game.title,
+                  executablePath: game.executablePath,
+                  linkedId: game.linkedId,
+                },
+                returnTo: screen,
+                returnScrollY: screen.type === "feature" && screen.feature === "games" ? window.scrollY : undefined,
+              })
+            }
             onOpenBrand={(key) => {
               if (screen.feature !== "brands") brandListScrollY.current = null;
               else if (selectedBrand === null) brandListScrollY.current = window.scrollY;
@@ -122,22 +126,38 @@ function App() {
           <SettingsNotifications />
           <RemoteStartupNotification />
           <SandboxieNotifications />
-          {(Boolean(gameData.error) || gameData.notificationError) && <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
-            <span>{t(gameData.notificationError ? "history.autoUpdateError" : "common.databaseLoadError")}</span>
-            <Button type="button" variant="outline" size="sm" onClick={() => void reloadGameData()}>{t("audio.retry")}</Button>
-          </div>}
-          {update.operationError && <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
-            <span>{t("erogamescape.pendingOperationError")}</span>
-            <Button type="button" variant="outline" size="sm" onClick={dismissOperationError}>{t("common.close")}</Button>
-          </div>}
-          {update.vndbLinkNotice && <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
-            <span>{t(`erogamescape.vndbLink.${update.vndbLinkNotice}`)}</span>
-            <Button type="button" variant="outline" size="sm" onClick={dismissVndbLinkNotice}>{t("common.close")}</Button>
-          </div>}
-          {update.vndbUpdateError && <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
-            <span>{t("erogamescape.vndbUpdateError")}</span>
-            <Button type="button" variant="outline" size="sm" onClick={dismissVndbUpdateError}>{t("common.close")}</Button>
-          </div>}
+          {(Boolean(gameData.error) || gameData.notificationError) && (
+            <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
+              <span>{t(gameData.notificationError ? "history.autoUpdateError" : "common.databaseLoadError")}</span>
+              <Button type="button" variant="outline" size="sm" onClick={() => void reloadGameData()}>
+                {t("audio.retry")}
+              </Button>
+            </div>
+          )}
+          {update.operationError && (
+            <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
+              <span>{t("erogamescape.pendingOperationError")}</span>
+              <Button type="button" variant="outline" size="sm" onClick={dismissOperationError}>
+                {t("common.close")}
+              </Button>
+            </div>
+          )}
+          {update.vndbLinkNotice && (
+            <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
+              <span>{t(`erogamescape.vndbLink.${update.vndbLinkNotice}`)}</span>
+              <Button type="button" variant="outline" size="sm" onClick={dismissVndbLinkNotice}>
+                {t("common.close")}
+              </Button>
+            </div>
+          )}
+          {update.vndbUpdateError && (
+            <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
+              <span>{t("erogamescape.vndbUpdateError")}</span>
+              <Button type="button" variant="outline" size="sm" onClick={dismissVndbUpdateError}>
+                {t("common.close")}
+              </Button>
+            </div>
+          )}
           {screen.type === "gameDetail" ? (
             <GameDetailFeature
               key={screen.gameId}
@@ -154,33 +174,40 @@ function App() {
                 setScreen({ type: "feature", feature: "brands" });
               }}
             />
-          ) : featureRegistry.map((feature) => {
-            const FeatureComponent = feature.component;
+          ) : (
+            featureRegistry.map((feature) => {
+              const FeatureComponent = feature.component;
 
-            const props = {
-              selectedBrand,
-              onSelectBrand: (key: string | null) => {
-                if (selectedBrand === null && key !== null) brandListScrollY.current = window.scrollY;
-                if (selectedBrand !== null && key === null) pendingScrollY.current = brandListScrollY.current ?? 0;
-                setSelectedBrand(key);
-              },
-              onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => {
-                setScreen({
-                  type: "gameDetail",
-                  feature: screen.feature,
-                  gameId,
-                  initialGame,
-                  returnTo: screen,
-                  returnScrollY: screen.feature === "games" ? window.scrollY : undefined,
-                });
-              },
-            };
-            return screen.feature === feature.id ? (
-              <FeatureComponent key={feature.id === "games" || feature.id === "review"
-                ? `${feature.id}-${refreshVersions[feature.id]}`
-                : feature.id} {...props} />
-            ) : null;
-          })}
+              const props = {
+                selectedBrand,
+                onSelectBrand: (key: string | null) => {
+                  if (selectedBrand === null && key !== null) brandListScrollY.current = window.scrollY;
+                  if (selectedBrand !== null && key === null) pendingScrollY.current = brandListScrollY.current ?? 0;
+                  setSelectedBrand(key);
+                },
+                onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => {
+                  setScreen({
+                    type: "gameDetail",
+                    feature: screen.feature,
+                    gameId,
+                    initialGame,
+                    returnTo: screen,
+                    returnScrollY: screen.feature === "games" ? window.scrollY : undefined,
+                  });
+                },
+              };
+              return screen.feature === feature.id ? (
+                <FeatureComponent
+                  key={
+                    feature.id === "games" || feature.id === "review"
+                      ? `${feature.id}-${refreshVersions[feature.id]}`
+                      : feature.id
+                  }
+                  {...props}
+                />
+              ) : null;
+            })
+          )}
         </SidebarInset>
       </SidebarProvider>
       <ErogamescapeUpdateDialog />

@@ -19,12 +19,7 @@ export function BackgroundMuteSettings() {
 
   function changeDelay(value: string) {
     const delaySeconds = Number(value);
-    if (
-      value === ""
-      || !Number.isInteger(delaySeconds)
-      || delaySeconds < 0
-      || delaySeconds > 60
-    ) {
+    if (value === "" || !Number.isInteger(delaySeconds) || delaySeconds < 0 || delaySeconds > 60) {
       setError("delay");
       return;
     }
@@ -38,9 +33,7 @@ export function BackgroundMuteSettings() {
           <label htmlFor={enabledId} className="text-base font-semibold">
             {t("settings.launch.backgroundMute.title")}
           </label>
-          <p className="text-sm text-muted-foreground">
-            {t("settings.launch.backgroundMute.description")}
-          </p>
+          <p className="text-sm text-muted-foreground">{t("settings.launch.backgroundMute.description")}</p>
         </div>
         <Switch.Root
           id={enabledId}
@@ -72,14 +65,10 @@ export function BackgroundMuteSettings() {
               onChange={(event) => changeDelay(event.currentTarget.value)}
               className="w-24"
             />
-            <span className="text-sm text-muted-foreground">
-              {t("settings.launch.backgroundMute.seconds")}
-            </span>
+            <span className="text-sm text-muted-foreground">{t("settings.launch.backgroundMute.seconds")}</span>
           </div>
         </div>
-        <p className="text-sm text-muted-foreground">
-          {t("settings.launch.backgroundMute.delayDescription")}
-        </p>
+        <p className="text-sm text-muted-foreground">{t("settings.launch.backgroundMute.delayDescription")}</p>
       </div>
       {error === "delay" && (
         <p role="alert" className="text-sm text-destructive">

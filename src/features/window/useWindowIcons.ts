@@ -4,10 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 type WindowWithPath = { exePath: string | null };
 type IconEntry = { url: string | null };
 
-export function useWindowIcons(
-  windows: WindowWithPath[] | null,
-  displayedWindows: WindowWithPath[] | null
-) {
+export function useWindowIcons(windows: WindowWithPath[] | null, displayedWindows: WindowWithPath[] | null) {
   const icons = useRef(new Map<string, IconEntry>());
   const [, setRevision] = useState(0);
 
@@ -16,7 +13,7 @@ export function useWindowIcons(
       return;
     }
 
-    const activePaths = new Set(windows.flatMap((item) => item.exePath ? [item.exePath] : []));
+    const activePaths = new Set(windows.flatMap((item) => (item.exePath ? [item.exePath] : [])));
     for (const [path, entry] of icons.current) {
       if (!activePaths.has(path)) {
         if (entry.url) {
@@ -37,9 +34,7 @@ export function useWindowIcons(
           if (icons.current.get(exePath) !== entry || bytes === null) {
             return;
           }
-          entry.url = URL.createObjectURL(
-            new Blob([new Uint8Array(bytes)], { type: "image/x-icon" })
-          );
+          entry.url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "image/x-icon" }));
           setRevision((revision) => revision + 1);
         })
         .catch((error: unknown) => {
@@ -62,5 +57,5 @@ export function useWindowIcons(
     };
   }, []);
 
-  return (path: string | null) => path ? icons.current.get(path)?.url ?? null : null;
+  return (path: string | null) => (path ? (icons.current.get(path)?.url ?? null) : null);
 }

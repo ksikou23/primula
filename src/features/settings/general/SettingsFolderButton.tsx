@@ -26,7 +26,11 @@ export function SettingsFolderButton() {
       <Button type="button" variant="outline" disabled={opening} onClick={() => void openSettingsFolder()}>
         {t("settings.general.openSettingsFolder")}
       </Button>
-      {openError && <p role="alert" className="mt-2 text-sm text-destructive">{t("settings.general.openSettingsFolderError")}</p>}
+      {openError && (
+        <p role="alert" className="mt-2 text-sm text-destructive">
+          {t("settings.general.openSettingsFolderError")}
+        </p>
+      )}
     </>
   );
 }

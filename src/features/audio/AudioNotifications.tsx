@@ -38,7 +38,7 @@ export function AudioNotifications() {
         ]);
         if (!cancelled) {
           setNotices(next);
-          setFailedNoticeId((id) => id !== null && next.some((notice) => notice.id === id) ? id : null);
+          setFailedNoticeId((id) => (id !== null && next.some((notice) => notice.id === id) ? id : null));
           setShutdownFailed(shutdown.shutdownFailed);
           setError(false);
         }
@@ -69,7 +69,9 @@ export function AudioNotifications() {
     busyRef.current = true;
     setBusy(true);
     try {
-      await invoke(notice.kind === "manualReview" ? "acknowledge_audio_review" : "dismiss_audio_notice", { id: notice.id });
+      await invoke(notice.kind === "manualReview" ? "acknowledge_audio_review" : "dismiss_audio_notice", {
+        id: notice.id,
+      });
       setNotices((current) => current.filter((item) => item.id !== notice.id));
       setFailedNoticeId(null);
     } catch (error) {
@@ -99,32 +101,56 @@ export function AudioNotifications() {
 
   return (
     <>
-    {(showError || failedNoticeId !== null || visibleNotices.length > 0) && <div className="space-y-2 px-4 pt-4">
-      {showError && <p role="alert" className="text-sm text-destructive">{t("audio.statusError")}</p>}
-      {failedNoticeId !== null && <p role="alert" className="text-sm text-destructive">{t("audio.actionError")}</p>}
-      {visibleNotices.map((notice) => (
-        <div key={notice.id} role="status" className="flex items-center justify-between gap-4 rounded-lg border border-border bg-card p-3 text-sm">
-          <span>{t(`audio.${notice.kind}`, { executableName: notice.executableName })}</span>
-          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void dismiss(notice)}>
-            {t(notice.kind === "manualReview" ? "audio.confirmAndDelete" : "common.close")}
-          </Button>
+      {(showError || failedNoticeId !== null || visibleNotices.length > 0) && (
+        <div className="space-y-2 px-4 pt-4">
+          {showError && (
+            <p role="alert" className="text-sm text-destructive">
+              {t("audio.statusError")}
+            </p>
+          )}
+          {failedNoticeId !== null && (
+            <p role="alert" className="text-sm text-destructive">
+              {t("audio.actionError")}
+            </p>
+          )}
+          {visibleNotices.map((notice) => (
+            <div
+              key={notice.id}
+              role="status"
+              className="flex items-center justify-between gap-4 rounded-lg border border-border bg-card p-3 text-sm"
+            >
+              <span>{t(`audio.${notice.kind}`, { executableName: notice.executableName })}</span>
+              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void dismiss(notice)}>
+                {t(notice.kind === "manualReview" ? "audio.confirmAndDelete" : "common.close")}
+              </Button>
+            </div>
+          ))}
         </div>
-      ))}
-    </div>}
-    <AlertDialog.Root open={shutdownFailed}>
-      <AlertDialog.Portal>
-        <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
-        <AlertDialog.Popup className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
-          <AlertDialog.Title className="text-lg font-semibold">{t("audio.shutdownTitle")}</AlertDialog.Title>
-          <AlertDialog.Description className="text-sm text-muted-foreground">{t("audio.shutdownDescription")}</AlertDialog.Description>
-          {shutdownError && <p role="alert" className="text-sm text-destructive">{t("audio.actionError")}</p>}
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="outline" disabled={busy} onClick={() => void resolveShutdown(false)}>{t("audio.retry")}</Button>
-            <Button type="button" variant="destructive" disabled={busy} onClick={() => void resolveShutdown(true)}>{t("audio.quitAnyway")}</Button>
-          </div>
-        </AlertDialog.Popup>
-      </AlertDialog.Portal>
-    </AlertDialog.Root>
+      )}
+      <AlertDialog.Root open={shutdownFailed}>
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
+          <AlertDialog.Popup className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
+            <AlertDialog.Title className="text-lg font-semibold">{t("audio.shutdownTitle")}</AlertDialog.Title>
+            <AlertDialog.Description className="text-sm text-muted-foreground">
+              {t("audio.shutdownDescription")}
+            </AlertDialog.Description>
+            {shutdownError && (
+              <p role="alert" className="text-sm text-destructive">
+                {t("audio.actionError")}
+              </p>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="outline" disabled={busy} onClick={() => void resolveShutdown(false)}>
+                {t("audio.retry")}
+              </Button>
+              <Button type="button" variant="destructive" disabled={busy} onClick={() => void resolveShutdown(true)}>
+                {t("audio.quitAnyway")}
+              </Button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
     </>
   );
 }

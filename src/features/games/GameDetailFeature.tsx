@@ -20,10 +20,11 @@ import { useGameLaunch } from "./useGameLaunch";
 
 export type GameDetails = { title: string | null; executablePath: string; linkedId: number | null };
 export type InitialGameDetails = GameDetails & { initialBrand?: InitialGameBrand; initialRunning?: boolean };
-type GameState = { status: "loading" } | { status: "error"; error: unknown } |
-  ({ status: "loaded" } & GameDetails);
-type TotalState = { status: "loading" } | { status: "error"; error: unknown } |
-  { status: "loaded"; seconds: number; settings: PlaytimeSettings };
+type GameState = { status: "loading" } | { status: "error"; error: unknown } | ({ status: "loaded" } & GameDetails);
+type TotalState =
+  | { status: "loading" }
+  | { status: "error"; error: unknown }
+  | { status: "loaded"; seconds: number; settings: PlaytimeSettings };
 
 function GameDetailTitle({ title }: { title: string }) {
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -45,17 +46,37 @@ function GameDetailTitle({ title }: { title: string }) {
     return () => observer.disconnect();
   }, [title]);
 
-  return <Tooltip open={open} onOpenChange={(value) => {
-    const heading = titleRef.current;
-    setOpen(value && heading !== null && heading.scrollHeight > heading.clientHeight);
-  }}>
-    <TooltipTrigger render={<h1 ref={titleRef} tabIndex={truncated ? 0 : undefined}
-      className="line-clamp-2 break-words text-2xl font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-ring">{title}</h1>} />
-    <TooltipContent className="break-all">{title}</TooltipContent>
-  </Tooltip>;
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(value) => {
+        const heading = titleRef.current;
+        setOpen(value && heading !== null && heading.scrollHeight > heading.clientHeight);
+      }}
+    >
+      <TooltipTrigger
+        render={
+          <h1
+            ref={titleRef}
+            tabIndex={truncated ? 0 : undefined}
+            className="line-clamp-2 break-words text-2xl font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {title}
+          </h1>
+        }
+      />
+      <TooltipContent className="break-all">{title}</TooltipContent>
+    </Tooltip>
+  );
 }
 
-export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOpenBrand }: {
+export function GameDetailFeature({
+  gameId,
+  initialGame,
+  backLabel,
+  onBack,
+  onOpenBrand,
+}: {
   gameId: string;
   initialGame?: InitialGameDetails;
   backLabel: string;
@@ -68,19 +89,29 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
   const { playtime: settings } = useSettingsSnapshot();
   const { busy: launching, error: launchError, launch } = useGameLaunch(gameId);
   const current = data?.gamesById.get(gameId);
-  const history = useMemo(() => data && current ? initialPlaytimeHistory(data, gameId) : undefined, [data, current, gameId]);
-  const game: GameState = current ? { status: "loaded", ...current } :
-    data || error ? { status: "error", error: data ? "not_found" : error } : { status: "loading" };
+  const history = useMemo(
+    () => (data && current ? initialPlaytimeHistory(data, gameId) : undefined),
+    [data, current, gameId],
+  );
+  const game: GameState = current
+    ? { status: "loaded", ...current }
+    : data || error
+      ? { status: "error", error: data ? "not_found" : error }
+      : { status: "loading" };
   const displayed = current ?? initialGame;
   const lastGame = displayed ? { ...displayed, gameId } : null;
   const [deleted, setDeleted] = useState(false);
-  const total: TotalState = current ? { status: "loaded", seconds: current.totalPlaytimeSeconds, settings } :
-    data || error ? { status: "error", error: data ? "not_found" : error } : { status: "loading" };
+  const total: TotalState = current
+    ? { status: "loaded", seconds: current.totalPlaytimeSeconds, settings }
+    : data || error
+      ? { status: "error", error: data ? "not_found" : error }
+      : { status: "loading" };
   const [brandDialogOpen, setBrandDialogOpen] = useState(false);
   const [thumbnailRevision, setThumbnailRevision] = useState(0);
   const runningGames = useRunningGames();
   const showSavedError = useDelayedNotice(saved.error);
-  const showGame = lastGame?.gameId === gameId &&
+  const showGame =
+    lastGame?.gameId === gameId &&
     (game.status === "loaded" || (game.status === "loading" && initialGame !== undefined));
 
   useEffect(() => {
@@ -98,9 +129,11 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
           if (!cancelled && payload.includes(gameId)) setThumbnailRevision((value) => value + 1);
         });
         if (cancelled) {
-          void Promise.resolve().then(stop).catch((error: unknown) => {
-            console.error("Failed to unsubscribe from game thumbnail updates:", error);
-          });
+          void Promise.resolve()
+            .then(stop)
+            .catch((error: unknown) => {
+              console.error("Failed to unsubscribe from game thumbnail updates:", error);
+            });
           return;
         }
         unlisten = stop;
@@ -118,9 +151,11 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
       if (retry !== undefined) window.clearTimeout(retry);
       if (unlisten) {
         const stop = unlisten;
-        void Promise.resolve().then(stop).catch((error: unknown) => {
-          console.error("Failed to unsubscribe from game thumbnail updates:", error);
-        });
+        void Promise.resolve()
+          .then(stop)
+          .catch((error: unknown) => {
+            console.error("Failed to unsubscribe from game thumbnail updates:", error);
+          });
       }
     };
   }, [gameId]);
@@ -132,13 +167,23 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
           <ArrowLeft aria-hidden="true" />
           {backLabel}
         </Button>
-        {!deleted && lastGame?.gameId === gameId && <div hidden={game.status !== "loaded"}>
-          <GameSettings gameId={gameId} title={lastGame.title ?? t("games.unknownTitle")}
-            onDeleted={() => setDeleted(true)} onLinkChanged={() => void reloadGameData()}
-            onBrandChange={() => setBrandDialogOpen(true)} />
-        </div>}
+        {!deleted && lastGame?.gameId === gameId && (
+          <div hidden={game.status !== "loaded"}>
+            <GameSettings
+              gameId={gameId}
+              title={lastGame.title ?? t("games.unknownTitle")}
+              onDeleted={() => setDeleted(true)}
+              onLinkChanged={() => void reloadGameData()}
+              onBrandChange={() => setBrandDialogOpen(true)}
+            />
+          </div>
+        )}
       </div>
-      {deleted && <p role="status" className="text-sm">{t("games.deleted")}</p>}
+      {deleted && (
+        <p role="status" className="text-sm">
+          {t("games.deleted")}
+        </p>
+      )}
       {!deleted && lastGame?.gameId === gameId && (
         <div hidden={!showGame}>
           <div className="flex flex-wrap items-start gap-4">
@@ -148,43 +193,74 @@ export function GameDetailFeature({ gameId, initialGame, backLabel, onBack, onOp
             </div>
             <div className="min-w-0 flex-1 basis-40 space-y-3">
               <GameDetailTitle title={lastGame.title ?? t("games.unknownTitle")} />
-              {showGame && <GameMetadata gameId={gameId} executablePath={lastGame.executablePath}
-                initialBrand={initialGame?.initialBrand}
-                brandDialogOpen={brandDialogOpen} onBrandDialogOpenChange={setBrandDialogOpen}
-                onOpenBrand={onOpenBrand} />}
+              {showGame && (
+                <GameMetadata
+                  gameId={gameId}
+                  executablePath={lastGame.executablePath}
+                  initialBrand={initialGame?.initialBrand}
+                  brandDialogOpen={brandDialogOpen}
+                  onBrandDialogOpenChange={setBrandDialogOpen}
+                  onOpenBrand={onOpenBrand}
+                />
+              )}
               <div className="space-y-1">
                 <Button type="button" disabled={launching} onClick={() => void launch()}>
                   <Play aria-hidden="true" />
                   {t("games.launchOrShowLabel")}
                 </Button>
-                {launchError && <p role="alert" className="text-sm text-destructive">{t(launchError)}</p>}
+                {launchError && (
+                  <p role="alert" className="text-sm text-destructive">
+                    {t(launchError)}
+                  </p>
+                )}
               </div>
             </div>
           </div>
         </div>
       )}
-      {(deleted || !showGame) && <GameDetailTitle title={
-        deleted && lastGame?.gameId === gameId ? lastGame.title ?? t("games.unknownTitle") : t("history.gameDetails")
-      } />}
-      {!deleted && <>
-      {game.status === "error" && (
-        <p role="alert" className="text-sm text-destructive">
-          {t(game.error === "not_found" ? "history.gameNotFound" : "history.gameLoadError")}
-        </p>
+      {(deleted || !showGame) && (
+        <GameDetailTitle
+          title={
+            deleted && lastGame?.gameId === gameId
+              ? (lastGame.title ?? t("games.unknownTitle"))
+              : t("history.gameDetails")
+          }
+        />
       )}
-      {showSavedError && <p role="alert" className="text-sm text-destructive">{t("history.autoUpdateError")}</p>}
-      <div className="min-h-5 text-sm">
-        {total.status === "loaded" ? (
-          <p className="text-muted-foreground">
-            {t("playtime.total", { time: formatPlaytime(total.seconds, total.settings, t) })}
-          </p>
-        ) : total.status === "error" ? (
-          <p role="alert" className="text-destructive">{t("history.totalLoadError")}</p>
-        ) : null}
-      </div>
-      {(current || !data) && <PlaytimeHistory gameId={gameId} saved={saved}
-        initialHistory={history} initialSettings={settings} initialSavedRevision={data?.playtimeRevision} />}
-      </>}
+      {!deleted && (
+        <>
+          {game.status === "error" && (
+            <p role="alert" className="text-sm text-destructive">
+              {t(game.error === "not_found" ? "history.gameNotFound" : "history.gameLoadError")}
+            </p>
+          )}
+          {showSavedError && (
+            <p role="alert" className="text-sm text-destructive">
+              {t("history.autoUpdateError")}
+            </p>
+          )}
+          <div className="min-h-5 text-sm">
+            {total.status === "loaded" ? (
+              <p className="text-muted-foreground">
+                {t("playtime.total", { time: formatPlaytime(total.seconds, total.settings, t) })}
+              </p>
+            ) : total.status === "error" ? (
+              <p role="alert" className="text-destructive">
+                {t("history.totalLoadError")}
+              </p>
+            ) : null}
+          </div>
+          {(current || !data) && (
+            <PlaytimeHistory
+              gameId={gameId}
+              saved={saved}
+              initialHistory={history}
+              initialSettings={settings}
+              initialSavedRevision={data?.playtimeRevision}
+            />
+          )}
+        </>
+      )}
     </section>
   );
 }

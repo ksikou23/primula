@@ -25,12 +25,14 @@ export function retainUnlinkedResult(result: SearchResult | null, others: Search
 }
 
 export function linkedMetadataChanged(previous: LinkInfo, next: LinkInfo) {
-  return previous.linkedId !== next.linkedId ||
+  return (
+    previous.linkedId !== next.linkedId ||
     previous.linkedTitle !== next.linkedTitle ||
     previous.linkedBrand !== next.linkedBrand ||
     previous.linkedReleaseDate !== next.linkedReleaseDate ||
     previous.linkedModel !== next.linkedModel ||
-    previous.linkedErogame !== next.linkedErogame;
+    previous.linkedErogame !== next.linkedErogame
+  );
 }
 
 export function displaySearchResults(
@@ -50,13 +52,16 @@ export function displaySearchResults(
   else label = info.linkedErogame ? null : "(非18禁)";
 
   return {
-    linked: matching && !preferSaved ? matching : {
-      id: linkedId,
-      title: info.linkedTitle?.trim() || String(linkedId),
-      label,
-      brand: info.linkedBrand ?? "",
-      releaseDate: info.linkedReleaseDate ?? "",
-    },
+    linked:
+      matching && !preferSaved
+        ? matching
+        : {
+            id: linkedId,
+            title: info.linkedTitle?.trim() || String(linkedId),
+            label,
+            brand: info.linkedBrand ?? "",
+            releaseDate: info.linkedReleaseDate ?? "",
+          },
     others: results?.filter((result) => result.id !== linkedId) ?? [],
   };
 }

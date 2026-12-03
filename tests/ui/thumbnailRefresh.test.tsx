@@ -29,7 +29,9 @@ vi.mock("../../src/features/games/thumbnailRequests", () => ({
 
 it("retains progress across navigation and displays the final partial result", async () => {
   let resolve!: (progress: Progress) => void;
-  const pending = new Promise<Progress>((done) => { resolve = done; });
+  const pending = new Promise<Progress>((done) => {
+    resolve = done;
+  });
   let channel!: { onmessage: (progress: Progress) => void };
   mocks.invoke.mockImplementation((command: string, args: { onProgress: typeof channel }) => {
     expect(command).toBe("refresh_all_game_thumbnails");
@@ -40,8 +42,10 @@ it("retains progress across navigation and displays the final partial result", a
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const refreshButton = () => Array.from(container.querySelectorAll("button"))
-    .find((button) => button.textContent?.startsWith("thumbnail.refresh"))!;
+  const refreshButton = () =>
+    Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.startsWith("thumbnail.refresh"),
+    )!;
   try {
     await act(async () => root.render(<ThumbnailSettings />));
     await act(async () => refreshButton().click());
@@ -56,8 +60,9 @@ it("retains progress across navigation and displays the final partial result", a
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
     await act(async () => resolve({ completed: 3, total: 3, failed: 1 }));
     expect(refreshButton().disabled).toBe(false);
-    expect(container.querySelector('[role="alert"]')?.textContent)
-      .toContain('thumbnail.refreshPartial{"completed":3,"total":3,"failed":1}');
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'thumbnail.refreshPartial{"completed":3,"total":3,"failed":1}',
+    );
     expect(mocks.invalidate).toHaveBeenCalledOnce();
     expect(mocks.prefetch).toHaveBeenCalledOnce();
     await act(async () => channel.onmessage({ completed: 2, total: 3, failed: 1 }));
@@ -80,8 +85,9 @@ it("shows a setup failure and allows a retry", async () => {
   const root = createRoot(container);
   try {
     await act(async () => root.render(<ThumbnailSettings />));
-    const refresh = Array.from(container.querySelectorAll("button"))
-      .find((button) => button.textContent === "thumbnail.refreshAll")!;
+    const refresh = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "thumbnail.refreshAll",
+    )!;
     await act(async () => refresh.click());
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("thumbnail.refreshError");
     expect(refresh.disabled).toBe(false);

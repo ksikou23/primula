@@ -9,8 +9,17 @@ import { startErogamescapeUpdate } from "../../src/features/settings/general/ero
 
 const state = vi.hoisted(() => ({
   update: {
-    status: "failed", stage: "vndb", completed: 2, total: 15, vndbWaiting: false, vndbCountsReady: true,
-    vndbFound: 2, vndbMissing: 1, vndbInvalid: 3, vndbFailed: 4, vndbUnprocessed: 5,
+    status: "failed",
+    stage: "vndb",
+    completed: 2,
+    total: 15,
+    vndbWaiting: false,
+    vndbCountsReady: true,
+    vndbFound: 2,
+    vndbMissing: 1,
+    vndbInvalid: 3,
+    vndbFailed: 4,
+    vndbUnprocessed: 5,
   },
 }));
 vi.mock("react-i18next", () => ({
@@ -35,7 +44,9 @@ it("shows distinct VNDB outcomes only after the targets have been enumerated", a
   try {
     await act(async () => root.render(<ExternalInformationUpdate />));
     expect(container.textContent).toContain("erogamescape.vndbUpdateError");
-    expect(container.textContent).toContain('erogamescape.vndbResult{"found":2,"missing":1,"invalid":3,"failed":4,"unprocessed":5}');
+    expect(container.textContent).toContain(
+      'erogamescape.vndbResult{"found":2,"missing":1,"invalid":3,"failed":4,"unprocessed":5}',
+    );
     state.update.vndbCountsReady = false;
     await act(async () => root.render(<ExternalInformationUpdate />));
     expect(container.textContent).not.toContain("erogamescape.vndbResult");
@@ -52,7 +63,14 @@ it("places the update action and its status in a separate section from ErogameSc
   document.body.appendChild(container);
   const root = createRoot(container);
   try {
-    await act(async () => root.render(<><ErogamescapeSettings /><ExternalInformationUpdate /></>));
+    await act(async () =>
+      root.render(
+        <>
+          <ErogamescapeSettings />
+          <ExternalInformationUpdate />
+        </>,
+      ),
+    );
     const [settings, update] = container.querySelectorAll("section");
     expect(settings.textContent).toContain("erogamescape.onRegistration");
     expect(settings.textContent).not.toContain("erogamescape.update");

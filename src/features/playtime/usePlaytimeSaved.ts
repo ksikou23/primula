@@ -16,13 +16,19 @@ export function recordPlaytimeSave(state: PlaytimeSaved, dates: string[]): Playt
 }
 
 export function historyNeedsUpdate(state: PlaytimeSaved, previousRevision: number, date: string | null): boolean {
-  return state.revision > previousRevision &&
-    (date === null || state.resyncRevision > previousRevision || (state.dateRevisions[date] ?? 0) > previousRevision);
+  return (
+    state.revision > previousRevision &&
+    (date === null || state.resyncRevision > previousRevision || (state.dateRevisions[date] ?? 0) > previousRevision)
+  );
 }
 
 // initializeGameData owns the notification subscription for all screens.
 let state: PlaytimeSaved = {
-  initialized: false, error: false, revision: 0, dateRevisions: {}, resyncRevision: 0,
+  initialized: false,
+  error: false,
+  revision: 0,
+  dateRevisions: {},
+  resyncRevision: 0,
 };
 const listeners = new Set<() => void>();
 
@@ -46,14 +52,19 @@ export function notifyPlaytimeSaved(dates: string[]) {
 export function setPlaytimeSavedConnection(connected: boolean, resync = false) {
   const revision = state.revision + (resync ? 1 : 0);
   publish({
-    ...state, initialized: true, error: !connected, revision,
+    ...state,
+    initialized: true,
+    error: !connected,
+    revision,
     resyncRevision: resync ? revision : state.resyncRevision,
   });
 }
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function usePlaytimeSaved(): PlaytimeSaved {

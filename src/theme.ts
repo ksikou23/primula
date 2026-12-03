@@ -32,9 +32,7 @@ function getAccentForeground(color: string): string {
 
   const luminance = channels
     .map((channel) => parseInt(channel, 16) / 255)
-    .map((value) =>
-      value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
-    )
+    .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4))
     .reduce((sum, value, index) => {
       const weights = [0.2126, 0.7152, 0.0722];
       return sum + value * weights[index];
@@ -49,10 +47,7 @@ function getAccentForeground(color: string): string {
 function applyAccentColor(color: string) {
   const root = document.documentElement;
   root.style.setProperty("--primula-accent-color", color);
-  root.style.setProperty(
-    "--primula-accent-foreground",
-    getAccentForeground(color)
-  );
+  root.style.setProperty("--primula-accent-foreground", getAccentForeground(color));
 }
 
 export async function setAccentColor(color: string) {
@@ -67,8 +62,7 @@ export async function setAccentColor(color: string) {
 
 function applyThemeMode(mode: ThemeMode) {
   const root = document.documentElement;
-  const isDark =
-    mode === "dark" || (mode === "auto" && getSystemThemeQuery().matches);
+  const isDark = mode === "dark" || (mode === "auto" && getSystemThemeQuery().matches);
 
   root.classList.toggle("light", mode === "light");
   root.classList.toggle("dark", isDark);

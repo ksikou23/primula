@@ -1,10 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Monitor, Moon, Sun } from "lucide-react";
 import { Label } from "@/components/ui/label";
-import {
-  RadioGroup,
-  RadioGroupItem,
-} from "@/components/ui/radio-group";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { setThemeMode, type ThemeMode } from "@/theme";
 import { isSettingSaving, useSettingsSnapshot } from "@/settings";
 
@@ -49,12 +46,8 @@ export function MainColorSettings() {
   return (
     <section className="space-y-5 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm">
       <div className="space-y-1">
-        <h2 className="text-base font-semibold">
-          {t("settings.appearance.mainColor.title")}
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          {t("settings.appearance.mainColor.description")}
-        </p>
+        <h2 className="text-base font-semibold">{t("settings.appearance.mainColor.title")}</h2>
+        <p className="text-sm text-muted-foreground">{t("settings.appearance.mainColor.description")}</p>
       </div>
 
       <RadioGroup
@@ -73,25 +66,16 @@ export function MainColorSettings() {
               key={option.value}
               onClick={() => void handleThemeChange(option.value)}
               className={`flex cursor-pointer items-start gap-3 rounded-lg border p-4 transition-colors hover:bg-accent/50 ${
-              isSelected ? "border-primary bg-accent/40" : "border-foreground/30"
+                isSelected ? "border-primary bg-accent/40" : "border-foreground/30"
               }`}
             >
-              <RadioGroupItem
-                id={`theme-${option.value}`}
-                value={option.value}
-                className="mt-1"
-              />
+              <RadioGroupItem id={`theme-${option.value}`} value={option.value} className="mt-1" />
               <div className="grid gap-2">
-                <Label
-                  htmlFor={`theme-${option.value}`}
-                  className="cursor-pointer"
-                >
+                <Label htmlFor={`theme-${option.value}`} className="cursor-pointer">
                   <Icon className="size-4 text-muted-foreground" />
                   {t(option.labelKey)}
                 </Label>
-                <p className="text-xs text-muted-foreground">
-                  {t(option.descriptionKey)}
-                </p>
+                <p className="text-xs text-muted-foreground">{t(option.descriptionKey)}</p>
               </div>
             </div>
           );

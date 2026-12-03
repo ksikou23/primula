@@ -55,25 +55,17 @@ export function WindowFeature() {
   const showError = useDelayedNotice(error !== null && automaticError);
   const showRegistrationError = useDelayedNotice(automaticRegistrationError);
   const [showHiddenExecutables, setShowHiddenExecutables] = useState(false);
-  const [registrationMessage, setRegistrationMessage] =
-    useState<RegistrationMessage | null>(null);
+  const [registrationMessage, setRegistrationMessage] = useState<RegistrationMessage | null>(null);
   const [registering, setRegistering] = useState(false);
   const [linkGameId, setLinkGameId] = useState<string | null>(null);
   const [unverifiedWindow, setUnverifiedWindow] = useState<WindowInfo | null>(null);
   const registeringRef = useRef(false);
   const displayedWindows =
     unregisteredWindows
-      ?.filter(
-        (windowInfo) =>
-          showHiddenExecutables ||
-          !windowInfo.exeName ||
-          !isExecutableHidden(windowInfo.exeName)
-      )
+      ?.filter((windowInfo) => showHiddenExecutables || !windowInfo.exeName || !isExecutableHidden(windowInfo.exeName))
       .sort((a, b) => compareWindowOrder(a, b, getHiddenExecutableIndex)) ?? null;
   const firstHiddenWindowIndex = displayedWindows?.findIndex(
-    (windowInfo) =>
-      windowInfo.exeName !== null &&
-      isExecutableHidden(windowInfo.exeName)
+    (windowInfo) => windowInfo.exeName !== null && isExecutableHidden(windowInfo.exeName),
   );
   const getWindowIcon = useWindowIcons(windows, displayedWindows);
 
@@ -87,7 +79,7 @@ export function WindowFeature() {
           ? "pathAccessDenied"
           : windowInfo.exePathError === "process_unavailable"
             ? "pathProcessUnavailable"
-            : "pathUnknown"
+            : "pathUnknown",
       );
       return;
     }
@@ -95,12 +87,14 @@ export function WindowFeature() {
     setRegistering(true);
     setRegistrationMessage(null);
     try {
-      const gameId = await trackErogamescapeOperation(() => invoke<string>("register_game", {
-        exePath: windowInfo.exePath,
-        title: windowInfo.title,
-        ...(windowInfo.processId === undefined ? {} : { processId: windowInfo.processId }),
-        ...(allowUnverified ? { allowUnverified: true } : {}),
-      }));
+      const gameId = await trackErogamescapeOperation(() =>
+        invoke<string>("register_game", {
+          exePath: windowInfo.exePath,
+          title: windowInfo.title,
+          ...(windowInfo.processId === undefined ? {} : { processId: windowInfo.processId }),
+          ...(allowUnverified ? { allowUnverified: true } : {}),
+        }),
+      );
       setRegistrationMessage("registered");
       gameRegistrationEvents.dispatchEvent(new Event("change"));
       if (values.erogamescapeOnRegistration) setLinkGameId(gameId);
@@ -130,22 +124,36 @@ export function WindowFeature() {
 
   return (
     <section className="space-y-4">
-      <AlertDialog.Root open={unverifiedWindow !== null} onOpenChange={(open) => {
-        if (!open && !registeringRef.current) setUnverifiedWindow(null);
-      }}>
+      <AlertDialog.Root
+        open={unverifiedWindow !== null}
+        onOpenChange={(open) => {
+          if (!open && !registeringRef.current) setUnverifiedWindow(null);
+        }}
+      >
         <AlertDialog.Portal>
           <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
           <AlertDialog.Popup className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
             <AlertDialog.Title className="text-lg font-semibold">{t("home.sandboxieDetectionTitle")}</AlertDialog.Title>
-            <AlertDialog.Description className="text-sm text-muted-foreground">{t("home.sandboxieDetectionDescription")}</AlertDialog.Description>
+            <AlertDialog.Description className="text-sm text-muted-foreground">
+              {t("home.sandboxieDetectionDescription")}
+            </AlertDialog.Description>
             <div className="flex justify-end gap-2">
-              <AlertDialog.Close render={<Button type="button" variant="outline" disabled={registering} />}>{t("common.cancel")}</AlertDialog.Close>
-              <Button type="button" variant="destructive" disabled={registering} onClick={() => {
-                if (!unverifiedWindow) return;
-                const selected = unverifiedWindow;
-                setUnverifiedWindow(null);
-                void registerGame(selected, true);
-              }}>{t("home.sandboxieRegisterNormal")}</Button>
+              <AlertDialog.Close render={<Button type="button" variant="outline" disabled={registering} />}>
+                {t("common.cancel")}
+              </AlertDialog.Close>
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={registering}
+                onClick={() => {
+                  if (!unverifiedWindow) return;
+                  const selected = unverifiedWindow;
+                  setUnverifiedWindow(null);
+                  void registerGame(selected, true);
+                }}
+              >
+                {t("home.sandboxieRegisterNormal")}
+              </Button>
             </div>
           </AlertDialog.Popup>
         </AlertDialog.Portal>
@@ -154,9 +162,7 @@ export function WindowFeature() {
       <h2 className="text-lg font-semibold">{t("home.windowListTitle")}</h2>
       <div className="flex flex-col items-start gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <Button onClick={() => void loadWindows()}>
-            {t("home.loadWindows")}
-          </Button>
+          <Button onClick={() => void loadWindows()}>{t("home.loadWindows")}</Button>
           <div className="flex items-center gap-2">
             <Switch.Root
               id={autoRefreshId}
@@ -186,22 +192,13 @@ export function WindowFeature() {
               <Switch.Root
                 id={showHiddenExecutablesId}
                 checked={!showHiddenExecutables}
-                onCheckedChange={(isHiding) =>
-                  setShowHiddenExecutables(!isHiding)
-                }
+                onCheckedChange={(isHiding) => setShowHiddenExecutables(!isHiding)}
                 className="inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-input p-0.5 outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-primary"
               >
                 <Switch.Thumb className="size-4 rounded-full bg-white shadow-sm transition-transform data-checked:translate-x-4" />
               </Switch.Root>
-              <label
-                htmlFor={showHiddenExecutablesId}
-                className="cursor-pointer text-sm font-medium"
-              >
-                {t(
-                  showHiddenExecutables
-                    ? "home.hideSettingOff"
-                    : "home.hideSettingOn"
-                )}
+              <label htmlFor={showHiddenExecutablesId} className="cursor-pointer text-sm font-medium">
+                {t(showHiddenExecutables ? "home.hideSettingOff" : "home.hideSettingOn")}
               </label>
             </div>
           )}
@@ -225,10 +222,7 @@ export function WindowFeature() {
       {registrationMessage !== null && (
         <p
           role={registrationMessage === "registered" ? "status" : "alert"}
-          className={cn(
-            "text-sm",
-            registrationMessage === "registered" ? "text-foreground" : "text-destructive"
-          )}
+          className={cn("text-sm", registrationMessage === "registered" ? "text-foreground" : "text-destructive")}
         >
           {t(`home.${registrationMessage}`)}
         </p>
@@ -247,9 +241,7 @@ export function WindowFeature() {
         ) : (
           <ul className="space-y-2">
             {displayedWindows.map((windowInfo, index) => {
-              const isHidden =
-                windowInfo.exeName !== null &&
-                isExecutableHidden(windowInfo.exeName);
+              const isHidden = windowInfo.exeName !== null && isExecutableHidden(windowInfo.exeName);
 
               return (
                 <Fragment key={`${windowInfo.title}-${index}`}>

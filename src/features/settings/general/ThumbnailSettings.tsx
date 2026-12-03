@@ -26,14 +26,28 @@ export function ThumbnailSettings() {
       <ol className="space-y-2">
         {priority.map((source, index) => (
           <li key={source} className="flex items-center justify-between gap-4">
-            <span>{index + 1}. {names[source]}</span>
+            <span>
+              {index + 1}. {names[source]}
+            </span>
             <div className="flex gap-2">
-              <Button type="button" variant="outline" size="sm" disabled={Boolean(saving.thumbnailPriority) || index === 0}
-                aria-label={t("thumbnail.moveUp", { source: names[source] })} onClick={() => move(index, -1)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={Boolean(saving.thumbnailPriority) || index === 0}
+                aria-label={t("thumbnail.moveUp", { source: names[source] })}
+                onClick={() => move(index, -1)}
+              >
                 <ArrowUp aria-hidden="true" />
               </Button>
-              <Button type="button" variant="outline" size="sm" disabled={Boolean(saving.thumbnailPriority) || index === priority.length - 1}
-                aria-label={t("thumbnail.moveDown", { source: names[source] })} onClick={() => move(index, 1)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={Boolean(saving.thumbnailPriority) || index === priority.length - 1}
+                aria-label={t("thumbnail.moveDown", { source: names[source] })}
+                onClick={() => move(index, 1)}
+              >
                 <ArrowDown aria-hidden="true" />
               </Button>
             </div>
@@ -49,14 +63,21 @@ export function ThumbnailSettings() {
         </p>
       )}
       {refreshResult === "complete" && progress && (
-        <p role={progress.failed ? "alert" : "status"} className={progress.failed ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
-          {progress.total === 0 ? t("thumbnail.refreshEmpty") : progress.failed
-            ? t("thumbnail.refreshPartial", progress)
-            : t("thumbnail.refreshComplete", { count: progress.total })}
+        <p
+          role={progress.failed ? "alert" : "status"}
+          className={progress.failed ? "text-sm text-destructive" : "text-sm text-muted-foreground"}
+        >
+          {progress.total === 0
+            ? t("thumbnail.refreshEmpty")
+            : progress.failed
+              ? t("thumbnail.refreshPartial", progress)
+              : t("thumbnail.refreshComplete", { count: progress.total })}
         </p>
       )}
       {refreshResult === "error" && (
-        <p role="alert" className="text-sm text-destructive">{t("thumbnail.refreshError")}</p>
+        <p role="alert" className="text-sm text-destructive">
+          {t("thumbnail.refreshError")}
+        </p>
       )}
     </section>
   );

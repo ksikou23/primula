@@ -14,12 +14,19 @@ class TestIntersectionObserver {
   static instances: TestIntersectionObserver[] = [];
   readonly rootMargin: string;
   target: Element | null = null;
-  constructor(private callback: (entries: Pick<IntersectionObserverEntry, "isIntersecting">[]) => void, options?: IntersectionObserverInit) {
+  constructor(
+    private callback: (entries: Pick<IntersectionObserverEntry, "isIntersecting">[]) => void,
+    options?: IntersectionObserverInit,
+  ) {
     this.rootMargin = options?.rootMargin ?? "0px";
     TestIntersectionObserver.instances.push(this);
   }
-  observe(target: Element) { this.target = target; }
-  disconnect() { this.target = null; }
+  observe(target: Element) {
+    this.target = target;
+  }
+  disconnect() {
+    this.target = null;
+  }
   intersect(isIntersecting: boolean) {
     this.callback([{ isIntersecting }]);
   }
@@ -42,10 +49,14 @@ it("loads only nearby thumbnails, tracks actual visibility, and reloads invalida
     throw new Error(`Unexpected command: ${command}`);
   });
   const root = createRoot(document.createElement("div"));
-  const render = (revision: string) => root.render(
-    <>{Array.from({ length: 250 }, (_, index) =>
-      <GameThumbnail key={index} gameId={`game-${index}`} revision={revision} deferUntilVisible />)}</>,
-  );
+  const render = (revision: string) =>
+    root.render(
+      <>
+        {Array.from({ length: 250 }, (_, index) => (
+          <GameThumbnail key={index} gameId={`game-${index}`} revision={revision} deferUntilVisible />
+        ))}
+      </>,
+    );
   const calls = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command);
   try {
     await act(async () => render("0"));

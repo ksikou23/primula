@@ -1,7 +1,7 @@
 import type { TFunction } from "i18next";
 
 export const displayFormats = ["language", "japanese", "english", "colon"] as const;
-export type DisplayFormat = typeof displayFormats[number];
+export type DisplayFormat = (typeof displayFormats)[number];
 
 export type PlaytimeSettings = {
   activeOnly: boolean;
@@ -39,8 +39,7 @@ export function formatPlaytime(seconds: number, settings: PlaytimeSettings, t: T
     const time = `${formattedHours}:${formattedMinutes}`;
     return days > 0 ? t("playtime.colonDays", { days, time }) : time;
   }
-  const lng = settings.displayFormat === "japanese" ? "ja"
-    : settings.displayFormat === "english" ? "en" : undefined;
+  const lng = settings.displayFormat === "japanese" ? "ja" : settings.displayFormat === "english" ? "en" : undefined;
   if (minutes < 60) {
     return t("playtime.minutes", { minutes, lng });
   }

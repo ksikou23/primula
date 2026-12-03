@@ -19,7 +19,11 @@ if (["build", "bundle"].includes(runnerArgs[0]) && !runnerArgs.includes("--help"
   const index = runnerArgs.findIndex((arg) => arg === "--target" || arg === "-t");
   const targetArg = runnerArgs.find((arg) => arg.startsWith("--target=") || arg.startsWith("-t="));
   const target = targetArg?.slice(targetArg.indexOf("=") + 1) ?? (index >= 0 ? runnerArgs[index + 1] : null);
-  const host = target ?? execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)?.[1]?.trim();
+  const host =
+    target ??
+    execFileSync("rustc", ["-vV"], { encoding: "utf8" })
+      .match(/^host: (.+)$/m)?.[1]
+      ?.trim();
   if (!host) throw new Error("Could not determine the Rust build target");
   if (host.includes("-windows-")) {
     args.splice(1, 0, "--config", path.join(root, "src-tauri", "tauri.remote.conf.json"));

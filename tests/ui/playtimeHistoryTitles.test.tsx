@@ -18,15 +18,21 @@ it("hides the game title in game history but keeps it in the daily review", asyn
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "get_playtime_history_dates") return [];
     if (command === "get_playtime_settings") return { displayDays: false, displayFormat: "colon" };
-    if (command === "get_playtime_history") return {
-      date: "2026-01-01",
-      activities: [{ gameId: "game-1", title: "Game title", playtimeSeconds: 3600, activityMinutes: Array(180).fill(0) }],
-    };
+    if (command === "get_playtime_history")
+      return {
+        date: "2026-01-01",
+        activities: [
+          { gameId: "game-1", title: "Game title", playtimeSeconds: 3600, activityMinutes: Array(180).fill(0) },
+        ],
+      };
     throw new Error(`Unexpected command: ${command}`);
   });
   Object.assign(globalThis, {
     IS_REACT_ACT_ENVIRONMENT: true,
-    ResizeObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class {
+      observe() {}
+      disconnect() {}
+    },
   });
   const container = document.createElement("div");
   document.body.appendChild(container);

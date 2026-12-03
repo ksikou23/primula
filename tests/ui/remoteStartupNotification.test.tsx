@@ -26,9 +26,13 @@ it("shows startup failures across screens and clears the notice after recovery",
   try {
     await act(async () => root.render(<RemoteStartupNotification />));
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("port in use");
-    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
     expect(container.querySelector('[role="alert"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
@@ -44,8 +48,7 @@ it("shows localized guidance for missing runtime dependencies", async () => {
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteStartupNotification />));
-    expect(container.querySelector('[role="alert"]')?.textContent)
-      .toContain("remoteAdmin.missingRuntime");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("remoteAdmin.missingRuntime");
     expect(container.textContent).not.toContain("remote_dependency_missing");
   } finally {
     await act(async () => root.unmount());

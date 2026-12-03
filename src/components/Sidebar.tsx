@@ -17,10 +17,7 @@ interface SidebarProps {
   onFeatureSelect: (feature: FeatureId) => void;
 }
 
-export function Sidebar({
-  activeFeature,
-  onFeatureSelect,
-}: SidebarProps) {
+export function Sidebar({ activeFeature, onFeatureSelect }: SidebarProps) {
   const { t } = useTranslation();
 
   return (
@@ -30,9 +27,7 @@ export function Sidebar({
           <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sm font-semibold text-sidebar-primary-foreground">
             P
           </span>
-          <span className="truncate font-semibold group-data-[collapsible=icon]:hidden">
-            Primula
-          </span>
+          <span className="truncate font-semibold group-data-[collapsible=icon]:hidden">Primula</span>
         </div>
       </SidebarHeader>
 
@@ -49,9 +44,7 @@ export function Sidebar({
                     isActive={activeFeature === feature.id}
                     tooltip={label}
                     className="h-10 group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:mx-auto"
-                    aria-current={
-                      activeFeature === feature.id ? "page" : undefined
-                    }
+                    aria-current={activeFeature === feature.id ? "page" : undefined}
                     onClick={() => onFeatureSelect(feature.id)}
                   >
                     <Icon />

@@ -8,9 +8,7 @@ export type LanguagePreference = "system" | "en" | "ja";
 type SupportedLanguage = Exclude<LanguagePreference, "system">;
 
 function getSystemLanguage(): SupportedLanguage {
-  const languages = navigator.languages.length
-    ? navigator.languages
-    : [navigator.language];
+  const languages = navigator.languages.length ? navigator.languages : [navigator.language];
 
   for (const language of languages) {
     const normalized = language.toLowerCase();
@@ -54,9 +52,7 @@ void i18n.use(initReactI18next).init({
   },
 });
 
-export async function setLanguagePreference(
-  preference: LanguagePreference
-): Promise<void> {
+export async function setLanguagePreference(preference: LanguagePreference): Promise<void> {
   if (await setUiSetting("language", preference)) {
     await i18n.changeLanguage(resolveLanguage(preference));
   }

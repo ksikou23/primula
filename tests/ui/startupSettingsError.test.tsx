@@ -26,7 +26,9 @@ it("offers the settings folder when startup cannot load settings", async () => {
   container.id = "root";
   document.body.appendChild(container);
   try {
-    await act(async () => { await import("../../src/main"); });
+    await act(async () => {
+      await import("../../src/main");
+    });
     const { default: i18n } = await import("../../src/i18n");
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(i18n.t("common.settingsLoadError"));
     expect(mocks.invoke).toHaveBeenCalledWith("log_startup_timings", {
@@ -35,10 +37,16 @@ it("offers the settings folder when startup cannot load settings", async () => {
     const button = container.querySelector("button");
     expect(button).not.toBeNull();
     expect(button?.textContent).toBe(i18n.t("settings.general.openSettingsFolder"));
-    await act(async () => { button!.click(); });
+    await act(async () => {
+      button!.click();
+    });
     expect(mocks.invoke).toHaveBeenCalledWith("open_settings_folder");
-    expect(container.querySelectorAll('[role="alert"]')[1]?.textContent).toBe(i18n.t("settings.general.openSettingsFolderError"));
-    await act(async () => { button!.click(); });
+    expect(container.querySelectorAll('[role="alert"]')[1]?.textContent).toBe(
+      i18n.t("settings.general.openSettingsFolderError"),
+    );
+    await act(async () => {
+      button!.click();
+    });
     expect(openCalls).toBe(2);
     expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
   } finally {

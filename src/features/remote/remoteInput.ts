@@ -54,9 +54,17 @@ export class RemoteInputController {
     this.pointers.add(event.id);
     const current = this.gesture;
     if (this.pointers.size > 1) {
-      if (this.pointers.size === 2 && current && current.kind === "touch" &&
-          event.kind === "touch" && event.position && !current.moved &&
-          !current.handled && !current.pressed && !current.blackBar) {
+      if (
+        this.pointers.size === 2 &&
+        current &&
+        current.kind === "touch" &&
+        event.kind === "touch" &&
+        event.position &&
+        !current.moved &&
+        !current.handled &&
+        !current.pressed &&
+        !current.blackBar
+      ) {
         this.clearTimer();
         current.secondId = event.id;
         if (this.send({ action: "down", ...current.position })) current.pressed = true;
@@ -68,8 +76,15 @@ export class RemoteInputController {
     }
     if (!event.position && !event.blackBar) return;
     const gesture: Gesture = {
-      id: event.id, kind: event.kind, x: event.x, y: event.y, lastY: event.y,
-      position: event.position ?? { x: 0.5, y: 0.5 }, moved: false, handled: false, pressed: false,
+      id: event.id,
+      kind: event.kind,
+      x: event.x,
+      y: event.y,
+      lastY: event.y,
+      position: event.position ?? { x: 0.5, y: 0.5 },
+      moved: false,
+      handled: false,
+      pressed: false,
       blackBar: !event.position,
     };
     this.gesture = gesture;
@@ -118,7 +133,7 @@ export class RemoteInputController {
       const distance = event.y - gesture.lastY;
       if (Math.abs(distance) >= 30) {
         gesture.lastY = event.y;
-        const delta = (distance > 0) !== reverseSwipe ? 120 : -120;
+        const delta = distance > 0 !== reverseSwipe ? 120 : -120;
         if (!this.send({ action: "scroll", ...position, delta })) {
           this.cancel(false);
         }
@@ -130,8 +145,14 @@ export class RemoteInputController {
     this.pointers.delete(event.id);
     const gesture = this.gesture;
     if (!gesture || (gesture.id !== event.id && gesture.secondId !== event.id)) return;
-    const click = !cancelled && !gesture.pressed && !gesture.handled && !gesture.moved &&
-      gesture.id === event.id && this.pointers.size === 0 && (gesture.blackBar || event.position !== null) &&
+    const click =
+      !cancelled &&
+      !gesture.pressed &&
+      !gesture.handled &&
+      !gesture.moved &&
+      gesture.id === event.id &&
+      this.pointers.size === 0 &&
+      (gesture.blackBar || event.position !== null) &&
       Math.hypot(event.x - gesture.x, event.y - gesture.y) <= 10;
     this.finish(true);
     if (click) this.send({ action: "click", ...gesture.position });
@@ -139,7 +160,7 @@ export class RemoteInputController {
 
   wheel(position: Position, deltaY: number, reverse = false) {
     if (deltaY !== 0 && Number.isFinite(deltaY)) {
-      this.send({ action: "scroll", ...position, delta: (deltaY > 0) !== reverse ? -120 : 120 });
+      this.send({ action: "scroll", ...position, delta: deltaY > 0 !== reverse ? -120 : 120 });
     }
   }
 }

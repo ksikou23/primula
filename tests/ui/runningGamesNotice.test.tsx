@@ -38,7 +38,9 @@ it.each(["running_games_error", "unsupported_platform"])(
         expect(container.textContent).toContain("home.runningGamesUnsupported");
       } else {
         expect(container.textContent).not.toContain("home.runningGamesError");
-        await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3000);
+        });
         expect(container.textContent).toContain("home.runningGamesError");
       }
     } finally {
@@ -61,10 +63,14 @@ it("shows a running game without launching it and retains an error if it exits",
   let rejectShow!: (reason: string) => void;
   mocks.invoke.mockImplementation((command: string) => {
     if (command === "refresh_running_games_for_update") return Promise.resolve();
-    if (command === "get_running_games") return Promise.resolve({ status: "loaded", result: { games, incomplete: false, uncertainGameIds: [] } });
+    if (command === "get_running_games")
+      return Promise.resolve({ status: "loaded", result: { games, incomplete: false, uncertainGameIds: [] } });
     if (command === "get_playtime_status") return Promise.resolve({ games: [], notices: [], shutdownFailed: false });
     if (command === "get_playtime_settings") return Promise.resolve({});
-    if (command === "show_running_game") return new Promise((_, reject) => { rejectShow = reject; });
+    if (command === "show_running_game")
+      return new Promise((_, reject) => {
+        rejectShow = reject;
+      });
     throw new Error(`Unexpected command: ${command}`);
   });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -76,18 +82,30 @@ it("shows a running game without launching it and retains an error if it exits",
     await initializeRunningGames();
     await act(async () => root.render(<RunningGames onOpenGame={openGame} />));
     const title = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Game")!;
-    await act(async () => { title.click(); });
+    await act(async () => {
+      title.click();
+    });
     expect(openGame).toHaveBeenCalledWith("game-1", {
-      title: "Game", executablePath: "C:\\game.exe", linkedId: null, initialRunning: true,
+      title: "Game",
+      executablePath: "C:\\game.exe",
+      linkedId: null,
+      initialRunning: true,
     });
     const show = container.querySelector<HTMLButtonElement>('[aria-label="home.showGame"]')!;
-    await act(async () => { show.click(); show.click(); });
+    await act(async () => {
+      show.click();
+      show.click();
+    });
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "show_running_game")).toHaveLength(1);
     expect(mocks.invoke).toHaveBeenCalledWith("show_running_game", { gameId: "game-1" });
     expect(show.disabled).toBe(true);
     games = [];
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-    await act(async () => { rejectShow("focus_error"); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    await act(async () => {
+      rejectShow("focus_error");
+    });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("games.focusError");
     expect(mocks.invoke.mock.calls.some(([command]) => command === "launch_game")).toBe(false);
   } finally {

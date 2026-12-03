@@ -16,10 +16,15 @@ vi.mock("@/settings", () => ({
   updateUiSetting: vi.fn(),
 }));
 
-const windows = [{
-  title: "Test", exeName: "test.exe", exePath: "C:\\test.exe",
-  exePathError: null, lastActive: null,
-}];
+const windows = [
+  {
+    title: "Test",
+    exeName: "test.exe",
+    exePath: "C:\\test.exe",
+    exePathError: null,
+    lastActive: null,
+  },
+];
 let container: HTMLDivElement;
 let root: Root;
 
@@ -41,7 +46,9 @@ afterEach(async () => {
 });
 
 async function advance(ms: number) {
-  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
 }
 
 it.each(["list_windows", "registered_window_paths"])(
@@ -58,7 +65,9 @@ it.each(["list_windows", "registered_window_paths"])(
     const message = failedCommand === "list_windows" ? "home.loadError" : "home.registeredWindowsCheckError";
     expect(container.textContent).not.toContain(message);
     if (failedCommand === "registered_window_paths") {
-      expect(container.querySelector<HTMLButtonElement>('button[aria-label="home.registerWindow"]')?.disabled).toBe(true);
+      expect(container.querySelector<HTMLButtonElement>('button[aria-label="home.registerWindow"]')?.disabled).toBe(
+        true,
+      );
     }
     await advance(2999);
     expect(container.textContent).not.toContain(message);
@@ -86,10 +95,13 @@ it("suppresses a recovered automatic failure but shows a manual failure immediat
   await advance(3000);
   expect(container.textContent).not.toContain("home.loadError");
   fail = true;
-  const button = Array.from(container.querySelectorAll("button"))
-    .find((element) => element.textContent === "home.loadWindows");
+  const button = Array.from(container.querySelectorAll("button")).find(
+    (element) => element.textContent === "home.loadWindows",
+  );
   expect(button).toBeDefined();
-  await act(async () => { button!.click(); });
+  await act(async () => {
+    button!.click();
+  });
   expect(container.textContent).toContain("home.loadError");
 });
 
@@ -107,15 +119,25 @@ it("asks before registering normally when Sandboxie detection fails", async () =
   await act(async () => root.render(<WindowFeature />));
   const register = container.querySelector<HTMLButtonElement>('button[aria-label="home.registerWindow"]');
   expect(register).not.toBeNull();
-  await act(async () => { register!.click(); });
+  await act(async () => {
+    register!.click();
+  });
   expect(document.body.textContent).toContain("home.sandboxieDetectionDescription");
   expect(mocks.invoke).toHaveBeenCalledWith("register_game", {
-    exePath: "C:\\test.exe", title: "Test", processId: 123,
+    exePath: "C:\\test.exe",
+    title: "Test",
+    processId: 123,
   });
-  const confirm = Array.from(document.body.querySelectorAll("button"))
-    .find((button) => button.textContent === "home.sandboxieRegisterNormal");
-  await act(async () => { confirm!.click(); });
+  const confirm = Array.from(document.body.querySelectorAll("button")).find(
+    (button) => button.textContent === "home.sandboxieRegisterNormal",
+  );
+  await act(async () => {
+    confirm!.click();
+  });
   expect(mocks.invoke).toHaveBeenCalledWith("register_game", {
-    exePath: "C:\\test.exe", title: "Test", processId: 123, allowUnverified: true,
+    exePath: "C:\\test.exe",
+    title: "Test",
+    processId: 123,
+    allowUnverified: true,
   });
 });

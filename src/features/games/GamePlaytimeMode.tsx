@@ -23,7 +23,9 @@ export function GamePlaytimeMode({ gameId, mode, saving, onChange }: Props) {
         onChange={(event) => onChange(event.currentTarget.value)}
         className="h-10 max-w-full rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50"
       >
-        <option value="" disabled>{t("playtime.loading")}</option>
+        <option value="" disabled>
+          {t("playtime.loading")}
+        </option>
         <option value="inherit">{t("playtime.modeInherit")}</option>
         <option value="running">{t("playtime.modeRunning")}</option>
         <option value="active">{t("playtime.modeActive")}</option>

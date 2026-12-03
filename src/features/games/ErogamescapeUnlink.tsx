@@ -6,7 +6,15 @@ import { Button } from "@/components/ui/button";
 import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
 import type { LinkInfo } from "./erogamescapeResults";
 
-export function ErogamescapeUnlink({ gameId, linkedId, title, disabled, destructive, onStart, onSettled }: {
+export function ErogamescapeUnlink({
+  gameId,
+  linkedId,
+  title,
+  disabled,
+  destructive,
+  onStart,
+  onSettled,
+}: {
   gameId: string;
   linkedId: number;
   title: string;
@@ -27,9 +35,12 @@ export function ErogamescapeUnlink({ gameId, linkedId, title, disabled, destruct
     onStart(target.id);
     let failed = false;
     try {
-      await trackErogamescapeOperation(() => invoke("unlink_erogamescape", {
-        gameId, expectedId: target.id,
-      }));
+      await trackErogamescapeOperation(() =>
+        invoke("unlink_erogamescape", {
+          gameId,
+          expectedId: target.id,
+        }),
+      );
     } catch (error) {
       console.error("Failed to unlink ErogameScape:", error);
       failed = true;
@@ -60,21 +71,36 @@ export function ErogamescapeUnlink({ gameId, linkedId, title, disabled, destruct
 
   return (
     <>
-      <Button type="button" variant={destructive ? "destructive" : "outline"} disabled={disabled}
-        onClick={() => setTarget({ id: linkedId, title })}>{t("erogamescape.unlink")}</Button>
-      <AlertDialog.Root open={target !== null} onOpenChange={(open) => {
-        if (!open && !busyRef.current) setTarget(null);
-      }}>
+      <Button
+        type="button"
+        variant={destructive ? "destructive" : "outline"}
+        disabled={disabled}
+        onClick={() => setTarget({ id: linkedId, title })}
+      >
+        {t("erogamescape.unlink")}
+      </Button>
+      <AlertDialog.Root
+        open={target !== null}
+        onOpenChange={(open) => {
+          if (!open && !busyRef.current) setTarget(null);
+        }}
+      >
         <AlertDialog.Portal>
           <AlertDialog.Backdrop className="fixed inset-0 z-[60] bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
           <AlertDialog.Popup className="fixed top-1/2 left-1/2 z-[60] flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
-            <AlertDialog.Title className="text-lg font-semibold">{t("erogamescape.unlinkConfirmationTitle")}</AlertDialog.Title>
+            <AlertDialog.Title className="text-lg font-semibold">
+              {t("erogamescape.unlinkConfirmationTitle")}
+            </AlertDialog.Title>
             <AlertDialog.Description className="break-words text-sm text-muted-foreground">
               {t("erogamescape.unlinkConfirmation", { title: target?.title ?? "" })}
             </AlertDialog.Description>
             <div className="flex flex-wrap justify-end gap-2">
-              <AlertDialog.Close render={<Button type="button" variant="outline" disabled={busy} />}>{t("common.cancel")}</AlertDialog.Close>
-              <Button type="button" variant="destructive" disabled={busy} onClick={() => void unlink()}>{t("erogamescape.unlink")}</Button>
+              <AlertDialog.Close render={<Button type="button" variant="outline" disabled={busy} />}>
+                {t("common.cancel")}
+              </AlertDialog.Close>
+              <Button type="button" variant="destructive" disabled={busy} onClick={() => void unlink()}>
+                {t("erogamescape.unlink")}
+              </Button>
             </div>
           </AlertDialog.Popup>
         </AlertDialog.Portal>

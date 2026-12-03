@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { estimateThumbnailCount, RunningThumbnailTargets, visibleThumbnailCount } from "../src/features/games/thumbnailTargets.ts";
+import {
+  estimateThumbnailCount,
+  RunningThumbnailTargets,
+  visibleThumbnailCount,
+} from "../src/features/games/thumbnailTargets.ts";
 
 test("retains at most five unconfirmed games, excluding list and confirmed games", () => {
   const running = new RunningThumbnailTargets();

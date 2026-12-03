@@ -1,9 +1,6 @@
 import { type ChangeEvent } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  setLanguagePreference,
-  type LanguagePreference,
-} from "@/i18n";
+import { setLanguagePreference, type LanguagePreference } from "@/i18n";
 import { useSettingsSnapshot } from "@/settings";
 
 const languageOptions = [
@@ -20,9 +17,7 @@ export function LanguageSettings() {
   const { t } = useTranslation();
   const { values, saving } = useSettingsSnapshot();
 
-  async function handleLanguageChange(
-    event: ChangeEvent<HTMLSelectElement>
-  ) {
+  async function handleLanguageChange(event: ChangeEvent<HTMLSelectElement>) {
     const value = event.currentTarget.value;
     if (!isLanguagePreference(value)) {
       return;
@@ -38,12 +33,8 @@ export function LanguageSettings() {
   return (
     <section className="flex flex-col gap-4 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm sm:flex-row sm:items-center sm:justify-between">
       <div className="space-y-1">
-        <h2 className="text-base font-semibold">
-          {t("settings.general.language.title")}
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          {t("settings.general.language.description")}
-        </p>
+        <h2 className="text-base font-semibold">{t("settings.general.language.title")}</h2>
+        <p className="text-sm text-muted-foreground">{t("settings.general.language.description")}</p>
       </div>
       <select
         id="language-setting"

@@ -47,17 +47,11 @@ export function SubColorSettings() {
   return (
     <section className="space-y-5 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm">
       <div className="space-y-1">
-        <h2 className="text-base font-semibold">
-          {t("settings.appearance.subColor.title")}
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          {t("settings.appearance.subColor.description")}
-        </p>
+        <h2 className="text-base font-semibold">{t("settings.appearance.subColor.title")}</h2>
+        <p className="text-sm text-muted-foreground">{t("settings.appearance.subColor.description")}</p>
       </div>
       <div className="space-y-2">
-        <p className="text-sm font-medium">
-          {t("settings.appearance.subColor.recommended")}
-        </p>
+        <p className="text-sm font-medium">{t("settings.appearance.subColor.recommended")}</p>
         <div className="flex flex-wrap gap-2">
           {accentColorOptions.map((option) => (
             <button
@@ -69,9 +63,7 @@ export function SubColorSettings() {
               aria-pressed={accentColor.toLowerCase() === option.value}
               onClick={() => void handleAccentColorChange(option.value)}
               className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition-colors hover:bg-accent ${
-                accentColor.toLowerCase() === option.value
-                  ? "border-primary bg-accent"
-                  : "border-foreground/30"
+                accentColor.toLowerCase() === option.value ? "border-primary bg-accent" : "border-foreground/30"
               }`}
             >
               <span
@@ -85,18 +77,16 @@ export function SubColorSettings() {
         </div>
       </div>
       <div className="space-y-2">
-        <h3 className="text-sm font-medium">
-          {t("settings.appearance.subColor.chooseOwn")}
-        </h3>
+        <h3 className="text-sm font-medium">{t("settings.appearance.subColor.chooseOwn")}</h3>
         <div className="flex items-center gap-3">
-          <Label htmlFor="sub-color-hex">
-            {t("settings.appearance.subColor.hex")}
-          </Label>
+          <Label htmlFor="sub-color-hex">{t("settings.appearance.subColor.hex")}</Label>
           <Input
             id="sub-color-hex"
             type="text"
             value={hexInput}
-            onFocus={() => { editingHex.current = true; }}
+            onFocus={() => {
+              editingHex.current = true;
+            }}
             onChange={(event) => handleHexColorChange(event.currentTarget.value)}
             onBlur={() => {
               editingHex.current = false;
@@ -109,9 +99,7 @@ export function SubColorSettings() {
             type="color"
             aria-label={t("settings.appearance.subColor.chooseColor")}
             value={accentColor}
-            onChange={(event) =>
-              void handleAccentColorChange(event.currentTarget.value)
-            }
+            onChange={(event) => void handleAccentColorChange(event.currentTarget.value)}
             className="size-10 cursor-pointer rounded-md border border-input bg-background p-1"
           />
         </div>

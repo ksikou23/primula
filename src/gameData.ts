@@ -5,7 +5,10 @@ import type { BrandSnapshot } from "./features/brands/brands";
 import type { DailyActivity, History } from "./features/playtime/PlaytimeHistory";
 import { localToday } from "./features/playtime/activity";
 import {
-  getPlaytimeSaved, notifyPlaytimeSaved, resetPlaytimeSaved, setPlaytimeSavedConnection,
+  getPlaytimeSaved,
+  notifyPlaytimeSaved,
+  resetPlaytimeSaved,
+  setPlaytimeSavedConnection,
 } from "./features/playtime/usePlaytimeSaved";
 
 export type Game = {
@@ -59,7 +62,9 @@ export function getGameDataState(): State {
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function useGameData(): State {
@@ -78,7 +83,9 @@ export function refreshGameData(): Promise<void> {
         if (currentSession !== session) return;
         if (version !== changeVersion) continue;
         state = {
-          ...state, error: null, revision: state.revision + 1,
+          ...state,
+          error: null,
+          revision: state.revision + 1,
           data: {
             ...data,
             gamesById: new Map(data.games.map((game) => [game.gameId, game])),
@@ -160,7 +167,10 @@ export async function initializeGameData() {
       if (event === "playtime-saved") setPlaytimeSavedConnection(false);
       state = { ...state, notificationError: true };
       notify();
-      const retry = setTimeout(() => { retries.delete(retry); void connect(event); }, 1000);
+      const retry = setTimeout(() => {
+        retries.delete(retry);
+        void connect(event);
+      }, 1000);
       retries.add(retry);
     }
   }
@@ -176,9 +186,11 @@ export async function initializeGameData() {
     document.removeEventListener("visibilitychange", onVisible);
     for (const retry of retries) clearTimeout(retry);
     for (const stop of stops) {
-      void Promise.resolve().then(stop).catch((error: unknown) => {
-        console.error("Failed to unsubscribe from shared game data:", error);
-      });
+      void Promise.resolve()
+        .then(stop)
+        .catch((error: unknown) => {
+          console.error("Failed to unsubscribe from shared game data:", error);
+        });
     }
   };
   await Promise.all(events.map(connect));
@@ -197,22 +209,37 @@ export function initialPlaytimeHistory(data: GameDataSnapshot, gameId?: string, 
     const record = data.historyById.get(gameId);
     if (record) {
       date = record.date;
-      activities.push({ gameId, title: game.title, playtimeSeconds: record.playtimeSeconds, activityMinutes: record.activityMinutes });
+      activities.push({
+        gameId,
+        title: game.title,
+        playtimeSeconds: record.playtimeSeconds,
+        activityMinutes: record.activityMinutes,
+      });
     }
   } else {
     const records = data.latestHistory.filter((item) => item.record !== null);
     if (records.length > 0) {
-      date = records.reduce((latest, item) => item.record && item.record.date > latest ? item.record.date : latest, "");
+      date = records.reduce(
+        (latest, item) => (item.record && item.record.date > latest ? item.record.date : latest),
+        "",
+      );
       for (const item of records) {
         const game = data.gamesById.get(item.gameId);
         if (!game) throw new Error("History game not found in shared data");
-        if (item.record?.date === date) activities.push({
-          gameId: item.gameId, title: game.title, playtimeSeconds: item.record.playtimeSeconds, activityMinutes: item.record.activityMinutes,
-        });
+        if (item.record?.date === date)
+          activities.push({
+            gameId: item.gameId,
+            title: game.title,
+            playtimeSeconds: item.record.playtimeSeconds,
+            activityMinutes: item.record.activityMinutes,
+          });
       }
-      activities.sort((a, b) => b.playtimeSeconds - a.playtimeSeconds ||
-        ((a.title ?? "") < (b.title ?? "") ? -1 : (a.title ?? "") > (b.title ?? "") ? 1 : 0) ||
-        (a.gameId < b.gameId ? -1 : a.gameId > b.gameId ? 1 : 0));
+      activities.sort(
+        (a, b) =>
+          b.playtimeSeconds - a.playtimeSeconds ||
+          ((a.title ?? "") < (b.title ?? "") ? -1 : (a.title ?? "") > (b.title ?? "") ? 1 : 0) ||
+          (a.gameId < b.gameId ? -1 : a.gameId > b.gameId ? 1 : 0),
+      );
     }
   }
   return { date, activities };

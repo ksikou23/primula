@@ -6,7 +6,10 @@ import { useGameData } from "@/gameData";
 import { sortGames } from "./gameSorting";
 import { useRunningGamesSnapshot } from "./runningGames";
 import {
-  invalidateThumbnailCache, prefetchThumbnails, setThumbnailCachePriority, setThumbnailCacheTargets,
+  invalidateThumbnailCache,
+  prefetchThumbnails,
+  setThumbnailCachePriority,
+  setThumbnailCacheTargets,
 } from "./thumbnailRequests";
 import { estimateThumbnailCount, RunningThumbnailTargets } from "./thumbnailTargets";
 
@@ -56,9 +59,11 @@ export function useThumbnailCache(listVisible: boolean) {
           prefetchThumbnails();
         });
         if (cancelled) {
-          void Promise.resolve().then(stop).catch((error: unknown) => {
-            console.error("Failed to unsubscribe from thumbnail cache updates:", error);
-          });
+          void Promise.resolve()
+            .then(stop)
+            .catch((error: unknown) => {
+              console.error("Failed to unsubscribe from thumbnail cache updates:", error);
+            });
           return;
         }
         unlisten = stop;
@@ -80,16 +85,26 @@ export function useThumbnailCache(listVisible: boolean) {
       if (retry !== undefined) clearTimeout(retry);
       if (unlisten) {
         const stop = unlisten;
-        void Promise.resolve().then(stop).catch((error: unknown) => {
-          console.error("Failed to unsubscribe from thumbnail cache updates:", error);
-        });
+        void Promise.resolve()
+          .then(stop)
+          .catch((error: unknown) => {
+            console.error("Failed to unsubscribe from thumbnail cache updates:", error);
+          });
       }
     };
   }, []);
 
   useLayoutEffect(() => {
     if (listVisible) return;
-    const games = data ? sortGames(data.games, values.gameSort, locale, values.gameSortReversed, i18n.getFixedT(locale)("games.unknownTitle")) : undefined;
+    const games = data
+      ? sortGames(
+          data.games,
+          values.gameSort,
+          locale,
+          values.gameSortReversed,
+          i18n.getFixedT(locale)("games.unknownTitle"),
+        )
+      : undefined;
 
     function updateEstimate() {
       if (!games) return;
@@ -100,8 +115,7 @@ export function useThumbnailCache(listVisible: boolean) {
       const main = document.querySelector<HTMLElement>(".main-content");
       if (!main) return;
       const style = window.getComputedStyle(main);
-      const width = main.getBoundingClientRect().width
-        - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const width = main.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       const count = estimateThumbnailCount(width, window.innerHeight, window.innerWidth);
       if (count === null) return;
       setVisibleThumbnailTargets(games.slice(0, count).map((game) => game.gameId));

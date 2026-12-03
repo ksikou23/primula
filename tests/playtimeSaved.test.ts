@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { historyNeedsUpdate, recordPlaytimeSave, type PlaytimeSaved } from "../src/features/playtime/usePlaytimeSaved.ts";
+import {
+  historyNeedsUpdate,
+  recordPlaytimeSave,
+  type PlaytimeSaved,
+} from "../src/features/playtime/usePlaytimeSaved.ts";
 
 test("coalesced save notifications refresh only affected dates", () => {
   const initial: PlaytimeSaved = {
-    initialized: true, error: false, revision: 0, dateRevisions: {}, resyncRevision: 0,
+    initialized: true,
+    error: false,
+    revision: 0,
+    dateRevisions: {},
+    resyncRevision: 0,
   };
   const first = recordPlaytimeSave(initial, ["2026-01-01", "2026-01-02"]);
   const second = recordPlaytimeSave(first, ["2026-01-03"]);
@@ -20,7 +28,11 @@ test("coalesced save notifications refresh only affected dates", () => {
 
 test("reconnection refreshes the selected date even without a saved date payload", () => {
   const saved: PlaytimeSaved = {
-    initialized: true, error: false, revision: 3, dateRevisions: {}, resyncRevision: 3,
+    initialized: true,
+    error: false,
+    revision: 3,
+    dateRevisions: {},
+    resyncRevision: 3,
   };
   assert.equal(historyNeedsUpdate(saved, 2, "2026-01-01"), true);
   assert.equal(historyNeedsUpdate(saved, 3, "2026-01-01"), false);

@@ -30,17 +30,22 @@ it("reports game database initialization errors instead of showing the app", asy
   container.id = "root";
   document.body.appendChild(container);
   try {
-    await act(async () => { await import("../../src/main"); });
+    await act(async () => {
+      await import("../../src/main");
+    });
     expect(mocks.invoke).toHaveBeenCalledWith("check_game_database");
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("common.databaseLoadError");
     expect(container.textContent).not.toContain("App");
     expect(mocks.invoke).toHaveBeenCalledWith("log_startup_timings", {
       timings: expect.objectContaining({ outcome: "database_error", databaseCheckMs: expect.any(Number) }),
     });
-    const quit = Array.from(document.querySelectorAll("button"))
-      .find((button) => button.textContent === "audio.quitAnyway");
+    const quit = Array.from(document.querySelectorAll("button")).find(
+      (button) => button.textContent === "audio.quitAnyway",
+    );
     expect(quit).toBeDefined();
-    await act(async () => { quit!.click(); });
+    await act(async () => {
+      quit!.click();
+    });
     expect(mocks.invoke).toHaveBeenCalledWith("resolve_audio_shutdown", { force: true });
   } finally {
     container.remove();

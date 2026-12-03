@@ -1,6 +1,4 @@
-export type BrandSelection =
-  | { kind: "auto" }
-  | { kind: "local" | "erogamescape"; id: string };
+export type BrandSelection = { kind: "auto" } | { kind: "local" | "erogamescape"; id: string };
 
 export type Brand = {
   kind: "local" | "erogamescape";
@@ -15,9 +13,7 @@ export type BrandSnapshot = {
 };
 
 export type InitialGameBrand =
-  | { status: "assigned"; brand: Brand }
-  | { status: "unassigned" }
-  | { status: "not_found" };
+  { status: "assigned"; brand: Brand } | { status: "unassigned" } | { status: "not_found" };
 
 export function brandKey(brand: Brand | BrandSelection): string {
   return brand.kind === "auto" ? "auto" : `${brand.kind}:${brand.id}`;
@@ -34,9 +30,10 @@ export function gameBrandFromSnapshot(snapshot: BrandSnapshot, gameId: string): 
 
 export function sortBrands(brands: Brand[], locale: string, unknown: string): Brand[] {
   const collator = new Intl.Collator(locale, { numeric: true, sensitivity: "accent" });
-  return [...brands].sort((a, b) =>
-    collator.compare(a.furigana?.trim() || a.name || unknown, b.furigana?.trim() || b.name || unknown)
-    || collator.compare(a.name || unknown, b.name || unknown)
-    || brandKey(a).localeCompare(brandKey(b)),
+  return [...brands].sort(
+    (a, b) =>
+      collator.compare(a.furigana?.trim() || a.name || unknown, b.furigana?.trim() || b.name || unknown) ||
+      collator.compare(a.name || unknown, b.name || unknown) ||
+      brandKey(a).localeCompare(brandKey(b)),
   );
 }

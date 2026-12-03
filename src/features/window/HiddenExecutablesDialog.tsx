@@ -28,8 +28,7 @@ export function HiddenExecutablesDialog({
   const { t } = useTranslation();
   const newExecutableErrorId = useId();
   const [newExecutable, setNewExecutable] = useState("");
-  const [newExecutableError, setNewExecutableError] =
-    useState<NewExecutableError>(null);
+  const [newExecutableError, setNewExecutableError] = useState<NewExecutableError>(null);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
 
   async function addHiddenExecutable() {
@@ -54,17 +53,11 @@ export function HiddenExecutablesDialog({
 
   return (
     <Dialog.Root>
-      <Dialog.Trigger
-        render={<Button type="button" variant="outline" />}
-      >
-        {t("home.hiddenExecutables")}
-      </Dialog.Trigger>
+      <Dialog.Trigger render={<Button type="button" variant="outline" />}>{t("home.hiddenExecutables")}</Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
         <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
-          <Dialog.Title className="text-lg font-semibold">
-            {t("home.hiddenExecutables")}
-          </Dialog.Title>
+          <Dialog.Title className="text-lg font-semibold">{t("home.hiddenExecutables")}</Dialog.Title>
           <Dialog.Description className="text-sm text-muted-foreground">
             {t("home.hiddenExecutablesCaseInsensitive")}
           </Dialog.Description>
@@ -91,9 +84,7 @@ export function HiddenExecutablesDialog({
               ))}
             </ul>
           ) : (
-            <p className="text-sm text-muted-foreground">
-              {t("home.noHiddenExecutables")}
-            </p>
+            <p className="text-sm text-muted-foreground">{t("home.noHiddenExecutables")}</p>
           )}
           <form
             className="space-y-2"
@@ -113,38 +104,27 @@ export function HiddenExecutablesDialog({
                 placeholder={t("home.executableNamePlaceholder")}
                 disabled={saving}
                 aria-invalid={newExecutableError !== null}
-                aria-describedby={
-                  newExecutableError ? newExecutableErrorId : undefined
-                }
+                aria-describedby={newExecutableError ? newExecutableErrorId : undefined}
               />
               <Button type="submit" disabled={saving}>
                 {t("home.addExecutable")}
               </Button>
             </div>
             {newExecutableError !== null && (
-              <p
-                id={newExecutableErrorId}
-                role="alert"
-                className="text-sm text-destructive"
-              >
+              <p id={newExecutableErrorId} role="alert" className="text-sm text-destructive">
                 {t(
                   newExecutableError === "empty"
                     ? "home.emptyExecutableName"
                     : newExecutableError === "invalid"
                       ? "home.invalidExecutableName"
-                      : "home.duplicateExecutableName"
+                      : "home.duplicateExecutableName",
                 )}
               </p>
             )}
           </form>
           <div className="flex flex-wrap justify-end gap-2">
-            <AlertDialog.Root
-              open={resetDialogOpen}
-              onOpenChange={setResetDialogOpen}
-            >
-              <AlertDialog.Trigger
-                render={<Button type="button" variant="outline" disabled={saving} />}
-              >
+            <AlertDialog.Root open={resetDialogOpen} onOpenChange={setResetDialogOpen}>
+              <AlertDialog.Trigger render={<Button type="button" variant="outline" disabled={saving} />}>
                 {t("home.resetHiddenExecutables")}
               </AlertDialog.Trigger>
               <AlertDialog.Portal>
@@ -157,9 +137,7 @@ export function HiddenExecutablesDialog({
                     {t("home.resetHiddenExecutablesConfirmation")}
                   </AlertDialog.Description>
                   <div className="flex flex-wrap justify-end gap-2">
-                    <AlertDialog.Close
-                      render={<Button type="button" variant="outline" />}
-                    >
+                    <AlertDialog.Close render={<Button type="button" variant="outline" />}>
                       {t("common.cancel")}
                     </AlertDialog.Close>
                     <Button
@@ -176,11 +154,7 @@ export function HiddenExecutablesDialog({
                 </AlertDialog.Popup>
               </AlertDialog.Portal>
             </AlertDialog.Root>
-            <Dialog.Close
-              render={<Button type="button" variant="outline" />}
-            >
-              {t("common.close")}
-            </Dialog.Close>
+            <Dialog.Close render={<Button type="button" variant="outline" />}>{t("common.close")}</Dialog.Close>
           </div>
         </Dialog.Popup>
       </Dialog.Portal>

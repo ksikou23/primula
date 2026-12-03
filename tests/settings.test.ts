@@ -22,9 +22,13 @@ const initialSettings = {
 
 test("queued updates use the latest saved value and retain saving state", async () => {
   let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   let entered!: () => void;
-  const started = new Promise<void>((resolve) => { entered = resolve; });
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
   let first = true;
   const saved = structuredClone(initialSettings);
   Object.assign(globalThis, {
@@ -34,9 +38,11 @@ test("queued updates use the latest saved value and retain saving state", async 
           if (command === "get_ui_settings") return structuredClone(saved);
           if (command === "get_tray_enabled") return true;
           if (command === "get_windows_startup_status") return { available: true, enabled: false };
-          if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
+          if (command === "get_playtime_settings")
+            return { activeOnly: false, displayDays: false, displayFormat: "colon" };
           if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
-          if (command === "get_sandboxie_settings") return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
+          if (command === "get_sandboxie_settings")
+            return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
           if (command === "set_ui_setting" && args.setting) {
             if (first) {
               first = false;
@@ -75,9 +81,11 @@ test("running priority stays unchanged on save failure and survives reload after
           if (command === "get_ui_settings") return structuredClone(saved);
           if (command === "get_tray_enabled") return true;
           if (command === "get_windows_startup_status") return { available: true, enabled: false };
-          if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
+          if (command === "get_playtime_settings")
+            return { activeOnly: false, displayDays: false, displayFormat: "colon" };
           if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
-          if (command === "get_sandboxie_settings") return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
+          if (command === "get_sandboxie_settings")
+            return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
           if (command === "set_ui_setting" && args?.setting.key === "prioritizeRunningGames") {
             if (fail) throw new Error("write failed");
             saved.prioritizeRunningGames = args.setting.value;
@@ -110,9 +118,11 @@ test("failed saves remain visible until dismissed and do not block later saves",
           if (command === "get_ui_settings") return structuredClone(initialSettings);
           if (command === "get_tray_enabled") return true;
           if (command === "get_windows_startup_status") return { available: true, enabled: false };
-          if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
+          if (command === "get_playtime_settings")
+            return { activeOnly: false, displayDays: false, displayFormat: "colon" };
           if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
-          if (command === "get_sandboxie_settings") return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
+          if (command === "get_sandboxie_settings")
+            return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
           if (command === "set_ui_setting" && failures > 0) {
             failures -= 1;
             throw new Error("write failed");
@@ -148,9 +158,11 @@ test("changing the sort resets the saved direction without changing it on failur
           if (command === "get_ui_settings") return structuredClone(saved);
           if (command === "get_tray_enabled") return true;
           if (command === "get_windows_startup_status") return { available: true, enabled: false };
-          if (command === "get_playtime_settings") return { activeOnly: false, displayDays: false, displayFormat: "colon" };
+          if (command === "get_playtime_settings")
+            return { activeOnly: false, displayDays: false, displayFormat: "colon" };
           if (command === "get_background_mute_settings") return { enabled: false, delaySeconds: 5 };
-          if (command === "get_sandboxie_settings") return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
+          if (command === "get_sandboxie_settings")
+            return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
           if (command === "set_ui_setting" && args) {
             if (fail) throw new Error("write failed");
             writes.push(args.setting);

@@ -7,24 +7,48 @@ import type { RemoteConnectionEvents } from "../../src/features/remote/remoteCon
 
 const mocks = vi.hoisted(() => ({ connect: vi.fn(), t: (key: string) => key }));
 vi.mock("../../src/features/remote/remoteConnection", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../src/features/remote/remoteConnection")>(),
+  ...(await importOriginal<typeof import("../../src/features/remote/remoteConnection")>()),
   connectRemote: mocks.connect,
 }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: mocks.t }) }));
 
 class FakeMediaStream {
   private readonly tracks: MediaStreamTrack[] = [];
-  getTracks() { return []; }
-  getAudioTracks() { return this.tracks.filter((track) => track.kind === "audio"); }
-  addTrack(track: MediaStreamTrack) { this.tracks.push(track); }
+  getTracks() {
+    return [];
+  }
+  getAudioTracks() {
+    return this.tracks.filter((track) => track.kind === "audio");
+  }
+  addTrack(track: MediaStreamTrack) {
+    this.tracks.push(track);
+  }
 }
 
-function successResponse(streamAvailable = true, streamEndReason: "window_closed" | "stopped" | "failed" | null = null) {
-  return { ok: true, status: 200, json: async () => ({ streamAvailable, streamEndReason, switchedStreamIds: [], status: "inactive", games: [], more: false, streamGameId: null, image: null }) };
+function successResponse(
+  streamAvailable = true,
+  streamEndReason: "window_closed" | "stopped" | "failed" | null = null,
+) {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => ({
+      streamAvailable,
+      streamEndReason,
+      switchedStreamIds: [],
+      status: "inactive",
+      games: [],
+      more: false,
+      streamGameId: null,
+      image: null,
+    }),
+  };
 }
 
 function button(container: HTMLElement, key: string): HTMLButtonElement {
-  const result = [...container.querySelectorAll("button")].find((item) => item.textContent === key || item.getAttribute("aria-label") === key);
+  const result = [...container.querySelectorAll("button")].find(
+    (item) => item.textContent === key || item.getAttribute("aria-label") === key,
+  );
   if (!result) throw new Error(`Missing button: ${key}`);
   return result;
 }
@@ -40,7 +64,16 @@ function change(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function pointer(target: HTMLVideoElement, type: string, id: number, x: number, y: number, kind = "touch", button = 0, buttons = 0) {
+function pointer(
+  target: HTMLVideoElement,
+  type: string,
+  id: number,
+  x: number,
+  y: number,
+  kind = "touch",
+  button = 0,
+  buttons = 0,
+) {
   const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button, buttons });
   Object.defineProperty(event, "pointerId", { value: id });
   Object.defineProperty(event, "pointerType", { value: kind });
@@ -80,11 +113,16 @@ it("launches once, waits for the game window, and connects after streaming start
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
     if (path === "/api/session") return successResponse(available);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running }], more: false, streamGameId: null,
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-1", title: "Test game", running }],
+          more: false,
+          streamGameId: null,
+        }),
+      };
     if (path === "/api/games/launch") running = true;
     if (path === "/api/stream/start") {
       starts++;
@@ -106,7 +144,9 @@ it("launches once, waits for the game window, and connects after streaming start
     expect(container.textContent).toContain("remote.waitingForWindow");
     expect(fetchMock.mock.calls.filter(([path]) => path === "/api/games/launch")).toHaveLength(1);
     expect(mocks.connect).not.toHaveBeenCalled();
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
     expect(starts).toBe(2);
     expect(mocks.connect).toHaveBeenCalledOnce();
     expect(container.querySelector<HTMLVideoElement>("video")?.srcObject).toBeInstanceOf(FakeMediaStream);
@@ -117,59 +157,76 @@ it("launches once, waits for the game window, and connects after streaming start
   }
 });
 
-it.each([false, true])("retries a failed capture start after launch and reports persistent errors: %s", async (persistent) => {
-  vi.useFakeTimers();
-  let starts = 0;
-  const fetchMock = vi.fn(async (path: string) => {
-    if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test", running: false }], more: false, streamGameId: null,
-      }),
-    };
-    if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
-    if (path === "/api/stream/start") {
-      starts++;
-      if (persistent || starts === 1) return { ok: false, status: 409, json: async () => ({ error: "stream_start_failed" }) };
+it.each([false, true])(
+  "retries a failed capture start after launch and reports persistent errors: %s",
+  async (persistent) => {
+    vi.useFakeTimers();
+    let starts = 0;
+    const fetchMock = vi.fn(async (path: string) => {
+      if (path === "/api/session") return successResponse(false);
+      if (path === "/api/games")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: [{ gameId: "game-1", title: "Test", running: false }],
+            more: false,
+            streamGameId: null,
+          }),
+        };
+      if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+      if (path === "/api/stream/start") {
+        starts++;
+        if (persistent || starts === 1)
+          return { ok: false, status: 409, json: async () => ({ error: "stream_start_failed" }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("MediaStream", FakeMediaStream);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<RemoteApp />));
+      await act(async () => gameCover(container).click());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(persistent ? 3000 : 1000);
+      });
+      expect(fetchMock.mock.calls.filter(([path]) => path === "/api/games/launch")).toHaveLength(1);
+      expect(starts).toBe(persistent ? 4 : 2);
+      if (persistent) {
+        expect(container.textContent).toContain("remote.gameErrors.stream_start_failed");
+        expect(mocks.connect).not.toHaveBeenCalled();
+      } else {
+        expect(mocks.connect).toHaveBeenCalledOnce();
+      }
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
     }
-    return { ok: true, status: 200, json: async () => ({}) };
-  });
-  vi.stubGlobal("fetch", fetchMock);
-  vi.stubGlobal("MediaStream", FakeMediaStream);
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  try {
-    await act(async () => root.render(<RemoteApp />));
-    await act(async () => gameCover(container).click());
-    await act(async () => { await vi.advanceTimersByTimeAsync(persistent ? 3000 : 1000); });
-    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/games/launch")).toHaveLength(1);
-    expect(starts).toBe(persistent ? 4 : 2);
-    if (persistent) {
-      expect(container.textContent).toContain("remote.gameErrors.stream_start_failed");
-      expect(mocks.connect).not.toHaveBeenCalled();
-    } else {
-      expect(mocks.connect).toHaveBeenCalledOnce();
-    }
-  } finally {
-    await act(async () => root.unmount());
-    container.remove();
-  }
-});
+  },
+);
 
 it("does not retry a failed capture start when connecting to an already-running game", async () => {
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test", running: true }], more: false, streamGameId: null,
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-1", title: "Test", running: true }],
+          more: false,
+          streamGameId: null,
+        }),
+      };
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
-    if (path === "/api/stream/start") return { ok: false, status: 409, json: async () => ({ error: "stream_start_failed" }) };
+    if (path === "/api/stream/start")
+      return { ok: false, status: 409, json: async () => ({ error: "stream_start_failed" }) };
     return successResponse(false);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -193,20 +250,31 @@ it("shows the library first, opens the stream on launch, and returns after a nor
   vi.useFakeTimers();
   let streaming = false;
   let ended = false;
-  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
-    if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
-    if (path === "/api/session") return successResponse(streaming, ended ? "window_closed" : null);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running: false }], more: false, streamGameId: null,
-      }),
-    };
-    if (path === "/api/games/thumbnail") return {
-      ok: true, status: 200, json: async () => ({ image: { data: "data:image/jpeg;base64,YQ==", source: "fanza", wide: false } }),
-    };
-    if (path === "/api/stream/start") streaming = true;
-    return { ok: true, status: 200, json: async () => ({}) };
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+      if (path === "/api/session") return successResponse(streaming, ended ? "window_closed" : null);
+      if (path === "/api/games")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: [{ gameId: "game-1", title: "Test game", running: false }],
+            more: false,
+            streamGameId: null,
+          }),
+        };
+      if (path === "/api/games/thumbnail")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ image: { data: "data:image/jpeg;base64,YQ==", source: "fanza", wide: false } }),
+        };
+      if (path === "/api/stream/start") streaming = true;
+      return { ok: true, status: 200, json: async () => ({}) };
+    }),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   let callbacks!: RemoteConnectionEvents;
   mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
@@ -248,21 +316,32 @@ it("uses the desktop thumbnail display rules for each source and orientation", a
     { source: "dlsite", wide: false, display: "portrait" },
     { source: null, wide: false, display: "portrait" },
   ];
-  vi.stubGlobal("fetch", vi.fn(async (path: string, options: RequestInit) => {
-    if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: thumbnails.map((_, index) => ({ gameId: String(index), title: "Test", running: false })),
-        more: false, streamGameId: null,
-      }),
-    };
-    if (path === "/api/games/thumbnail") {
-      const { gameId } = JSON.parse(String(options.body));
-      const { source, wide } = thumbnails[Number(gameId)];
-      return { ok: true, status: 200, json: async () => ({ image: { data: "data:image/jpeg;base64,YQ==", source, wide } }) };
-    }
-    return successResponse(false);
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, options: RequestInit) => {
+      if (path === "/api/session") return successResponse(false);
+      if (path === "/api/games")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: thumbnails.map((_, index) => ({ gameId: String(index), title: "Test", running: false })),
+            more: false,
+            streamGameId: null,
+          }),
+        };
+      if (path === "/api/games/thumbnail") {
+        const { gameId } = JSON.parse(String(options.body));
+        const { source, wide } = thumbnails[Number(gameId)];
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ image: { data: "data:image/jpeg;base64,YQ==", source, wide } }),
+        };
+      }
+      return successResponse(false);
+    }),
+  );
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -283,22 +362,32 @@ it("uses the desktop thumbnail display rules for each source and orientation", a
 it("continues loading covers when the game list refreshes", async () => {
   vi.useFakeTimers();
   let finishThumbnail!: (response: ReturnType<typeof successResponse>) => void;
-  const firstThumbnail = new Promise<ReturnType<typeof successResponse>>((resolve) => { finishThumbnail = resolve; });
+  const firstThumbnail = new Promise<ReturnType<typeof successResponse>>((resolve) => {
+    finishThumbnail = resolve;
+  });
   let thumbnailRequests = 0;
-  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
-    if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
-    if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [
-          { gameId: "game-1", title: "First", running: false },
-          { gameId: "game-2", title: "Second", running: false },
-        ], more: false, streamGameId: null,
-      }),
-    };
-    if (path === "/api/games/thumbnail" && ++thumbnailRequests === 1) return firstThumbnail;
-    return successResponse(false);
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+      if (path === "/api/session") return successResponse(false);
+      if (path === "/api/games")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: [
+              { gameId: "game-1", title: "First", running: false },
+              { gameId: "game-2", title: "Second", running: false },
+            ],
+            more: false,
+            streamGameId: null,
+          }),
+        };
+      if (path === "/api/games/thumbnail" && ++thumbnailRequests === 1) return firstThumbnail;
+      return successResponse(false);
+    }),
+  );
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -306,8 +395,12 @@ it("continues loading covers when the game list refreshes", async () => {
   try {
     await act(async () => root.render(<RemoteApp />));
     expect(thumbnailRequests).toBe(1);
-    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    await act(async () => { finishThumbnail(successResponse(false)); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    await act(async () => {
+      finishThumbnail(successResponse(false));
+    });
     expect(thumbnailRequests).toBe(2);
   } finally {
     await act(async () => root.unmount());
@@ -317,7 +410,10 @@ it("continues loading covers when the game list refreshes", async () => {
 
 it("opens remote settings over the stream and keeps input settings on this device", async () => {
   localStorage.setItem("primula.remote.settings", JSON.stringify({ reverseSwipe: true, mouseHover: "invalid" }));
-  vi.stubGlobal("fetch", vi.fn(async (_path: string) => successResponse(true)));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(true)),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   const close = vi.fn();
   mocks.connect.mockReturnValue({ sendInput: vi.fn(), close });
@@ -325,8 +421,10 @@ it("opens remote settings over the stream and keeps input settings on this devic
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const option = (key: string) => [...container.querySelectorAll("label")]
-    .find((label) => label.textContent === key)!.querySelector<HTMLInputElement>("input")!;
+  const option = (key: string) =>
+    [...container.querySelectorAll("label")]
+      .find((label) => label.textContent === key)!
+      .querySelector<HTMLInputElement>("input")!;
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.openStream").click());
@@ -338,8 +436,13 @@ it("opens remote settings over the stream and keeps input settings on this devic
     expect(option("remote.reverseSwipe").checked).toBe(true);
     expect(option("remote.mouseHover").checked).toBe(true);
     await act(async () => option("remote.reverseWheel").click());
-    expect(JSON.parse(localStorage.getItem("primula.remote.settings")!))
-      .toEqual({ blackBarClick: true, mouseHover: true, reverseWheel: true, reverseSwipe: true, autoDisplay: "none" });
+    expect(JSON.parse(localStorage.getItem("primula.remote.settings")!)).toEqual({
+      blackBarClick: true,
+      mouseHover: true,
+      reverseWheel: true,
+      reverseSwipe: true,
+      autoDisplay: "none",
+    });
     await act(async () => button(container, "remote.closeSettings").click());
     expect(settings.hidden).toBe(true);
     expect(button(container, "remote.backToGames").closest("[hidden]")).toBeNull();
@@ -355,52 +458,65 @@ it.each([
   ["expanded", false, false],
   ["fullscreen", true, false],
   ["fullscreen", true, true],
-] as const)("opens the stream with the saved %s display (fullscreen accepted: %s, rejected: %s)", async (mode, supported, rejected) => {
-  localStorage.setItem("primula.remote.settings", JSON.stringify({ autoDisplay: mode }));
-  vi.stubGlobal("fetch", vi.fn(async (_path: string) => successResponse(true)));
-  vi.stubGlobal("MediaStream", FakeMediaStream);
-  mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
-  let fullscreen: Element | null = null;
-  const requestFullscreen = vi.fn(async function (this: Element) {
-    if (rejected) throw new Error("not allowed");
-    fullscreen = this;
-  });
-  if (supported) {
-    Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true });
-    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fullscreen });
-    Object.defineProperty(HTMLElement.prototype, "requestFullscreen", { configurable: true, value: requestFullscreen });
-  }
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  try {
-    await act(async () => root.render(<RemoteApp />));
-    await act(async () => button(container, "remote.openStream").click());
-    const display = container.querySelector(".remote-display")!;
-    expect(requestFullscreen).toHaveBeenCalledTimes(mode === "fullscreen" ? 1 : 0);
-    expect(fullscreen).toBe(mode === "fullscreen" && !rejected ? display : null);
-    expect(display.classList.contains("expanded")).toBe(mode === "expanded" || rejected);
-    expect(container.querySelector('[role="alert"]')).toBeNull();
-  } finally {
-    await act(async () => root.unmount());
-    delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled;
-    delete (document as { fullscreenElement?: Element | null }).fullscreenElement;
-    delete (HTMLElement.prototype as { requestFullscreen?: unknown }).requestFullscreen;
-    container.remove();
-  }
-});
+] as const)(
+  "opens the stream with the saved %s display (fullscreen accepted: %s, rejected: %s)",
+  async (mode, supported, rejected) => {
+    localStorage.setItem("primula.remote.settings", JSON.stringify({ autoDisplay: mode }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_path: string) => successResponse(true)),
+    );
+    vi.stubGlobal("MediaStream", FakeMediaStream);
+    mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
+    let fullscreen: Element | null = null;
+    const requestFullscreen = vi.fn(async function (this: Element) {
+      if (rejected) throw new Error("not allowed");
+      fullscreen = this;
+    });
+    if (supported) {
+      Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true });
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fullscreen });
+      Object.defineProperty(HTMLElement.prototype, "requestFullscreen", {
+        configurable: true,
+        value: requestFullscreen,
+      });
+    }
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<RemoteApp />));
+      await act(async () => button(container, "remote.openStream").click());
+      const display = container.querySelector(".remote-display")!;
+      expect(requestFullscreen).toHaveBeenCalledTimes(mode === "fullscreen" ? 1 : 0);
+      expect(fullscreen).toBe(mode === "fullscreen" && !rejected ? display : null);
+      expect(display.classList.contains("expanded")).toBe(mode === "expanded" || rejected);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled;
+      delete (document as { fullscreenElement?: Element | null }).fullscreenElement;
+      delete (HTMLElement.prototype as { requestFullscreen?: unknown }).requestFullscreen;
+      container.remove();
+    }
+  },
+);
 
 it("disables the fullscreen option on iOS and falls back to the expanded view", async () => {
   localStorage.setItem("primula.remote.settings", JSON.stringify({ autoDisplay: "fullscreen" }));
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)");
   Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true });
-  vi.stubGlobal("fetch", vi.fn(async (_path: string) => successResponse(false)));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(false)),
+  );
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const radio = (mode: string) => container.querySelector<HTMLInputElement>(`input[name="remote-auto-display"][value="${mode}"]`)!;
+  const radio = (mode: string) =>
+    container.querySelector<HTMLInputElement>(`input[name="remote-auto-display"][value="${mode}"]`)!;
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.settings").click());
@@ -429,7 +545,9 @@ it("connects when opening an existing stream and reconnects after returning to t
   try {
     await act(async () => root.render(<RemoteApp />));
     expect(mocks.connect).not.toHaveBeenCalled();
-    expect(button(container, "remote.openStream").closest(".remote-header-actions")?.firstElementChild).toBe(button(container, "remote.openStream"));
+    expect(button(container, "remote.openStream").closest(".remote-header-actions")?.firstElementChild).toBe(
+      button(container, "remote.openStream"),
+    );
     expect(container.querySelector(".remote-games")?.contains(button(container, "remote.openStream"))).toBe(false);
     await act(async () => button(container, "remote.openStream").click());
     expect(mocks.connect).toHaveBeenCalledOnce();
@@ -440,7 +558,9 @@ it("connects when opening an existing stream and reconnects after returning to t
     expect(close).toHaveBeenCalledOnce();
     await act(async () => button(container, "remote.openStream").click());
     expect(mocks.connect).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls.some(([path]) => path === "/api/games/launch" || path === "/api/stream/start")).toBe(false);
+    expect(fetchMock.mock.calls.some(([path]) => path === "/api/games/launch" || path === "/api/stream/start")).toBe(
+      false,
+    );
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -452,10 +572,15 @@ it("reconnects after rechecking an available stream", async () => {
   let streaming = true;
   let release: (() => void) | null = null;
   let holdSession = false;
-  vi.stubGlobal("fetch", vi.fn(async (_path: string) => {
-    if (!holdSession) return successResponse(streaming);
-    return new Promise((resolve) => { release = () => resolve(successResponse(streaming)); });
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => {
+      if (!holdSession) return successResponse(streaming);
+      return new Promise((resolve) => {
+        release = () => resolve(successResponse(streaming));
+      });
+    }),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   const close = vi.fn();
   mocks.connect.mockReturnValue({ sendInput: vi.fn(), close });
@@ -480,7 +605,9 @@ it("reconnects after rechecking an available stream", async () => {
     expect(close).toHaveBeenCalledTimes(2);
     expect(mocks.connect).toHaveBeenCalledTimes(2);
     streaming = true;
-    await act(async () => { await vi.advanceTimersByTimeAsync(3500); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3500);
+    });
     expect(button(container, "remote.connect")).toBeDefined();
     expect(mocks.connect).toHaveBeenCalledTimes(2);
   } finally {
@@ -490,7 +617,10 @@ it("reconnects after rechecking an available stream", async () => {
 });
 
 it("reconnects a dropped stream after returning to the page", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (_path: string) => successResponse(true)));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(true)),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   let callbacks!: RemoteConnectionEvents;
   mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
@@ -501,7 +631,9 @@ it("reconnects a dropped stream after returning to the page", async () => {
   Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
   const setHidden = async (value: boolean) => {
     hidden = value;
-    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
   };
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
@@ -510,22 +642,32 @@ it("reconnects a dropped stream after returning to the page", async () => {
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.openStream").click());
-    await act(async () => { callbacks.onConnectionState("connected"); });
+    await act(async () => {
+      callbacks.onConnectionState("connected");
+    });
     expect(mocks.connect).toHaveBeenCalledOnce();
 
     await setHidden(true);
-    await act(async () => { callbacks.onConnectionState("closed"); });
+    await act(async () => {
+      callbacks.onConnectionState("closed");
+    });
     await setHidden(false);
     expect(mocks.connect).toHaveBeenCalledTimes(2);
 
-    await act(async () => { callbacks.onConnectionState("connected"); });
+    await act(async () => {
+      callbacks.onConnectionState("connected");
+    });
     await setHidden(true);
     await setHidden(false);
     expect(mocks.connect).toHaveBeenCalledTimes(2);
-    await act(async () => { callbacks.onConnectionState("disconnected"); });
+    await act(async () => {
+      callbacks.onConnectionState("disconnected");
+    });
     expect(mocks.connect).toHaveBeenCalledTimes(3);
 
-    await act(async () => { callbacks.onConnectionState("connected"); });
+    await act(async () => {
+      callbacks.onConnectionState("connected");
+    });
     await act(async () => button(container, "remote.disconnect").click());
     await setHidden(true);
     await setHidden(false);
@@ -539,52 +681,73 @@ it("reconnects a dropped stream after returning to the page", async () => {
 
 it.each([
   ["stopped", { streamAvailable: false, streamEndReason: "stopped", switchedStreamIds: [] }, "remote.streamStopped"],
-  ["switched", { streamAvailable: true, streamEndReason: null, switchedStreamIds: ["stream-1"] }, "remote.streamSwitched"],
-] as const)("returns to the library instead of reconnecting when the stream was %s while away", async (_, status, notice) => {
-  let session: object = { streamAvailable: true, streamEndReason: null, switchedStreamIds: [] };
-  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ ...session, games: [], more: false, streamGameId: null }) })));
-  vi.stubGlobal("MediaStream", FakeMediaStream);
-  let callbacks!: RemoteConnectionEvents;
-  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
-    callbacks = events;
-    return { sendInput: vi.fn(), close: vi.fn() };
-  });
-  let hidden = false;
-  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
-  const setHidden = async (value: boolean) => {
-    hidden = value;
-    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
-  };
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  try {
-    await act(async () => root.render(<RemoteApp />));
-    await act(async () => button(container, "remote.openStream").click());
-    await act(async () => {
-      callbacks.onStreamIdentity("stream-1");
-      callbacks.onConnectionState("connected");
+  [
+    "switched",
+    { streamAvailable: true, streamEndReason: null, switchedStreamIds: ["stream-1"] },
+    "remote.streamSwitched",
+  ],
+] as const)(
+  "returns to the library instead of reconnecting when the stream was %s while away",
+  async (_, status, notice) => {
+    let session: object = { streamAvailable: true, streamEndReason: null, switchedStreamIds: [] };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ ...session, games: [], more: false, streamGameId: null }),
+      })),
+    );
+    vi.stubGlobal("MediaStream", FakeMediaStream);
+    let callbacks!: RemoteConnectionEvents;
+    mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+      callbacks = events;
+      return { sendInput: vi.fn(), close: vi.fn() };
     });
-    await setHidden(true);
-    session = status;
-    await act(async () => { callbacks.onConnectionState("closed"); });
-    await setHidden(false);
-    expect(mocks.connect).toHaveBeenCalledOnce();
-    expect(container.querySelector<HTMLElement>(".remote-games")!.parentElement!.hidden).toBe(false);
-    expect(container.textContent).toContain(notice);
-  } finally {
-    await act(async () => root.unmount());
-    delete (document as { hidden?: unknown }).hidden;
-    container.remove();
-  }
-});
+    let hidden = false;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    const setHidden = async (value: boolean) => {
+      hidden = value;
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    };
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<RemoteApp />));
+      await act(async () => button(container, "remote.openStream").click());
+      await act(async () => {
+        callbacks.onStreamIdentity("stream-1");
+        callbacks.onConnectionState("connected");
+      });
+      await setHidden(true);
+      session = status;
+      await act(async () => {
+        callbacks.onConnectionState("closed");
+      });
+      await setHidden(false);
+      expect(mocks.connect).toHaveBeenCalledOnce();
+      expect(container.querySelector<HTMLElement>(".remote-games")!.parentElement!.hidden).toBe(false);
+      expect(container.textContent).toContain(notice);
+    } finally {
+      await act(async () => root.unmount());
+      delete (document as { hidden?: unknown }).hidden;
+      container.remove();
+    }
+  },
+);
 
 it.each([
   ["muted", true],
   ["enabled", false],
 ] as const)("keeps %s audio when reconnecting after returning to the page", async (choice, muted) => {
-  vi.stubGlobal("fetch", vi.fn(async (_path: string) => successResponse(true)));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(true)),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
   let callbacks!: RemoteConnectionEvents;
@@ -596,7 +759,9 @@ it.each([
   Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
   const setHidden = async (value: boolean) => {
     hidden = value;
-    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
   };
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
@@ -609,12 +774,18 @@ it.each([
       callbacks.onConnectionState("connected");
       callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
     });
-    await act(async () => button(container, choice === "muted" ? "remote.continueMuted" : "remote.enableAudio").click());
+    await act(async () =>
+      button(container, choice === "muted" ? "remote.continueMuted" : "remote.enableAudio").click(),
+    );
     await setHidden(true);
-    await act(async () => { callbacks.onConnectionState("closed"); });
+    await act(async () => {
+      callbacks.onConnectionState("closed");
+    });
     await setHidden(false);
     expect(mocks.connect).toHaveBeenCalledTimes(2);
-    await act(async () => { callbacks.onTrack({ kind: "audio" } as MediaStreamTrack); });
+    await act(async () => {
+      callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
+    });
     expect(container.querySelector("video")?.muted).toBe(muted);
     expect(container.querySelector("dialog")).toBeNull();
   } finally {
@@ -625,11 +796,19 @@ it.each([
 });
 
 it("keeps the screen awake only while connected and requests it again after returning", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (_path: string) => successResponse(true)));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(true)),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   const locks: { released: boolean; release: ReturnType<typeof vi.fn> }[] = [];
   const request = vi.fn(async () => {
-    const lock = { released: false, release: vi.fn(async () => { lock.released = true; }) };
+    const lock = {
+      released: false,
+      release: vi.fn(async () => {
+        lock.released = true;
+      }),
+    };
     locks.push(lock);
     return lock;
   });
@@ -649,14 +828,20 @@ it("keeps the screen awake only while connected and requests it again after retu
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.openStream").click());
     expect(request).not.toHaveBeenCalled();
-    await act(async () => { callbacks.onConnectionState("connected"); });
+    await act(async () => {
+      callbacks.onConnectionState("connected");
+    });
     expect(request).toHaveBeenCalledExactlyOnceWith("screen");
 
     hidden = true;
     locks[0].released = true;
-    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
     hidden = false;
-    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
     expect(request).toHaveBeenCalledTimes(2);
 
     await act(async () => button(container, "remote.disconnect").click());
@@ -672,11 +857,14 @@ it("keeps the screen awake only while connected and requests it again after retu
 it("keeps the stream screen visible when streaming fails", async () => {
   vi.useFakeTimers();
   let failed = false;
-  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
-    if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
-    if (path === "/api/session") return failed ? successResponse(false, "failed") : successResponse(true);
-    return successResponse();
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+      if (path === "/api/session") return failed ? successResponse(false, "failed") : successResponse(true);
+      return successResponse();
+    }),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   let callbacks!: RemoteConnectionEvents;
   mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
@@ -710,15 +898,23 @@ it.each([
   ["button", "muted"],
   ["button", "audio"],
 ] as const)("asks for audio again after %s reconnect when the previous choice was %s", async (entry, choice) => {
-  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
-    if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "active" }) };
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running: true }], more: false, streamGameId: "game-1",
-      }),
-    };
-    return successResponse(true);
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "active" }) };
+      if (path === "/api/games")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: [{ gameId: "game-1", title: "Test game", running: true }],
+            more: false,
+            streamGameId: "game-1",
+          }),
+        };
+      return successResponse(true);
+    }),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
   let callbacks!: RemoteConnectionEvents;
@@ -735,19 +931,29 @@ it.each([
     await act(async () => gameCover(container).click());
     const video = container.querySelector("video")!;
     expect(video.muted).toBe(true);
-    await act(async () => { callbacks.onTrack({ kind: "video" } as MediaStreamTrack); });
+    await act(async () => {
+      callbacks.onTrack({ kind: "video" } as MediaStreamTrack);
+    });
     expect(container.querySelector("dialog")).toBeNull();
-    await act(async () => { callbacks.onTrack({ kind: "audio" } as MediaStreamTrack); });
+    await act(async () => {
+      callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
+    });
     expect(video.muted).toBe(true);
     expect(container.querySelector("dialog[open]")?.textContent).toContain("remote.audioPrompt");
     expect(document.activeElement).toBe(button(container, "remote.enableAudio"));
-    await act(async () => button(container, choice === "muted" ? "remote.continueMuted" : "remote.enableAudio").click());
+    await act(async () =>
+      button(container, choice === "muted" ? "remote.continueMuted" : "remote.enableAudio").click(),
+    );
     expect(video.muted).toBe(choice === "muted");
 
     await act(async () => button(container, "remote.backToGames").click());
-    await act(async () => { (entry === "game" ? gameCover(container) : button(container, "remote.openStream")).click(); });
+    await act(async () => {
+      (entry === "game" ? gameCover(container) : button(container, "remote.openStream")).click();
+    });
     expect(video.muted).toBe(true);
-    await act(async () => { callbacks.onTrack({ kind: "audio" } as MediaStreamTrack); });
+    await act(async () => {
+      callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
+    });
     expect(video.muted).toBe(true);
     expect(container.querySelector("dialog[open]")?.textContent).toContain("remote.audioPrompt");
     await act(async () => button(container, "remote.enableAudio").click());
@@ -759,19 +965,26 @@ it.each([
 });
 
 it("plays video muted and enables audio on request", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
-    if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
-    if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running: true }], more: false, streamGameId: null,
-      }),
-    };
-    return { ok: true, status: 200, json: async () => ({}) };
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+      if (path === "/api/session") return successResponse(false);
+      if (path === "/api/games")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: [{ gameId: "game-1", title: "Test game", running: true }],
+            more: false,
+            streamGameId: null,
+          }),
+        };
+      return { ok: true, status: 200, json: async () => ({}) };
+    }),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
-  const play = vi.spyOn(HTMLMediaElement.prototype, "play")
-    .mockResolvedValue(undefined);
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
   let callbacks!: RemoteConnectionEvents;
   mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
     callbacks = events;
@@ -785,7 +998,10 @@ it("plays video muted and enables audio on request", async () => {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => gameCover(container).click());
     const video = container.querySelector("video")!;
-    await act(async () => { callbacks.onConnectionState("connected"); callbacks.onTrack({ kind: "audio" } as MediaStreamTrack); });
+    await act(async () => {
+      callbacks.onConnectionState("connected");
+      callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
+    });
     expect(play).toHaveBeenCalledOnce();
     expect(video.muted).toBe(true);
     expect(button(container, "remote.unmute").disabled).toBe(false);
@@ -806,8 +1022,14 @@ it("mutes only local playback, preserves the choice across tracks, and resets it
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
   vi.stubGlobal("MediaStream", FakeMediaStream);
   let rejectAutoPlay!: (reason: DOMException) => void;
-  const play = vi.spyOn(HTMLMediaElement.prototype, "play")
-    .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectAutoPlay = reject; }))
+  const play = vi
+    .spyOn(HTMLMediaElement.prototype, "play")
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectAutoPlay = reject;
+        }),
+    )
     .mockResolvedValue(undefined);
   let callbacks!: RemoteConnectionEvents;
   mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
@@ -822,11 +1044,17 @@ it("mutes only local playback, preserves the choice across tracks, and resets it
     await act(async () => root.render(<RemoteApp />));
     expect(button(container, "remote.mute").disabled).toBe(true);
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { callbacks.onTrack({ kind: "video" } as MediaStreamTrack); });
+    await act(async () => {
+      callbacks.onTrack({ kind: "video" } as MediaStreamTrack);
+    });
     await act(async () => button(container, "remote.unmute").click());
     await act(async () => button(container, "remote.mute").click());
-    await act(async () => { rejectAutoPlay(new DOMException("Autoplay blocked", "NotAllowedError")); });
-    await act(async () => { callbacks.onTrack({ kind: "audio" } as MediaStreamTrack); });
+    await act(async () => {
+      rejectAutoPlay(new DOMException("Autoplay blocked", "NotAllowedError"));
+    });
+    await act(async () => {
+      callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
+    });
     expect(container.querySelector("video")?.muted).toBe(true);
     expect(container.querySelector("dialog")).toBeNull();
     expect(container.querySelector('[role="alert"]')).toBeNull();
@@ -886,15 +1114,23 @@ it("keeps playback muted after declining and offers audio again for a new connec
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { callbacks.onTrack({ kind: "audio" } as MediaStreamTrack); });
+    await act(async () => {
+      callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
+    });
     await act(async () => button(container, "remote.continueMuted").click());
     expect(container.querySelector("dialog")).toBeNull();
     expect(container.querySelector("video")?.muted).toBe(true);
-    await act(async () => { callbacks.onTrack({ kind: "audio" } as MediaStreamTrack); });
+    await act(async () => {
+      callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
+    });
     expect(container.querySelector("dialog")).toBeNull();
-    await act(async () => { callbacks.onConnectionState("closed"); });
+    await act(async () => {
+      callbacks.onConnectionState("closed");
+    });
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { callbacks.onTrack({ kind: "audio" } as MediaStreamTrack); });
+    await act(async () => {
+      callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
+    });
     expect(container.querySelector("dialog[open]")).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
@@ -919,11 +1155,17 @@ it("waits for the audio track before offering to enable audio", async () => {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
     await act(async () => button(container, "remote.expand").click());
-    await act(async () => { callbacks.onTrack({ kind: "video" } as MediaStreamTrack); });
+    await act(async () => {
+      callbacks.onTrack({ kind: "video" } as MediaStreamTrack);
+    });
     expect(container.querySelector("dialog")).toBeNull();
-    await act(async () => { callbacks.onTrack({ kind: "audio" } as MediaStreamTrack); });
+    await act(async () => {
+      callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
+    });
     expect(container.querySelector(".remote-display.expanded dialog[open]")).not.toBeNull();
-    await act(async () => { callbacks.onConnectionState("closed"); });
+    await act(async () => {
+      callbacks.onConnectionState("closed");
+    });
     expect(container.querySelector("dialog")).toBeNull();
     expect(container.querySelector(".remote-display.expanded")).toBeNull();
   } finally {
@@ -952,7 +1194,9 @@ it("reports an audio activation failure without repeatedly prompting", async () 
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { callbacks.onTrack({ kind: "audio" } as MediaStreamTrack); });
+    await act(async () => {
+      callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
+    });
     await act(async () => button(container, "remote.enableAudio").click());
     expect(container.querySelector("dialog")).toBeNull();
     expect(container.querySelector("video")?.muted).toBe(true);
@@ -968,7 +1212,12 @@ it("ignores an outdated autoplay rejection after the user enables audio", async 
   vi.stubGlobal("MediaStream", FakeMediaStream);
   let rejectAutoPlay!: (reason: DOMException) => void;
   vi.spyOn(HTMLMediaElement.prototype, "play")
-    .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectAutoPlay = reject; }))
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectAutoPlay = reject;
+        }),
+    )
     .mockResolvedValue(undefined);
   let callbacks!: RemoteConnectionEvents;
   mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
@@ -982,9 +1231,13 @@ it("ignores an outdated autoplay rejection after the user enables audio", async 
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { callbacks.onTrack({} as MediaStreamTrack); });
+    await act(async () => {
+      callbacks.onTrack({} as MediaStreamTrack);
+    });
     await act(async () => button(container, "remote.unmute").click());
-    await act(async () => { rejectAutoPlay(new DOMException("Autoplay blocked", "NotAllowedError")); });
+    await act(async () => {
+      rejectAutoPlay(new DOMException("Autoplay blocked", "NotAllowedError"));
+    });
     expect(container.querySelector("video")?.muted).toBe(false);
     expect(container.querySelector('[role="alert"]')).toBeNull();
   } finally {
@@ -997,52 +1250,63 @@ it.each([
   [false, false],
   [true, false],
   [false, true],
-])("retries failed playback while preserving audio (expanded: %s, audio enabled: %s)", async (expanded, audioEnabled) => {
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
-  vi.stubGlobal("MediaStream", FakeMediaStream);
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  vi.spyOn(HTMLMediaElement.prototype, "play")
-    .mockRejectedValueOnce(new Error("Playback failed"))
-    .mockResolvedValue(undefined);
-  let callbacks!: RemoteConnectionEvents;
-  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
-    callbacks = events;
-    return { sendInput: vi.fn(), close: vi.fn() };
-  });
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  try {
-    await act(async () => root.render(<RemoteApp />));
-    await act(async () => button(container, "remote.connect").click());
-    if (expanded) await act(async () => button(container, "remote.expand").click());
-    expect(container.textContent).not.toContain("remote.retryPlayback");
-    if (audioEnabled) await act(async () => button(container, "remote.unmute").click());
-    else await act(async () => { callbacks.onTrack({} as MediaStreamTrack); });
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.playError");
-    const retry = expanded
-      ? button(container.querySelector<HTMLElement>(".remote-display-error")!, "remote.retryPlayback")
-      : button(container, "remote.retryPlayback");
-    await act(async () => retry.click());
-    expect(container.querySelector("video")?.muted).toBe(!audioEnabled);
-    expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.textContent).not.toContain("remote.retryPlayback");
-  } finally {
-    await act(async () => root.unmount());
-    container.remove();
-  }
-});
+])(
+  "retries failed playback while preserving audio (expanded: %s, audio enabled: %s)",
+  async (expanded, audioEnabled) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
+    vi.stubGlobal("MediaStream", FakeMediaStream);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "play")
+      .mockRejectedValueOnce(new Error("Playback failed"))
+      .mockResolvedValue(undefined);
+    let callbacks!: RemoteConnectionEvents;
+    mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+      callbacks = events;
+      return { sendInput: vi.fn(), close: vi.fn() };
+    });
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<RemoteApp />));
+      await act(async () => button(container, "remote.connect").click());
+      if (expanded) await act(async () => button(container, "remote.expand").click());
+      expect(container.textContent).not.toContain("remote.retryPlayback");
+      if (audioEnabled) await act(async () => button(container, "remote.unmute").click());
+      else
+        await act(async () => {
+          callbacks.onTrack({} as MediaStreamTrack);
+        });
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.playError");
+      const retry = expanded
+        ? button(container.querySelector<HTMLElement>(".remote-display-error")!, "remote.retryPlayback")
+        : button(container, "remote.retryPlayback");
+      await act(async () => retry.click());
+      expect(container.querySelector("video")?.muted).toBe(!audioEnabled);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(container.textContent).not.toContain("remote.retryPlayback");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  },
+);
 
 it("connects an already running game without launching it again", async () => {
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
     if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running: true }], more: false, streamGameId: null,
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-1", title: "Test game", running: true }],
+          more: false,
+          streamGameId: null,
+        }),
+      };
     return { ok: true, status: 200, json: async () => ({}) };
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -1070,11 +1334,16 @@ it("launches after a stale running state while the previous process is still exi
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
     if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running: true }], more: false, streamGameId: null,
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-1", title: "Test game", running: true }],
+          more: false,
+          streamGameId: null,
+        }),
+      };
     if (path === "/api/games/launch") {
       launchRequests++;
       if (launchRequests > 1) return { ok: true, status: 200, json: async () => ({}) };
@@ -1094,7 +1363,9 @@ it("launches after a stale running state while the previous process is still exi
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => gameCover(container).click());
-    await act(async () => { await vi.advanceTimersByTimeAsync(2200); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2200);
+    });
     expect(launchRequests).toBe(2);
     expect(fetchMock.mock.calls.filter(([path]) => path === "/api/stream/start")).toHaveLength(2);
     expect(mocks.connect).toHaveBeenCalledOnce();
@@ -1111,11 +1382,16 @@ it("retries a launch only while the previous process has no window", async () =>
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
     if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running: false }], more: false, streamGameId: null,
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-1", title: "Test game", running: false }],
+          more: false,
+          streamGameId: null,
+        }),
+      };
     if (path === "/api/games/launch") {
       launchRequests++;
       if (launchRequests > 1) return { ok: true, status: 200, json: async () => ({}) };
@@ -1136,7 +1412,9 @@ it("retries a launch only while the previous process has no window", async () =>
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => gameCover(container).click());
-    await act(async () => { await vi.advanceTimersByTimeAsync(2200); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2200);
+    });
     expect(launchRequests).toBe(2);
     expect(streamRequests).toBe(2);
     expect(mocks.connect).toHaveBeenCalledOnce();
@@ -1151,11 +1429,16 @@ it("stops automatic retries on cancellation and reports an uncertain in-flight r
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
     if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running: true }], more: false, streamGameId: null,
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-1", title: "Test game", running: true }],
+          more: false,
+          streamGameId: null,
+        }),
+      };
     return { ok: false, status: 409, json: async () => ({ error: "window_not_found" }) };
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -1167,7 +1450,9 @@ it("stops automatic retries on cancellation and reports an uncertain in-flight r
     await act(async () => root.render(<RemoteApp />));
     await act(async () => gameCover(container).click());
     await act(async () => button(container, "remote.cancelLaunch").click());
-    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
     expect(fetchMock.mock.calls.filter(([path]) => path === "/api/stream/start")).toHaveLength(1);
     expect(container.textContent).toContain("remote.launchCancelled");
     expect(mocks.connect).not.toHaveBeenCalled();
@@ -1181,11 +1466,16 @@ it("does not retry a stream request with an uncertain result", async () => {
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
     if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running: true }], more: false, streamGameId: null,
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-1", title: "Test game", running: true }],
+          more: false,
+          streamGameId: null,
+        }),
+      };
     return { ok: false, status: 504 };
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -1210,11 +1500,16 @@ it("does not start a stream when the launch result is uncertain", async () => {
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
     if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running: false }], more: false, streamGameId: null,
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-1", title: "Test game", running: false }],
+          more: false,
+          streamGameId: null,
+        }),
+      };
     return { ok: false, status: 504 };
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -1240,13 +1535,20 @@ it("times out a stalled request without retrying an operation that may have comp
   const fetchMock = vi.fn(async (path: string, options?: { signal?: AbortSignal }) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
     if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running: true }], more: false, streamGameId: null,
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-1", title: "Test game", running: true }],
+          more: false,
+          streamGameId: null,
+        }),
+      };
     return new Promise<never>((_, reject) => {
-      options?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+      options?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), {
+        once: true,
+      });
     });
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -1258,7 +1560,9 @@ it("times out a stalled request without retrying an operation that may have comp
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => gameCover(container).click());
-    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12_000);
+    });
     expect(fetchMock.mock.calls.filter(([path]) => path === "/api/stream/start")).toHaveLength(1);
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.gameErrors.timeout");
   } finally {
@@ -1271,11 +1575,16 @@ it("requires a known running state before starting the automatic workflow", asyn
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
     if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running: null }], more: false, streamGameId: null,
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-1", title: "Test game", running: null }],
+          more: false,
+          streamGameId: null,
+        }),
+      };
     if (path === "/api/games/thumbnail") return { ok: true, status: 200, json: async () => ({ image: null }) };
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -1288,7 +1597,9 @@ it("requires a known running state before starting the automatic workflow", asyn
     await act(async () => root.render(<RemoteApp />));
     expect(container.textContent).toContain("remote.gameUnknown");
     expect(gameCover(container).disabled).toBe(true);
-    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/games/launch" || path === "/api/stream/start")).toHaveLength(0);
+    expect(
+      fetchMock.mock.calls.filter(([path]) => path === "/api/games/launch" || path === "/api/stream/start"),
+    ).toHaveLength(0);
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -1300,11 +1611,16 @@ it("stops waiting after one minute when the game window never appears", async ()
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
     if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running: true }], more: false, streamGameId: null,
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-1", title: "Test game", running: true }],
+          more: false,
+          streamGameId: null,
+        }),
+      };
     return { ok: false, status: 409, json: async () => ({ error: "window_not_found" }) };
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -1316,7 +1632,9 @@ it("stops waiting after one minute when the game window never appears", async ()
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => gameCover(container).click());
-    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
     expect(fetchMock.mock.calls.filter(([path]) => path === "/api/stream/start")).toHaveLength(1);
     expect(fetchMock.mock.calls.filter(([path]) => path === "/api/games/launch")).toHaveLength(59);
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.gameErrors.window_not_found");
@@ -1330,21 +1648,31 @@ it("stops waiting after one minute when the game window never appears", async ()
 it("ignores an older session response after starting a stream", async () => {
   vi.useFakeTimers();
   let resolvePoll!: (value: ReturnType<typeof successResponse>) => void;
-  const delayedPoll = new Promise<ReturnType<typeof successResponse>>((resolve) => { resolvePoll = resolve; });
+  const delayedPoll = new Promise<ReturnType<typeof successResponse>>((resolve) => {
+    resolvePoll = resolve;
+  });
   let sessionRequests = 0;
-  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
-    if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
-    if (path === "/api/session") {
-      sessionRequests++;
-      return sessionRequests === 1 ? successResponse(false) : delayedPoll;
-    }
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running: true }], more: false, streamGameId: null,
-      }),
-    };
-    return { ok: true, status: 200, json: async () => ({}) };
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+      if (path === "/api/session") {
+        sessionRequests++;
+        return sessionRequests === 1 ? successResponse(false) : delayedPoll;
+      }
+      if (path === "/api/games")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: [{ gameId: "game-1", title: "Test game", running: true }],
+            more: false,
+            streamGameId: null,
+          }),
+        };
+      return { ok: true, status: 200, json: async () => ({}) };
+    }),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   const close = vi.fn();
   mocks.connect.mockReturnValue({ sendInput: vi.fn(), close });
@@ -1354,10 +1682,14 @@ it("ignores an older session response after starting a stream", async () => {
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteApp />));
-    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
     await act(async () => gameCover(container).click());
     expect(mocks.connect).toHaveBeenCalledOnce();
-    await act(async () => { resolvePoll(successResponse(false)); });
+    await act(async () => {
+      resolvePoll(successResponse(false));
+    });
     expect(close).not.toHaveBeenCalled();
     expect(container.querySelector("video")).not.toBeNull();
   } finally {
@@ -1371,11 +1703,16 @@ it("launches a registered game and starts and stops its stream from the browser"
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
     if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running }], more: false, streamGameId: null,
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-1", title: "Test game", running }],
+          more: false,
+          streamGameId: null,
+        }),
+      };
     if (path === "/api/games/launch") running = true;
     return { ok: true, status: 200, json: async () => ({}) };
   });
@@ -1396,13 +1733,21 @@ it("launches a registered game and starts and stops its stream from the browser"
     expect(container.textContent).not.toContain("remote.startStream");
     await act(async () => gameCover(container).click());
     expect(mocks.connect).toHaveBeenCalledOnce();
-    expect(fetchMock).toHaveBeenCalledWith("/api/games/launch", expect.objectContaining({ body: '{"gameId":"game-1"}' }));
-    expect(fetchMock).toHaveBeenCalledWith("/api/stream/start", expect.objectContaining({ body: '{"gameId":"game-1"}' }));
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/games/launch",
+      expect.objectContaining({ body: '{"gameId":"game-1"}' }),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/stream/start",
+      expect.objectContaining({ body: '{"gameId":"game-1"}' }),
+    );
     const video = container.querySelector("video")!;
     expect(video.nextElementSibling).toBeNull();
     expect(container.querySelector(".remote-games")?.textContent).not.toContain("remote.stopStream");
     expect(button(container, "remote.stopStream").closest("[hidden]")).toBeNull();
-    await act(async () => { button(container, "remote.stopStream").click(); });
+    await act(async () => {
+      button(container, "remote.stopStream").click();
+    });
     expect(fetchMock).toHaveBeenCalledWith("/api/stream/stop", expect.objectContaining({ body: "{}" }));
     expect(close).toHaveBeenCalledOnce();
     expect(container.querySelector(".remote-games")!.parentElement!.hidden).toBe(false);
@@ -1415,8 +1760,10 @@ it("launches a registered game and starts and stops its stream from the browser"
 
 it("waits for the stop request and prevents duplicate submissions", async () => {
   let resolveStop!: (value: ReturnType<typeof successResponse>) => void;
-  const pendingStop = new Promise<ReturnType<typeof successResponse>>((resolve) => { resolveStop = resolve; });
-  const fetchMock = vi.fn(async (path: string) => path === "/api/stream/stop" ? pendingStop : successResponse(true));
+  const pendingStop = new Promise<ReturnType<typeof successResponse>>((resolve) => {
+    resolveStop = resolve;
+  });
+  const fetchMock = vi.fn(async (path: string) => (path === "/api/stream/stop" ? pendingStop : successResponse(true)));
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("MediaStream", FakeMediaStream);
   mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
@@ -1442,8 +1789,10 @@ it("waits for the stop request and prevents duplicate submissions", async () => 
 });
 
 it.each([500, 401, 504])("handles a stream stop failure with status %s", async (status) => {
-  vi.stubGlobal("fetch", vi.fn(async (path: string) =>
-    path === "/api/stream/stop" ? { ok: false, status } : successResponse(true)));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => (path === "/api/stream/stop" ? { ok: false, status } : successResponse(true))),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   vi.spyOn(console, "error").mockImplementation(() => {});
   const close = vi.fn();
@@ -1462,8 +1811,9 @@ it.each([500, 401, 504])("handles a stream stop failure with status %s", async (
     } else {
       expect(close).not.toHaveBeenCalled();
       expect(container.querySelector(".remote-games")!.parentElement!.hidden).toBe(true);
-      expect(container.querySelector('[role="alert"]')?.textContent)
-        .toBe(status === 504 ? "remote.gameErrors.unknown_outcome" : "remote.stopStreamError");
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+        status === 504 ? "remote.gameErrors.unknown_outcome" : "remote.stopStreamError",
+      );
       expect(button(container, "remote.stopStream").disabled).toBe(false);
     }
   } finally {
@@ -1482,17 +1832,30 @@ it("loads every game page, sorts by the saved preference, and refreshes running 
     if (path === "/api/games") {
       const { offset } = JSON.parse(String(init?.body)) as { offset: number };
       return {
-        ok: true, status: 200, json: async () => offset === 0
-          ? { games: [{ gameId: "c", title: "Charlie", running: false }, { gameId: "a", title: "Alpha", running: false }], more: true, streamGameId: null }
-          : { games: [{ gameId: "b", title: "Bravo", running: true }], more: false, streamGameId: null },
+        ok: true,
+        status: 200,
+        json: async () =>
+          offset === 0
+            ? {
+                games: [
+                  { gameId: "c", title: "Charlie", running: false },
+                  { gameId: "a", title: "Alpha", running: false },
+                ],
+                more: true,
+                streamGameId: null,
+              }
+            : { games: [{ gameId: "b", title: "Bravo", running: true }], more: false, streamGameId: null },
       };
     }
     if (path === "/api/games/status") {
       statusCalls++;
       return {
-        ok: true, status: 200, json: async () => statusCalls === 1
-          ? { runningGameIds: ["c"], uncertainGameIds: [], incomplete: false, streamGameId: null }
-          : { runningGameIds: [], uncertainGameIds: ["c"], incomplete: false, streamGameId: null },
+        ok: true,
+        status: 200,
+        json: async () =>
+          statusCalls === 1
+            ? { runningGameIds: ["c"], uncertainGameIds: [], incomplete: false, streamGameId: null }
+            : { runningGameIds: [], uncertainGameIds: ["c"], incomplete: false, streamGameId: null },
       };
     }
     return successResponse(false);
@@ -1502,32 +1865,44 @@ it("loads every game page, sorts by the saved preference, and refreshes running 
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const order = () => [...container.querySelectorAll<HTMLElement>(".remote-game-card")].map((card) => card.dataset.gameId);
+  const order = () =>
+    [...container.querySelectorAll<HTMLElement>(".remote-game-card")].map((card) => card.dataset.gameId);
   try {
     await act(async () => root.render(<RemoteApp />));
-    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/games").map(([, init]) => JSON.parse(String(init?.body))))
-      .toEqual([{ offset: 0 }, { offset: 2 }]);
+    expect(
+      fetchMock.mock.calls.filter(([path]) => path === "/api/games").map(([, init]) => JSON.parse(String(init?.body))),
+    ).toEqual([{ offset: 0 }, { offset: 2 }]);
     expect(order()).toEqual(["b", "a", "c"]);
     expect(container.textContent).not.toContain("remote.previousGames");
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
     expect(order()).toEqual(["c", "a", "b"]);
     expect(container.querySelector('[data-game-id="b"] .remote-game-badge')).toBeNull();
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
     expect(statusCalls).toBe(2);
     expect(order()).toEqual(["c", "a", "b"]);
     expect(container.querySelector('[data-game-id="c"] .remote-game-badge')).toBeNull();
 
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
     delete (document as { visibilityState?: unknown }).visibilityState;
     expect(statusCalls).toBe(2);
 
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="games.sort.switchToDescending"]')!.click());
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="games.sort.switchToDescending"]')!.click(),
+    );
     expect(order()).toEqual(["c", "b", "a"]);
-    expect(JSON.parse(localStorage.getItem("primula.remote.gameSort")!))
-      .toEqual({ sort: "title_ascending", reversed: true });
+    expect(JSON.parse(localStorage.getItem("primula.remote.gameSort")!)).toEqual({
+      sort: "title_ascending",
+      reversed: true,
+    });
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -1539,16 +1914,36 @@ it("searches remote games with desktop readings and falls back to titles and fur
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
     if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [
-          { gameId: "photo", title: "写真", furigana: null, running: false,
-            searchTerms: [{ value: "写真", priority: 0 }, { value: "しゃしん", priority: 1 }, { value: "shashin", priority: 3 }] },
-          { gameId: "title", title: "Shashin Story", furigana: null, running: false, searchTerms: [{ value: "shashin story", priority: 0 }] },
-          { gameId: "fallback", title: "東京", furigana: "とうきょう", running: false },
-        ], more: false, streamGameId: null,
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [
+            {
+              gameId: "photo",
+              title: "写真",
+              furigana: null,
+              running: false,
+              searchTerms: [
+                { value: "写真", priority: 0 },
+                { value: "しゃしん", priority: 1 },
+                { value: "shashin", priority: 3 },
+              ],
+            },
+            {
+              gameId: "title",
+              title: "Shashin Story",
+              furigana: null,
+              running: false,
+              searchTerms: [{ value: "shashin story", priority: 0 }],
+            },
+            { gameId: "fallback", title: "東京", furigana: "とうきょう", running: false },
+          ],
+          more: false,
+          streamGameId: null,
+        }),
+      };
     return successResponse(false);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -1556,7 +1951,8 @@ it("searches remote games with desktop readings and falls back to titles and fur
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const order = () => [...container.querySelectorAll<HTMLElement>(".remote-game-card")].map((card) => card.dataset.gameId);
+  const order = () =>
+    [...container.querySelectorAll<HTMLElement>(".remote-game-card")].map((card) => card.dataset.gameId);
   try {
     await act(async () => root.render(<RemoteApp />));
     const input = container.querySelector<HTMLInputElement>('input[type="search"]')!;
@@ -1581,14 +1977,19 @@ it("shows the streamed game below its running badge and reconnects without stopp
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "active" }) };
     if (path === "/api/session") return successResponse(true);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [
-          { gameId: "game-1", title: "Test game", running: true },
-          { gameId: "game-2", title: "Other game", running: true },
-        ], more: false, streamGameId: "game-1",
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [
+            { gameId: "game-1", title: "Test game", running: true },
+            { gameId: "game-2", title: "Other game", running: true },
+          ],
+          more: false,
+          streamGameId: "game-1",
+        }),
+      };
     return successResponse(true);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -1601,12 +2002,16 @@ it("shows the streamed game below its running badge and reconnects without stopp
   try {
     await act(async () => root.render(<RemoteApp />));
     const streamedCard = container.querySelector('[data-game-id="game-1"]')!;
-    expect([...streamedCard.querySelectorAll(".remote-game-badge")].map((badge) => badge.textContent))
-      .toEqual(["●remote.gameRunning", "●remote.gameStreaming"]);
+    expect([...streamedCard.querySelectorAll(".remote-game-badge")].map((badge) => badge.textContent)).toEqual([
+      "●remote.gameRunning",
+      "●remote.gameStreaming",
+    ]);
     expect(container.querySelector('[data-game-id="game-2"]')!.textContent).not.toContain("remote.gameStreaming");
     expect(gameCover(container).disabled).toBe(false);
     await act(async () => streamedCard.querySelector<HTMLButtonElement>(".remote-game-cover")!.click());
-    expect(fetchMock.mock.calls.some(([path]) => path === "/api/games/launch" || path === "/api/stream/start")).toBe(false);
+    expect(fetchMock.mock.calls.some(([path]) => path === "/api/games/launch" || path === "/api/stream/start")).toBe(
+      false,
+    );
     expect(mocks.connect).toHaveBeenCalledOnce();
     expect(container.querySelector(".remote-games")!.parentElement!.hidden).toBe(true);
   } finally {
@@ -1618,15 +2023,23 @@ it("shows the streamed game below its running badge and reconnects without stopp
 it("clears the streaming badge when the stream stops", async () => {
   vi.useFakeTimers();
   let streaming = true;
-  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
-    if (path === "/api/session") return successResponse(streaming, streaming ? null : "stopped");
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test game", running: true }], more: false, streamGameId: "game-1",
-      }),
-    };
-    return successResponse(streaming);
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === "/api/session") return successResponse(streaming, streaming ? null : "stopped");
+      if (path === "/api/games")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: [{ gameId: "game-1", title: "Test game", running: true }],
+            more: false,
+            streamGameId: "game-1",
+          }),
+        };
+      return successResponse(streaming);
+    }),
+  );
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -1635,7 +2048,9 @@ it("clears the streaming badge when the stream stops", async () => {
     await act(async () => root.render(<RemoteApp />));
     expect(container.querySelector(".remote-streaming-dot")).not.toBeNull();
     streaming = false;
-    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
     expect(container.querySelector(".remote-streaming-dot")).toBeNull();
   } finally {
     await act(async () => root.unmount());
@@ -1646,11 +2061,16 @@ it("clears the streaming badge when the stream stops", async () => {
 it.each([false, true])("stops the old stream before switching to a game (running: %s)", async (running) => {
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/session") return successResponse(true);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-2", title: "Other game", running }], more: false, streamGameId: "game-1",
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-2", title: "Other game", running }],
+          more: false,
+          streamGameId: "game-1",
+        }),
+      };
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "stopped" }) };
     return successResponse(true);
   });
@@ -1664,11 +2084,14 @@ it.each([false, true])("stops the old stream before switching to a game (running
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => gameCover(container).click());
-    const operations = fetchMock.mock.calls.map(([path]) => path)
+    const operations = fetchMock.mock.calls
+      .map(([path]) => path)
       .filter((path) => path === "/api/stream/prepare" || path === "/api/games/launch" || path === "/api/stream/start");
-    expect(operations).toEqual(running
-      ? ["/api/stream/prepare", "/api/stream/start"]
-      : ["/api/stream/prepare", "/api/games/launch", "/api/stream/start"]);
+    expect(operations).toEqual(
+      running
+        ? ["/api/stream/prepare", "/api/stream/start"]
+        : ["/api/stream/prepare", "/api/games/launch", "/api/stream/start"],
+    );
     expect(mocks.connect).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
@@ -1679,12 +2102,18 @@ it.each([false, true])("stops the old stream before switching to a game (running
 it("does not launch another game if stopping the stream fails", async () => {
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/session") return successResponse(true);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-2", title: "Other game", running: false }], more: false, streamGameId: "game-1",
-      }),
-    };
-    if (path === "/api/stream/prepare") return { ok: false, status: 409, json: async () => ({ error: "remote_error" }) };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-2", title: "Other game", running: false }],
+          more: false,
+          streamGameId: "game-1",
+        }),
+      };
+    if (path === "/api/stream/prepare")
+      return { ok: false, status: 409, json: async () => ({ error: "remote_error" }) };
     return successResponse(true);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -1697,7 +2126,9 @@ it("does not launch another game if stopping the stream fails", async () => {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => gameCover(container).click());
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.gameActionError");
-    expect(fetchMock.mock.calls.some(([path]) => path === "/api/games/launch" || path === "/api/stream/start")).toBe(false);
+    expect(fetchMock.mock.calls.some(([path]) => path === "/api/games/launch" || path === "/api/stream/start")).toBe(
+      false,
+    );
     expect(mocks.connect).not.toHaveBeenCalled();
     expect(container.querySelector(".remote-games")?.textContent).not.toContain("remote.stopStream");
     expect(button(container, "remote.openStream").disabled).toBe(false);
@@ -1711,16 +2142,24 @@ it("asks before switching another device's stream and rechecks after confirmatio
   let prepares = 0;
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/session") return successResponse(true);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-2", title: "Other game", running: true }], more: false, streamGameId: "game-1",
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-2", title: "Other game", running: true }],
+          more: false,
+          streamGameId: "game-1",
+        }),
+      };
     if (path === "/api/stream/prepare") {
       prepares++;
-      return { ok: true, status: 200, json: async () => prepares < 4
-        ? { status: "confirmation_required", confirmation: String(prepares) }
-        : { status: "stopped" } };
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          prepares < 4 ? { status: "confirmation_required", confirmation: String(prepares) } : { status: "stopped" },
+      };
     }
     return successResponse(true);
   });
@@ -1743,10 +2182,14 @@ it("asks before switching another device's stream and rechecks after confirmatio
     expect(fetchMock.mock.calls.some(([path]) => path === "/api/stream/start")).toBe(false);
     await act(async () => button(container, "remote.confirmSwitch").click());
     expect(fetchMock).toHaveBeenCalledWith("/api/stream/start", expect.anything());
-    expect(fetchMock).toHaveBeenCalledWith("/api/stream/prepare",
-      expect.objectContaining({ body: '{"gameId":"game-2","confirmation":"2"}' }));
-    expect(fetchMock).toHaveBeenCalledWith("/api/stream/prepare",
-      expect.objectContaining({ body: '{"gameId":"game-2","confirmation":"3"}' }));
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/stream/prepare",
+      expect.objectContaining({ body: '{"gameId":"game-2","confirmation":"2"}' }),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/stream/prepare",
+      expect.objectContaining({ body: '{"gameId":"game-2","confirmation":"3"}' }),
+    );
     expect(mocks.connect).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
@@ -1754,68 +2197,90 @@ it("asks before switching another device's stream and rechecks after confirmatio
   }
 });
 
-it.each(["reports success", "reports denial"])("force exits a running game from the list after confirmation and %s", async (outcome) => {
-  const fetchMock = vi.fn(async (path: string) => {
-    if (path === "/api/session") return successResponse(false);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Running", running: true }, { gameId: "game-2", title: "Stopped", running: false }],
-        more: false, streamGameId: null,
-      }),
+it.each(["reports success", "reports denial"])(
+  "force exits a running game from the list after confirmation and %s",
+  async (outcome) => {
+    const fetchMock = vi.fn(async (path: string) => {
+      if (path === "/api/session") return successResponse(false);
+      if (path === "/api/games")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: [
+              { gameId: "game-1", title: "Running", running: true },
+              { gameId: "game-2", title: "Stopped", running: false },
+            ],
+            more: false,
+            streamGameId: null,
+          }),
+        };
+      if (path === "/api/games/terminate" && outcome === "reports denial") {
+        return { ok: false, status: 409, json: async () => ({ error: "game_terminate_denied" }) };
+      }
+      return successResponse(false);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const terminate = () => {
+      const buttons = container.querySelectorAll<HTMLButtonElement>(".remote-game-terminate");
+      expect(buttons).toHaveLength(1);
+      return buttons[0];
     };
-    if (path === "/api/games/terminate" && outcome === "reports denial") {
-      return { ok: false, status: 409, json: async () => ({ error: "game_terminate_denied" }) };
+    const terminateRequests = () => fetchMock.mock.calls.filter(([path]) => path === "/api/games/terminate");
+    try {
+      await act(async () => root.render(<RemoteApp />));
+      await act(async () => terminate().click());
+      expect(container.textContent).toContain("remote.terminateConfirmation");
+      expect(container.textContent).toContain("remote.listTerminateHint");
+      await act(async () => button(container, "remote.cancelExitGame").click());
+      expect(container.querySelector("dialog")).toBeNull();
+      expect(terminateRequests()).toHaveLength(0);
+      await act(async () => terminate().click());
+      await act(async () => container.querySelector<HTMLButtonElement>("dialog .remote-confirm-danger")!.click());
+      expect(terminateRequests()).toEqual([
+        ["/api/games/terminate", expect.objectContaining({ body: '{"gameId":"game-1"}' })],
+      ]);
+      if (outcome === "reports success") {
+        expect(container.querySelector('[role="status"]')?.textContent).toBe("remote.gameTerminated");
+      } else {
+        expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.gameErrors.game_terminate_denied");
+      }
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
     }
-    return successResponse(false);
-  });
-  vi.stubGlobal("fetch", fetchMock);
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  const terminate = () => {
-    const buttons = container.querySelectorAll<HTMLButtonElement>(".remote-game-terminate");
-    expect(buttons).toHaveLength(1);
-    return buttons[0];
-  };
-  const terminateRequests = () => fetchMock.mock.calls.filter(([path]) => path === "/api/games/terminate");
-  try {
-    await act(async () => root.render(<RemoteApp />));
-    await act(async () => terminate().click());
-    expect(container.textContent).toContain("remote.terminateConfirmation");
-    expect(container.textContent).toContain("remote.listTerminateHint");
-    await act(async () => button(container, "remote.cancelExitGame").click());
-    expect(container.querySelector("dialog")).toBeNull();
-    expect(terminateRequests()).toHaveLength(0);
-    await act(async () => terminate().click());
-    await act(async () => container.querySelector<HTMLButtonElement>("dialog .remote-confirm-danger")!.click());
-    expect(terminateRequests()).toEqual([["/api/games/terminate", expect.objectContaining({ body: '{"gameId":"game-1"}' })]]);
-    if (outcome === "reports success") {
-      expect(container.querySelector('[role="status"]')?.textContent).toBe("remote.gameTerminated");
-    } else {
-      expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.gameErrors.game_terminate_denied");
-    }
-  } finally {
-    await act(async () => root.unmount());
-    container.remove();
-  }
-});
+  },
+);
 
 it.each(["notice", "status"])("reports a switched stream using %s", async (method) => {
   let switched = false;
   const fetchMock = vi.fn(async (path: string) => {
-    if (path === "/api/session" && switched) return {
-      ok: true, status: 200, json: async () => ({
-        streamAvailable: true, streamEndReason: null, switchedStreamIds: ["old", "newer"],
-      }),
-    };
+    if (path === "/api/session" && switched)
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          streamAvailable: true,
+          streamEndReason: null,
+          switchedStreamIds: ["old", "newer"],
+        }),
+      };
     if (path === "/api/session") return successResponse(true);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-1", title: "Test", running: true }], more: false, streamGameId: "game-1",
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-1", title: "Test", running: true }],
+          more: false,
+          streamGameId: "game-1",
+        }),
+      };
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "active" }) };
     return successResponse(true);
   });
@@ -1851,11 +2316,16 @@ it.each(["notice", "status"])("reports a switched stream using %s", async (metho
 it("leaves streaming stopped when launching the new game fails", async () => {
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/session") return successResponse(true);
-    if (path === "/api/games") return {
-      ok: true, status: 200, json: async () => ({
-        games: [{ gameId: "game-2", title: "Other game", running: false }], more: false, streamGameId: "game-1",
-      }),
-    };
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-2", title: "Other game", running: false }],
+          more: false,
+          streamGameId: "game-1",
+        }),
+      };
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "stopped" }) };
     if (path === "/api/games/launch") return { ok: false, status: 504 };
     return successResponse(true);
@@ -1893,11 +2363,21 @@ it("shows which foreground check failed above the video", async () => {
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteApp />));
-    await act(async () => { button(container, "remote.connect").click(); });
+    await act(async () => {
+      button(container, "remote.connect").click();
+    });
     const video = container.querySelector("video")!;
-    for (const code of ["foreground_request_denied", "foreground_activation_timeout", "foreground_lost",
-      "foreground_mouse_busy", "foreground_cursor_unavailable", "foreground_input_failed"]) {
-      await act(async () => { callbacks.onInputResult({ ok: false, error: code }); });
+    for (const code of [
+      "foreground_request_denied",
+      "foreground_activation_timeout",
+      "foreground_lost",
+      "foreground_mouse_busy",
+      "foreground_cursor_unavailable",
+      "foreground_input_failed",
+    ]) {
+      await act(async () => {
+        callbacks.onInputResult({ ok: false, error: code });
+      });
       const alert = container.querySelector('[role="alert"]')!;
       expect(alert.textContent).toBe(`remote.inputError: remote.focusErrors.${code}`);
       expect(alert.compareDocumentPosition(video) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -1915,7 +2395,11 @@ it("shows stream statistics and measured presentation fps", async () => {
   let callbacks!: RemoteConnectionEvents;
   mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
     callbacks = events;
-    return { sendInput: vi.fn(), close: vi.fn(), getReceivedStats: vi.fn().mockResolvedValue({ samples: [], remoteAddress: null }) };
+    return {
+      sendInput: vi.fn(),
+      close: vi.fn(),
+      getReceivedStats: vi.fn().mockResolvedValue({ samples: [], remoteAddress: null }),
+    };
   });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
@@ -1927,7 +2411,10 @@ it("shows stream statistics and measured presentation fps", async () => {
     await act(async () => callbacks.onConnectionState("connected"));
     const video = container.querySelector("video")!;
     let frameCallback!: VideoFrameRequestCallback;
-    const request = vi.fn((callback: VideoFrameRequestCallback) => { frameCallback = callback; return 42; });
+    const request = vi.fn((callback: VideoFrameRequestCallback) => {
+      frameCallback = callback;
+      return 42;
+    });
     const cancel = vi.fn();
     Object.defineProperties(video, {
       videoWidth: { configurable: true, value: 1280 },
@@ -1941,11 +2428,17 @@ it("shows stream statistics and measured presentation fps", async () => {
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("1280 × 720");
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("remote.videoInfoWaiting");
     frameCallback(performance.now(), { presentedFrames: 100 } as VideoFrameCallbackMetadata);
-    await act(async () => { vi.advanceTimersByTime(500); });
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
     frameCallback(performance.now(), { presentedFrames: 115 } as VideoFrameCallbackMetadata);
-    await act(async () => { vi.advanceTimersByTime(500); });
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("15.0 fps");
-    await act(async () => { vi.advanceTimersByTime(1000); });
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("0.0 fps");
     await act(async () => button(container, "remote.hideStreamStats").click());
     expect(container.querySelector(".remote-stream-stats")).toBeNull();
@@ -1965,7 +2458,11 @@ it("indicates when presentation fps is unavailable and clears stale info on disc
   let callbacks!: RemoteConnectionEvents;
   mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
     callbacks = events;
-    return { sendInput: vi.fn(), close: vi.fn(), getReceivedStats: vi.fn().mockResolvedValue({ samples: [], remoteAddress: null }) };
+    return {
+      sendInput: vi.fn(),
+      close: vi.fn(),
+      getReceivedStats: vi.fn().mockResolvedValue({ samples: [], remoteAddress: null }),
+    };
   });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
@@ -1998,10 +2495,17 @@ it("shows measured video and audio bitrates and reports stats failures", async (
   vi.stubGlobal("MediaStream", FakeMediaStream);
   vi.spyOn(console, "error").mockImplementation(() => {});
   const samples = [
-    [{ id: "v", kind: "video", bytes: 1000, timestamp: 1000 }, { id: "a", kind: "audio", bytes: 100, timestamp: 1000 }],
-    [{ id: "v", kind: "video", bytes: 501000, timestamp: 2000 }, { id: "a", kind: "audio", bytes: 16100, timestamp: 2000 }],
+    [
+      { id: "v", kind: "video", bytes: 1000, timestamp: 1000 },
+      { id: "a", kind: "audio", bytes: 100, timestamp: 1000 },
+    ],
+    [
+      { id: "v", kind: "video", bytes: 501000, timestamp: 2000 },
+      { id: "a", kind: "audio", bytes: 16100, timestamp: 2000 },
+    ],
   ];
-  const getReceivedStats = vi.fn()
+  const getReceivedStats = vi
+    .fn()
     .mockResolvedValueOnce({ samples: samples[0], remoteAddress: "192.168.1.10" })
     .mockResolvedValueOnce({ samples: samples[1], remoteAddress: "100.101.102.103" })
     .mockRejectedValueOnce(new Error("stats unavailable"))
@@ -2023,22 +2527,32 @@ it("shows measured video and audio bitrates and reports stats failures", async (
     vi.useFakeTimers();
     await act(async () => button(container, "remote.showStreamStats").click());
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("192.168.1.10");
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("4.00 Mbps");
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("128.0 kbps");
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("100.101.102.103");
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("remote.streamStatsError");
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
     expect(container.querySelector(".remote-stream-stats")?.textContent).not.toContain("remote.streamStatsError");
     expect(container.querySelector(".remote-stream-stats")?.textContent).not.toContain("4.00 Mbps");
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("remote.remoteAddressUnavailable");
     expect(container.querySelector(".remote-stream-stats")?.textContent).not.toContain("100.101.102.103");
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("4.00 Mbps");
     await act(async () => button(container, "remote.hideStreamStats").click());
     const calls = getReceivedStats.mock.calls.length;
-    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
     expect(getReceivedStats).toHaveBeenCalledTimes(calls);
   } finally {
     await act(async () => root.unmount());
@@ -2061,7 +2575,9 @@ it("clears an input error only after a successful positional operation", async (
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.openStream").click());
-    await act(async () => callbacks.onInputResult({ ok: false, error: "The selected game window is covered at the input position" }));
+    await act(async () =>
+      callbacks.onInputResult({ ok: false, error: "The selected game window is covered at the input position" }),
+    );
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("The selected game window is covered");
     await act(async () => callbacks.onInputResult({ ok: true, error: null, action: "up" }));
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("The selected game window is covered");
@@ -2074,8 +2590,10 @@ it("clears an input error only after a successful positional operation", async (
 });
 
 it("keeps unrelated errors when input recovers", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (path: string) =>
-    path === "/api/game/exit/prepare" ? { ok: false, status: 500 } : successResponse()));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => (path === "/api/game/exit/prepare" ? { ok: false, status: 500 } : successResponse())),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   vi.spyOn(console, "error").mockImplementation(() => {});
   let callbacks!: RemoteConnectionEvents;
@@ -2090,11 +2608,15 @@ it("keeps unrelated errors when input recovers", async () => {
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.openStream").click());
-    await act(async () => callbacks.onInputResult({ ok: false, error: "The selected game window is covered at the input position" }));
+    await act(async () =>
+      callbacks.onInputResult({ ok: false, error: "The selected game window is covered at the input position" }),
+    );
     await act(async () => button(container, "remote.exitGame").click());
     expect(container.querySelectorAll('[role="alert"]')).toHaveLength(2);
     await act(async () => callbacks.onInputResult({ ok: true, error: null, action: "move" }));
-    expect([...container.querySelectorAll('[role="alert"]')].map((item) => item.textContent)).toEqual(["remote.gameExitError"]);
+    expect([...container.querySelectorAll('[role="alert"]')].map((item) => item.textContent)).toEqual([
+      "remote.gameExitError",
+    ]);
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -2145,7 +2667,9 @@ it("sends text and editing keys from the text input panel only while controlling
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
     expect(button(container, "remote.textInput").disabled).toBe(true);
-    await act(async () => { callbacks.onInputState(true); });
+    await act(async () => {
+      callbacks.onInputState(true);
+    });
     const panel = () => container.querySelector<HTMLFormElement>(".remote-text-panel");
     await act(async () => button(container, "remote.textInput").click());
     const input = panel()!.querySelector<HTMLInputElement>("input[type=text]")!;
@@ -2155,7 +2679,8 @@ it("sends text and editing keys from the text input panel only while controlling
       button(container, "remote.editKeyNames.left").click();
     });
     expect(sendInput.mock.calls.map(([value]) => value)).toEqual([
-      { action: "key", key: "backspace" }, { action: "key", key: "left" },
+      { action: "key", key: "backspace" },
+      { action: "key", key: "left" },
     ]);
     sendInput.mockClear();
     await act(async () => change(input, "あ\nb😀"));
@@ -2163,7 +2688,13 @@ it("sends text and editing keys from the text input panel only while controlling
     expect(sendInput).toHaveBeenCalledWith({ action: "text", text: "あb😀" }, 0);
     expect(panel()).not.toBeNull();
     expect(input.value).toBe("");
-    const viewport = Object.assign(new EventTarget(), { width: 800, height: 300, offsetTop: 40, offsetLeft: 0, scale: 1 });
+    const viewport = Object.assign(new EventTarget(), {
+      width: 800,
+      height: 300,
+      offsetTop: 40,
+      offsetLeft: 0,
+      scale: 1,
+    });
     vi.stubGlobal("visualViewport", viewport);
     Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: 700 });
     const streamDisplay = container.querySelector<HTMLElement>(".remote-display")!;
@@ -2176,10 +2707,14 @@ it("sends text and editing keys from the text input panel only while controlling
       await act(async () => callbacks.onInputResult({ ok: false, error: "Not focused" }));
       expect(streamDisplay.querySelector(".remote-display-error")?.textContent).toBe("remote.inputError: Not focused");
       viewport.height = 650;
-      await act(async () => { viewport.dispatchEvent(new Event("resize")); });
+      await act(async () => {
+        viewport.dispatchEvent(new Event("resize"));
+      });
       expect(streamDisplay.classList.contains("keyboard")).toBe(false);
       viewport.height = 300;
-      await act(async () => { viewport.dispatchEvent(new Event("resize")); });
+      await act(async () => {
+        viewport.dispatchEvent(new Event("resize"));
+      });
       expect(streamDisplay.classList.contains("keyboard")).toBe(true);
       await act(async () => button(container, "remote.closeTextInput").click());
       expect(streamDisplay.classList.contains("keyboard")).toBe(false);
@@ -2192,7 +2727,9 @@ it("sends text and editing keys from the text input panel only while controlling
     expect(panel()).toBeNull();
     await act(async () => button(container, "remote.textInput").click());
     expect(panel()).not.toBeNull();
-    await act(async () => { callbacks.onInputState(false); });
+    await act(async () => {
+      callbacks.onInputState(false);
+    });
     expect(panel()).toBeNull();
     expect(button(container, "remote.textInput").disabled).toBe(true);
     expect(sendInput).toHaveBeenCalledTimes(1);
@@ -2218,35 +2755,62 @@ it("blocks input until a dialog image is displayed and restores game coordinates
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { callbacks.onInputState(true); });
+    await act(async () => {
+      callbacks.onInputState(true);
+    });
     const video = container.querySelector("video")!;
     const media = video.srcObject;
     Object.defineProperties(video, {
-      videoWidth: { value: 100 }, videoHeight: { value: 100 },
+      videoWidth: { value: 100 },
+      videoHeight: { value: 100 },
       setPointerCapture: { value: vi.fn() },
       getBoundingClientRect: { value: () => ({ left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 }) },
     });
-    await act(async () => { pointer(video, "pointerdown", 10, 50, 50, "mouse"); });
+    await act(async () => {
+      pointer(video, "pointerdown", 10, 50, 50, "mouse");
+    });
     expect(sendInput).toHaveBeenLastCalledWith({ action: "down", x: 0.5, y: 0.5 }, 0);
-    await act(async () => { callbacks.onDialog({ view: 1, status: "pending", image: null }); });
+    await act(async () => {
+      callbacks.onDialog({ view: 1, status: "pending", image: null });
+    });
     expect(sendInput).toHaveBeenLastCalledWith({ action: "up" }, 0);
     sendInput.mockClear();
-    await act(async () => { pointer(video, "pointerdown", 1, 50, 50); pointer(video, "pointerup", 1, 50, 50); });
+    await act(async () => {
+      pointer(video, "pointerdown", 1, 50, 50);
+      pointer(video, "pointerup", 1, 50, 50);
+    });
     expect(sendInput).not.toHaveBeenCalled();
-    await act(async () => { callbacks.onDialog({ view: 1, status: "image", image: "YQ==" }); });
+    await act(async () => {
+      callbacks.onDialog({ view: 1, status: "image", image: "YQ==" });
+    });
     const image = container.querySelector<HTMLImageElement>(".remote-dialog-overlay img")!;
     Object.defineProperties(image, { naturalWidth: { value: 200 }, naturalHeight: { value: 100 } });
-    await act(async () => { image.dispatchEvent(new Event("load")); });
-    await act(async () => { pointer(video, "pointerdown", 2, 75, 50); pointer(video, "pointerup", 2, 75, 50); });
+    await act(async () => {
+      image.dispatchEvent(new Event("load"));
+    });
+    await act(async () => {
+      pointer(video, "pointerdown", 2, 75, 50);
+      pointer(video, "pointerup", 2, 75, 50);
+    });
     expect(sendInput).toHaveBeenLastCalledWith({ action: "click", x: 0.75, y: 0.5 }, 1);
-    await act(async () => { callbacks.onDialog({ view: 1, status: "unavailable", image: null }); });
+    await act(async () => {
+      callbacks.onDialog({ view: 1, status: "unavailable", image: null });
+    });
     expect(container.textContent).toContain("remote.dialogUnavailable");
     sendInput.mockClear();
-    await act(async () => { pointer(video, "pointerdown", 4, 50, 50); pointer(video, "pointerup", 4, 50, 50); });
+    await act(async () => {
+      pointer(video, "pointerdown", 4, 50, 50);
+      pointer(video, "pointerup", 4, 50, 50);
+    });
     expect(sendInput).not.toHaveBeenCalled();
-    await act(async () => { callbacks.onDialog({ view: 2, status: "game", image: null }); });
+    await act(async () => {
+      callbacks.onDialog({ view: 2, status: "game", image: null });
+    });
     expect(container.querySelector(".remote-dialog-overlay")).toBeNull();
-    await act(async () => { pointer(video, "pointerdown", 3, 50, 50); pointer(video, "pointerup", 3, 50, 50); });
+    await act(async () => {
+      pointer(video, "pointerdown", 3, 50, 50);
+      pointer(video, "pointerup", 3, 50, 50);
+    });
     expect(sendInput).toHaveBeenLastCalledWith({ action: "click", x: 0.5, y: 0.5 }, 2);
     expect(video.srcObject).toBe(media);
   } finally {
@@ -2271,7 +2835,9 @@ it("expands the existing video and restores controls on three-finger input", asy
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { callbacks.onInputState(true); });
+    await act(async () => {
+      callbacks.onInputState(true);
+    });
     const video = container.querySelector("video")!;
     const media = video.srcObject;
     Object.defineProperties(video, {
@@ -2317,15 +2883,35 @@ it("fits browser expansion to the visible viewport while zoomed and removes the 
     await act(async () => button(container, "remote.connect").click());
     const display = container.querySelector<HTMLDivElement>(".remote-display")!;
     await act(async () => button(container, "remote.expand").click());
-    expect([display.style.left, display.style.top, display.style.width, display.style.height])
-      .toEqual(["45px", "80px", "200px", "350px"]);
+    expect([display.style.left, display.style.top, display.style.width, display.style.height]).toEqual([
+      "45px",
+      "80px",
+      "200px",
+      "350px",
+    ]);
     Object.assign(viewport, { offsetLeft: 15, offsetTop: 20, width: 350, height: 200 });
-    await act(async () => { viewport.dispatchEvent(new Event("resize")); viewport.dispatchEvent(new Event("scroll")); });
-    expect([display.style.left, display.style.top, display.style.width, display.style.height])
-      .toEqual(["15px", "20px", "350px", "200px"]);
-    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
-    expect([display.style.left, display.style.top, display.style.width, display.style.height]).toEqual(["", "", "", ""]);
-    await act(async () => { viewport.dispatchEvent(new Event("resize")); });
+    await act(async () => {
+      viewport.dispatchEvent(new Event("resize"));
+      viewport.dispatchEvent(new Event("scroll"));
+    });
+    expect([display.style.left, display.style.top, display.style.width, display.style.height]).toEqual([
+      "15px",
+      "20px",
+      "350px",
+      "200px",
+    ]);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect([display.style.left, display.style.top, display.style.width, display.style.height]).toEqual([
+      "",
+      "",
+      "",
+      "",
+    ]);
+    await act(async () => {
+      viewport.dispatchEvent(new Event("resize"));
+    });
     expect(display.style.width).toBe("");
   } finally {
     await act(async () => root.unmount());
@@ -2349,7 +2935,9 @@ it("maps horizontal and vertical black bars to the center only when enabled", as
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { callbacks.onInputState(true); });
+    await act(async () => {
+      callbacks.onInputState(true);
+    });
     const video = container.querySelector("video")!;
     let box = { left: 0, top: 0, right: 200, bottom: 100, width: 200, height: 100 };
     Object.defineProperties(video, {
@@ -2358,13 +2946,21 @@ it("maps horizontal and vertical black bars to the center only when enabled", as
       setPointerCapture: { value: vi.fn() },
       getBoundingClientRect: { value: () => box },
     });
-    const option = [...container.querySelectorAll("label")].find((label) => label.textContent === "remote.blackBarClick")!.querySelector<HTMLInputElement>("input")!;
+    const option = [...container.querySelectorAll("label")]
+      .find((label) => label.textContent === "remote.blackBarClick")!
+      .querySelector<HTMLInputElement>("input")!;
     expect(option.checked).toBe(true);
-    await act(async () => { pointer(video, "pointerdown", 1, 10, 50); pointer(video, "pointerup", 1, 10, 50); });
+    await act(async () => {
+      pointer(video, "pointerdown", 1, 10, 50);
+      pointer(video, "pointerup", 1, 10, 50);
+    });
     expect(sendInput).toHaveBeenCalledWith({ action: "click", x: 0.5, y: 0.5 }, 0);
     sendInput.mockClear();
     await act(async () => option.click());
-    await act(async () => { pointer(video, "pointerdown", 1, 10, 50); pointer(video, "pointerup", 1, 10, 50); });
+    await act(async () => {
+      pointer(video, "pointerdown", 1, 10, 50);
+      pointer(video, "pointerup", 1, 10, 50);
+    });
     expect(sendInput).not.toHaveBeenCalled();
     await act(async () => option.click());
     await act(async () => {
@@ -2392,14 +2988,27 @@ it("maps horizontal and vertical black bars to the center only when enabled", as
       { action: "click", x: 0.5, y: 0.25 },
     ]);
     vi.useFakeTimers();
-    await act(async () => { pointer(video, "pointerdown", 8, 50, 10); vi.advanceTimersByTime(600); pointer(video, "pointerup", 8, 50, 10); });
+    await act(async () => {
+      pointer(video, "pointerdown", 8, 50, 10);
+      vi.advanceTimersByTime(600);
+      pointer(video, "pointerup", 8, 50, 10);
+    });
     expect(sendInput).toHaveBeenLastCalledWith({ action: "right", x: 0.5, y: 0.5 }, 0);
     expect(sendInput).toHaveBeenCalledTimes(6);
-    await act(async () => { pointer(video, "pointerdown", 9, 50, 10); pointer(video, "pointermove", 9, 50, 45); pointer(video, "pointerup", 9, 50, 45); });
+    await act(async () => {
+      pointer(video, "pointerdown", 9, 50, 10);
+      pointer(video, "pointermove", 9, 50, 45);
+      pointer(video, "pointerup", 9, 50, 45);
+    });
     expect(sendInput).toHaveBeenLastCalledWith({ action: "scroll", x: 0.5, y: 0.5, delta: 120 }, 0);
     expect(sendInput).toHaveBeenCalledTimes(7);
     await act(async () => option.click());
-    await act(async () => { pointer(video, "pointerdown", 10, 50, 10); vi.advanceTimersByTime(600); pointer(video, "pointermove", 10, 50, 45); pointer(video, "pointerup", 10, 50, 45); });
+    await act(async () => {
+      pointer(video, "pointerdown", 10, 50, 10);
+      vi.advanceTimersByTime(600);
+      pointer(video, "pointermove", 10, 50, 45);
+      pointer(video, "pointerup", 10, 50, 45);
+    });
     expect(sendInput).toHaveBeenCalledTimes(7);
   } finally {
     await act(async () => root.unmount());
@@ -2423,7 +3032,9 @@ it("routes black-bar mouse right-clicks and wheel input only when enabled", asyn
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { callbacks.onInputState(true); });
+    await act(async () => {
+      callbacks.onInputState(true);
+    });
     const video = container.querySelector("video")!;
     let box = { left: 0, top: 0, right: 200, bottom: 100, width: 200, height: 100 };
     Object.defineProperties(video, {
@@ -2437,7 +3048,9 @@ it("routes black-bar mouse right-clicks and wheel input only when enabled", asyn
       video.dispatchEvent(event);
       return event;
     };
-    const option = [...container.querySelectorAll("label")].find((label) => label.textContent === "remote.blackBarClick")!.querySelector<HTMLInputElement>("input")!;
+    const option = [...container.querySelectorAll("label")]
+      .find((label) => label.textContent === "remote.blackBarClick")!
+      .querySelector<HTMLInputElement>("input")!;
     await act(async () => option.click());
     let disabledWheel!: WheelEvent;
     await act(async () => {
@@ -2489,7 +3102,9 @@ it("independently reverses wheel and swipe scrolling in the video and black bars
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { callbacks.onInputState(true); });
+    await act(async () => {
+      callbacks.onInputState(true);
+    });
     const video = container.querySelector("video")!;
     Object.defineProperties(video, {
       videoWidth: { value: 100 },
@@ -2497,21 +3112,32 @@ it("independently reverses wheel and swipe scrolling in the video and black bars
       setPointerCapture: { value: vi.fn() },
       getBoundingClientRect: { value: () => ({ left: 0, top: 0, right: 200, bottom: 100, width: 200, height: 100 }) },
     });
-    const option = (key: string) => [...container.querySelectorAll("label")]
-      .find((label) => label.textContent === key)!.querySelector<HTMLInputElement>("input")!;
+    const option = (key: string) =>
+      [...container.querySelectorAll("label")]
+        .find((label) => label.textContent === key)!
+        .querySelector<HTMLInputElement>("input")!;
     const wheelOption = option("remote.reverseWheel");
     const swipeOption = option("remote.reverseSwipe");
     expect(wheelOption.checked).toBe(false);
     expect(swipeOption.checked).toBe(false);
 
-    for (const [reverseWheel, reverseSwipe] of [[false, false], [true, false], [true, true], [false, true]]) {
+    for (const [reverseWheel, reverseSwipe] of [
+      [false, false],
+      [true, false],
+      [true, true],
+      [false, true],
+    ]) {
       if (wheelOption.checked !== reverseWheel) await act(async () => wheelOption.click());
       if (swipeOption.checked !== reverseSwipe) await act(async () => swipeOption.click());
       sendInput.mockClear();
       await act(async () => {
         for (const x of [75, 10]) {
-          video.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: x, clientY: 50, deltaY: 1 }));
-          video.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: x, clientY: 50, deltaY: -1 }));
+          video.dispatchEvent(
+            new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: x, clientY: 50, deltaY: 1 }),
+          );
+          video.dispatchEvent(
+            new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: x, clientY: 50, deltaY: -1 }),
+          );
           pointer(video, "pointerdown", 1, x, 25);
           pointer(video, "pointermove", 1, x, 65);
           pointer(video, "pointermove", 1, x, 25);
@@ -2542,7 +3168,8 @@ it.each([
   ["remote.forceExitGame", "/api/game/exit/terminate", "remote.gameTerminated"],
 ])("confirms game exit before %s", async (choice, path, notice) => {
   const fetchMock = vi.fn(async (url: string) => {
-    if (url === "/api/game/exit/prepare") return { ok: true, status: 200, json: async () => ({ targetId: "target-1", title: "Test game" }) };
+    if (url === "/api/game/exit/prepare")
+      return { ok: true, status: 200, json: async () => ({ targetId: "target-1", title: "Test game" }) };
     return successResponse();
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -2571,11 +3198,16 @@ it.each([
 });
 
 it("reports a changed game exit target without retrying", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    if (url === "/api/game/exit/prepare") return { ok: true, status: 200, json: async () => ({ targetId: "old-target", title: "Test game" }) };
-    if (url === "/api/game/exit/terminate") return { ok: false, status: 409, json: async () => ({ error: "game_target_changed" }) };
-    return successResponse();
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url === "/api/game/exit/prepare")
+        return { ok: true, status: 200, json: async () => ({ targetId: "old-target", title: "Test game" }) };
+      if (url === "/api/game/exit/terminate")
+        return { ok: false, status: 409, json: async () => ({ error: "game_target_changed" }) };
+      return successResponse();
+    }),
+  );
   vi.spyOn(console, "error").mockImplementation(() => {});
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
@@ -2609,7 +3241,9 @@ it("sends mouse hover only when enabled and controlling the video", async () => 
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { callbacks.onInputState(true); });
+    await act(async () => {
+      callbacks.onInputState(true);
+    });
     const video = container.querySelector("video")!;
     Object.defineProperties(video, {
       videoWidth: { value: 100 },
@@ -2617,13 +3251,18 @@ it("sends mouse hover only when enabled and controlling the video", async () => 
       setPointerCapture: { value: vi.fn() },
       getBoundingClientRect: { value: () => ({ left: 0, top: 0, right: 200, bottom: 100, width: 200, height: 100 }) },
     });
-    const option = [...container.querySelectorAll("label")].find((label) => label.textContent === "remote.mouseHover")!
+    const option = [...container.querySelectorAll("label")]
+      .find((label) => label.textContent === "remote.mouseHover")!
       .querySelector<HTMLInputElement>("input")!;
     expect(option.checked).toBe(true);
-    await act(async () => { pointer(video, "pointermove", 1, 100, 50, "mouse"); });
+    await act(async () => {
+      pointer(video, "pointermove", 1, 100, 50, "mouse");
+    });
     expect(sendInput).toHaveBeenCalledWith({ action: "move", x: 0.5, y: 0.5 }, 0);
     await act(async () => option.click());
-    await act(async () => { pointer(video, "pointermove", 1, 100, 50, "mouse"); });
+    await act(async () => {
+      pointer(video, "pointermove", 1, 100, 50, "mouse");
+    });
     expect(sendInput).toHaveBeenCalledTimes(1);
     await act(async () => option.click());
     await act(async () => {
@@ -2636,10 +3275,19 @@ it("sends mouse hover only when enabled and controlling the video", async () => 
       { action: "move", x: 0.5, y: 0.5 },
       { action: "move", x: 0.25, y: 0.25 },
     ]);
-    await act(async () => { callbacks.onInputState(false); });
-    await act(async () => { pointer(video, "pointermove", 1, 100, 50, "mouse"); });
-    await act(async () => { callbacks.onInputState(true); option.click(); });
-    await act(async () => { pointer(video, "pointermove", 1, 100, 50, "mouse"); });
+    await act(async () => {
+      callbacks.onInputState(false);
+    });
+    await act(async () => {
+      pointer(video, "pointermove", 1, 100, 50, "mouse");
+    });
+    await act(async () => {
+      callbacks.onInputState(true);
+      option.click();
+    });
+    await act(async () => {
+      pointer(video, "pointermove", 1, 100, 50, "mouse");
+    });
     expect(sendInput).toHaveBeenCalledTimes(2);
   } finally {
     await act(async () => root.unmount());
@@ -2663,12 +3311,16 @@ it("disables the fullscreen button on iOS while connected", async () => {
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { callbacks.onConnectionState("connected"); });
+    await act(async () => {
+      callbacks.onConnectionState("connected");
+    });
     expect(button(container, "remote.fullscreen").disabled).toBe(true);
     expect(button(container, "remote.expand").disabled).toBe(false);
-    expect(container.querySelector(".remote-stream-hints")?.textContent).toContain("remote.controlsGuide.fullscreenUnsupported");
-   } finally {
-     await act(async () => root.unmount());
+    expect(container.querySelector(".remote-stream-hints")?.textContent).toContain(
+      "remote.controlsGuide.fullscreenUnsupported",
+    );
+  } finally {
+    await act(async () => root.unmount());
     container.remove();
   }
 });
@@ -2688,7 +3340,8 @@ it("supports fullscreen and exits without reconnecting", async () => {
   let fullscreen: Element | null = null;
   Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fullscreen });
   Object.defineProperty(document, "exitFullscreen", {
-    configurable: true, value: vi.fn(async () => {
+    configurable: true,
+    value: vi.fn(async () => {
       fullscreen = null;
       document.dispatchEvent(new Event("fullscreenchange"));
     }),
@@ -2696,7 +3349,9 @@ it("supports fullscreen and exits without reconnecting", async () => {
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { callbacks.onConnectionState("connected"); });
+    await act(async () => {
+      callbacks.onConnectionState("connected");
+    });
     const video = container.querySelector("video")!;
     const media = video.srcObject;
     const display = video.closest(".remote-display")!;
@@ -2709,7 +3364,9 @@ it("supports fullscreen and exits without reconnecting", async () => {
     await act(async () => button(container, "remote.fullscreen").click());
     expect(fullscreen).toBe(display);
     expect(container.querySelector("[inert]")).not.toBeNull();
-    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
     expect(fullscreen).toBeNull();
     expect(container.querySelector("[inert]")).toBeNull();
     expect(video.srcObject).toBe(media);
@@ -2737,12 +3394,16 @@ it("reports when fullscreen is unavailable and restores an expanded view after d
   try {
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { callbacks.onConnectionState("connected"); });
+    await act(async () => {
+      callbacks.onConnectionState("connected");
+    });
     await act(async () => button(container, "remote.fullscreen").click());
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.fullscreenUnavailable");
     await act(async () => button(container, "remote.expand").click());
     expect(container.querySelector(".remote-display.expanded")).not.toBeNull();
-    await act(async () => { callbacks.onConnectionState("closed"); });
+    await act(async () => {
+      callbacks.onConnectionState("closed");
+    });
     expect(container.querySelector(".remote-display.expanded")).toBeNull();
     expect(container.querySelector("[inert]")).toBeNull();
   } finally {
@@ -2766,7 +3427,9 @@ it("reports a rejected fullscreen request and supports middle-button hold to exi
     await act(async () => button(container, "remote.connect").click());
     const video = container.querySelector("video")!;
     Object.defineProperty(video, "setPointerCapture", { value: vi.fn() });
-    Object.defineProperty(video.closest(".remote-display")!, "requestFullscreen", { value: vi.fn().mockRejectedValue(new Error("denied")) });
+    Object.defineProperty(video.closest(".remote-display")!, "requestFullscreen", {
+      value: vi.fn().mockRejectedValue(new Error("denied")),
+    });
     await act(async () => button(container, "remote.fullscreen").click());
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.fullscreenError");
     await act(async () => button(container, "remote.expand").click());
@@ -2799,7 +3462,8 @@ it("exits fullscreen if a pending request completes after disconnect", async () 
   let finishRequest!: () => void;
   Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fullscreen });
   Object.defineProperty(document, "exitFullscreen", {
-    configurable: true, value: vi.fn(async () => {
+    configurable: true,
+    value: vi.fn(async () => {
       fullscreen = null;
       document.dispatchEvent(new Event("fullscreenchange"));
     }),
@@ -2808,15 +3472,20 @@ it("exits fullscreen if a pending request completes after disconnect", async () 
     await act(async () => root.render(<RemoteApp />));
     await act(async () => button(container, "remote.connect").click());
     const display = container.querySelector(".remote-display")!;
-    Object.defineProperty(display, "requestFullscreen", { value: () => new Promise<void>((resolve) => {
-      finishRequest = () => {
-        fullscreen = display;
-        document.dispatchEvent(new Event("fullscreenchange"));
-        resolve();
-      };
-    }) });
+    Object.defineProperty(display, "requestFullscreen", {
+      value: () =>
+        new Promise<void>((resolve) => {
+          finishRequest = () => {
+            fullscreen = display;
+            document.dispatchEvent(new Event("fullscreenchange"));
+            resolve();
+          };
+        }),
+    });
     await act(async () => button(container, "remote.fullscreen").click());
-    await act(async () => { callbacks.onConnectionState("closed"); });
+    await act(async () => {
+      callbacks.onConnectionState("closed");
+    });
     await act(async () => finishRequest());
     expect(fullscreen).toBeNull();
     expect(container.querySelector("[inert]")).toBeNull();
@@ -2829,9 +3498,9 @@ it("exits fullscreen if a pending request completes after disconnect", async () 
 });
 
 it("registers a device, connects and sends only valid single-pointer taps", async () => {
-  const fetchMock = vi.fn(async (path: string) => path === "/api/session"
-    ? { ok: false, status: 401 }
-    : successResponse());
+  const fetchMock = vi.fn(async (path: string) =>
+    path === "/api/session" ? { ok: false, status: 401 } : successResponse(),
+  );
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("MediaStream", FakeMediaStream);
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -2852,11 +3521,18 @@ it("registers a device, connects and sends only valid single-pointer taps", asyn
       change(name, "Phone");
       change(pin, "123456");
     });
-    await act(async () => { container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
-    expect(fetchMock).toHaveBeenCalledWith("/api/pair", expect.objectContaining({
-      body: '{"pin":"123456","name":"Phone"}',
-    }));
-    await act(async () => { button(container, "remote.connect").click(); });
+    await act(async () => {
+      container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/pair",
+      expect.objectContaining({
+        body: '{"pin":"123456","name":"Phone"}',
+      }),
+    );
+    await act(async () => {
+      button(container, "remote.connect").click();
+    });
     await act(async () => {
       callbacks.onConnectionState("connected");
       callbacks.onInputState(true);
@@ -2889,11 +3565,22 @@ it("registers a device, connects and sends only valid single-pointer taps", asyn
     ]);
     let rejectPlay!: (reason: Error) => void;
     Object.defineProperty(video, "play", {
-      value: vi.fn(() => new Promise<void>((_, reject) => { rejectPlay = reject; })),
+      value: vi.fn(
+        () =>
+          new Promise<void>((_, reject) => {
+            rejectPlay = reject;
+          }),
+      ),
     });
-    await act(async () => { callbacks.onTrack({} as MediaStreamTrack); });
-    await act(async () => { button(container, "remote.disconnect").click(); });
-    await act(async () => { rejectPlay(new Error("Playback aborted")); });
+    await act(async () => {
+      callbacks.onTrack({} as MediaStreamTrack);
+    });
+    await act(async () => {
+      button(container, "remote.disconnect").click();
+    });
+    await act(async () => {
+      rejectPlay(new Error("Playback aborted"));
+    });
     expect(close).toHaveBeenCalledOnce();
     expect(container.querySelector('[role="alert"]')).toBeNull();
   } finally {
@@ -2903,9 +3590,10 @@ it("registers a device, connects and sends only valid single-pointer taps", asyn
 });
 
 it("surfaces registration errors and permits retry", async () => {
-  vi.stubGlobal("fetch", vi.fn()
-    .mockResolvedValueOnce({ ok: false, status: 503 })
-    .mockResolvedValueOnce({ ok: false, status: 401 }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValueOnce({ ok: false, status: 503 }).mockResolvedValueOnce({ ok: false, status: 401 }),
+  );
   vi.spyOn(console, "error").mockImplementation(() => {});
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
@@ -2914,7 +3602,9 @@ it("surfaces registration errors and permits retry", async () => {
   try {
     await act(async () => root.render(<RemoteApp />));
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.sessionError");
-    await act(async () => { button(container, "remote.retry").click(); });
+    await act(async () => {
+      button(container, "remote.retry").click();
+    });
     expect(container.querySelector("form")).not.toBeNull();
     expect(container.querySelector('[role="alert"]')).toBeNull();
   } finally {
@@ -2939,7 +3629,9 @@ it("releases an active drag on focus loss or input rejection", async () => {
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteApp />));
-    await act(async () => { button(container, "remote.connect").click(); });
+    await act(async () => {
+      button(container, "remote.connect").click();
+    });
     await act(async () => {
       callbacks.onConnectionState("connected");
       callbacks.onInputState(true);
@@ -2969,7 +3661,9 @@ it("releases an active drag on focus loss or input rejection", async () => {
     expect(alert.compareDocumentPosition(video) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(video.nextElementSibling).toBeNull();
     const wheel = new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 50, clientY: 50, deltaY: 1 });
-    await act(async () => { video.dispatchEvent(wheel); });
+    await act(async () => {
+      video.dispatchEvent(wheel);
+    });
     expect(wheel.defaultPrevented).toBe(true);
     expect(sendInput).toHaveBeenLastCalledWith({ action: "scroll", x: 0.5, y: 0.5, delta: -120 }, 0);
   } finally {
@@ -2983,9 +3677,12 @@ it("closes the connection if sending input fails during a drag", async () => {
   vi.stubGlobal("MediaStream", FakeMediaStream);
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   let callbacks!: RemoteConnectionEvents;
-  const sendInput = vi.fn()
+  const sendInput = vi
+    .fn()
     .mockImplementationOnce(() => {})
-    .mockImplementationOnce(() => { throw new Error("Input channel is congested"); });
+    .mockImplementationOnce(() => {
+      throw new Error("Input channel is congested");
+    });
   const close = vi.fn(() => {
     callbacks.onInputState(false);
     callbacks.onConnectionState("closed");
@@ -2999,8 +3696,12 @@ it("closes the connection if sending input fails during a drag", async () => {
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteApp />));
-    await act(async () => { button(container, "remote.connect").click(); });
-    await act(async () => { callbacks.onInputState(true); });
+    await act(async () => {
+      button(container, "remote.connect").click();
+    });
+    await act(async () => {
+      callbacks.onInputState(true);
+    });
     const video = container.querySelector("video")!;
     Object.defineProperties(video, {
       videoWidth: { value: 100 },
@@ -3024,10 +3725,13 @@ it("closes the connection if sending input fails during a drag", async () => {
 
 it("allows pairing without presenting unavailable streaming controls", async () => {
   let paired = false;
-  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
-    if (path === "/api/pair") paired = true;
-    return path === "/api/session" && !paired ? { ok: false, status: 401 } : successResponse(false);
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === "/api/pair") paired = true;
+      return path === "/api/session" && !paired ? { ok: false, status: 401 } : successResponse(false);
+    }),
+  );
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -3035,14 +3739,21 @@ it("allows pairing without presenting unavailable streaming controls", async () 
   try {
     await act(async () => root.render(<RemoteApp />));
     const [name, pin] = container.querySelectorAll("input");
-    await act(async () => { change(name, "Phone"); change(pin, "123456"); });
-    await act(async () => { container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    await act(async () => {
+      change(name, "Phone");
+      change(pin, "123456");
+    });
+    await act(async () => {
+      container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
     expect(container.textContent).not.toContain("remote.pairingOnly");
     expect(container.querySelector('[aria-label="remote.openStream"]')).toBeNull();
     expect(container.querySelector(".remote-games")).not.toBeNull();
     expect(container.querySelector("video")).toBeNull();
     expect(mocks.connect).not.toHaveBeenCalled();
-    await act(async () => { button(container, "remote.reconnect").click(); });
+    await act(async () => {
+      button(container, "remote.reconnect").click();
+    });
     expect(container.textContent).not.toContain("remote.pairingOnly");
     expect(container.querySelector('[aria-label="remote.openStream"]')).toBeNull();
   } finally {
@@ -3071,12 +3782,15 @@ it("rejects a session response without stream availability", async () => {
 it("updates stream availability and disconnects when streaming stops or registration is revoked", async () => {
   vi.useFakeTimers();
   let sessionCalls = 0;
-  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
-    if (path !== "/api/session") return successResponse(false);
-    sessionCalls++;
-    if (sessionCalls === 4) return { ok: false, status: 401 };
-    return successResponse(sessionCalls === 2);
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path !== "/api/session") return successResponse(false);
+      sessionCalls++;
+      if (sessionCalls === 4) return { ok: false, status: 401 };
+      return successResponse(sessionCalls === 2);
+    }),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   const close = vi.fn();
   mocks.connect.mockReturnValue({ sendInput: vi.fn(), close });
@@ -3088,15 +3802,25 @@ it("updates stream availability and disconnects when streaming stops or registra
     await act(async () => root.render(<RemoteApp />));
     expect(container.textContent).not.toContain("remote.pairingOnly");
     expect(container.querySelector('[aria-label="remote.openStream"]')).toBeNull();
-    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
-    expect(button(container, "remote.openStream").closest(".remote-header-actions")?.firstElementChild).toBe(button(container, "remote.openStream"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(button(container, "remote.openStream").closest(".remote-header-actions")?.firstElementChild).toBe(
+      button(container, "remote.openStream"),
+    );
     expect(button(container, "remote.connect")).not.toBeNull();
-    await act(async () => { button(container, "remote.connect").click(); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    await act(async () => {
+      button(container, "remote.connect").click();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
     expect(close).toHaveBeenCalledOnce();
     expect(container.querySelector("video")).toBeNull();
     expect(container.querySelector('[aria-label="remote.openStream"]')).toBeNull();
-    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
     expect(container.querySelector("form")).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
@@ -3111,9 +3835,10 @@ it.each([
 ] as const)("reports %s as a normal end even when signalling fails first", async (endReason, notice) => {
   vi.useFakeTimers();
   let closed = false;
-  vi.stubGlobal("fetch", vi.fn(async () => closed
-    ? successResponse(false, endReason)
-    : successResponse()));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => (closed ? successResponse(false, endReason) : successResponse())),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   let callbacks!: RemoteConnectionEvents;
   mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
@@ -3132,10 +3857,14 @@ it.each([
       callbacks.onError(new Error("Signalling connection failed"));
     });
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    await act(async () => { await vi.advanceTimersByTimeAsync(3200); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3200);
+    });
     expect(container.querySelector('[role="alert"]')).toBeNull();
     closed = true;
-    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
     expect(container.textContent).toContain(notice);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector("video")).toBeNull();
@@ -3147,7 +3876,10 @@ it.each([
 
 it("retains a connection error when the stream failed rather than the game window closing", async () => {
   let failed = false;
-  vi.stubGlobal("fetch", vi.fn(async () => failed ? successResponse(false, "failed") : successResponse()));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => (failed ? successResponse(false, "failed") : successResponse())),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   let callbacks!: RemoteConnectionEvents;
   mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
@@ -3166,7 +3898,9 @@ it("retains a connection error when the stream failed rather than the game windo
       callbacks.onConnectionState("closed");
       callbacks.onError(new Error("Signalling connection failed"));
     });
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.connectionError: Signalling connection failed");
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "remote.connectionError: Signalling connection failed",
+    );
     expect(container.textContent).not.toContain("remote.windowClosed");
   } finally {
     await act(async () => root.unmount());
@@ -3194,8 +3928,12 @@ it("reports a signalling error if the stream remains available", async () => {
       callbacks.onConnectionState("closed");
       callbacks.onError(new Error("Signalling connection failed"));
     });
-    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.connectionError: Signalling connection failed");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "remote.connectionError: Signalling connection failed",
+    );
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -3204,13 +3942,18 @@ it("reports a signalling error if the stream remains available", async () => {
 
 it("does not apply an old end status to a new connection", async () => {
   let finish!: (value: ReturnType<typeof successResponse>) => void;
-  const pending = new Promise<ReturnType<typeof successResponse>>((resolve) => { finish = resolve; });
+  const pending = new Promise<ReturnType<typeof successResponse>>((resolve) => {
+    finish = resolve;
+  });
   let sessionCalls = 0;
-  vi.stubGlobal("fetch", vi.fn((path: string) => {
-    if (path !== "/api/session") return Promise.resolve(successResponse());
-    sessionCalls++;
-    return sessionCalls === 1 ? Promise.resolve(successResponse()) : pending;
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((path: string) => {
+      if (path !== "/api/session") return Promise.resolve(successResponse());
+      sessionCalls++;
+      return sessionCalls === 1 ? Promise.resolve(successResponse()) : pending;
+    }),
+  );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   let callbacks!: RemoteConnectionEvents;
   const newClose = vi.fn();
@@ -3232,7 +3975,9 @@ it("does not apply an old end status to a new connection", async () => {
       callbacks.onError(new Error("Signalling connection failed"));
     });
     await act(async () => button(container, "remote.connect").click());
-    await act(async () => { finish(successResponse(false, "window_closed")); });
+    await act(async () => {
+      finish(successResponse(false, "window_closed"));
+    });
     expect(newClose).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain("remote.windowClosed");
     expect(container.querySelector('[role="alert"]')).toBeNull();
@@ -3245,12 +3990,15 @@ it("does not apply an old end status to a new connection", async () => {
 it("reports and retries a failed background session refresh", async () => {
   vi.useFakeTimers();
   let sessionCalls = 0;
-  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
-    if (path !== "/api/session") return successResponse(false);
-    sessionCalls++;
-    if (sessionCalls === 2) throw new Error("network");
-    return successResponse(sessionCalls > 2);
-  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path !== "/api/session") return successResponse(false);
+      sessionCalls++;
+      if (sessionCalls === 2) throw new Error("network");
+      return successResponse(sessionCalls > 2);
+    }),
+  );
   vi.spyOn(console, "error").mockImplementation(() => {});
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
@@ -3258,9 +4006,13 @@ it("reports and retries a failed background session refresh", async () => {
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteApp />));
-    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.sessionError");
-    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(button(container, "remote.connect")).not.toBeNull();
   } finally {

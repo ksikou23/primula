@@ -16,13 +16,21 @@ export function useGameLaunch(gameId: string) {
     } catch (reason) {
       console.error("Failed to launch or show game:", reason);
       setError(
-        reason === "running_check_error" ? "games.runningCheckError" :
-        reason === "focus_error" ? "games.focusError" :
-        reason === "launch_cancelled" ? "games.launchCancelled" :
-        reason === "launch_in_progress" ? "games.launchInProgress" :
-        reason === "sandboxie_disabled" ? "games.sandboxieDisabled" :
-        reason === "sandboxie_launch_error" ? "games.sandboxieLaunchError" :
-        reason === "not_found" ? "games.launchNotFound" : "games.launchError",
+        reason === "running_check_error"
+          ? "games.runningCheckError"
+          : reason === "focus_error"
+            ? "games.focusError"
+            : reason === "launch_cancelled"
+              ? "games.launchCancelled"
+              : reason === "launch_in_progress"
+                ? "games.launchInProgress"
+                : reason === "sandboxie_disabled"
+                  ? "games.sandboxieDisabled"
+                  : reason === "sandboxie_launch_error"
+                    ? "games.sandboxieLaunchError"
+                    : reason === "not_found"
+                      ? "games.launchNotFound"
+                      : "games.launchError",
       );
     } finally {
       busyRef.current = false;

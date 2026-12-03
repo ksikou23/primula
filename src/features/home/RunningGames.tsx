@@ -12,7 +12,11 @@ import { formatPlaytime, type PlaytimeStatus } from "../playtime/playtime";
 
 const displayRefreshInterval = 1000;
 
-export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => void }) {
+export function RunningGames({
+  onOpenGame,
+}: {
+  onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => void;
+}) {
   const { t } = useTranslation();
   const state = useRunningGamesSnapshot();
   const { playtime: settings } = useSettingsSnapshot();
@@ -34,9 +38,11 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, init
     let failed = false;
 
     function disconnect(stop: UnlistenFn) {
-      void Promise.resolve().then(stop).catch((error: unknown) => {
-        console.error("Failed to unsubscribe from running game thumbnail updates:", error);
-      });
+      void Promise.resolve()
+        .then(stop)
+        .catch((error: unknown) => {
+          console.error("Failed to unsubscribe from running game thumbnail updates:", error);
+        });
     }
 
     async function connect() {
@@ -127,8 +133,12 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, init
         ...current,
         [game.gameId]: {
           title: game.title ?? t("games.unknownTitle"),
-          message: error === "not_found" ? "games.launchNotFound" :
-            error === "launch_in_progress" ? "games.launchInProgress" : "games.focusError",
+          message:
+            error === "not_found"
+              ? "games.launchNotFound"
+              : error === "launch_in_progress"
+                ? "games.launchInProgress"
+                : "games.focusError",
         },
       }));
     } finally {
@@ -142,12 +152,23 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, init
       <h2 className="text-lg font-semibold">{t("home.runningGamesTitle")}</h2>
       {Object.entries(focusErrors).map(([gameId, error]) => (
         <div key={gameId} role="alert" className="flex items-center justify-between gap-4 text-sm text-destructive">
-          <span>{error.title}: {t(error.message)}</span>
-          <Button type="button" variant="outline" size="sm" onClick={() => setFocusErrors((current) => {
-            const next = { ...current };
-            delete next[gameId];
-            return next;
-          })}>{t("common.close")}</Button>
+          <span>
+            {error.title}: {t(error.message)}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              setFocusErrors((current) => {
+                const next = { ...current };
+                delete next[gameId];
+                return next;
+              })
+            }
+          >
+            {t("common.close")}
+          </Button>
         </div>
       ))}
       {state.status === "loading" ? (
@@ -156,47 +177,86 @@ export function RunningGames({ onOpenGame }: { onOpenGame: (gameId: string, init
         </p>
       ) : state.status === "error" ? (
         state.error !== "unsupported_platform" && !showRunningError ? (
-          <p role="status" className="text-sm text-muted-foreground">{t("home.runningGamesLoading")}</p>
-        ) : <div className="space-y-2">
-          <p role="alert" className="text-sm text-destructive">
-            {t(state.error === "unsupported_platform" ? "home.runningGamesUnsupported" : "home.runningGamesError")}
+          <p role="status" className="text-sm text-muted-foreground">
+            {t("home.runningGamesLoading")}
           </p>
-          {state.error !== "unsupported_platform" && <Button type="button" variant="outline" size="sm" onClick={() => { void refreshRunningGames(); setRetry((value) => value + 1); }}>{t("audio.retry")}</Button>}
-        </div>
+        ) : (
+          <div className="space-y-2">
+            <p role="alert" className="text-sm text-destructive">
+              {t(state.error === "unsupported_platform" ? "home.runningGamesUnsupported" : "home.runningGamesError")}
+            </p>
+            {state.error !== "unsupported_platform" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  void refreshRunningGames();
+                  setRetry((value) => value + 1);
+                }}
+              >
+                {t("audio.retry")}
+              </Button>
+            )}
+          </div>
+        )
       ) : (
         <>
           {showPlaytimeError && (
-            <p role="alert" className="text-sm text-destructive">{t("playtime.statusError")}</p>
+            <p role="alert" className="text-sm text-destructive">
+              {t("playtime.statusError")}
+            </p>
           )}
           {state.result.games.length > 0 ? (
             <ul className="space-y-2">
               {state.result.games.map((game) => {
                 const time = playtime?.games.find((item) => item.gameId === game.gameId);
                 return (
-                <li key={game.gameId} className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground">
-                  <GameThumbnail
-                    gameId={game.gameId}
-                    revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`}
-                    compact
-                  />
-                  <div className="min-w-0 flex-1">
-                    <button type="button" className="break-words text-left underline-offset-4 hover:underline focus-visible:underline"
-                      onClick={() => onOpenGame(game.gameId, {
-                        title: game.title, executablePath: game.executablePath, linkedId: game.linkedId, initialRunning: true,
-                      })}>{game.title ?? t("games.unknownTitle")}</button>
-                    {!playtimeError && (time && settings ? (
-                        <div className="mt-1 text-sm text-muted-foreground tabular-nums">
-                          <p>{t("playtime.total", { time: formatPlaytime(time.totalSeconds, settings, t) })}</p>
-                          <p>{t("playtime.session", { time: formatPlaytime(time.sessionSeconds, settings, t) })}</p>
-                        </div>
-                      ) : <p className="mt-1 text-sm text-muted-foreground">{t("playtime.loading")}</p>)}
-                  </div>
-                  <Button type="button" variant="outline" size="sm" disabled={focusing.has(game.gameId)}
-                    onClick={() => void showGame(game)}
-                    aria-label={t("home.showGame", { title: game.title ?? t("games.unknownTitle") })}>
-                    {t("home.showGameLabel")}
-                  </Button>
-                </li>
+                  <li
+                    key={game.gameId}
+                    className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground"
+                  >
+                    <GameThumbnail
+                      gameId={game.gameId}
+                      revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`}
+                      compact
+                    />
+                    <div className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        className="break-words text-left underline-offset-4 hover:underline focus-visible:underline"
+                        onClick={() =>
+                          onOpenGame(game.gameId, {
+                            title: game.title,
+                            executablePath: game.executablePath,
+                            linkedId: game.linkedId,
+                            initialRunning: true,
+                          })
+                        }
+                      >
+                        {game.title ?? t("games.unknownTitle")}
+                      </button>
+                      {!playtimeError &&
+                        (time && settings ? (
+                          <div className="mt-1 text-sm text-muted-foreground tabular-nums">
+                            <p>{t("playtime.total", { time: formatPlaytime(time.totalSeconds, settings, t) })}</p>
+                            <p>{t("playtime.session", { time: formatPlaytime(time.sessionSeconds, settings, t) })}</p>
+                          </div>
+                        ) : (
+                          <p className="mt-1 text-sm text-muted-foreground">{t("playtime.loading")}</p>
+                        ))}
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={focusing.has(game.gameId)}
+                      onClick={() => void showGame(game)}
+                      aria-label={t("home.showGame", { title: game.title ?? t("games.unknownTitle") })}
+                    >
+                      {t("home.showGameLabel")}
+                    </Button>
+                  </li>
                 );
               })}
             </ul>

@@ -26,7 +26,9 @@ let sharedSession = 0;
 
 function subscribeShared(listener: () => void) {
   sharedListeners.add(listener);
-  return () => { sharedListeners.delete(listener); };
+  return () => {
+    sharedListeners.delete(listener);
+  };
 }
 
 export function useRunningGames(): RunningGamesStatus {
@@ -46,14 +48,20 @@ function sameDisplaySnapshot(left: RunningGamesDisplaySnapshot, right: RunningGa
   if (left.status === "loading") return true;
   if (left.status === "error") return right.status === "error" && left.error === right.error;
   if (right.status !== "loaded") return false;
-  return left.result.incomplete === right.result.incomplete &&
+  return (
+    left.result.incomplete === right.result.incomplete &&
     sameGameIds(new Set(left.result.uncertainGameIds), new Set(right.result.uncertainGameIds)) &&
     left.result.games.length === right.result.games.length &&
     left.result.games.every((game, index) => {
       const next = right.result.games[index];
-      return game.gameId === next.gameId && game.title === next.title &&
-        game.executablePath === next.executablePath && game.linkedId === next.linkedId;
-    });
+      return (
+        game.gameId === next.gameId &&
+        game.title === next.title &&
+        game.executablePath === next.executablePath &&
+        game.linkedId === next.linkedId
+      );
+    })
+  );
 }
 
 export function refreshRunningGames(): Promise<void> {
@@ -116,9 +124,7 @@ export async function initializeRunningGames() {
 }
 
 export type RunningGamesStatus =
-  | { status: "loading" }
-  | { status: "error" }
-  | { status: "loaded"; gameIds: ReadonlySet<string> };
+  { status: "loading" } | { status: "error" } | { status: "loaded"; gameIds: ReadonlySet<string> };
 
 let retainedRunningGames: ReadonlySet<string> = new Set();
 const retainedListeners = new Set<() => void>();
@@ -137,7 +143,9 @@ export function getRetainedRunningGames(): ReadonlySet<string> {
 export function useRetainedRunningGames(): ReadonlySet<string> {
   return useSyncExternalStore((listener) => {
     retainedListeners.add(listener);
-    return () => { retainedListeners.delete(listener); };
+    return () => {
+      retainedListeners.delete(listener);
+    };
   }, getRetainedRunningGames);
 }
 
@@ -154,8 +162,7 @@ export function watchRunningGames(
     if (current.status === next.status) {
       if (current.status !== "loaded" || next.status !== "loaded") return;
       const currentIds = current.gameIds;
-      if (current.gameIds.size === next.gameIds.size &&
-        [...next.gameIds].every((id) => currentIds.has(id))) return;
+      if (current.gameIds.size === next.gameIds.size && [...next.gameIds].every((id) => currentIds.has(id))) return;
     }
     current = next;
     onChange(next);

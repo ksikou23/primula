@@ -7,12 +7,28 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { reportVndbLinkNotice, trackErogamescapeOperation, useErogamescapeUpdate } from "@/features/settings/general/erogamescapeUpdate";
-import { displaySearchResults, erogamescapeGameUrl, linkedMetadataChanged, retainUnlinkedResult, type LinkInfo, type SearchResult } from "./erogamescapeResults";
+import {
+  reportVndbLinkNotice,
+  trackErogamescapeOperation,
+  useErogamescapeUpdate,
+} from "@/features/settings/general/erogamescapeUpdate";
+import {
+  displaySearchResults,
+  erogamescapeGameUrl,
+  linkedMetadataChanged,
+  retainUnlinkedResult,
+  type LinkInfo,
+  type SearchResult,
+} from "./erogamescapeResults";
 import { ErogamescapeUnlink } from "./ErogamescapeUnlink";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
-function SearchResultItem({ result, linked, busy, onChoose }: {
+function SearchResultItem({
+  result,
+  linked,
+  busy,
+  onChoose,
+}: {
   result: SearchResult;
   linked?: boolean;
   busy: boolean;
@@ -35,30 +51,50 @@ function SearchResultItem({ result, linked, busy, onChoose }: {
   }
 
   return (
-    <div className={`col-span-3 grid min-w-0 grid-cols-subgrid grid-rows-[auto_auto_auto] rounded-lg border ${linked ? "border-foreground/60" : "border-border"}`}>
-      <Tooltip open={truncated.title || truncated.brand} onOpenChange={(open) => {
-        const title = titleRef.current;
-        const brand = brandRef.current;
-        setTruncated({
-          title: open && title !== null && title.scrollHeight > title.clientHeight,
-          brand: open && brand !== null && brand.scrollWidth > brand.clientWidth,
-        });
-      }}>
-        <TooltipTrigger render={
-          <button type="button" disabled={busy} onClick={() => onChoose(result.id)} className="col-span-3 col-start-1 row-span-3 row-start-1 grid w-full grid-cols-subgrid grid-rows-subgrid rounded-lg p-3 text-left hover:bg-muted disabled:opacity-50">
-            <span ref={titleRef} className="col-span-3 row-start-1 line-clamp-2 break-words font-medium">{result.title}</span>
-            {linked && <span className="sr-only">{t("erogamescape.linked")}</span>}
-            {result.brand && <span ref={brandRef} className="col-span-3 row-start-2 min-w-0 truncate text-sm text-muted-foreground">{result.brand}</span>}
-            <span className="col-span-3 row-start-3 grid grid-cols-subgrid text-sm text-muted-foreground">
-              {(result.releaseDate || result.label) && (
-                <>
-                  <span className="col-start-2 whitespace-nowrap">{result.releaseDate}</span>
-                  <span className="col-start-3 min-w-0 break-words @max-[220px]:col-span-3 @max-[220px]:col-start-1 @max-[220px]:row-start-2">{result.label}</span>
-                </>
+    <div
+      className={`col-span-3 grid min-w-0 grid-cols-subgrid grid-rows-[auto_auto_auto] rounded-lg border ${linked ? "border-foreground/60" : "border-border"}`}
+    >
+      <Tooltip
+        open={truncated.title || truncated.brand}
+        onOpenChange={(open) => {
+          const title = titleRef.current;
+          const brand = brandRef.current;
+          setTruncated({
+            title: open && title !== null && title.scrollHeight > title.clientHeight,
+            brand: open && brand !== null && brand.scrollWidth > brand.clientWidth,
+          });
+        }}
+      >
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onChoose(result.id)}
+              className="col-span-3 col-start-1 row-span-3 row-start-1 grid w-full grid-cols-subgrid grid-rows-subgrid rounded-lg p-3 text-left hover:bg-muted disabled:opacity-50"
+            >
+              <span ref={titleRef} className="col-span-3 row-start-1 line-clamp-2 break-words font-medium">
+                {result.title}
+              </span>
+              {linked && <span className="sr-only">{t("erogamescape.linked")}</span>}
+              {result.brand && (
+                <span ref={brandRef} className="col-span-3 row-start-2 min-w-0 truncate text-sm text-muted-foreground">
+                  {result.brand}
+                </span>
               )}
-            </span>
-          </button>
-        } />
+              <span className="col-span-3 row-start-3 grid grid-cols-subgrid text-sm text-muted-foreground">
+                {(result.releaseDate || result.label) && (
+                  <>
+                    <span className="col-start-2 whitespace-nowrap">{result.releaseDate}</span>
+                    <span className="col-start-3 min-w-0 break-words @max-[220px]:col-span-3 @max-[220px]:col-start-1 @max-[220px]:row-start-2">
+                      {result.label}
+                    </span>
+                  </>
+                )}
+              </span>
+            </button>
+          }
+        />
         <TooltipContent positionerClassName="z-[60]">
           <span className="flex min-w-0 flex-col gap-1 break-words">
             {truncated.title && <span>{result.title}</span>}
@@ -66,17 +102,29 @@ function SearchResultItem({ result, linked, busy, onChoose }: {
           </span>
         </TooltipContent>
       </Tooltip>
-      <button type="button" disabled={busy} onClick={() => void openGamePage()}
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => void openGamePage()}
         aria-label={t("erogamescape.openGamePage", { title: result.title, id: result.id })}
-        className="col-start-1 row-start-3 z-10 inline-flex w-fit min-w-0 items-center gap-1 self-start px-3 pb-3 text-sm text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 @max-[400px]:pr-1">
+        className="col-start-1 row-start-3 z-10 inline-flex w-fit min-w-0 items-center gap-1 self-start px-3 pb-3 text-sm text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 @max-[400px]:pr-1"
+      >
         ID: {result.id} <ExternalLink aria-hidden="true" className="size-3.5" />
       </button>
-      {openError && <p role="alert" className="col-span-3 row-start-4 px-3 pb-3 text-sm text-destructive">{t("erogamescape.openGamePageError")}</p>}
+      {openError && (
+        <p role="alert" className="col-span-3 row-start-4 px-3 pb-3 text-sm text-destructive">
+          {t("erogamescape.openGamePageError")}
+        </p>
+      )}
     </div>
   );
 }
 
-export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
+export function ErogamescapeLinkDialog({
+  gameId,
+  onClose,
+  onChanged,
+}: {
   gameId: string;
   onClose: () => void;
   onChanged?: () => void;
@@ -155,7 +203,9 @@ export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
     setError(false);
     setPreferSaved(false);
     setRetained(null);
-    return () => { sequence.current += 1; };
+    return () => {
+      sequence.current += 1;
+    };
   }, [gameId]);
 
   useEffect(() => {
@@ -174,21 +224,26 @@ export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
       failInfo(new Error("ErogameScape link request timed out"));
       active = false;
     }, 10_000);
-    invoke<LinkInfo>("get_erogamescape_link", { gameId }).then((next) => {
-      if (!active || request !== infoSequence.current) return;
+    invoke<LinkInfo>("get_erogamescape_link", { gameId })
+      .then((next) => {
+        if (!active || request !== infoSequence.current) return;
+        window.clearTimeout(timer);
+        applyInfo(next);
+        if (initializedGame.current !== gameId) {
+          initializedGame.current = gameId;
+          setQuery(next.searchTitle);
+          if (next.searchTitle.trim()) void search(next.searchTitle);
+          else setBusy(false);
+        }
+      })
+      .catch((reason: unknown) => {
+        window.clearTimeout(timer);
+        failInfo(reason);
+      });
+    return () => {
+      active = false;
       window.clearTimeout(timer);
-      applyInfo(next);
-      if (initializedGame.current !== gameId) {
-        initializedGame.current = gameId;
-        setQuery(next.searchTitle);
-        if (next.searchTitle.trim()) void search(next.searchTitle);
-        else setBusy(false);
-      }
-    }).catch((reason: unknown) => {
-      window.clearTimeout(timer);
-      failInfo(reason);
-    });
-    return () => { active = false; window.clearTimeout(timer); };
+    };
   }, [gameId, infoRetry, titleChanges.initialized, titleChanges.revision, unlinking]);
 
   async function choose(id: number) {
@@ -202,7 +257,8 @@ export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
     setError(false);
     try {
       const result = await trackErogamescapeOperation(() =>
-        invoke<"success" | "no_id" | "not_found" | "invalid_id" | "failed">("link_erogamescape", { gameId, id }));
+        invoke<"success" | "no_id" | "not_found" | "invalid_id" | "failed">("link_erogamescape", { gameId, id }),
+      );
       if (result === "not_found" || result === "invalid_id" || result === "failed") reportVndbLinkNotice(result);
       onChanged?.();
       onClose();
@@ -215,34 +271,90 @@ export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
   }
 
   return (
-    <Dialog.Root open onOpenChange={(open) => { if (!open && !linking && !unlinkingRef.current) onClose(); }}>
+    <Dialog.Root
+      open
+      onOpenChange={(open) => {
+        if (!open && !linking && !unlinkingRef.current) onClose();
+      }}
+    >
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
         <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
           <Dialog.Title className="text-lg font-semibold">{t("erogamescape.linkTitle")}</Dialog.Title>
-          <Dialog.Description className="text-sm text-muted-foreground">{t("erogamescape.linkDescription")}</Dialog.Description>
-          <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); if (!selectionDisabled && query.trim()) void search(query); }}>
-            <Input aria-label={t("erogamescape.searchTitle")} value={query} disabled={selectionDisabled} onChange={(event) => setQuery(event.currentTarget.value)} />
-            <Button type="submit" disabled={selectionDisabled || !query.trim()}>{t("erogamescape.search")}</Button>
+          <Dialog.Description className="text-sm text-muted-foreground">
+            {t("erogamescape.linkDescription")}
+          </Dialog.Description>
+          <form
+            className="flex gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!selectionDisabled && query.trim()) void search(query);
+            }}
+          >
+            <Input
+              aria-label={t("erogamescape.searchTitle")}
+              value={query}
+              disabled={selectionDisabled}
+              onChange={(event) => setQuery(event.currentTarget.value)}
+            />
+            <Button type="submit" disabled={selectionDisabled || !query.trim()}>
+              {t("erogamescape.search")}
+            </Button>
           </form>
-          {(busy || infoLoading || unlinking) && <p role="status" className="text-sm text-muted-foreground">{t("erogamescape.loading")}</p>}
-          {linking && update.vndbWaiting && <p role="status" className="text-sm text-muted-foreground">{t("erogamescape.vndbWaiting")}</p>}
-          {linking && statusError && <p role="alert" className="text-sm text-destructive">{t("erogamescape.statusError")}</p>}
-          {(error || infoError) && <p role="alert" className="text-sm text-destructive">{t("erogamescape.operationError")}</p>}
-          {infoError && <Button type="button" variant="outline" disabled={infoLoading || unlinking} onClick={() => setInfoRetry((value) => value + 1)}>{t("audio.retry")}</Button>}
+          {(busy || infoLoading || unlinking) && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {t("erogamescape.loading")}
+            </p>
+          )}
+          {linking && update.vndbWaiting && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {t("erogamescape.vndbWaiting")}
+            </p>
+          )}
+          {linking && statusError && (
+            <p role="alert" className="text-sm text-destructive">
+              {t("erogamescape.statusError")}
+            </p>
+          )}
+          {(error || infoError) && (
+            <p role="alert" className="text-sm text-destructive">
+              {t("erogamescape.operationError")}
+            </p>
+          )}
+          {infoError && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={infoLoading || unlinking}
+              onClick={() => setInfoRetry((value) => value + 1)}
+            >
+              {t("audio.retry")}
+            </Button>
+          )}
           {results?.length === 0 && <p className="text-sm">{t("erogamescape.noResults")}</p>}
           {(linked || retainedResult || others.length > 0) && (
             <div className="@container min-h-0 overflow-y-auto">
               <ul className="grid min-w-0 grid-cols-[max-content_max-content_minmax(0,1fr)] gap-x-4 gap-y-2 @max-[400px]:gap-x-1">
                 {linked && (
                   <li key={linked.id} className="col-span-3 grid grid-cols-subgrid">
-                    <span aria-hidden="true" className="col-span-3 mb-1 text-sm font-medium">{t("erogamescape.linked")}</span>
-                    <SearchResultItem result={linked} linked busy={selectionDisabled} onChoose={(id) => void choose(id)} />
+                    <span aria-hidden="true" className="col-span-3 mb-1 text-sm font-medium">
+                      {t("erogamescape.linked")}
+                    </span>
+                    <SearchResultItem
+                      result={linked}
+                      linked
+                      busy={selectionDisabled}
+                      onChoose={(id) => void choose(id)}
+                    />
                   </li>
                 )}
                 {retainedResult && (
                   <li key={retainedResult.id} className="col-span-3 grid grid-cols-subgrid">
-                    <SearchResultItem result={retainedResult} busy={selectionDisabled} onChoose={(id) => void choose(id)} />
+                    <SearchResultItem
+                      result={retainedResult}
+                      busy={selectionDisabled}
+                      onChoose={(id) => void choose(id)}
+                    />
                   </li>
                 )}
                 {others.slice(0, visible).map((result) => (
@@ -251,31 +363,51 @@ export function ErogamescapeLinkDialog({ gameId, onClose, onChanged }: {
                   </li>
                 ))}
               </ul>
-              {visible < others.length && <Button type="button" variant="outline" className="mt-2" disabled={unlinking} onClick={() => setVisible((count) => count + 100)}>{t("erogamescape.showMore")}</Button>}
+              {visible < others.length && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="mt-2"
+                  disabled={unlinking}
+                  onClick={() => setVisible((count) => count + 100)}
+                >
+                  {t("erogamescape.showMore")}
+                </Button>
+              )}
             </div>
           )}
           <div className="flex flex-wrap justify-end gap-2">
-            {linked && <ErogamescapeUnlink gameId={gameId} linkedId={linked.id} title={linked.title} disabled={selectionDisabled} destructive
-              onStart={(id) => {
-                pendingUnlink.current = linked.id === id ? linked : null;
-                infoSequence.current += 1;
-                unlinkingRef.current = true;
-                setUnlinking(true);
-                setError(false);
-              }}
-              onSettled={(next, failed) => {
-                if (next) {
-                  applyInfo(next);
-                  onChanged?.();
-                } else {
-                  setInfoError(true);
-                  setInfoLoading(false);
-                }
-                setError(failed);
-                unlinkingRef.current = false;
-                setUnlinking(false);
-              }} />}
-            <Button type="button" variant="outline" disabled={linking || unlinking} onClick={onClose}>{t("common.close")}</Button>
+            {linked && (
+              <ErogamescapeUnlink
+                gameId={gameId}
+                linkedId={linked.id}
+                title={linked.title}
+                disabled={selectionDisabled}
+                destructive
+                onStart={(id) => {
+                  pendingUnlink.current = linked.id === id ? linked : null;
+                  infoSequence.current += 1;
+                  unlinkingRef.current = true;
+                  setUnlinking(true);
+                  setError(false);
+                }}
+                onSettled={(next, failed) => {
+                  if (next) {
+                    applyInfo(next);
+                    onChanged?.();
+                  } else {
+                    setInfoError(true);
+                    setInfoLoading(false);
+                  }
+                  setError(failed);
+                  unlinkingRef.current = false;
+                  setUnlinking(false);
+                }}
+              />
+            )}
+            <Button type="button" variant="outline" disabled={linking || unlinking} onClick={onClose}>
+              {t("common.close")}
+            </Button>
           </div>
         </Dialog.Popup>
       </Dialog.Portal>

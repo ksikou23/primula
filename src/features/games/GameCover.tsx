@@ -5,7 +5,13 @@ import { GameRunningBadge } from "./GameRunningBadge";
 import { GameThumbnail } from "./GameThumbnail";
 import { useGameLaunch } from "./useGameLaunch";
 
-export function GameCover({ gameId, title, revision, running = false, onOpen }: {
+export function GameCover({
+  gameId,
+  title,
+  revision,
+  running = false,
+  onOpen,
+}: {
   gameId: string;
   title: string | null;
   revision: string;
@@ -20,19 +26,36 @@ export function GameCover({ gameId, title, revision, running = false, onOpen }: 
     <>
       <div className="relative">
         {onOpen ? (
-          <button type="button" className="block w-full rounded-md focus-visible:outline-2 focus-visible:outline-ring"
-            aria-label={t("games.openDetails", { title: displayTitle })} onClick={onOpen}>
+          <button
+            type="button"
+            className="block w-full rounded-md focus-visible:outline-2 focus-visible:outline-ring"
+            aria-label={t("games.openDetails", { title: displayTitle })}
+            onClick={onOpen}
+          >
             <GameThumbnail gameId={gameId} revision={revision} deferUntilVisible />
           </button>
-        ) : <GameThumbnail gameId={gameId} revision={revision} deferUntilVisible />}
+        ) : (
+          <GameThumbnail gameId={gameId} revision={revision} deferUntilVisible />
+        )}
         {running && <GameRunningBadge />}
-        <Button type="button" variant="outline" size="icon" className="absolute right-2 bottom-2"
-          disabled={busy} onClick={() => void launch()} aria-label={t("games.launchOrShow", { title: displayTitle })}
-          title={t("games.launchOrShowLabel")}>
+        <Button
+          type="button"
+          variant="outline"
+          size="icon"
+          className="absolute right-2 bottom-2"
+          disabled={busy}
+          onClick={() => void launch()}
+          aria-label={t("games.launchOrShow", { title: displayTitle })}
+          title={t("games.launchOrShowLabel")}
+        >
           <Play aria-hidden="true" />
         </Button>
       </div>
-      {error && <p role="alert" className="mt-1 break-words text-sm text-destructive">{t(error)}</p>}
+      {error && (
+        <p role="alert" className="mt-1 break-words text-sm text-destructive">
+          {t(error)}
+        </p>
+      )}
     </>
   );
 }

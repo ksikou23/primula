@@ -16,15 +16,18 @@ test("sorts normal windows by activity and hidden windows by executable then act
     { title: "hidden unknown first again", exeName: "first.exe", lastActive: null },
   ];
   windows.sort((a, b) => compareWindowOrder(a, b, (name) => hidden.indexOf(name)));
-  assert.deepEqual(windows.map((window) => window.title), [
-    "normal newest",
-    "normal older",
-    "unknown",
-    "hidden first newer",
-    "hidden first older",
-    "hidden unknown first",
-    "hidden unknown first again",
-    "hidden newest",
-    "hidden unknown second",
-  ]);
+  assert.deepEqual(
+    windows.map((window) => window.title),
+    [
+      "normal newest",
+      "normal older",
+      "unknown",
+      "hidden first newer",
+      "hidden first older",
+      "hidden unknown first",
+      "hidden unknown first again",
+      "hidden newest",
+      "hidden unknown second",
+    ],
+  );
 });

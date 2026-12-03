@@ -4,15 +4,29 @@ import { ImageOff } from "lucide-react";
 import { useSettingsSnapshot } from "@/settings";
 import { thumbnailDisplay } from "./thumbnailDisplay";
 import {
-  beginThumbnailCacheRead, peekThumbnail, peekThumbnailLayout, rememberCachedThumbnail, rememberThumbnail,
-  rememberThumbnailLayout, requestThumbnail, setThumbnailPriority, thumbnailCacheDiskReadCurrent,
-  thumbnailCacheReadCurrent, type ThumbnailImage, type ThumbnailResult,
+  beginThumbnailCacheRead,
+  peekThumbnail,
+  peekThumbnailLayout,
+  rememberCachedThumbnail,
+  rememberThumbnail,
+  rememberThumbnailLayout,
+  requestThumbnail,
+  setThumbnailPriority,
+  thumbnailCacheDiskReadCurrent,
+  thumbnailCacheReadCurrent,
+  type ThumbnailImage,
+  type ThumbnailResult,
 } from "./thumbnailRequests";
 
 const MAX_TIMER_MS = 24 * 60 * 60 * 1000;
 const ERROR_RETRY_MS = 10 * 60 * 1000;
 
-export function GameThumbnail({ gameId, revision, compact = false, deferUntilVisible = false }: {
+export function GameThumbnail({
+  gameId,
+  revision,
+  compact = false,
+  deferUntilVisible = false,
+}: {
   gameId: string;
   revision: string;
   compact?: boolean;
@@ -26,17 +40,23 @@ export function GameThumbnail({ gameId, revision, compact = false, deferUntilVis
   const [pageVisible, setPageVisible] = useState(() => document.visibilityState === "visible");
   const [image, setImage] = useState<ThumbnailImage | null>(() => peekThumbnail(gameId, priority));
   const [imageLayout, setImageLayout] = useState<{ data: string; wide: boolean } | null>(null);
-  const layout = image === null ? undefined : imageLayout?.data === image.data
-    ? imageLayout.wide
-    : peekThumbnailLayout(gameId, priority, image.data);
+  const layout =
+    image === null
+      ? undefined
+      : imageLayout?.data === image.data
+        ? imageLayout.wide
+        : peekThumbnailLayout(gameId, priority, image.data);
   const wideImage = layout ?? false;
   const display = thumbnailDisplay(image?.source ?? null, wideImage);
 
   useEffect(() => {
     if (!deferUntilVisible || activated || !element.current) return;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) setActivated(true);
-    }, { rootMargin: "300px" });
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) setActivated(true);
+      },
+      { rootMargin: "300px" },
+    );
     observer.observe(element.current);
     return () => observer.disconnect();
   }, [activated, deferUntilVisible]);
@@ -99,9 +119,9 @@ export function GameThumbnail({ gameId, revision, compact = false, deferUntilVis
     async function load() {
       const read = beginThumbnailCacheRead(gameId);
       try {
-        const cached = await invoke<(ThumbnailResult & { needsRefresh: boolean }) | null>(
-          "get_cached_game_thumbnail", { gameId },
-        );
+        const cached = await invoke<(ThumbnailResult & { needsRefresh: boolean }) | null>("get_cached_game_thumbnail", {
+          gameId,
+        });
         if (!active) return;
         if (!thumbnailCacheDiskReadCurrent(gameId, read)) {
           void load();
@@ -134,9 +154,11 @@ export function GameThumbnail({ gameId, revision, compact = false, deferUntilVis
   return (
     <div
       ref={element}
-      className={compact
-        ? "relative flex h-30 w-20 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted"
-        : "relative flex aspect-2/3 items-center justify-center overflow-hidden rounded-md bg-muted"}
+      className={
+        compact
+          ? "relative flex h-30 w-20 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted"
+          : "relative flex aspect-2/3 items-center justify-center overflow-hidden rounded-md bg-muted"
+      }
     >
       {image ? (
         <img
@@ -150,17 +172,19 @@ export function GameThumbnail({ gameId, revision, compact = false, deferUntilVis
             setImageLayout({ data: image.data, wide });
           }}
           onError={() => setImageLayout({ data: image.data, wide: false })}
-          className={`${display !== "cover" && display !== "icon" && layout === undefined ? "invisible " : ""}${compact
-            ? display === "cover"
-              ? "h-full w-full scale-105 object-cover"
-              : display === "icon"
-                ? "max-h-full max-w-full object-contain"
-                : `rounded-md object-contain ${wideImage ? "h-auto max-h-full w-full" : "h-full w-auto max-w-full"}`
-            : display === "cover"
-              ? "h-full w-full scale-105 object-cover"
-              : display === "icon"
-                ? "max-h-32 max-w-32"
-                : `rounded-md ${wideImage ? "h-auto w-full" : "h-full w-auto max-w-none"}`}`}
+          className={`${display !== "cover" && display !== "icon" && layout === undefined ? "invisible " : ""}${
+            compact
+              ? display === "cover"
+                ? "h-full w-full scale-105 object-cover"
+                : display === "icon"
+                  ? "max-h-full max-w-full object-contain"
+                  : `rounded-md object-contain ${wideImage ? "h-auto max-h-full w-full" : "h-full w-auto max-w-full"}`
+              : display === "cover"
+                ? "h-full w-full scale-105 object-cover"
+                : display === "icon"
+                  ? "max-h-32 max-w-32"
+                  : `rounded-md ${wideImage ? "h-auto w-full" : "h-full w-auto max-w-none"}`
+          }`}
         />
       ) : (
         <ImageOff aria-hidden="true" className="size-8 text-muted-foreground" />

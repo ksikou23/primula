@@ -30,17 +30,22 @@ afterEach(async () => {
 });
 
 async function advance(ms: number) {
-  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
 }
 
 it("suppresses a transient information failure and delays a new persistent one", async () => {
   let noticeId: number | null = 1;
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "get_audio_shutdown_status") return { shutdownFailed: false };
-    if (command === "get_audio_notices") return noticeId === null ? [] : [
-      { id: noticeId, kind: "informationFailure", executableName: "" },
-      { id: 10, kind: "manualReview", executableName: "game" },
-    ];
+    if (command === "get_audio_notices")
+      return noticeId === null
+        ? []
+        : [
+            { id: noticeId, kind: "informationFailure", executableName: "" },
+            { id: 10, kind: "manualReview", executableName: "game" },
+          ];
     throw new Error(`Unexpected command: ${command}`);
   });
   await act(async () => root.render(<AudioNotifications />));
@@ -111,7 +116,10 @@ it("does not display an automatically recovered polling failure", async () => {
 });
 
 it("shows playtime dismissal failures immediately and retains them across polling and other dismissals", async () => {
-  let notices = [{ id: 1, kind: "save_failed" }, { id: 2, kind: "detection_failed" }];
+  let notices = [
+    { id: 1, kind: "save_failed" },
+    { id: 2, kind: "detection_failed" },
+  ];
   mocks.invoke.mockImplementation(async (command: string, args?: { id: number }) => {
     if (command === "get_playtime_status") return { games: [], notices, shutdownFailed: false };
     if (command === "dismiss_playtime_notice" && args) {
@@ -123,10 +131,13 @@ it("shows playtime dismissal failures immediately and retains them across pollin
   });
   await act(async () => root.render(<PlaytimeNotifications />));
   const dismiss = async (kind: string) => {
-    const notice = Array.from(container.querySelectorAll('[role="status"]'))
-      .find((element) => element.textContent?.includes(`playtime.notice.${kind}`));
+    const notice = Array.from(container.querySelectorAll('[role="status"]')).find((element) =>
+      element.textContent?.includes(`playtime.notice.${kind}`),
+    );
     expect(notice).toBeDefined();
-    await act(async () => { notice!.querySelector("button")!.click(); });
+    await act(async () => {
+      notice!.querySelector("button")!.click();
+    });
   };
   await dismiss("save_failed");
   expect(container.textContent).toContain("playtime.actionError");

@@ -13,11 +13,24 @@ export function prioritizeRunningGames<T extends { gameId: string }>(games: T[],
   return [...games.filter((game) => running.has(game.gameId)), ...games.filter((game) => !running.has(game.gameId))];
 }
 
-function compareByTitle(left: SortableGame, right: SortableGame, collator: Intl.Collator, unknownTitle: string): number {
-  return collator.compare(left.title ?? unknownTitle, right.title ?? unknownTitle) || left.gameId.localeCompare(right.gameId);
+function compareByTitle(
+  left: SortableGame,
+  right: SortableGame,
+  collator: Intl.Collator,
+  unknownTitle: string,
+): number {
+  return (
+    collator.compare(left.title ?? unknownTitle, right.title ?? unknownTitle) || left.gameId.localeCompare(right.gameId)
+  );
 }
 
-export function sortGames<T extends SortableGame>(games: T[], sort: GameSort, locale: string, reversed: boolean, unknownTitle = ""): T[] {
+export function sortGames<T extends SortableGame>(
+  games: T[],
+  sort: GameSort,
+  locale: string,
+  reversed: boolean,
+  unknownTitle = "",
+): T[] {
   if (sort === "recently_registered") return reversed ? [...games].reverse() : [...games];
   const collator = new Intl.Collator(locale, { numeric: true, sensitivity: "accent" });
   const furiganaCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "accent" });

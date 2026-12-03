@@ -4,7 +4,11 @@ import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { DailyReviewFeature } from "../../src/features/playtime/DailyReviewFeature";
 import {
-  disposeGameData, getGameDataState, initializeGameData, initialPlaytimeHistory, refreshGameData,
+  disposeGameData,
+  getGameDataState,
+  initializeGameData,
+  initialPlaytimeHistory,
+  refreshGameData,
 } from "../../src/gameData";
 import { gameDataFixture } from "./gameDataFixture";
 
@@ -12,17 +16,28 @@ const mocks = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock("@/settings", () => ({ useSettingsSnapshot: () => ({
-  playtime: { displayDays: false, displayFormat: "colon" },
-}) }));
+vi.mock("@/settings", () => ({
+  useSettingsSnapshot: () => ({
+    playtime: { displayDays: false, displayFormat: "colon" },
+  }),
+}));
 vi.mock("../../src/features/playtime/ActivityChart", () => ({
-  ActivityChart: ({ date, activities }: {
-    date: string; activities: { playtimeSeconds: number }[] | null;
-  }) => <div>{date}:{activities?.[0]?.playtimeSeconds}</div>,
+  ActivityChart: ({ date, activities }: { date: string; activities: { playtimeSeconds: number }[] | null }) => (
+    <div>
+      {date}:{activities?.[0]?.playtimeSeconds}
+    </div>
+  ),
 }));
 const games = ["a", "b", "empty"].map((gameId) => ({
-  gameId, title: gameId, executablePath: `${gameId}.exe`, linkedId: null,
-  furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 0, vndbAliases: [],
+  gameId,
+  title: gameId,
+  executablePath: `${gameId}.exe`,
+  linkedId: null,
+  furigana: null,
+  releaseDate: null,
+  lastPlayedAt: null,
+  totalPlaytimeSeconds: 0,
+  vndbAliases: [],
 }));
 
 beforeEach(() => {
@@ -45,10 +60,14 @@ it("subscribes before reading and discards a result invalidated by an in-flight 
   });
   let resolveOld!: (data: unknown) => void;
   const latest = gameDataFixture(games);
-  mocks.invoke.mockImplementationOnce(() => {
-    expect(callbacks.size).toBe(3);
-    return new Promise((resolve) => { resolveOld = resolve; });
-  }).mockResolvedValue(latest);
+  mocks.invoke
+    .mockImplementationOnce(() => {
+      expect(callbacks.size).toBe(3);
+      return new Promise((resolve) => {
+        resolveOld = resolve;
+      });
+    })
+    .mockResolvedValue(latest);
   const ready = initializeGameData();
   await vi.advanceTimersByTimeAsync(0);
   callbacks.get("playtime-saved")!({ payload: [] });
@@ -73,9 +92,11 @@ it("updates the displayed previous day when a save arrives between rendering and
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "get_game_data_snapshot") return structuredClone(data);
     if (command === "get_playtime_history_dates") return ["2026-11-24", "2026-11-25"];
-    if (command === "get_playtime_history") return {
-      date: "2026-11-24", activities: [{ gameId: "a", title: "a", playtimeSeconds: 20, activityMinutes: minutes }],
-    };
+    if (command === "get_playtime_history")
+      return {
+        date: "2026-11-24",
+        activities: [{ gameId: "a", title: "a", playtimeSeconds: 20, activityMinutes: minutes }],
+      };
     throw new Error(`Unexpected command: ${command}`);
   });
   await initializeGameData();
@@ -132,7 +153,12 @@ it("keeps the last consistent snapshot on failure and clears the error after rec
 it("does not restart a disposed initialization when subscriptions complete later", async () => {
   const pending: ((stop: () => void) => void)[] = [];
   const stop = vi.fn();
-  mocks.listen.mockImplementation(() => new Promise((resolve) => { pending.push(resolve); }));
+  mocks.listen.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        pending.push(resolve);
+      }),
+  );
   const ready = initializeGameData();
   disposeGameData();
   for (const resolve of pending) resolve(stop);
@@ -150,7 +176,8 @@ it("derives the global latest day from per-game records with the existing activi
   await initializeGameData();
   const snapshot = getGameDataState().data!;
   expect(initialPlaytimeHistory(snapshot, undefined, "2026-02-01")).toEqual({
-    date: "2026-01-31", activities: [{ gameId: "a", title: "a", playtimeSeconds: 10, activityMinutes: minutes }],
+    date: "2026-01-31",
+    activities: [{ gameId: "a", title: "a", playtimeSeconds: 10, activityMinutes: minutes }],
   });
   expect(initialPlaytimeHistory(snapshot, "b", "2026-02-01").date).toBe("2026-01-30");
   expect(initialPlaytimeHistory(snapshot, "empty", "2026-02-01")).toEqual({ date: "2026-02-01", activities: [] });

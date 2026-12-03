@@ -16,7 +16,13 @@ afterEach(() => {
   for (const notice of getSettingsNotices()) dismissSettingsNotice(notice.id);
 });
 
-async function setup(globalEnabled: boolean, gameEnabled: boolean, boxName: string | null = "DetectedBox", sandboxieFailures = 0, installDir: string | null = null) {
+async function setup(
+  globalEnabled: boolean,
+  gameEnabled: boolean,
+  boxName: string | null = "DetectedBox",
+  sandboxieFailures = 0,
+  installDir: string | null = null,
+) {
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "get_ui_settings") return {};
     if (command === "get_tray_enabled") return true;
@@ -30,7 +36,8 @@ async function setup(globalEnabled: boolean, gameEnabled: boolean, boxName: stri
       }
       return { enabled: globalEnabled, installDir, defaultBox: "DefaultBox" };
     }
-    if (command === "get_game_sandboxie_settings") return { enabled: gameEnabled, boxName, virtualExecutablePath: "C:\\sandbox\\game.exe" };
+    if (command === "get_game_sandboxie_settings")
+      return { enabled: gameEnabled, boxName, virtualExecutablePath: "C:\\sandbox\\game.exe" };
     if (command === "set_game_sandboxie_settings" || command === "set_sandboxie_settings") return;
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -39,7 +46,13 @@ async function setup(globalEnabled: boolean, gameEnabled: boolean, boxName: stri
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  return { root, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
+  return {
+    root,
+    cleanup: async () => {
+      await act(async () => root.unmount());
+      container.remove();
+    },
+  };
 }
 
 function button(text: string): HTMLButtonElement {
@@ -64,20 +77,28 @@ it("displays loaded Sandboxie settings on the first render", async () => {
   const initialValues: Array<{ enabled: string | null; installDir: string; defaultBox: string }> = [];
   try {
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "get_sandboxie_settings")).toHaveLength(1);
-    await act(async () => root.render(
-      <Profiler id="settings" onRender={(_, phase) => {
-        if (phase === "mount") initialValues.push({
-          enabled: document.querySelector<HTMLElement>('[role="switch"]')!.getAttribute("aria-checked"),
-          installDir: input("settings.launch.sandboxie.installDir").value,
-          defaultBox: input("settings.launch.sandboxie.defaultBox").value,
-        });
-      }}>
-        <SandboxieSettings />
-      </Profiler>
-    ));
+    await act(async () =>
+      root.render(
+        <Profiler
+          id="settings"
+          onRender={(_, phase) => {
+            if (phase === "mount")
+              initialValues.push({
+                enabled: document.querySelector<HTMLElement>('[role="switch"]')!.getAttribute("aria-checked"),
+                installDir: input("settings.launch.sandboxie.installDir").value,
+                defaultBox: input("settings.launch.sandboxie.defaultBox").value,
+              });
+          }}
+        >
+          <SandboxieSettings />
+        </Profiler>,
+      ),
+    );
     expect(initialValues).toEqual([{ enabled: "true", installDir: "C:\\Sandboxie", defaultBox: "DefaultBox" }]);
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "get_sandboxie_settings")).toHaveLength(1);
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("allows retrying Sandboxie settings after an initial load failure", async () => {
@@ -91,7 +112,9 @@ it("allows retrying Sandboxie settings after an initial load failure", async () 
     expect(document.body.textContent).not.toContain("settings.launch.sandboxie.loadError");
     expect(document.querySelector<HTMLElement>('[role="switch"]')!.getAttribute("aria-checked")).toBe("true");
     expect(input("settings.launch.sandboxie.defaultBox").value).toBe("DefaultBox");
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("saves the global switch immediately and rolls back a failed save", async () => {
@@ -100,7 +123,9 @@ it("saves the global switch immediately and rolls back a failed save", async () 
     await act(async () => root.render(<SandboxieSettings />));
     const toggle = document.querySelector<HTMLElement>('[role="switch"]')!;
     vi.spyOn(console, "error").mockImplementation(() => {});
-    mocks.invoke.mockImplementationOnce(async () => { throw new Error("failed"); });
+    mocks.invoke.mockImplementationOnce(async () => {
+      throw new Error("failed");
+    });
     await act(async () => toggle.click());
     expect(mocks.invoke).toHaveBeenLastCalledWith("set_sandboxie_settings", {
       settings: { enabled: true, installDir: null, defaultBox: "DefaultBox" },
@@ -110,7 +135,9 @@ it("saves the global switch immediately and rolls back a failed save", async () 
     await act(async () => toggle.click());
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(document.body.textContent).not.toContain("common.save");
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("saves global text on blur and retains concurrent switch changes", async () => {
@@ -130,7 +157,9 @@ it("saves global text on blur and retains concurrent switch changes", async () =
       { enabled: true, installDir: null, defaultBox: "Games" },
     ]);
     expect(box.value).toBe("Games");
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("queues a switch change behind an unfinished global text save", async () => {
@@ -140,7 +169,12 @@ it("queues a switch change behind an unfinished global text save", async () => {
     const box = input("settings.launch.sandboxie.defaultBox");
     await edit(box, "Games");
     let finish!: () => void;
-    mocks.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    mocks.invoke.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
     await act(async () => box.blur());
     await act(async () => document.querySelector<HTMLElement>('[role="switch"]')!.click());
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_sandboxie_settings")).toHaveLength(1);
@@ -150,7 +184,9 @@ it("queues a switch change behind an unfinished global text save", async () => {
       { enabled: false, installDir: null, defaultBox: "Games" },
       { enabled: true, installDir: null, defaultBox: "Games" },
     ]);
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("does not enable global integration after an earlier field save fails", async () => {
@@ -161,7 +197,12 @@ it("does not enable global integration after an earlier field save fails", async
     await edit(box, "Games");
     let fail!: (reason: Error) => void;
     vi.spyOn(console, "error").mockImplementation(() => {});
-    mocks.invoke.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject; }));
+    mocks.invoke.mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          fail = reject;
+        }),
+    );
     await act(async () => box.blur());
     const toggle = document.querySelector<HTMLElement>('[role="switch"]')!;
     await act(async () => toggle.click());
@@ -169,7 +210,9 @@ it("does not enable global integration after an earlier field save fails", async
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_sandboxie_settings")).toHaveLength(1);
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(document.body.textContent).toContain("settings.launch.sandboxie.saveError");
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("does not enable global integration with an empty default box", async () => {
@@ -184,7 +227,9 @@ it("does not enable global integration with an empty default box", async () => {
     });
     expect(document.body.textContent).toContain("settings.launch.sandboxie.invalidBox");
     expect(mocks.invoke).not.toHaveBeenCalledWith("set_sandboxie_settings", expect.anything());
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("requires confirmation before switching to normal launch and preserves the configuration", async () => {
@@ -196,10 +241,16 @@ it("requires confirmation before switching to normal launch and preserves the co
     expect(document.body.textContent).toContain("games.sandboxie.confirmDescription");
     await act(async () => button("games.sandboxie.confirm").click());
     expect(mocks.invoke).toHaveBeenCalledWith("set_game_sandboxie_settings", {
-      gameId: "game", enabled: false, boxName: "DetectedBox", virtualExecutablePath: "C:\\sandbox\\game.exe", expectedEnabled: true,
+      gameId: "game",
+      enabled: false,
+      boxName: "DetectedBox",
+      virtualExecutablePath: "C:\\sandbox\\game.exe",
+      expectedEnabled: true,
     });
     expect(document.querySelector<HTMLElement>('[role="switch"]')!.getAttribute("aria-checked")).toBe("false");
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("keeps Sandboxie enabled when the normal-launch confirmation is cancelled", async () => {
@@ -211,7 +262,9 @@ it("keeps Sandboxie enabled when the normal-launch confirmation is cancelled", a
     await act(async () => button("common.cancel").click());
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(mocks.invoke).not.toHaveBeenCalledWith("set_game_sandboxie_settings", expect.anything());
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("saves game settings while disabled and then enables them without losing changes", async () => {
@@ -234,11 +287,31 @@ it("saves game settings while disabled and then enables them without losing chan
     });
     const saves = mocks.invoke.mock.calls.filter(([command]) => command === "set_game_sandboxie_settings");
     expect(saves.map(([, args]) => args)).toEqual([
-      { gameId: "game", enabled: false, boxName: null, virtualExecutablePath: "C:\\Games\\new.exe", expectedEnabled: false },
-      { gameId: "game", enabled: false, boxName: "BoxA", virtualExecutablePath: "C:\\Games\\new.exe", expectedEnabled: false },
-      { gameId: "game", enabled: true, boxName: "BoxA", virtualExecutablePath: "C:\\Games\\new.exe", expectedEnabled: false },
+      {
+        gameId: "game",
+        enabled: false,
+        boxName: null,
+        virtualExecutablePath: "C:\\Games\\new.exe",
+        expectedEnabled: false,
+      },
+      {
+        gameId: "game",
+        enabled: false,
+        boxName: "BoxA",
+        virtualExecutablePath: "C:\\Games\\new.exe",
+        expectedEnabled: false,
+      },
+      {
+        gameId: "game",
+        enabled: true,
+        boxName: "BoxA",
+        virtualExecutablePath: "C:\\Games\\new.exe",
+        expectedEnabled: false,
+      },
     ]);
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("saves default box inheritance immediately", async () => {
@@ -254,12 +327,18 @@ it("saves default box inheritance immediately", async () => {
     const description = document.getElementById(box.getAttribute("aria-describedby")!);
     expect(description?.textContent).toBe("games.sandboxie.boxInherited");
     expect(mocks.invoke).toHaveBeenCalledWith("set_game_sandboxie_settings", {
-      gameId: "game", enabled: true, boxName: null, virtualExecutablePath: "C:\\sandbox\\game.exe", expectedEnabled: true,
+      gameId: "game",
+      enabled: true,
+      boxName: null,
+      virtualExecutablePath: "C:\\sandbox\\game.exe",
+      expectedEnabled: true,
     });
     await act(async () => input("games.sandboxie.inherit").click());
     expect(box.disabled).toBe(false);
     expect(document.body.textContent).not.toContain("games.sandboxie.boxInherited");
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("blocks an invalid path and reports a failed automatic save", async () => {
@@ -274,11 +353,15 @@ it("blocks an invalid path and reports a failed automatic save", async () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith("set_game_sandboxie_settings", expect.anything());
     await edit(path, "C:\\Games\\new.exe");
     vi.spyOn(console, "error").mockImplementation(() => {});
-    mocks.invoke.mockImplementationOnce(async () => { throw new Error("failed"); });
+    mocks.invoke.mockImplementationOnce(async () => {
+      throw new Error("failed");
+    });
     await act(async () => path.blur());
     expect(document.body.textContent).toContain("games.sandboxie.saveError");
     expect(getSettingsNotices().map((notice) => notice.message)).toContain("games.sandboxie.saveError");
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("waits for the pending field save before closing the game settings", async () => {
@@ -289,16 +372,29 @@ it("waits for the pending field save before closing the game settings", async ()
     const path = input("games.sandboxie.path");
     await edit(path, "C:\\Games\\new.exe");
     let finish!: () => void;
-    mocks.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
-    await act(async () => { path.blur(); button("common.close").click(); });
+    mocks.invoke.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await act(async () => {
+      path.blur();
+      button("common.close").click();
+    });
     expect(onClose).not.toHaveBeenCalled();
     await act(async () => finish());
     expect(onClose).toHaveBeenCalledOnce();
     expect(mocks.invoke).toHaveBeenCalledWith("set_game_sandboxie_settings", {
-      gameId: "game", enabled: true, boxName: "DetectedBox", virtualExecutablePath: "C:\\Games\\new.exe", expectedEnabled: true,
+      gameId: "game",
+      enabled: true,
+      boxName: "DetectedBox",
+      virtualExecutablePath: "C:\\Games\\new.exe",
+      expectedEnabled: true,
     });
-
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("retries a failed field save when closing the game settings", async () => {
@@ -309,17 +405,25 @@ it("retries a failed field save when closing the game settings", async () => {
     const path = input("games.sandboxie.path");
     await edit(path, "C:\\Games\\new.exe");
     vi.spyOn(console, "error").mockImplementation(() => {});
-    mocks.invoke.mockImplementationOnce(async () => { throw new Error("failed"); });
+    mocks.invoke.mockImplementationOnce(async () => {
+      throw new Error("failed");
+    });
     await act(async () => path.blur());
     expect(document.body.textContent).toContain("games.sandboxie.saveError");
     expect(onClose).not.toHaveBeenCalled();
     await act(async () => button("common.close").click());
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_game_sandboxie_settings")).toHaveLength(2);
     expect(mocks.invoke).toHaveBeenLastCalledWith("set_game_sandboxie_settings", {
-      gameId: "game", enabled: true, boxName: "DetectedBox", virtualExecutablePath: "C:\\Games\\new.exe", expectedEnabled: true,
+      gameId: "game",
+      enabled: true,
+      boxName: "DetectedBox",
+      virtualExecutablePath: "C:\\Games\\new.exe",
+      expectedEnabled: true,
     });
     expect(onClose).toHaveBeenCalledOnce();
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("allows discarding an unsaved field after a save failure", async () => {
@@ -330,14 +434,18 @@ it("allows discarding an unsaved field after a save failure", async () => {
     const path = input("games.sandboxie.path");
     await edit(path, "C:\\Games\\new.exe");
     vi.spyOn(console, "error").mockImplementation(() => {});
-    mocks.invoke.mockImplementationOnce(async () => { throw new Error("failed"); });
+    mocks.invoke.mockImplementationOnce(async () => {
+      throw new Error("failed");
+    });
     await act(async () => path.blur());
     await edit(path, "");
     expect(document.body.textContent).toContain("games.sandboxie.saveError");
     await act(async () => button("games.sandboxie.discardAndClose").click());
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_game_sandboxie_settings")).toHaveLength(1);
     expect(onClose).toHaveBeenCalledOnce();
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("keeps the failed-save option after another field is saved", async () => {
@@ -347,14 +455,18 @@ it("keeps the failed-save option after another field is saved", async () => {
     const path = input("games.sandboxie.path");
     await edit(path, "C:\\Games\\new.exe");
     vi.spyOn(console, "error").mockImplementation(() => {});
-    mocks.invoke.mockImplementationOnce(async () => { throw new Error("failed"); });
+    mocks.invoke.mockImplementationOnce(async () => {
+      throw new Error("failed");
+    });
     await act(async () => path.blur());
     const box = input("games.sandboxie.box");
     await edit(box, "OtherBox");
     await act(async () => box.blur());
     expect(document.body.textContent).toContain("games.sandboxie.saveError");
     expect(button("games.sandboxie.discardAndClose")).toBeTruthy();
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });
 
 it("prevents stale edits from changing a launcher enabled elsewhere", async () => {
@@ -365,11 +477,15 @@ it("prevents stale edits from changing a launcher enabled elsewhere", async () =
     const path = input("games.sandboxie.path");
     await edit(path, "C:\\Games\\new.exe");
     vi.spyOn(console, "error").mockImplementation(() => {});
-    mocks.invoke.mockImplementationOnce(async () => { throw "sandboxie_settings_changed"; });
+    mocks.invoke.mockImplementationOnce(async () => {
+      throw "sandboxie_settings_changed";
+    });
     await act(async () => path.blur());
     expect(document.body.textContent).toContain("games.sandboxie.changedError");
     expect(path.disabled).toBe(true);
     await act(async () => button("common.close").click());
     expect(onClose).toHaveBeenCalledOnce();
-  } finally { await cleanup(); }
+  } finally {
+    await cleanup();
+  }
 });

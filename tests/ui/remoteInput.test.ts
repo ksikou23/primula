@@ -8,7 +8,10 @@ function point(id: number, x: number, y: number, options: Partial<PointerInput> 
 
 function setup() {
   const sent: RemoteInput[] = [];
-  const input = new RemoteInputController((value) => { sent.push(value); return true; });
+  const input = new RemoteInputController((value) => {
+    sent.push(value);
+    return true;
+  });
   return { sent, input };
 }
 
@@ -43,11 +46,7 @@ describe("remote input gestures", () => {
     input.up(point(2, 60, 50));
     input.up(point(1, 70, 50));
     vi.advanceTimersByTime(600);
-    expect(sent).toEqual([
-      { action: "down", x: 0.5, y: 0.5 },
-      { action: "move", x: 0.7, y: 0.5 },
-      { action: "up" },
-    ]);
+    expect(sent).toEqual([{ action: "down", x: 0.5, y: 0.5 }, { action: "move", x: 0.7, y: 0.5 }, { action: "up" }]);
   });
 
   it("releases a drag on cancellation or an additional finger", () => {

@@ -11,9 +11,11 @@ export function useGameTitlesChanged() {
     let failed = false;
 
     function disconnect(stop: UnlistenFn) {
-      void Promise.resolve().then(stop).catch((error: unknown) => {
-        console.error("Failed to unsubscribe from game title changes:", error);
-      });
+      void Promise.resolve()
+        .then(stop)
+        .catch((error: unknown) => {
+          console.error("Failed to unsubscribe from game title changes:", error);
+        });
     }
 
     async function connect() {

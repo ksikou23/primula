@@ -8,22 +8,42 @@ import { Input } from "@/components/ui/input";
 import { useRunningGamesSnapshot } from "@/features/games/runningGames";
 import { remoteErrorKey } from "./remoteError";
 
-type Session = { port: number; gameId: string | null; origin: string; streamError: string | null; focusFailed: boolean };
+type Session = {
+  port: number;
+  gameId: string | null;
+  origin: string;
+  streamError: string | null;
+  focusFailed: boolean;
+};
 type Device = { id: string; name: string };
 type Pin = { pin: string; expires_in_seconds: number };
 type RemoteSettingsValue = { enabled: boolean; origin: string };
 
 const requiredSoftware = [
   { name: "Tailscale", url: "https://tailscale.com/download", description: "remoteAdmin.tailscaleRequirement" },
-  { name: "GStreamer", url: "https://gstreamer.freedesktop.org/download/", description: "remoteAdmin.gstreamerRequirement" },
+  {
+    name: "GStreamer",
+    url: "https://gstreamer.freedesktop.org/download/",
+    description: "remoteAdmin.gstreamerRequirement",
+  },
 ] as const;
 
 function serveHttpsPort(origin: string): number | null {
   if (!origin) return 443;
   try {
     const url = new URL(origin);
-    if (url.protocol !== "https:" || !url.hostname.endsWith(".ts.net") || url.hostname === ".ts.net"
-      || url.username || url.password || url.pathname !== "/" || url.search || url.hash || url.port === "0") return null;
+    if (
+      url.protocol !== "https:" ||
+      !url.hostname.endsWith(".ts.net") ||
+      url.hostname === ".ts.net" ||
+      url.username ||
+      url.password ||
+      url.pathname !== "/" ||
+      url.search ||
+      url.hash ||
+      url.port === "0"
+    )
+      return null;
     return url.port ? Number(url.port) : 443;
   } catch {
     return null;
@@ -118,7 +138,9 @@ export function RemoteSettings() {
       }
     })();
     refreshing.current = request;
-    void request.finally(() => { if (refreshing.current === request) refreshing.current = null; });
+    void request.finally(() => {
+      if (refreshing.current === request) refreshing.current = null;
+    });
     return request;
   }
 
@@ -131,7 +153,10 @@ export function RemoteSettings() {
       setNow(Date.now());
       if (!operating.current && !unsupported.current) void refresh();
     }, 1000);
-    return () => { mounted.current = false; window.clearInterval(timer); };
+    return () => {
+      mounted.current = false;
+      window.clearInterval(timer);
+    };
   }, []);
 
   async function run(action: () => Promise<void>) {
@@ -159,15 +184,21 @@ export function RemoteSettings() {
   const canStart = remoteSettings !== null && savedPort !== undefined && validPort && !portChanged;
   const forwardPort = session && loaded ? session.port : savedPort;
   const configuredOrigin = session && loaded ? session.origin : remoteSettings?.origin;
-  const commandSettingsChanged = !session && ((remoteSettings !== null && origin !== remoteSettings.origin)
-    || (savedPort !== undefined && (!validPort || portChanged)));
+  const commandSettingsChanged =
+    !session &&
+    ((remoteSettings !== null && origin !== remoteSettings.origin) ||
+      (savedPort !== undefined && (!validPort || portChanged)));
   const httpsPort = configuredOrigin === undefined ? null : serveHttpsPort(configuredOrigin);
-  const serveCommand = loaded && forwardPort !== undefined && httpsPort !== null
-    ? `tailscale serve --bg --https=${httpsPort} http://127.0.0.1:${forwardPort}` : null;
+  const serveCommand =
+    loaded && forwardPort !== undefined && httpsPort !== null
+      ? `tailscale serve --bg --https=${httpsPort} http://127.0.0.1:${forwardPort}`
+      : null;
   const currentServeCommand = useRef(serveCommand);
   currentServeCommand.current = serveCommand;
 
-  useEffect(() => { setCopyStatus(""); }, [serveCommand]);
+  useEffect(() => {
+    setCopyStatus("");
+  }, [serveCommand]);
 
   async function copyServeCommand() {
     if (!serveCommand) return;
@@ -197,129 +228,287 @@ export function RemoteSettings() {
       <p className="text-sm text-muted-foreground">{t("remoteAdmin.overview")}</p>
       <p className="text-sm text-muted-foreground">{t("remoteAdmin.webrtcRoute")}</p>
       <p className="text-sm text-muted-foreground">{t("remoteAdmin.foregroundNudge")}</p>
-      {settingsLoadError && <div role="alert" className="text-sm text-destructive">
-        {t("remoteAdmin.settingsLoadError")}: {settingsLoadError}{" "}
-        <Button type="button" variant="outline" onClick={() => void loadRemoteSettings()}>{t("remoteAdmin.retryPort")}</Button>
-      </div>}
+      {settingsLoadError && (
+        <div role="alert" className="text-sm text-destructive">
+          {t("remoteAdmin.settingsLoadError")}: {settingsLoadError}{" "}
+          <Button type="button" variant="outline" onClick={() => void loadRemoteSettings()}>
+            {t("remoteAdmin.retryPort")}
+          </Button>
+        </div>
+      )}
       <section className="space-y-2 border-t pt-4">
         <h3 className="text-sm font-semibold">{t("remoteAdmin.requiredSoftware")}</h3>
         <ul className="space-y-2 text-sm">
-          {requiredSoftware.map((software) => <li key={software.name}>
-            <p className="font-medium">{software.name}</p>
-            <p className="text-muted-foreground">{t(software.description)}</p>
-            <button type="button" className="inline-flex items-center gap-1 break-all text-left underline"
-              onClick={() => void openDownloadPage(software.url)}>
-              {software.url} <ExternalLink aria-hidden="true" size={14} />
-            </button>
-          </li>)}
+          {requiredSoftware.map((software) => (
+            <li key={software.name}>
+              <p className="font-medium">{software.name}</p>
+              <p className="text-muted-foreground">{t(software.description)}</p>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 break-all text-left underline"
+                onClick={() => void openDownloadPage(software.url)}
+              >
+                {software.url} <ExternalLink aria-hidden="true" size={14} />
+              </button>
+            </li>
+          ))}
         </ul>
-        {downloadError && <p role="alert" className="text-sm text-destructive">{t("remoteAdmin.downloadError")}</p>}
+        {downloadError && (
+          <p role="alert" className="text-sm text-destructive">
+            {t("remoteAdmin.downloadError")}
+          </p>
+        )}
       </section>
       <section className="space-y-2 border-t pt-4">
         <h3 className="text-sm font-semibold">{t("remoteAdmin.service")}</h3>
         <p className="text-sm text-muted-foreground">{t("remoteAdmin.autoStartDescription")}</p>
-        <p className="text-sm">{t("remoteAdmin.status")}: {t(!loaded
-          ? "remoteAdmin.statusUnknown" : session ? "remoteAdmin.statusRunning" : "remoteAdmin.statusStopped")}</p>
-        {session && loaded && <>
-          {session.gameId
-            ? <p className="text-sm">{t("remoteAdmin.activeGame")}: {games.find((game) => game.gameId === session.gameId)?.title || session.gameId}</p>
-            : <p className="text-sm">{t("remoteAdmin.pairingOnlyActive")}</p>}
-          {session.gameId && runningGames.status === "error" &&
-            <p role="alert" className="text-sm text-destructive">{t("remoteAdmin.gamesError")}</p>}
-          {session.streamError && <p role="alert" className="break-all text-sm text-destructive">
-            {t("remoteAdmin.streamError")}: {session.streamError}
-          </p>}
-          {session.focusFailed && <p role="alert" className="text-sm text-destructive">{t("remoteAdmin.focusFailed")}</p>}
-        </>}
+        <p className="text-sm">
+          {t("remoteAdmin.status")}:{" "}
+          {t(
+            !loaded ? "remoteAdmin.statusUnknown" : session ? "remoteAdmin.statusRunning" : "remoteAdmin.statusStopped",
+          )}
+        </p>
+        {session && loaded && (
+          <>
+            {session.gameId ? (
+              <p className="text-sm">
+                {t("remoteAdmin.activeGame")}:{" "}
+                {games.find((game) => game.gameId === session.gameId)?.title || session.gameId}
+              </p>
+            ) : (
+              <p className="text-sm">{t("remoteAdmin.pairingOnlyActive")}</p>
+            )}
+            {session.gameId && runningGames.status === "error" && (
+              <p role="alert" className="text-sm text-destructive">
+                {t("remoteAdmin.gamesError")}
+              </p>
+            )}
+            {session.streamError && (
+              <p role="alert" className="break-all text-sm text-destructive">
+                {t("remoteAdmin.streamError")}: {session.streamError}
+              </p>
+            )}
+            {session.focusFailed && (
+              <p role="alert" className="text-sm text-destructive">
+                {t("remoteAdmin.focusFailed")}
+              </p>
+            )}
+          </>
+        )}
         <div className="flex flex-wrap gap-2">
-          {!session && <Button type="button" disabled={busy || !loaded || !canStart || !origin}
-            onClick={() => void run(async () => {
-              await invoke("start_remote", { gameId: null, origin });
-              setRemoteSettings({ enabled: true, origin });
-            })}>{t("remoteAdmin.enable")}</Button>}
-          {(session || remoteSettings?.enabled) && <Button type="button" variant="outline" disabled={busy || (!loaded && !session)}
-            onClick={() => void run(async () => {
-              await invoke("stop_remote");
-              setRemoteSettings((current) => current && { ...current, enabled: false });
-              setPin(null);
-            })}>{t("remoteAdmin.stop")}</Button>}
+          {!session && (
+            <Button
+              type="button"
+              disabled={busy || !loaded || !canStart || !origin}
+              onClick={() =>
+                void run(async () => {
+                  await invoke("start_remote", { gameId: null, origin });
+                  setRemoteSettings({ enabled: true, origin });
+                })
+              }
+            >
+              {t("remoteAdmin.enable")}
+            </Button>
+          )}
+          {(session || remoteSettings?.enabled) && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy || (!loaded && !session)}
+              onClick={() =>
+                void run(async () => {
+                  await invoke("stop_remote");
+                  setRemoteSettings((current) => current && { ...current, enabled: false });
+                  setPin(null);
+                })
+              }
+            >
+              {t("remoteAdmin.stop")}
+            </Button>
+          )}
         </div>
       </section>
       <section className="space-y-3 border-t pt-4">
         <h3 className="text-sm font-semibold">{t("remoteAdmin.connectionSettings")}</h3>
         <p className="text-sm text-muted-foreground">{t("remoteAdmin.security")}</p>
-        {!session && <div className="space-y-1">
-          <label htmlFor="remote-origin" className="text-sm">{t("remoteAdmin.origin")}</label>
-          <div className="flex items-center gap-2">
-            <Input id="remote-origin" type="url" placeholder="https://device.tailnet.ts.net" value={origin}
-              disabled={busy || !loaded || !remoteSettings} onChange={(event) => setOrigin(event.currentTarget.value)} />
-            <Button type="button" variant="outline" disabled={busy || !loaded || !remoteSettings || !origin || origin === remoteSettings.origin}
-              onClick={() => void run(async () => {
-                await invoke("set_remote_origin", { origin });
-                setRemoteSettings((current) => current && { ...current, origin });
-              })}>{t("remoteAdmin.saveOrigin")}</Button>
+        {!session && (
+          <div className="space-y-1">
+            <label htmlFor="remote-origin" className="text-sm">
+              {t("remoteAdmin.origin")}
+            </label>
+            <div className="flex items-center gap-2">
+              <Input
+                id="remote-origin"
+                type="url"
+                placeholder="https://device.tailnet.ts.net"
+                value={origin}
+                disabled={busy || !loaded || !remoteSettings}
+                onChange={(event) => setOrigin(event.currentTarget.value)}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || !loaded || !remoteSettings || !origin || origin === remoteSettings.origin}
+                onClick={() =>
+                  void run(async () => {
+                    await invoke("set_remote_origin", { origin });
+                    setRemoteSettings((current) => current && { ...current, origin });
+                  })
+                }
+              >
+                {t("remoteAdmin.saveOrigin")}
+              </Button>
+            </div>
           </div>
-        </div>}
-        {session && loaded && <p className="break-all text-sm">{t("remoteAdmin.origin")}: {session.origin}</p>}
-        {!session && <div className="space-y-1">
-          <label htmlFor="remote-port" className="text-sm">{t("remoteAdmin.portSetting")}</label>
-          <div className="flex items-center gap-2">
-            <Input id="remote-port" type="text" inputMode="numeric" value={port}
-              disabled={busy || !loaded || savedPort === undefined}
-              aria-invalid={savedPort !== undefined && !validPort}
-              onChange={(event) => setPort(event.currentTarget.value)} />
-            <Button type="button" variant="outline" disabled={busy || !loaded || !portChanged}
-              onClick={() => void run(async () => {
-                await invoke("set_remote_port", { port: parsedPort });
-                setSavedPort(parsedPort);
-              })}>{t("remoteAdmin.savePort")}</Button>
+        )}
+        {session && loaded && (
+          <p className="break-all text-sm">
+            {t("remoteAdmin.origin")}: {session.origin}
+          </p>
+        )}
+        {!session && (
+          <div className="space-y-1">
+            <label htmlFor="remote-port" className="text-sm">
+              {t("remoteAdmin.portSetting")}
+            </label>
+            <div className="flex items-center gap-2">
+              <Input
+                id="remote-port"
+                type="text"
+                inputMode="numeric"
+                value={port}
+                disabled={busy || !loaded || savedPort === undefined}
+                aria-invalid={savedPort !== undefined && !validPort}
+                onChange={(event) => setPort(event.currentTarget.value)}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || !loaded || !portChanged}
+                onClick={() =>
+                  void run(async () => {
+                    await invoke("set_remote_port", { port: parsedPort });
+                    setSavedPort(parsedPort);
+                  })
+                }
+              >
+                {t("remoteAdmin.savePort")}
+              </Button>
+            </div>
+            <p className="text-sm text-muted-foreground">{t("remoteAdmin.portDescription")}</p>
+            {savedPort !== undefined && !validPort && (
+              <p role="alert" className="text-sm text-destructive">
+                {t("remoteAdmin.invalidPort")}
+              </p>
+            )}
           </div>
-          <p className="text-sm text-muted-foreground">{t("remoteAdmin.portDescription")}</p>
-          {savedPort !== undefined && !validPort && <p role="alert" className="text-sm text-destructive">{t("remoteAdmin.invalidPort")}</p>}
-        </div>}
-        {portLoadError && <div role="alert" className="text-sm text-destructive">
-          {t("remoteAdmin.portLoadError")}: {portLoadError}{" "}
-          <Button type="button" variant="outline" onClick={() => void loadPort()}>{t("remoteAdmin.retryPort")}</Button>
-        </div>}
-        {session && loaded && <p className="text-sm">{t("remoteAdmin.localPort")}: 127.0.0.1:{session.port}</p>}
-        {serveCommand && <div className="space-y-1">
-          <label htmlFor="remote-serve-command" className="text-sm">{t("remoteAdmin.serveCommand")}</label>
-          <p className="text-sm text-muted-foreground">{t("remoteAdmin.serveCommandDescription")}</p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Input id="remote-serve-command" className="min-w-0 flex-1 font-mono" readOnly value={serveCommand}
-              onFocus={(event) => event.currentTarget.select()} />
-            <Button type="button" variant="outline" onClick={() => void copyServeCommand()}>{t("remoteAdmin.copyCommand")}</Button>
+        )}
+        {portLoadError && (
+          <div role="alert" className="text-sm text-destructive">
+            {t("remoteAdmin.portLoadError")}: {portLoadError}{" "}
+            <Button type="button" variant="outline" onClick={() => void loadPort()}>
+              {t("remoteAdmin.retryPort")}
+            </Button>
           </div>
-          {commandSettingsChanged && <p role="status" className="text-sm text-muted-foreground">{t("remoteAdmin.serveCommandUnsaved")}</p>}
-          {copyStatus === "copied" && <p role="status" className="text-sm">{t("remoteAdmin.commandCopied")}</p>}
-          {copyStatus === "error" && <p role="alert" className="text-sm text-destructive">{t("remoteAdmin.commandCopyError")}</p>}
-        </div>}
-        {loaded && forwardPort !== undefined && configuredOrigin !== undefined && httpsPort === null &&
-          <p role="alert" className="text-sm text-destructive">{t("remoteAdmin.serveCommandUnavailable")}</p>}
+        )}
+        {session && loaded && (
+          <p className="text-sm">
+            {t("remoteAdmin.localPort")}: 127.0.0.1:{session.port}
+          </p>
+        )}
+        {serveCommand && (
+          <div className="space-y-1">
+            <label htmlFor="remote-serve-command" className="text-sm">
+              {t("remoteAdmin.serveCommand")}
+            </label>
+            <p className="text-sm text-muted-foreground">{t("remoteAdmin.serveCommandDescription")}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                id="remote-serve-command"
+                className="min-w-0 flex-1 font-mono"
+                readOnly
+                value={serveCommand}
+                onFocus={(event) => event.currentTarget.select()}
+              />
+              <Button type="button" variant="outline" onClick={() => void copyServeCommand()}>
+                {t("remoteAdmin.copyCommand")}
+              </Button>
+            </div>
+            {commandSettingsChanged && (
+              <p role="status" className="text-sm text-muted-foreground">
+                {t("remoteAdmin.serveCommandUnsaved")}
+              </p>
+            )}
+            {copyStatus === "copied" && (
+              <p role="status" className="text-sm">
+                {t("remoteAdmin.commandCopied")}
+              </p>
+            )}
+            {copyStatus === "error" && (
+              <p role="alert" className="text-sm text-destructive">
+                {t("remoteAdmin.commandCopyError")}
+              </p>
+            )}
+          </div>
+        )}
+        {loaded && forwardPort !== undefined && configuredOrigin !== undefined && httpsPort === null && (
+          <p role="alert" className="text-sm text-destructive">
+            {t("remoteAdmin.serveCommandUnavailable")}
+          </p>
+        )}
         <p className="text-sm text-muted-foreground">{t("remoteAdmin.serve")}</p>
       </section>
-      {session && loaded && <section className="space-y-2 border-t pt-4">
-        <h3 className="text-sm font-semibold">{t("remoteAdmin.devices")}</h3>
-        <p className="text-sm text-muted-foreground">{t("remoteAdmin.pairingDescription")}</p>
-        <Button type="button" disabled={busy} onClick={() => void run(async () => {
-          const result = await invoke<Pin>("begin_remote_pairing");
-          const time = Date.now();
-          setNow(time);
-          setPin({ value: result.pin, expiresAt: time + result.expires_in_seconds * 1000 });
-        })}>{t("remoteAdmin.createPin")}</Button>
-        {pin && seconds > 0 && <p className="text-sm">{t("remoteAdmin.pin")}: <strong>{pin.value}</strong> ({t("remoteAdmin.expires", { seconds })})</p>}
-        <div className="space-y-2">
-          {devices?.length === 0 && <p className="text-sm text-muted-foreground">{t("remoteAdmin.noDevices")}</p>}
-          {devices?.map((device) => <div key={device.id} className="flex items-center justify-between gap-2">
-            <span className="break-all text-sm">{device.name}</span>
-            <Button type="button" variant="outline" size="sm" disabled={busy}
-              onClick={() => void run(async () => { await invoke("revoke_remote_device", { id: device.id }); })}>
-              {t("remoteAdmin.revoke")}
-            </Button>
-          </div>)}
-        </div>
-      </section>}
-      {error && <p role="alert" className="break-all text-sm text-destructive">{t("remoteAdmin.error")}: {errorKey ? t(errorKey) : error}</p>}
+      {session && loaded && (
+        <section className="space-y-2 border-t pt-4">
+          <h3 className="text-sm font-semibold">{t("remoteAdmin.devices")}</h3>
+          <p className="text-sm text-muted-foreground">{t("remoteAdmin.pairingDescription")}</p>
+          <Button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                const result = await invoke<Pin>("begin_remote_pairing");
+                const time = Date.now();
+                setNow(time);
+                setPin({ value: result.pin, expiresAt: time + result.expires_in_seconds * 1000 });
+              })
+            }
+          >
+            {t("remoteAdmin.createPin")}
+          </Button>
+          {pin && seconds > 0 && (
+            <p className="text-sm">
+              {t("remoteAdmin.pin")}: <strong>{pin.value}</strong> ({t("remoteAdmin.expires", { seconds })})
+            </p>
+          )}
+          <div className="space-y-2">
+            {devices?.length === 0 && <p className="text-sm text-muted-foreground">{t("remoteAdmin.noDevices")}</p>}
+            {devices?.map((device) => (
+              <div key={device.id} className="flex items-center justify-between gap-2">
+                <span className="break-all text-sm">{device.name}</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      await invoke("revoke_remote_device", { id: device.id });
+                    })
+                  }
+                >
+                  {t("remoteAdmin.revoke")}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      {error && (
+        <p role="alert" className="break-all text-sm text-destructive">
+          {t("remoteAdmin.error")}: {errorKey ? t(errorKey) : error}
+        </p>
+      )}
     </section>
   );
 }

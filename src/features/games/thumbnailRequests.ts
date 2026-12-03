@@ -86,8 +86,7 @@ export function beginThumbnailCacheRead(gameId: string): ThumbnailCacheRead {
 }
 
 export function thumbnailCacheReadCurrent(gameId: string, read: ThumbnailCacheRead): boolean {
-  return tokens.get(gameId) === read.token &&
-    (thumbnails.get(gameId)?.refreshSequence ?? 0) <= read.sequence;
+  return tokens.get(gameId) === read.token && (thumbnails.get(gameId)?.refreshSequence ?? 0) <= read.sequence;
 }
 
 export function thumbnailCacheDiskReadCurrent(gameId: string, read: ThumbnailCacheRead): boolean {
@@ -99,17 +98,14 @@ function prepareThumbnail(image: ThumbnailImage | null, previous: CacheEntry | u
   if (previous?.image?.data === image.data && previous.prepared) return previous.prepared;
   const element = new Image();
   const prepared: NonNullable<CacheEntry["prepared"]> = { element };
-  element.onload = () => { prepared.wide = element.naturalWidth >= element.naturalHeight; };
+  element.onload = () => {
+    prepared.wide = element.naturalWidth >= element.naturalHeight;
+  };
   element.src = image.data;
   return prepared;
 }
 
-export function rememberThumbnail(
-  gameId: string,
-  priority: string,
-  read: ThumbnailCacheRead,
-  result: ThumbnailResult,
-) {
+export function rememberThumbnail(gameId: string, priority: string, read: ThumbnailCacheRead, result: ThumbnailResult) {
   if (!read.token || !thumbnailCacheReadCurrent(gameId, read) || priority !== cachePriority) return;
   thumbnails.set(gameId, {
     image: result.image,
@@ -166,9 +162,9 @@ export function prefetchThumbnails() {
           const read = beginThumbnailCacheRead(gameId);
           let cached: (ThumbnailResult & { needsRefresh: boolean }) | null = null;
           try {
-            cached = await invoke<(ThumbnailResult & { needsRefresh: boolean }) | null>(
-              "get_cached_game_thumbnail", { gameId },
-            );
+            cached = await invoke<(ThumbnailResult & { needsRefresh: boolean }) | null>("get_cached_game_thumbnail", {
+              gameId,
+            });
           } catch (error) {
             console.error("Failed to load cached thumbnail for prefetch:", error);
           }
@@ -206,8 +202,11 @@ export function prefetchThumbnails() {
 
 export function setThumbnailPriority(gameId: string, priority: 0 | 1 | 2) {
   const previous = priorityUpdates.get(gameId) ?? Promise.resolve();
-  const update = previous.then(() => invoke<void>("set_thumbnail_priority", { gameId, priority }))
-    .catch((error: unknown) => { console.error("Failed to update thumbnail priority:", error); });
+  const update = previous
+    .then(() => invoke<void>("set_thumbnail_priority", { gameId, priority }))
+    .catch((error: unknown) => {
+      console.error("Failed to update thumbnail priority:", error);
+    });
   priorityUpdates.set(gameId, update);
   void update.then(() => {
     if (priorityUpdates.get(gameId) === update) priorityUpdates.delete(gameId);
@@ -225,11 +224,14 @@ export function requestThumbnail(gameId: string, priority: string) {
     };
     request = current;
     requests.set(key, current);
-    void current.promise.then(() => {
-      if (requests.get(key) === current) requests.delete(key);
-    }, () => {
-      if (requests.get(key) === current) requests.delete(key);
-    });
+    void current.promise.then(
+      () => {
+        if (requests.get(key) === current) requests.delete(key);
+      },
+      () => {
+        if (requests.get(key) === current) requests.delete(key);
+      },
+    );
   }
   const current = request;
   current.users += 1;

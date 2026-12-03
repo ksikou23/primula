@@ -44,7 +44,10 @@ function requiredString(value: unknown): string {
   return value;
 }
 
-export function calculateReceivedBitrates(previous: ReceivedMediaSample[], current: ReceivedMediaSample[]): ReceivedBitrates {
+export function calculateReceivedBitrates(
+  previous: ReceivedMediaSample[],
+  current: ReceivedMediaSample[],
+): ReceivedBitrates {
   function rate(kind: "audio" | "video"): number | null {
     const before = previous.filter((item) => item.kind === kind);
     const after = current.filter((item) => item.kind === kind);
@@ -53,7 +56,7 @@ export function calculateReceivedBitrates(previous: ReceivedMediaSample[], curre
     for (const sample of after) {
       const old = before.find((item) => item.id === sample.id);
       if (!old || sample.bytes < old.bytes || sample.timestamp <= old.timestamp) return null;
-      total += (sample.bytes - old.bytes) * 8000 / (sample.timestamp - old.timestamp);
+      total += ((sample.bytes - old.bytes) * 8000) / (sample.timestamp - old.timestamp);
     }
     return total;
   }
@@ -224,9 +227,11 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
   }
 
   socket.onmessage = (event) => {
-    processing = processing.then(async () => {
-      if (!closed) await handleMessage(event.data);
-    }).catch(fail);
+    processing = processing
+      .then(async () => {
+        if (!closed) await handleMessage(event.data);
+      })
+      .catch(fail);
   };
   function identifyChannel() {
     if (!closed && token && channel?.readyState === "open" && !identified) {
@@ -294,26 +299,46 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
         }
         if (isRecord(result) && result.type === "dialog") {
           const image = result.image;
-          if (!Number.isSafeInteger(result.view) || typeof result.view !== "number" || result.view < 0 ||
-              (result.status !== "game" && result.status !== "pending" && result.status !== "image" && result.status !== "unavailable") ||
-              (result.status === "image"
-                ? typeof image !== "string" || image.length > 60000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)
-                : image !== null) || (typeof image !== "string" && image !== null)) {
+          if (
+            !Number.isSafeInteger(result.view) ||
+            typeof result.view !== "number" ||
+            result.view < 0 ||
+            (result.status !== "game" &&
+              result.status !== "pending" &&
+              result.status !== "image" &&
+              result.status !== "unavailable") ||
+            (result.status === "image"
+              ? typeof image !== "string" || image.length > 60000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)
+              : image !== null) ||
+            (typeof image !== "string" && image !== null)
+          ) {
             throw new Error("Invalid dialog state");
           }
           events.onDialog({ view: result.view, status: result.status, image });
           return;
         }
-        if (!isRecord(result) || typeof result.ok !== "boolean" ||
-            (result.error != null && typeof result.error !== "string") ||
-            (result.action !== undefined && result.action !== "click" && result.action !== "right" &&
-              result.action !== "down" && result.action !== "move" && result.action !== "scroll" && result.action !== "up" &&
-              result.action !== "text" && result.action !== "key") ||
-            (result.ok && result.action === undefined)) {
+        if (
+          !isRecord(result) ||
+          typeof result.ok !== "boolean" ||
+          (result.error != null && typeof result.error !== "string") ||
+          (result.action !== undefined &&
+            result.action !== "click" &&
+            result.action !== "right" &&
+            result.action !== "down" &&
+            result.action !== "move" &&
+            result.action !== "scroll" &&
+            result.action !== "up" &&
+            result.action !== "text" &&
+            result.action !== "key") ||
+          (result.ok && result.action === undefined)
+        ) {
           throw new Error("Invalid input response");
         }
-        events.onInputResult({ ok: result.ok, error: result.error ?? null,
-          ...(result.action === undefined ? {} : { action: result.action }) });
+        events.onInputResult({
+          ok: result.ok,
+          error: result.error ?? null,
+          ...(result.action === undefined ? {} : { action: result.action }),
+        });
       } catch (error) {
         fail(error);
       }
@@ -344,14 +369,25 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
       const selectedPairs = new Set<string>();
       report.forEach((value: unknown) => {
         if (!isRecord(value)) return;
-        if (value.type === "transport" && typeof value.selectedCandidatePairId === "string" && value.selectedCandidatePairId) {
+        if (
+          value.type === "transport" &&
+          typeof value.selectedCandidatePairId === "string" &&
+          value.selectedCandidatePairId
+        ) {
           selectedPairs.add(value.selectedCandidatePairId);
         }
         if (value.type !== "inbound-rtp") return;
         const kind = value.kind ?? value.mediaType;
-        if ((kind !== "audio" && kind !== "video") || typeof value.id !== "string" ||
-            typeof value.bytesReceived !== "number" || !Number.isFinite(value.bytesReceived) || value.bytesReceived < 0 ||
-            typeof value.timestamp !== "number" || !Number.isFinite(value.timestamp)) return;
+        if (
+          (kind !== "audio" && kind !== "video") ||
+          typeof value.id !== "string" ||
+          typeof value.bytesReceived !== "number" ||
+          !Number.isFinite(value.bytesReceived) ||
+          value.bytesReceived < 0 ||
+          typeof value.timestamp !== "number" ||
+          !Number.isFinite(value.timestamp)
+        )
+          return;
         samples.push({ id: value.id, kind, bytes: value.bytesReceived, timestamp: value.timestamp });
       });
       let remoteAddress: string | null = null;

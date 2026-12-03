@@ -20,7 +20,9 @@ vi.mock("@/settings", () => ({
   trackSettingsSave: vi.fn(),
 }));
 vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => <div>cover</div> }));
-vi.mock("../../src/features/games/runningGames", () => ({ useRunningGames: () => ({ status: "loaded", gameIds: new Set() }) }));
+vi.mock("../../src/features/games/runningGames", () => ({
+  useRunningGames: () => ({ status: "loaded", gameIds: new Set() }),
+}));
 vi.mock("../../src/features/games/useGameTitlesChanged", () => ({
   useGameTitlesChanged: () => ({ initialized: true, revision: 0 }),
 }));
@@ -31,7 +33,9 @@ vi.mock("../../src/features/settings/general/erogamescapeUpdate", () => ({
 vi.mock("../../src/features/playtime/PlaytimeHistory", () => ({ PlaytimeHistory: () => null }));
 
 const game = { title: "Game Title", executablePath: "C:\\game.exe", linkedId: 123 };
-const games = [{ gameId: "game", ...game, furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 60 }];
+const games = [
+  { gameId: "game", ...game, furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 60 },
+];
 const snapshot = (): BrandSnapshot => ({
   brands: [
     { kind: "erogamescape", id: "10", name: "Remote Brand", furigana: null },
@@ -41,7 +45,14 @@ const snapshot = (): BrandSnapshot => ({
 });
 
 beforeEach(() => {
-  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
 });
 afterEach(() => {
   disposeGameData();
@@ -67,8 +78,17 @@ it("shows brand, executable path, and game and brand links in order", async () =
   document.body.appendChild(container);
   const root = createRoot(container);
   const openBrand = vi.fn();
-  const render = (key: string) => root.render(<GameDetailFeature key={key} gameId="game" initialGame={game}
-    backLabel="Back" onBack={() => {}} onOpenBrand={openBrand} />);
+  const render = (key: string) =>
+    root.render(
+      <GameDetailFeature
+        key={key}
+        gameId="game"
+        initialGame={game}
+        backLabel="Back"
+        onBack={() => {}}
+        onOpenBrand={openBrand}
+      />,
+    );
   try {
     await initializeGameData();
     await act(async () => render("remote"));
@@ -81,7 +101,9 @@ it("shows brand, executable path, and game and brand links in order", async () =
     expect(brandRow.textContent).not.toContain("10");
     expect(brandRow.textContent).not.toContain("brands.automatic");
     const brandButton = brandRow.querySelector<HTMLButtonElement>("button")!;
-    await act(async () => { brandButton.click(); });
+    await act(async () => {
+      brandButton.click();
+    });
     expect(openBrand).toHaveBeenLastCalledWith("erogamescape:10");
     expect(brandRow.querySelector('[aria-label="brands.openBrandPage"]')).toBeNull();
     expect(path.textContent).toBe("C:\\game.exe");
@@ -89,17 +111,28 @@ it("shows brand, executable path, and game and brand links in order", async () =
     const brandLink = links.querySelector<HTMLButtonElement>('[aria-label="brands.openBrandPage"]')!;
     expect(gameLink.textContent?.trim()).toBe("erogamescape.gamePage");
     expect(brandLink.textContent?.trim()).toBe("brands.gameBrand");
-    await act(async () => { gameLink.click(); brandLink.click(); });
+    await act(async () => {
+      gameLink.click();
+      brandLink.click();
+    });
     expect(openBrand).toHaveBeenCalledTimes(1);
-    expect(mocks.openUrl).toHaveBeenCalledWith("https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/game.php?game=123");
-    expect(mocks.openUrl).toHaveBeenCalledWith("https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/brand.php?brand=10");
+    expect(mocks.openUrl).toHaveBeenCalledWith(
+      "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/game.php?game=123",
+    );
+    expect(mocks.openUrl).toHaveBeenCalledWith(
+      "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/brand.php?brand=10",
+    );
 
     brands.games[0].selection = { kind: "local", id: "local-1" };
     brands.games[0].effective = { kind: "local", id: "local-1" };
     await act(async () => render("local"));
     expect(container.textContent).toContain("Local Brand");
-    const localButton = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.includes("Local Brand"))!;
-    await act(async () => { localButton.click(); });
+    const localButton = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Local Brand"),
+    )!;
+    await act(async () => {
+      localButton.click();
+    });
     expect(openBrand).toHaveBeenLastCalledWith("local:local-1");
     expect(container.querySelector('[aria-label="brands.local"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="brands.openBrandPage"]')).toBeNull();
@@ -112,7 +145,11 @@ it("shows brand, executable path, and game and brand links in order", async () =
     expect(unassignedRow.textContent).toContain("brands.unassigned");
     expect(unassignedRow.querySelector("button")).toBeNull();
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "get_game_data_snapshot")).toHaveLength(1);
-    expect(mocks.invoke.mock.calls.some(([command]) => ["get_game", "get_brands", "get_erogamescape_link", "get_game_total_playtime"].includes(command))).toBe(false);
+    expect(
+      mocks.invoke.mock.calls.some(([command]) =>
+        ["get_game", "get_brands", "get_erogamescape_link", "get_game_total_playtime"].includes(command),
+      ),
+    ).toBe(false);
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -128,10 +165,21 @@ it("keeps the loaded brand, path, and game link when a refresh fails", async () 
   const root = createRoot(container);
   try {
     await initializeGameData();
-    await act(async () => root.render(<GameDetailFeature gameId="game" initialGame={game}
-      backLabel="Back" onBack={() => {}} onOpenBrand={() => {}} />));
+    await act(async () =>
+      root.render(
+        <GameDetailFeature
+          gameId="game"
+          initialGame={game}
+          backLabel="Back"
+          onBack={() => {}}
+          onOpenBrand={() => {}}
+        />,
+      ),
+    );
     mocks.invoke.mockRejectedValue(new Error("refresh failed"));
-    await act(async () => { await expect(refreshGameData()).rejects.toThrow("refresh failed"); });
+    await act(async () => {
+      await expect(refreshGameData()).rejects.toThrow("refresh failed");
+    });
     expect(getGameDataState().error).toBeInstanceOf(Error);
     expect(container.textContent).toContain("Remote Brand");
     expect(container.textContent).toContain("C:\\game.exe");
@@ -163,19 +211,40 @@ it("changes the brand through the game settings menu", async () => {
   const root = createRoot(container);
   try {
     await initializeGameData();
-    await act(async () => root.render(<GameDetailFeature gameId="game" initialGame={game}
-      backLabel="Back" onBack={() => {}} onOpenBrand={() => {}} />));
+    await act(async () =>
+      root.render(
+        <GameDetailFeature
+          gameId="game"
+          initialGame={game}
+          backLabel="Back"
+          onBack={() => {}}
+          onOpenBrand={() => {}}
+        />,
+      ),
+    );
     const menu = container.querySelector<HTMLButtonElement>('[aria-label="games.changeSettings"]')!;
-    await act(async () => { menu.click(); });
-    const change = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
-      .find((item) => item.textContent === "brands.changeBrand")!;
+    await act(async () => {
+      menu.click();
+    });
+    const change = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+      (item) => item.textContent === "brands.changeBrand",
+    )!;
     expect(change).toBeDefined();
-    await act(async () => { change.click(); });
+    await act(async () => {
+      change.click();
+    });
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(dialog.textContent).toContain("brands.automaticOption");
-    const local = Array.from(dialog.querySelectorAll("button")).find((button) => button.textContent?.includes("Local Brand"))!;
-    await act(async () => { local.click(); });
-    expect(mocks.invoke).toHaveBeenCalledWith("set_game_brand", { gameId: "game", selection: { kind: "local", id: "local-1" } });
+    const local = Array.from(dialog.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Local Brand"),
+    )!;
+    await act(async () => {
+      local.click();
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("set_game_brand", {
+      gameId: "game",
+      selection: { kind: "local", id: "local-1" },
+    });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(container.textContent).toContain("Local Brand");
     expect(container.textContent).not.toContain("brands.manualLocal");

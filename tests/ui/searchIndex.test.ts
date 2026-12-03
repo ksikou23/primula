@@ -1,22 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Game, GameData } from "../../src/gameData";
 import type { Brand } from "../../src/features/brands/brands";
-import {
-  buildSearchIndex, searchIndex, type JapaneseReading,
-} from "../../src/features/search/searchIndex";
+import { buildSearchIndex, searchIndex, type JapaneseReading } from "../../src/features/search/searchIndex";
 
 const readings: Record<string, string> = {
-  "写真": "しゃしん",
-  "別名": "べつめい",
-  "東京": "とうきょう",
-  "近道": "ちかみち",
+  写真: "しゃしん",
+  別名: "べつめい",
+  東京: "とうきょう",
+  近道: "ちかみち",
 };
 
 const romaji: Record<string, Partial<Record<"hepburn" | "nippon", string>>> = {
-  "しゃしん": { hepburn: "shashin", nippon: "syasin" },
-  "べつめい": { hepburn: "betsumei", nippon: "betsumei" },
-  "とうきょう": { hepburn: "toukyou", nippon: "toukyou" },
-  "ちかみち": { hepburn: "chikamichi", nippon: "tikamiti" },
+  しゃしん: { hepburn: "shashin", nippon: "syasin" },
+  べつめい: { hepburn: "betsumei", nippon: "betsumei" },
+  とうきょう: { hepburn: "toukyou", nippon: "toukyou" },
+  ちかみち: { hepburn: "chikamichi", nippon: "tikamiti" },
 };
 
 const reading: JapaneseReading = {
@@ -28,12 +26,7 @@ const reading: JapaneseReading = {
   },
 };
 
-function game(
-  gameId: string,
-  title: string | null,
-  furigana: string | null = null,
-  vndbAliases: string[] = [],
-): Game {
+function game(gameId: string, title: string | null, furigana: string | null = null, vndbAliases: string[] = []): Game {
   return {
     gameId,
     title,
@@ -64,8 +57,10 @@ describe("search index", () => {
       reading,
     );
 
-    expect(searchIndex(result.candidates, "写真", "ja").map(({ kind, id }) => [kind, id]))
-      .toEqual([["brand", "local:studio"], ["game", "photo"]]);
+    expect(searchIndex(result.candidates, "写真", "ja").map(({ kind, id }) => [kind, id])).toEqual([
+      ["brand", "local:studio"],
+      ["game", "photo"],
+    ]);
     expect(searchIndex(result.candidates, "しゃしん", "ja")).toHaveLength(2);
     expect(searchIndex(result.candidates, "shashin", "ja")).toHaveLength(2);
     expect(searchIndex(result.candidates, "syasin", "ja")).toHaveLength(2);
@@ -82,20 +77,28 @@ describe("search index", () => {
   });
 
   it("prioritizes direct title, reading, and alias matches ahead of romanized matches", async () => {
-    const result = await buildSearchIndex(data([
-      game("romanized", "A", "ちかみち"),
-      game("alias", "B", null, ["chikamichi"]),
-      game("reading", "C", "chikamichi"),
-      game("title", "chikamichi"),
-    ]), reading);
+    const result = await buildSearchIndex(
+      data([
+        game("romanized", "A", "ちかみち"),
+        game("alias", "B", null, ["chikamichi"]),
+        game("reading", "C", "chikamichi"),
+        game("title", "chikamichi"),
+      ]),
+      reading,
+    );
 
-    expect(searchIndex(result.candidates, "chikamichi", "en").map((candidate) => candidate.id))
-      .toEqual(["title", "reading", "alias", "romanized"]);
+    expect(searchIndex(result.candidates, "chikamichi", "en").map((candidate) => candidate.id)).toEqual([
+      "title",
+      "reading",
+      "alias",
+      "romanized",
+    ]);
   });
 
   it("caps results at ten and keeps each game or brand unique", async () => {
     const games = Array.from({ length: 12 }, (_, index) =>
-      game(`game-${index}`, `Search ${index}`, "search", ["search alias"]));
+      game(`game-${index}`, `Search ${index}`, "search", ["search alias"]),
+    );
     const result = await buildSearchIndex(data(games), reading);
 
     const found = searchIndex(result.candidates, "search", "en");
@@ -107,8 +110,12 @@ describe("search index", () => {
   it("retains direct matches and reports failed reading generation", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const result = await buildSearchIndex(data([game("game", "写真")]), {
-      async toHiragana() { throw new Error("analyzer unavailable"); },
-      async toRomaji() { return null; },
+      async toHiragana() {
+        throw new Error("analyzer unavailable");
+      },
+      async toRomaji() {
+        return null;
+      },
     });
 
     expect(result.readingError).toBe(true);

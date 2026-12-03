@@ -24,11 +24,13 @@ type StartupTimings = {
   outcome: "ready" | "settings_error" | "database_error";
 };
 
-const timings: StartupTimings | null = import.meta.env.DEV ? {
-  timeOriginMs: performance.timeOrigin,
-  moduleLoadedMs: performance.now(),
-  outcome: "ready",
-} : null;
+const timings: StartupTimings | null = import.meta.env.DEV
+  ? {
+      timeOriginMs: performance.timeOrigin,
+      moduleLoadedMs: performance.now(),
+      outcome: "ready",
+    }
+  : null;
 
 function measureStartup<T>(
   name: "settingsMs" | "languageThemeMs" | "databaseCheckMs" | "gameDataMs" | "runningGamesMs",
@@ -37,7 +39,9 @@ function measureStartup<T>(
   if (!timings) return operation();
   const started = performance.now();
   try {
-    return operation().finally(() => { timings[name] = performance.now() - started; });
+    return operation().finally(() => {
+      timings[name] = performance.now() - started;
+    });
   } catch (error) {
     timings[name] = performance.now() - started;
     throw error;
@@ -63,10 +67,12 @@ async function start() {
     });
   } catch (error) {
     console.error("Failed to load settings:", error);
-    root.render(<div className="space-y-4 p-4">
-      <p role="alert">{i18n.t("common.settingsLoadError")}</p>
-      <SettingsFolderButton />
-    </div>);
+    root.render(
+      <div className="space-y-4 p-4">
+        <p role="alert">{i18n.t("common.settingsLoadError")}</p>
+        <SettingsFolderButton />
+      </div>,
+    );
     reportStartup("settings_error");
     return;
   }
@@ -81,27 +87,38 @@ async function start() {
     disposeGameData();
     disposeRunningGames();
     console.error("Failed to initialize game database:", error);
-    root.render(<>
-      <AudioNotifications />
-      <PlaytimeNotifications />
-      <div className="p-4"><p role="alert">{i18n.t("common.databaseLoadError")}</p></div>
-    </>);
+    root.render(
+      <>
+        <AudioNotifications />
+        <PlaytimeNotifications />
+        <div className="p-4">
+          <p role="alert">{i18n.t("common.databaseLoadError")}</p>
+        </div>
+      </>,
+    );
     reportStartup("database_error");
     return;
   }
 
   let reported = false;
-  const app = timings ? <React.Profiler id="startup" onRender={() => {
-    if (reported) return;
-    reported = true;
-    timings.appCommittedMs = performance.now();
-    reportStartup("ready");
-  }}><App /></React.Profiler> : <App />;
+  const app = timings ? (
+    <React.Profiler
+      id="startup"
+      onRender={() => {
+        if (reported) return;
+        reported = true;
+        timings.appCommittedMs = performance.now();
+        reportStartup("ready");
+      }}
+    >
+      <App />
+    </React.Profiler>
+  ) : (
+    <App />
+  );
   root.render(
     <React.StrictMode>
-      <React.Suspense fallback={null}>
-        {app}
-      </React.Suspense>
+      <React.Suspense fallback={null}>{app}</React.Suspense>
     </React.StrictMode>,
   );
 }

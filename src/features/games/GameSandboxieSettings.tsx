@@ -44,20 +44,27 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
 
   useEffect(() => {
     let active = true;
-    invoke<GameSandboxieSettings>("get_game_sandboxie_settings", { gameId }).then((value) => {
-      if (!active) return;
-      saved.current = value;
-      setSettings(value);
-      setEnabled(value.enabled);
-      setInherit(value.boxName === null);
-      setBoxName(value.boxName ?? "");
-      setPath(value.virtualExecutablePath);
-    }).catch((reason: unknown) => {
-      console.error("Failed to load game Sandboxie settings:", reason);
-      if (active) setLoadError(true);
-    });
-    if (!sandboxie) void refreshSandboxieSettings().then((ok) => { if (active) setGlobalError(!ok); });
-    return () => { active = false; };
+    invoke<GameSandboxieSettings>("get_game_sandboxie_settings", { gameId })
+      .then((value) => {
+        if (!active) return;
+        saved.current = value;
+        setSettings(value);
+        setEnabled(value.enabled);
+        setInherit(value.boxName === null);
+        setBoxName(value.boxName ?? "");
+        setPath(value.virtualExecutablePath);
+      })
+      .catch((reason: unknown) => {
+        console.error("Failed to load game Sandboxie settings:", reason);
+        if (active) setLoadError(true);
+      });
+    if (!sandboxie)
+      void refreshSandboxieSettings().then((ok) => {
+        if (active) setGlobalError(!ok);
+      });
+    return () => {
+      active = false;
+    };
   }, [gameId]);
 
   function recordSave(change: Partial<GameSandboxieSettings>, succeeded: boolean) {
@@ -69,79 +76,95 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
     }
     const failed = failedFields.current.size > 0;
     setSaveFailed(failed);
-    if (!failed) setError((current) => current === "save" ? null : current);
+    if (!failed) setError((current) => (current === "save" ? null : current));
   }
 
   function saveChange(change: Partial<GameSandboxieSettings>): Promise<boolean> {
-    const operation = pending.current.then(async () => {
-      if (!saved.current || outdatedRef.current) return false;
-      const next = { ...saved.current, ...change };
-      if (next.enabled === saved.current.enabled && next.boxName === saved.current.boxName
-        && next.virtualExecutablePath === saved.current.virtualExecutablePath) {
-        recordSave(change, true);
-        return true;
-      }
-      let changed = false;
-      const expectedEnabled = saved.current.enabled;
-      const ok = await trackSettingsSave("gameSandboxie",
-        async () => {
-          try {
-            await invoke("set_game_sandboxie_settings", { gameId, ...next, expectedEnabled });
-          } catch (reason) {
-            changed = reason === "sandboxie_settings_changed";
-            throw reason;
-          }
-        },
-        "games.sandboxie.saveError");
-      if (ok) {
-        saved.current = next;
-        setSettings(next);
-        recordSave(change, true);
-      } else {
-        if (changed) {
-          outdatedRef.current = true;
-          setOutdated(true);
-        } else {
-          recordSave(change, false);
-          setError("save");
+    const operation = pending.current
+      .then(async () => {
+        if (!saved.current || outdatedRef.current) return false;
+        const next = { ...saved.current, ...change };
+        if (
+          next.enabled === saved.current.enabled &&
+          next.boxName === saved.current.boxName &&
+          next.virtualExecutablePath === saved.current.virtualExecutablePath
+        ) {
+          recordSave(change, true);
+          return true;
         }
-      }
-      return ok;
-    }).catch((reason: unknown) => {
-      console.error("Failed to queue game Sandboxie settings:", reason);
-      recordSave(change, false);
-      setError("save");
-      return false;
-    });
+        let changed = false;
+        const expectedEnabled = saved.current.enabled;
+        const ok = await trackSettingsSave(
+          "gameSandboxie",
+          async () => {
+            try {
+              await invoke("set_game_sandboxie_settings", { gameId, ...next, expectedEnabled });
+            } catch (reason) {
+              changed = reason === "sandboxie_settings_changed";
+              throw reason;
+            }
+          },
+          "games.sandboxie.saveError",
+        );
+        if (ok) {
+          saved.current = next;
+          setSettings(next);
+          recordSave(change, true);
+        } else {
+          if (changed) {
+            outdatedRef.current = true;
+            setOutdated(true);
+          } else {
+            recordSave(change, false);
+            setError("save");
+          }
+        }
+        return ok;
+      })
+      .catch((reason: unknown) => {
+        console.error("Failed to queue game Sandboxie settings:", reason);
+        recordSave(change, false);
+        setError("save");
+        return false;
+      });
     pending.current = operation;
     return operation;
   }
 
   function savePath(value: string) {
     const trimmed = value.trim();
-    if (!trimmed) { setError("path"); return; }
+    if (!trimmed) {
+      setError("path");
+      return;
+    }
     setError(null);
     void saveChange({ virtualExecutablePath: trimmed }).then((ok) => {
-      if (ok) setPath((current) => current === value ? trimmed : current);
+      if (ok) setPath((current) => (current === value ? trimmed : current));
     });
   }
 
   function saveBox(value: string) {
     if (inherit) return;
     const trimmed = value.trim();
-    if (!trimmed) { setError("box"); return; }
+    if (!trimmed) {
+      setError("box");
+      return;
+    }
     setError(null);
     void saveChange({ boxName: trimmed }).then((ok) => {
-      if (ok) setBoxName((current) => current === value ? trimmed : current);
+      if (ok) setBoxName((current) => (current === value ? trimmed : current));
     });
   }
 
   function changeInheritance(value: boolean) {
     setInherit(value);
-    if (!value && !boxName.trim()) { setError("box"); return; }
+    if (!value && !boxName.trim()) {
+      setError("box");
+      return;
+    }
     setError(null);
     void saveChange({ boxName: value ? null : boxName.trim() }).then((ok) => {
-      if (!ok) setInherit((current) => current === value ? saved.current?.boxName === null : current);
+      if (!ok) setInherit((current) => (current === value ? saved.current?.boxName === null : current));
     });
   }
 
@@ -150,8 +173,14 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
       setConfirm(true);
       return;
     }
-    if (!path.trim()) { setError("path"); return; }
-    if (!inherit && !boxName.trim()) { setError("box"); return; }
+    if (!path.trim()) {
+      setError("path");
+      return;
+    }
+    if (!inherit && !boxName.trim()) {
+      setError("box");
+      return;
+    }
     setError(null);
     setEnabled(true);
     void saveChange({
@@ -172,13 +201,25 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
 
   async function closeDialog() {
     if (closing.current || showing) return;
-    if (!saved.current || outdatedRef.current) { onClose(); return; }
+    if (!saved.current || outdatedRef.current) {
+      onClose();
+      return;
+    }
     closing.current = true;
     try {
       await pending.current;
-      if (outdatedRef.current) { onClose(); return; }
-      if (!path.trim()) { setError("path"); return; }
-      if (!inherit && !boxName.trim()) { setError("box"); return; }
+      if (outdatedRef.current) {
+        onClose();
+        return;
+      }
+      if (!path.trim()) {
+        setError("path");
+        return;
+      }
+      if (!inherit && !boxName.trim()) {
+        setError("box");
+        return;
+      }
       setError(null);
       const ok = await saveChange({
         boxName: inherit ? null : boxName.trim(),
@@ -194,71 +235,186 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
     if (busy || !sandboxie?.enabled || !settings?.enabled) return;
     setShowing(true);
     setError(null);
-    try { await invoke("show_game_in_sandboxie", { gameId }); }
-    catch (reason) { console.error("Failed to show game in Sandboxie:", reason); setError("show"); }
-    finally { setShowing(false); }
+    try {
+      await invoke("show_game_in_sandboxie", { gameId });
+    } catch (reason) {
+      console.error("Failed to show game in Sandboxie:", reason);
+      setError("show");
+    } finally {
+      setShowing(false);
+    }
   }
 
   return (
     <>
-      <Dialog.Root open onOpenChange={(open) => { if (!open) void closeDialog(); }}>
+      <Dialog.Root
+        open
+        onOpenChange={(open) => {
+          if (!open) void closeDialog();
+        }}
+      >
         <Dialog.Portal>
           <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
           <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
             <Dialog.Title className="text-lg font-semibold">{t("games.sandboxie.title")}</Dialog.Title>
-            {loadError && <p role="alert" className="text-sm text-destructive">{t("games.sandboxie.loadError")}</p>}
-            {globalError && <p role="alert" className="text-sm text-destructive">{t("games.sandboxie.globalLoadError")}</p>}
-            {sandboxie && !sandboxie.enabled && <p className="text-sm text-muted-foreground">{t("games.sandboxie.globalDisabled")}</p>}
+            {loadError && (
+              <p role="alert" className="text-sm text-destructive">
+                {t("games.sandboxie.loadError")}
+              </p>
+            )}
+            {globalError && (
+              <p role="alert" className="text-sm text-destructive">
+                {t("games.sandboxie.globalLoadError")}
+              </p>
+            )}
+            {sandboxie && !sandboxie.enabled && (
+              <p className="text-sm text-muted-foreground">{t("games.sandboxie.globalDisabled")}</p>
+            )}
             <div className="flex items-center justify-between gap-4">
               <label htmlFor={enabledId}>{t("games.sandboxie.enabled")}</label>
-              <Switch.Root id={enabledId} checked={enabled} disabled={!settings || showing || confirm || outdated} onCheckedChange={changeEnabled}
-                className="inline-flex h-5 w-9 items-center rounded-full bg-input p-0.5 data-checked:bg-primary disabled:opacity-50">
+              <Switch.Root
+                id={enabledId}
+                checked={enabled}
+                disabled={!settings || showing || confirm || outdated}
+                onCheckedChange={changeEnabled}
+                className="inline-flex h-5 w-9 items-center rounded-full bg-input p-0.5 data-checked:bg-primary disabled:opacity-50"
+              >
                 <Switch.Thumb className="size-4 rounded-full bg-white transition-transform data-checked:translate-x-4" />
               </Switch.Root>
             </div>
             <label htmlFor={inheritId} className="flex items-center gap-2 text-sm">
-              <input id={inheritId} type="checkbox" checked={inherit} disabled={!settings || showing || outdated}
-                onChange={(event) => changeInheritance(event.currentTarget.checked)} />
+              <input
+                id={inheritId}
+                type="checkbox"
+                checked={inherit}
+                disabled={!settings || showing || outdated}
+                onChange={(event) => changeInheritance(event.currentTarget.checked)}
+              />
               {t("games.sandboxie.inherit")}
             </label>
             <div className="space-y-1">
-              <label htmlFor={boxId} className="text-sm">{t("games.sandboxie.box")}</label>
-              <Input id={boxId} value={boxName} disabled={!settings || showing || inherit || outdated} aria-invalid={error === "box"}
-                aria-describedby={settings && inherit ? boxDescriptionId : error === "box" && !outdated ? boxErrorId : undefined}
-                onChange={(event) => { setBoxName(event.currentTarget.value); setError(null); }}
+              <label htmlFor={boxId} className="text-sm">
+                {t("games.sandboxie.box")}
+              </label>
+              <Input
+                id={boxId}
+                value={boxName}
+                disabled={!settings || showing || inherit || outdated}
+                aria-invalid={error === "box"}
+                aria-describedby={
+                  settings && inherit ? boxDescriptionId : error === "box" && !outdated ? boxErrorId : undefined
+                }
+                onChange={(event) => {
+                  setBoxName(event.currentTarget.value);
+                  setError(null);
+                }}
                 onBlur={(event) => saveBox(event.currentTarget.value)}
-                onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); } }} />
-              {settings && inherit && <p id={boxDescriptionId} className="text-sm text-muted-foreground">{t("games.sandboxie.boxInherited")}</p>}
-              {error === "box" && !outdated && <p id={boxErrorId} role="alert" className="text-sm text-destructive">{t("games.sandboxie.invalidBox")}</p>}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    event.currentTarget.blur();
+                  }
+                }}
+              />
+              {settings && inherit && (
+                <p id={boxDescriptionId} className="text-sm text-muted-foreground">
+                  {t("games.sandboxie.boxInherited")}
+                </p>
+              )}
+              {error === "box" && !outdated && (
+                <p id={boxErrorId} role="alert" className="text-sm text-destructive">
+                  {t("games.sandboxie.invalidBox")}
+                </p>
+              )}
             </div>
             <div className="space-y-1">
-              <label htmlFor={pathId} className="text-sm">{t("games.sandboxie.path")}</label>
-              <Input id={pathId} value={path} disabled={!settings || showing || outdated} aria-invalid={error === "path"}
-                onChange={(event) => { setPath(event.currentTarget.value); setError(null); }}
+              <label htmlFor={pathId} className="text-sm">
+                {t("games.sandboxie.path")}
+              </label>
+              <Input
+                id={pathId}
+                value={path}
+                disabled={!settings || showing || outdated}
+                aria-invalid={error === "path"}
+                onChange={(event) => {
+                  setPath(event.currentTarget.value);
+                  setError(null);
+                }}
                 onBlur={(event) => savePath(event.currentTarget.value)}
-                onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); } }} />
-              <p className="whitespace-pre-line text-sm text-muted-foreground">{t("games.sandboxie.pathDescription")}</p>
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    event.currentTarget.blur();
+                  }
+                }}
+              />
+              <p className="whitespace-pre-line text-sm text-muted-foreground">
+                {t("games.sandboxie.pathDescription")}
+              </p>
             </div>
-            {(outdated || (error && error !== "box")) && <p role="alert" className="text-sm text-destructive">{t(outdated ? "games.sandboxie.changedError" : `games.sandboxie.${error === "path" ? "invalidPath" : error === "save" ? "saveError" : "showError"}`)}</p>}
-            {saveFailed && error !== "save" && !outdated && <p role="alert" className="text-sm text-destructive">{t("games.sandboxie.saveError")}</p>}
+            {(outdated || (error && error !== "box")) && (
+              <p role="alert" className="text-sm text-destructive">
+                {t(
+                  outdated
+                    ? "games.sandboxie.changedError"
+                    : `games.sandboxie.${error === "path" ? "invalidPath" : error === "save" ? "saveError" : "showError"}`,
+                )}
+              </p>
+            )}
+            {saveFailed && error !== "save" && !outdated && (
+              <p role="alert" className="text-sm text-destructive">
+                {t("games.sandboxie.saveError")}
+              </p>
+            )}
             <div className="flex flex-wrap justify-end gap-2">
-              <Button type="button" variant="outline" disabled={!sandboxie?.enabled || !settings?.enabled || busy || outdated} onClick={() => void showGame()}>{t("games.sandboxie.show")}</Button>
-              {saveFailed && !outdated && <Button type="button" variant="outline" disabled={busy}
-                onPointerDown={(event) => event.preventDefault()} onClick={() => { if (!closing.current && !busy) onClose(); }}>{t("games.sandboxie.discardAndClose")}</Button>}
-              <Button type="button" variant="outline" disabled={showing} onClick={() => void closeDialog()}>{t("common.close")}</Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!sandboxie?.enabled || !settings?.enabled || busy || outdated}
+                onClick={() => void showGame()}
+              >
+                {t("games.sandboxie.show")}
+              </Button>
+              {saveFailed && !outdated && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onPointerDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    if (!closing.current && !busy) onClose();
+                  }}
+                >
+                  {t("games.sandboxie.discardAndClose")}
+                </Button>
+              )}
+              <Button type="button" variant="outline" disabled={showing} onClick={() => void closeDialog()}>
+                {t("common.close")}
+              </Button>
             </div>
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>
-      <AlertDialog.Root open={confirm} onOpenChange={(open) => { if (!open && !busy) setConfirm(false); }}>
+      <AlertDialog.Root
+        open={confirm}
+        onOpenChange={(open) => {
+          if (!open && !busy) setConfirm(false);
+        }}
+      >
         <AlertDialog.Portal>
           <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
           <AlertDialog.Popup className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
             <AlertDialog.Title className="text-lg font-semibold">{t("games.sandboxie.confirmTitle")}</AlertDialog.Title>
-            <AlertDialog.Description className="text-sm text-muted-foreground">{t("games.sandboxie.confirmDescription")}</AlertDialog.Description>
+            <AlertDialog.Description className="text-sm text-muted-foreground">
+              {t("games.sandboxie.confirmDescription")}
+            </AlertDialog.Description>
             <div className="flex justify-end gap-2">
-              <AlertDialog.Close render={<Button type="button" variant="outline" disabled={busy} />}>{t("common.cancel")}</AlertDialog.Close>
-              <Button type="button" variant="destructive" disabled={busy} onClick={() => void disableSandboxie()}>{t("games.sandboxie.confirm")}</Button>
+              <AlertDialog.Close render={<Button type="button" variant="outline" disabled={busy} />}>
+                {t("common.cancel")}
+              </AlertDialog.Close>
+              <Button type="button" variant="destructive" disabled={busy} onClick={() => void disableSandboxie()}>
+                {t("games.sandboxie.confirm")}
+              </Button>
             </div>
           </AlertDialog.Popup>
         </AlertDialog.Portal>

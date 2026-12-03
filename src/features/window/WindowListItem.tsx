@@ -34,7 +34,7 @@ export function WindowListItem({
     <li
       className={cn(
         "flex items-start justify-between gap-4 rounded-lg border border-border p-4 text-card-foreground",
-        isHidden ? "bg-muted/50" : "bg-card"
+        isHidden ? "bg-muted/50" : "bg-card",
       )}
     >
       {iconUrl && iconUrl !== failedIconUrl ? (
@@ -51,19 +51,10 @@ export function WindowListItem({
         <AppWindow aria-hidden="true" className="size-8 shrink-0 text-muted-foreground" />
       )}
       <div className="min-w-0 flex-1">
-        <p
-          title={title}
-          className={cn(
-            "truncate text-lg font-semibold",
-            isHidden && "text-muted-foreground"
-          )}
-        >
+        <p title={title} className={cn("truncate text-lg font-semibold", isHidden && "text-muted-foreground")}>
           {title}
         </p>
-        <p
-          title={exePath ?? undefined}
-          className="break-all text-sm text-muted-foreground"
-        >
+        <p title={exePath ?? undefined} className="break-all text-sm text-muted-foreground">
           {exeName ?? t("home.exeNameUnavailable")}
         </p>
       </div>
@@ -82,23 +73,16 @@ export function WindowListItem({
           size="sm"
           disabled={hiddenSettingsDisabled || !exeName?.trim()}
           onClick={onToggleHidden}
-          aria-label={t(
-            isHidden ? "home.showExecutable" : "home.hideExecutable",
-            { exeName: exeName ?? t("home.exeNameUnavailable") }
-          )}
+          aria-label={t(isHidden ? "home.showExecutable" : "home.hideExecutable", {
+            exeName: exeName ?? t("home.exeNameUnavailable"),
+          })}
           className="shrink-0"
         >
-          {isHidden ? (
-            <Eye aria-hidden="true" />
-          ) : (
-            <EyeOff aria-hidden="true" />
-          )}
+          {isHidden ? <Eye aria-hidden="true" /> : <EyeOff aria-hidden="true" />}
           {t(isHidden ? "home.show" : "home.hide")}
         </Button>
         {isHidden && (
-          <p className="max-w-40 break-words text-right text-xs text-muted-foreground">
-            {t("home.hiddenStatus")}
-          </p>
+          <p className="max-w-40 break-words text-right text-xs text-muted-foreground">{t("home.hiddenStatus")}</p>
         )}
       </div>
     </li>

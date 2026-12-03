@@ -47,7 +47,11 @@ vi.mock("../../src/features/games/useThumbnailCache", () => ({
   setVisibleThumbnailTargets: mocks.setVisibleThumbnailTargets,
 }));
 vi.mock("../../src/features/games/GameThumbnail", () => ({
-  GameThumbnail: ({ gameId, compact, deferUntilVisible }: {
+  GameThumbnail: ({
+    gameId,
+    compact,
+    deferUntilVisible,
+  }: {
     gameId: string;
     compact?: boolean;
     deferUntilVisible?: boolean;
@@ -73,8 +77,26 @@ const initialSnapshot = (): BrandSnapshot => ({
   ],
 });
 const games = [
-  { gameId: "one", title: "Game One", executablePath: "one.exe", linkedId: 1, furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 0 },
-  { gameId: "two", title: "Game Two", executablePath: "two.exe", linkedId: null, furigana: null, releaseDate: null, lastPlayedAt: null, totalPlaytimeSeconds: 0 },
+  {
+    gameId: "one",
+    title: "Game One",
+    executablePath: "one.exe",
+    linkedId: 1,
+    furigana: null,
+    releaseDate: null,
+    lastPlayedAt: null,
+    totalPlaytimeSeconds: 0,
+  },
+  {
+    gameId: "two",
+    title: "Game Two",
+    executablePath: "two.exe",
+    linkedId: null,
+    furigana: null,
+    releaseDate: null,
+    lastPlayedAt: null,
+    totalPlaytimeSeconds: 0,
+  },
 ];
 
 it("pluralizes localized brand game counts", async () => {
@@ -117,8 +139,9 @@ it("opens a brand page from the list without selecting the brand and reports fai
   const select = vi.fn();
   try {
     await initializeGameData();
-    await act(async () => root.render(<BrandsFeature
-      onOpenGame={() => {}} selectedBrand={null} onSelectBrand={select} />));
+    await act(async () =>
+      root.render(<BrandsFeature onOpenGame={() => {}} selectedBrand={null} onSelectBrand={select} />),
+    );
     const link = container.querySelector<HTMLButtonElement>('[aria-label="brands.openBrandPage"]')!;
     expect(container.querySelectorAll('[aria-label="brands.openBrandPage"]')).toHaveLength(1);
     expect(link.textContent?.trim()).toBe("");
@@ -135,13 +158,21 @@ it("opens a brand page from the list without selecting the brand and reports fai
     expect(link.closest("div.flex")).not.toBeNull();
     expect(link.className).toContain("size-5");
     expect(link.querySelector("svg")?.classList.contains("size-3")).toBe(true);
-    await act(async () => { link.click(); });
-    expect(mocks.openUrl).toHaveBeenCalledWith("https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/brand.php?brand=10");
+    await act(async () => {
+      link.click();
+    });
+    expect(mocks.openUrl).toHaveBeenCalledWith(
+      "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/brand.php?brand=10",
+    );
     expect(select).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("erogamescape.openGamePageError");
-    await act(async () => { link.click(); });
+    await act(async () => {
+      link.click();
+    });
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    await act(async () => { detailButton.click(); });
+    await act(async () => {
+      detailButton.click();
+    });
     expect(select).toHaveBeenCalledWith("erogamescape:10");
   } finally {
     await act(async () => root.unmount());
@@ -158,15 +189,18 @@ it("lists local and used remote brands, groups unassigned games and opens a game
   });
   Object.assign(globalThis, {
     IS_REACT_ACT_ENVIRONMENT: true,
-    ResizeObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class {
+      observe() {}
+      disconnect() {}
+    },
   });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   const openGame = vi.fn();
   const select = vi.fn();
-  const render = (selectedBrand: string | null) => root.render(<BrandsFeature
-    onOpenGame={openGame} selectedBrand={selectedBrand} onSelectBrand={select} />);
+  const render = (selectedBrand: string | null) =>
+    root.render(<BrandsFeature onOpenGame={openGame} selectedBrand={selectedBrand} onSelectBrand={select} />);
   try {
     await initializeGameData();
     await act(async () => render(null));
@@ -177,10 +211,15 @@ it("lists local and used remote brands, groups unassigned games and opens a game
     expect(container.querySelector('[data-testid="thumbnail-one"]')).not.toBeNull();
     expect(container.textContent).not.toContain("brands.gameCount");
     const unassignedSummary = Array.from(container.querySelectorAll("span"))
-      .find((span) => span.textContent === "brands.unassignedCount")?.closest(".rounded-xl");
+      .find((span) => span.textContent === "brands.unassignedCount")
+      ?.closest(".rounded-xl");
     expect(unassignedSummary?.textContent).toContain("1 / 2");
-    const unassigned = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.includes("brands.unassigned"))!;
-    await act(async () => { unassigned.click(); });
+    const unassigned = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("brands.unassigned"),
+    )!;
+    await act(async () => {
+      unassigned.click();
+    });
     expect(select).toHaveBeenCalledWith("unassigned");
     await act(async () => render("unassigned"));
     expect(container.textContent).toContain("Game Two");
@@ -188,13 +227,21 @@ it("lists local and used remote brands, groups unassigned games and opens a game
     expect(container.querySelector('[data-testid="thumbnail-two"]')).not.toBeNull();
     expect(container.textContent).toContain("games.running");
     expect(container.querySelector('[role="switch"]')).not.toBeNull();
-    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="games.launchOrShow"]')!.click(); });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="games.launchOrShow"]')!.click();
+    });
     expect(mocks.invoke).toHaveBeenCalledWith("launch_game", { gameId: "two" });
     expect(openGame).not.toHaveBeenCalled();
     const game = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Game Two")!;
-    await act(async () => { game.click(); });
+    await act(async () => {
+      game.click();
+    });
     expect(openGame).toHaveBeenCalledWith("two", {
-      title: "Game Two", executablePath: "two.exe", linkedId: null, initialRunning: true, initialBrand: { status: "unassigned" },
+      title: "Game Two",
+      executablePath: "two.exe",
+      linkedId: null,
+      initialRunning: true,
+      initialBrand: { status: "unassigned" },
     });
   } finally {
     await act(async () => root.unmount());
@@ -225,18 +272,23 @@ it("shows and opens the newest dated game in a responsive brand card", async () 
   const selectBrand = vi.fn();
   try {
     await initializeGameData();
-    await act(async () => root.render(<BrandsFeature
-      onOpenGame={openGame} selectedBrand={null} onSelectBrand={selectBrand} />));
+    await act(async () =>
+      root.render(<BrandsFeature onOpenGame={openGame} selectedBrand={null} onSelectBrand={selectBrand} />),
+    );
     const cardGrid = container.querySelector("ul")!;
     expect(cardGrid.className).toContain("2xl:grid-cols-4");
     expect(cardGrid.className).toContain("@[1848px]:grid-cols-5");
     expect(container.querySelector('[data-testid="thumbnail-newer"]')?.getAttribute("data-compact")).toBe("true");
     expect(container.querySelector('[data-testid="thumbnail-newer"]')?.getAttribute("data-deferred")).toBe("true");
-    expect(container.querySelector('[data-testid="thumbnail-newer"]')?.parentElement?.className).toContain("self-center");
+    expect(container.querySelector('[data-testid="thumbnail-newer"]')?.parentElement?.className).toContain(
+      "self-center",
+    );
     expect(container.querySelector('[data-testid="thumbnail-older"]')).toBeNull();
     expect(container.textContent).not.toContain("Latest Title");
     expect(container.querySelector('[data-testid="thumbnail-newer"]')?.closest("button")).toBeNull();
-    await act(async () => { container.querySelector<HTMLElement>('[data-testid="thumbnail-newer"]')!.click(); });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="thumbnail-newer"]')!.click();
+    });
     expect(selectBrand).toHaveBeenCalledWith("erogamescape:10");
     expect(openGame).not.toHaveBeenCalled();
   } finally {
@@ -271,7 +323,10 @@ it("prefetches the visible and next brand rows as the list scrolls", async () =>
   });
   Object.assign(globalThis, {
     IS_REACT_ACT_ENVIRONMENT: true,
-    ResizeObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class {
+      observe() {}
+      disconnect() {}
+    },
   });
 
   const rowTops = [100, 100, 400, 400, 700, 700, 1000, 1000, 1300, 1300, 1600, 1600];
@@ -311,8 +366,9 @@ it("prefetches the visible and next brand rows as the list scrolls", async () =>
   const root = createRoot(container);
   try {
     await initializeGameData();
-    await act(async () => root.render(<BrandsFeature
-      onOpenGame={() => {}} selectedBrand={null} onSelectBrand={() => {}} />));
+    await act(async () =>
+      root.render(<BrandsFeature onOpenGame={() => {}} selectedBrand={null} onSelectBrand={() => {}} />),
+    );
     expect(mocks.setVisibleThumbnailTargets).toHaveBeenLastCalledWith(
       Array.from({ length: 4 }, (_, index) => `game-${index + 1}`),
     );
@@ -332,9 +388,11 @@ it("prefetches the visible and next brand rows as the list scrolls", async () =>
     else Reflect.deleteProperty(window, "scrollY");
     if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
     else Reflect.deleteProperty(window, "innerHeight");
-    if (originalRequestAnimationFrame) Object.defineProperty(window, "requestAnimationFrame", originalRequestAnimationFrame);
+    if (originalRequestAnimationFrame)
+      Object.defineProperty(window, "requestAnimationFrame", originalRequestAnimationFrame);
     else Reflect.deleteProperty(window, "requestAnimationFrame");
-    if (originalCancelAnimationFrame) Object.defineProperty(window, "cancelAnimationFrame", originalCancelAnimationFrame);
+    if (originalCancelAnimationFrame)
+      Object.defineProperty(window, "cancelAnimationFrame", originalCancelAnimationFrame);
     else Reflect.deleteProperty(window, "cancelAnimationFrame");
   }
 });
@@ -350,8 +408,8 @@ it("keeps a selected remote brand visible after its last game is reassigned", as
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const render = () => root.render(<BrandsFeature
-    onOpenGame={() => {}} selectedBrand="erogamescape:10" onSelectBrand={() => {}} />);
+  const render = () =>
+    root.render(<BrandsFeature onOpenGame={() => {}} selectedBrand="erogamescape:10" onSelectBrand={() => {}} />);
   try {
     mocks.openUrl.mockResolvedValue(undefined);
     snapshot.games[0].selection = { kind: "local", id: "local-1" };
@@ -361,8 +419,12 @@ it("keeps a selected remote brand visible after its last game is reassigned", as
     expect(container.textContent).toContain("Remote Brand");
     expect(container.textContent).toContain("brands.noGames");
     expect(container.textContent).not.toContain("brands.notFound");
-    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="brands.openBrandPage"]')!.click(); });
-    expect(mocks.openUrl).toHaveBeenCalledWith("https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/brand.php?brand=10");
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="brands.openBrandPage"]')!.click();
+    });
+    expect(mocks.openUrl).toHaveBeenCalledWith(
+      "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/brand.php?brand=10",
+    );
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -383,21 +445,29 @@ it("uses shared sorting and running priority within the selected brand", async (
   });
   Object.assign(globalThis, {
     IS_REACT_ACT_ENVIRONMENT: true,
-    ResizeObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class {
+      observe() {}
+      disconnect() {}
+    },
   });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   try {
     await initializeGameData();
-    await act(async () => root.render(<BrandsFeature
-      onOpenGame={() => {}} selectedBrand="unassigned" onSelectBrand={() => {}} />));
-    const titles = Array.from(container.querySelectorAll("li"), (item) =>
-      item.querySelector(":scope > button")?.textContent);
+    await act(async () =>
+      root.render(<BrandsFeature onOpenGame={() => {}} selectedBrand="unassigned" onSelectBrand={() => {}} />),
+    );
+    const titles = Array.from(
+      container.querySelectorAll("li"),
+      (item) => item.querySelector(":scope > button")?.textContent,
+    );
     expect(titles).toEqual(["Game Two", "Alpha"]);
     expect(container.textContent).not.toContain("Game One");
     const direction = container.querySelector<HTMLButtonElement>('[aria-label="games.sort.switchToDescending"]')!;
-    await act(async () => { direction.click(); });
+    await act(async () => {
+      direction.click();
+    });
     expect(mocks.setUiSetting).toHaveBeenCalledWith("gameSortReversed", true);
   } finally {
     await act(async () => root.unmount());
@@ -407,50 +477,80 @@ it("uses shared sorting and running priority within the selected brand", async (
 
 it("allows a game without a work link to use a cached ErogameScape brand", async () => {
   const snapshot = initialSnapshot();
-  mocks.invoke.mockImplementation(async (command: string, args?: { gameId: string; selection: { kind: "erogamescape"; id: string } }) => {
-    if (command === "get_game_data_snapshot") return gameDataFixture(games, snapshot);
-    if (command === "set_game_brand" && args) {
-      snapshot.games[1].selection = args.selection;
-      snapshot.games[1].effective = args.selection;
-      return;
-    }
-    throw new Error(`Unexpected command: ${command}`);
-  });
+  mocks.invoke.mockImplementation(
+    async (command: string, args?: { gameId: string; selection: { kind: "erogamescape"; id: string } }) => {
+      if (command === "get_game_data_snapshot") return gameDataFixture(games, snapshot);
+      if (command === "set_game_brand" && args) {
+        snapshot.games[1].selection = args.selection;
+        snapshot.games[1].effective = args.selection;
+        return;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    },
+  );
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   function TestMetadata() {
     const [open, setOpen] = useState(false);
-    return <>
-      <button type="button" onClick={() => setOpen(true)}>open</button>
-      <GameMetadata gameId="two" executablePath="two.exe"
-        brandDialogOpen={open} onBrandDialogOpenChange={setOpen} onOpenBrand={() => {}} />
-    </>;
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          open
+        </button>
+        <GameMetadata
+          gameId="two"
+          executablePath="two.exe"
+          brandDialogOpen={open}
+          onBrandDialogOpenChange={setOpen}
+          onOpenBrand={() => {}}
+        />
+      </>
+    );
   }
   try {
     await initializeGameData();
     await act(async () => root.render(<TestMetadata />));
     expect(container.textContent).toContain("brands.unassigned");
     const change = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "open")!;
-    await act(async () => { change.click(); });
-    const unusedBrandChoice = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
-      .find((button) => button.textContent?.includes("Unused Brand"))!;
-    const link = unusedBrandChoice.parentElement?.querySelector<HTMLButtonElement>('[aria-label="brands.openBrandPage"]')!;
+    await act(async () => {
+      change.click();
+    });
+    const unusedBrandChoice = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
+      (button) => button.textContent?.includes("Unused Brand"),
+    )!;
+    const link = unusedBrandChoice.parentElement?.querySelector<HTMLButtonElement>(
+      '[aria-label="brands.openBrandPage"]',
+    )!;
     mocks.openUrl.mockResolvedValue(undefined);
-    await act(async () => { link.click(); });
-    expect(mocks.openUrl).toHaveBeenCalledWith("https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/brand.php?brand=20");
+    await act(async () => {
+      link.click();
+    });
+    expect(mocks.openUrl).toHaveBeenCalledWith(
+      "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/brand.php?brand=20",
+    );
     expect(mocks.invoke).not.toHaveBeenCalledWith("set_game_brand", expect.anything());
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    await act(async () => { unusedBrandChoice.click(); });
-    expect(mocks.invoke).toHaveBeenCalledWith("set_game_brand", { gameId: "two", selection: { kind: "erogamescape", id: "20" } });
+    await act(async () => {
+      unusedBrandChoice.click();
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("set_game_brand", {
+      gameId: "two",
+      selection: { kind: "erogamescape", id: "20" },
+    });
     expect(container.textContent).toContain("Unused Brand");
     expect(container.textContent).not.toContain("brands.manualErogamescape");
-    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="brands.openBrandPage"]')!.click(); });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="brands.openBrandPage"]')!.click();
+    });
     expect(mocks.openUrl).toHaveBeenCalledTimes(2);
-    await act(async () => { change.click(); });
-    const selected = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
-      .find((button) => button.textContent?.includes("Unused Brand"))!;
+    await act(async () => {
+      change.click();
+    });
+    const selected = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((button) =>
+      button.textContent?.includes("Unused Brand"),
+    )!;
     expect(selected.querySelector('[aria-label="brands.selected"]')).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
@@ -471,20 +571,31 @@ it("reports duplicate local names and permits retrying creation", async () => {
   const root = createRoot(container);
   try {
     await initializeGameData();
-    await act(async () => root.render(<BrandsFeature onOpenGame={() => {}} selectedBrand={null} onSelectBrand={() => {}} />));
+    await act(async () =>
+      root.render(<BrandsFeature onOpenGame={() => {}} selectedBrand={null} onSelectBrand={() => {}} />),
+    );
     const add = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "brands.add")!;
-    await act(async () => { add.click(); });
+    await act(async () => {
+      add.click();
+    });
     const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-    await act(async () => { setter.call(input, "Local Brand"); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => {
+      setter.call(input, "Local Brand");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     mocks.invoke.mockImplementation(async (command: string) => {
       if (command === "get_game_data_snapshot") return gameDataFixture(games, initialSnapshot());
       if (command === "list_games") return games;
       if (command === "save_local_brand") throw "duplicate_name";
       throw new Error(`Unexpected command: ${command}`);
     });
-    const save = Array.from(document.querySelectorAll("button")).find((button) => button.textContent === "brands.save")!;
-    await act(async () => { save.click(); });
+    const save = Array.from(document.querySelectorAll("button")).find(
+      (button) => button.textContent === "brands.save",
+    )!;
+    await act(async () => {
+      save.click();
+    });
     expect(mocks.invoke).toHaveBeenCalledWith("save_local_brand", { id: null, name: "Local Brand", furigana: "" });
     expect(document.querySelector('[role="alert"]')?.textContent).toBe("brands.duplicateName");
     mocks.invoke.mockImplementation(async (command: string) => {
@@ -493,8 +604,13 @@ it("reports duplicate local names and permits retrying creation", async () => {
       if (command === "save_local_brand") return;
       throw new Error(`Unexpected command: ${command}`);
     });
-    await act(async () => { setter.call(input, "Another Brand"); input.dispatchEvent(new Event("input", { bubbles: true })); });
-    await act(async () => { save.click(); });
+    await act(async () => {
+      setter.call(input, "Another Brand");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      save.click();
+    });
     expect(mocks.invoke).toHaveBeenCalledWith("save_local_brand", { id: null, name: "Another Brand", furigana: "" });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   } finally {

@@ -12,10 +12,17 @@ export function PlaytimeDisplaySettings({ settings, saving, onChange }: Props) {
   const { t } = useTranslation();
 
   return (
-    <section aria-labelledby="playtime-display-settings-title" className="space-y-3 rounded-lg border border-border p-4">
-      <h3 id="playtime-display-settings-title" className="text-sm font-semibold">{t("playtime.displaySettingsTitle")}</h3>
+    <section
+      aria-labelledby="playtime-display-settings-title"
+      className="space-y-3 rounded-lg border border-border p-4"
+    >
+      <h3 id="playtime-display-settings-title" className="text-sm font-semibold">
+        {t("playtime.displaySettingsTitle")}
+      </h3>
       <div className="flex items-center justify-between gap-4">
-        <label htmlFor="playtime-displayDays" className="text-sm">{t("playtime.displayDays")}</label>
+        <label htmlFor="playtime-displayDays" className="text-sm">
+          {t("playtime.displayDays")}
+        </label>
         <Switch.Root
           id="playtime-displayDays"
           checked={settings?.displayDays ?? false}
@@ -29,7 +36,9 @@ export function PlaytimeDisplaySettings({ settings, saving, onChange }: Props) {
         </Switch.Root>
       </div>
       <div className="flex items-center justify-between gap-4">
-        <label htmlFor="playtime-displayFormat" className="text-sm">{t("playtime.displayFormat")}</label>
+        <label htmlFor="playtime-displayFormat" className="text-sm">
+          {t("playtime.displayFormat")}
+        </label>
         <select
           id="playtime-displayFormat"
           value={settings?.displayFormat ?? ""}
@@ -40,9 +49,15 @@ export function PlaytimeDisplaySettings({ settings, saving, onChange }: Props) {
           }}
           className="h-10 max-w-full rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50"
         >
-          {settings === null && <option value="" disabled>{t("playtime.loading")}</option>}
+          {settings === null && (
+            <option value="" disabled>
+              {t("playtime.loading")}
+            </option>
+          )}
           {displayFormats.map((format) => (
-            <option key={format} value={format}>{t(`playtime.format.${format}`)}</option>
+            <option key={format} value={format}>
+              {t(`playtime.format.${format}`)}
+            </option>
           ))}
         </select>
       </div>

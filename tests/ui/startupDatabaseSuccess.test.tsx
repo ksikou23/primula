@@ -21,8 +21,14 @@ it("waits for both shared database data and running games before displaying the 
   let resolveRunning!: (data: unknown) => void;
   mocks.invoke.mockImplementation((command: string) => {
     if (command === "check_game_database") return Promise.resolve();
-    if (command === "get_game_data_snapshot") return new Promise((resolve) => { resolveData = resolve; });
-    if (command === "get_running_games") return new Promise((resolve) => { resolveRunning = resolve; });
+    if (command === "get_game_data_snapshot")
+      return new Promise((resolve) => {
+        resolveData = resolve;
+      });
+    if (command === "get_running_games")
+      return new Promise((resolve) => {
+        resolveRunning = resolve;
+      });
     if (command === "log_startup_timings") return Promise.resolve();
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -31,12 +37,16 @@ it("waits for both shared database data and running games before displaying the 
   container.id = "root";
   document.body.appendChild(container);
   try {
-    await act(async () => { await import("../../src/main"); });
+    await act(async () => {
+      await import("../../src/main");
+    });
     expect(mocks.invoke).toHaveBeenCalledWith("check_game_database");
     expect(container.textContent).toBe("");
     await act(async () => resolveData({ games: [], brands: { brands: [], games: [] }, latestHistory: [] }));
     expect(container.textContent).toBe("");
-    await act(async () => resolveRunning({ status: "loaded", result: { games: [], incomplete: false, uncertainGameIds: [] } }));
+    await act(async () =>
+      resolveRunning({ status: "loaded", result: { games: [], incomplete: false, uncertainGameIds: [] } }),
+    );
     expect(container.textContent).toBe("App ready");
     const report = mocks.invoke.mock.calls.find(([command]) => command === "log_startup_timings")?.[1].timings;
     expect(report).toMatchObject({

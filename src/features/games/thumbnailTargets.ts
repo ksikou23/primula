@@ -27,7 +27,8 @@ export class RunningThumbnailTargets {
 }
 
 export function estimateThumbnailCount(width: number, height: number, viewportWidth: number): number | null {
-  if (![width, height, viewportWidth].every(Number.isFinite) || width <= 0 || height <= 0 || viewportWidth <= 0) return null;
+  if (![width, height, viewportWidth].every(Number.isFinite) || width <= 0 || height <= 0 || viewportWidth <= 0)
+    return null;
   const contentWidth = Math.min(width, 1856);
   let columns = viewportWidth >= 1024 ? 5 : viewportWidth >= 768 ? 4 : viewportWidth >= 640 ? 3 : 2;
   if (contentWidth >= 1848) columns = 8;

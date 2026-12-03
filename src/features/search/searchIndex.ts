@@ -67,11 +67,7 @@ export async function buildSearchIndex(
     }
   }
 
-  async function addRomanizations(
-    terms: SearchTerm[],
-    priorities: Map<string, number>,
-    value: string,
-  ) {
+  async function addRomanizations(terms: SearchTerm[], priorities: Map<string, number>, value: string) {
     for (const system of romanizationSystems) {
       try {
         addTerm(terms, priorities, await reading.toRomaji(value, system), 3);
@@ -149,15 +145,16 @@ export function searchIndex<T extends Searchable>(
     .map((candidate) => ({
       candidate,
       priority: candidate.terms.reduce(
-        (best, term) => term.value.includes(normalizedQuery) ? Math.min(best, term.priority) : best,
+        (best, term) => (term.value.includes(normalizedQuery) ? Math.min(best, term.priority) : best),
         Number.POSITIVE_INFINITY,
       ),
     }))
     .filter(({ priority }) => Number.isFinite(priority))
-    .sort((left, right) =>
-      left.priority - right.priority
-      || collator.compare(left.candidate.title ?? "", right.candidate.title ?? "")
-      || left.candidate.id.localeCompare(right.candidate.id),
+    .sort(
+      (left, right) =>
+        left.priority - right.priority ||
+        collator.compare(left.candidate.title ?? "", right.candidate.title ?? "") ||
+        left.candidate.id.localeCompare(right.candidate.id),
     )
     .slice(0, limit)
     .map(({ candidate }) => candidate);

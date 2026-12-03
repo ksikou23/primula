@@ -11,14 +11,23 @@ export function DailyReviewFeature() {
   const saved = usePlaytimeSaved();
   const { data } = useGameData();
   const { playtime } = useSettingsSnapshot();
-  const history = useMemo(() => data ? initialPlaytimeHistory(data) : undefined, [data]);
+  const history = useMemo(() => (data ? initialPlaytimeHistory(data) : undefined), [data]);
   const showSavedError = useDelayedNotice(saved.error);
   return (
     <section className="mx-auto w-full max-w-6xl space-y-6">
       <h1 className="break-words text-2xl font-semibold tracking-tight">{t("history.title")}</h1>
-      {showSavedError && <p role="alert" className="text-sm text-destructive">{t("history.autoUpdateError")}</p>}
-      <PlaytimeHistory saved={saved} preserveCenterOnResize
-        initialHistory={history} initialSettings={playtime} initialSavedRevision={data?.playtimeRevision} />
+      {showSavedError && (
+        <p role="alert" className="text-sm text-destructive">
+          {t("history.autoUpdateError")}
+        </p>
+      )}
+      <PlaytimeHistory
+        saved={saved}
+        preserveCenterOnResize
+        initialHistory={history}
+        initialSettings={playtime}
+        initialSavedRevision={data?.playtimeRevision}
+      />
     </section>
   );
 }

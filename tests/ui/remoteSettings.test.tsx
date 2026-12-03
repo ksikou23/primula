@@ -4,18 +4,33 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { RemoteSettings } from "../../src/features/settings/remote/RemoteSettings";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), openUrl: vi.fn(), getRemotePort: vi.fn().mockResolvedValue(10039), getRemoteSettings: vi.fn().mockResolvedValue({ enabled: false, origin: "" }), gamesError: false }));
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  openUrl: vi.fn(),
+  getRemotePort: vi.fn().mockResolvedValue(10039),
+  getRemoteSettings: vi.fn().mockResolvedValue({ enabled: false, origin: "" }),
+  gamesError: false,
+}));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (command: string, args?: unknown) =>
-    command === "get_remote_port" ? mocks.getRemotePort() : command === "get_remote_settings" ? mocks.getRemoteSettings() : args === undefined ? mocks.invoke(command) : mocks.invoke(command, args),
+    command === "get_remote_port"
+      ? mocks.getRemotePort()
+      : command === "get_remote_settings"
+        ? mocks.getRemoteSettings()
+        : args === undefined
+          ? mocks.invoke(command)
+          : mocks.invoke(command, args),
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mocks.openUrl }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("../../src/features/games/runningGames", () => ({
-  useRunningGamesSnapshot: () => mocks.gamesError ? { status: "error", error: "failed" } : ({
-    status: "loaded",
-    result: { games: [{ gameId: "game-1", title: "Game", executablePath: "game.exe" }] },
-  }),
+  useRunningGamesSnapshot: () =>
+    mocks.gamesError
+      ? { status: "error", error: "failed" }
+      : {
+          status: "loaded",
+          result: { games: [{ gameId: "game-1", title: "Game", executablePath: "game.exe" }] },
+        },
 }));
 
 afterEach(() => {
@@ -39,7 +54,9 @@ it("opens official software download pages and reports failures", async () => {
     await act(async () => root.render(<RemoteSettings />));
     const buttons = Array.from(container.querySelectorAll("button"));
     const tailscale = buttons.find((button) => button.textContent?.includes("https://tailscale.com/download"))!;
-    const gstreamer = buttons.find((button) => button.textContent?.includes("https://gstreamer.freedesktop.org/download/"))!;
+    const gstreamer = buttons.find((button) =>
+      button.textContent?.includes("https://gstreamer.freedesktop.org/download/"),
+    )!;
     await act(async () => tailscale.click());
     expect(mocks.openUrl).toHaveBeenCalledWith("https://tailscale.com/download");
     await act(async () => gstreamer.click());
@@ -65,11 +82,11 @@ it("shows localized guidance when the configured GStreamer path is invalid", asy
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteSettings />));
-    const enable = Array.from(container.querySelectorAll("button"))
-      .find((button) => button.textContent === "remoteAdmin.enable")!;
+    const enable = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "remoteAdmin.enable",
+    )!;
     await act(async () => enable.click());
-    expect(container.querySelector('[role="alert"]')?.textContent)
-      .toContain("remoteAdmin.invalidGstreamerPath");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("remoteAdmin.invalidGstreamerPath");
     expect(container.textContent).not.toContain("remote_gstreamer_path_invalid");
   } finally {
     await act(async () => root.unmount());
@@ -88,16 +105,22 @@ it("loads and saves the address, and can disable startup after a failed automati
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const button = (key: string) => Array.from(container.querySelectorAll("button")).find((item) => item.textContent === key)!;
+  const button = (key: string) =>
+    Array.from(container.querySelectorAll("button")).find((item) => item.textContent === key)!;
   try {
     await act(async () => root.render(<RemoteSettings />));
     const rootSection = container.querySelector("section")!;
-    const intro = Array.from(rootSection.children).filter((element) => element.tagName === "P").map((element) => element.textContent);
+    const intro = Array.from(rootSection.children)
+      .filter((element) => element.tagName === "P")
+      .map((element) => element.textContent);
     expect(intro).toEqual(["remoteAdmin.overview", "remoteAdmin.webrtcRoute", "remoteAdmin.foregroundNudge"]);
     const input = container.querySelector<HTMLInputElement>("#remote-origin")!;
     expect(input.value).toBe("https://old.tailnet.ts.net");
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "https://new.tailnet.ts.net");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "https://new.tailnet.ts.net",
+      );
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => button("remoteAdmin.saveOrigin").click());
@@ -130,7 +153,9 @@ it("reports an address save failure without losing the edited value", async () =
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "https://example.com");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    const save = Array.from(container.querySelectorAll("button")).find((item) => item.textContent === "remoteAdmin.saveOrigin")!;
+    const save = Array.from(container.querySelectorAll("button")).find(
+      (item) => item.textContent === "remoteAdmin.saveOrigin",
+    )!;
     await act(async () => save.click());
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Invalid address");
     expect(input.value).toBe("https://example.com");
@@ -153,7 +178,8 @@ it("saves a fixed port, validates it, and requires saving before startup", async
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const button = (key: string) => Array.from(container.querySelectorAll("button")).find((item) => item.textContent === key)!;
+  const button = (key: string) =>
+    Array.from(container.querySelectorAll("button")).find((item) => item.textContent === key)!;
   const change = async (input: HTMLInputElement, value: string) => {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
@@ -175,7 +201,10 @@ it("saves a fixed port, validates it, and requires saving before startup", async
     expect(mocks.invoke).toHaveBeenCalledWith("set_remote_port", { port: 6789 });
     expect(button("remoteAdmin.enable").disabled).toBe(false);
     await act(async () => button("remoteAdmin.enable").click());
-    expect(mocks.invoke).toHaveBeenCalledWith("start_remote", { gameId: null, origin: "https://device.tailnet.ts.net" });
+    expect(mocks.invoke).toHaveBeenCalledWith("start_remote", {
+      gameId: null,
+      origin: "https://device.tailnet.ts.net",
+    });
     await change(port, "");
     expect(container.textContent).toContain("remoteAdmin.invalidPort");
     expect(button("remoteAdmin.savePort").disabled).toBe(true);
@@ -197,13 +226,16 @@ it("reports a port loading error and allows retry", async () => {
     await act(async () => root.render(<RemoteSettings />));
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Settings unavailable");
     expect(container.querySelector<HTMLInputElement>("#remote-port")?.disabled).toBe(true);
-    const retry = Array.from(container.querySelectorAll("button")).find((item) => item.textContent === "remoteAdmin.retryPort")!;
+    const retry = Array.from(container.querySelectorAll("button")).find(
+      (item) => item.textContent === "remoteAdmin.retryPort",
+    )!;
     await act(async () => retry.click());
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector<HTMLInputElement>("#remote-port")?.value).toBe("4321");
     expect(container.querySelector<HTMLInputElement>("#remote-port")?.disabled).toBe(false);
-    expect(container.querySelector<HTMLInputElement>("#remote-serve-command")?.value)
-      .toBe("tailscale serve --bg --https=443 http://127.0.0.1:4321");
+    expect(container.querySelector<HTMLInputElement>("#remote-serve-command")?.value).toBe(
+      "tailscale serve --bg --https=443 http://127.0.0.1:4321",
+    );
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -226,7 +258,8 @@ it("copies the Serve command using saved settings and reports clipboard errors",
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const button = (key: string) => Array.from(container.querySelectorAll("button")).find((item) => item.textContent === key)!;
+  const button = (key: string) =>
+    Array.from(container.querySelectorAll("button")).find((item) => item.textContent === key)!;
   const change = async (input: HTMLInputElement, value: string) => {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
@@ -283,7 +316,8 @@ it("uses the active session address and port for the Serve command", async () =>
   mocks.getRemotePort.mockResolvedValue(1111);
   mocks.getRemoteSettings.mockResolvedValue({ enabled: true, origin: "https://device.tailnet.ts.net:8443" });
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_remote_status") return { gameId: null, origin: "https://device.tailnet.ts.net:9443", port: 4321 };
+    if (command === "get_remote_status")
+      return { gameId: null, origin: "https://device.tailnet.ts.net:9443", port: 4321 };
     if (command === "list_remote_devices") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -293,8 +327,9 @@ it("uses the active session address and port for the Serve command", async () =>
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteSettings />));
-    expect(container.querySelector<HTMLInputElement>("#remote-serve-command")?.value)
-      .toBe("tailscale serve --bg --https=9443 http://127.0.0.1:4321");
+    expect(container.querySelector<HTMLInputElement>("#remote-serve-command")?.value).toBe(
+      "tailscale serve --bg --https=9443 http://127.0.0.1:4321",
+    );
     expect(container.querySelector("#remote-port")).toBeNull();
     expect(container.textContent).not.toContain("remoteAdmin.savePort");
     expect(container.textContent).toContain("remoteAdmin.localPort: 127.0.0.1:4321");
@@ -311,26 +346,42 @@ it("starts the service without a game, manages pairing, and disables it", async 
   mocks.invoke.mockImplementation(async (command: string, args?: Record<string, string>) => {
     if (command === "get_remote_status") return session;
     if (command === "list_remote_devices") return devices;
-    if (command === "start_remote") { session = { gameId: null, origin: args!.origin, port: 4321 }; return 4321; }
+    if (command === "start_remote") {
+      session = { gameId: null, origin: args!.origin, port: 4321 };
+      return 4321;
+    }
     if (command === "begin_remote_pairing") return { pin: "123456", expires_in_seconds: 300 };
-    if (command === "revoke_remote_device") { devices = []; return; }
-    if (command === "stop_remote") { session = null; return; }
+    if (command === "revoke_remote_device") {
+      devices = [];
+      return;
+    }
+    if (command === "stop_remote") {
+      session = null;
+      return;
+    }
     throw new Error(`Unexpected command: ${command}`);
   });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const button = (text: string) => Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
+  const button = (text: string) =>
+    Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
   try {
     await act(async () => root.render(<RemoteSettings />));
     const input = container.querySelector<HTMLInputElement>("#remote-origin")!;
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "https://device.tailnet.ts.net");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "https://device.tailnet.ts.net",
+      );
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => button("remoteAdmin.enable").click());
-    expect(mocks.invoke).toHaveBeenCalledWith("start_remote", { gameId: null, origin: "https://device.tailnet.ts.net" });
+    expect(mocks.invoke).toHaveBeenCalledWith("start_remote", {
+      gameId: null,
+      origin: "https://device.tailnet.ts.net",
+    });
     expect(container.textContent).toContain("127.0.0.1:4321");
     expect(container.textContent).toContain("Phone");
     expect(container.textContent).toContain("remoteAdmin.pairingDescription");
@@ -371,7 +422,9 @@ it("reports an unexpected process exit instead of showing an active session", as
   try {
     await act(async () => root.render(<RemoteSettings />));
     expect(container.textContent).toContain("127.0.0.1:4321");
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Remote process exited unexpectedly");
     expect(container.textContent).not.toContain("127.0.0.1:4321");
     expect(container.textContent).toContain("remoteAdmin.stop");
@@ -384,7 +437,8 @@ it("reports an unexpected process exit instead of showing an active session", as
 
 it("keeps the stop control available when the device list fails", async () => {
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_remote_status") return { gameId: "game-1", origin: "https://device.tailnet.ts.net", port: 4321 };
+    if (command === "get_remote_status")
+      return { gameId: "game-1", origin: "https://device.tailnet.ts.net", port: 4321 };
     if (command === "list_remote_devices") throw new Error("Device list failed");
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -406,7 +460,8 @@ it("keeps the stop control available when the device list fails", async () => {
 
 it("hides an expired pairing PIN", async () => {
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_remote_status") return { gameId: "game-1", origin: "https://device.tailnet.ts.net", port: 4321 };
+    if (command === "get_remote_status")
+      return { gameId: "game-1", origin: "https://device.tailnet.ts.net", port: 4321 };
     if (command === "list_remote_devices") return [];
     if (command === "begin_remote_pairing") return { pin: "123456", expires_in_seconds: 1 };
     throw new Error(`Unexpected command: ${command}`);
@@ -418,10 +473,14 @@ it("hides an expired pairing PIN", async () => {
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteSettings />));
-    const pair = Array.from(container.querySelectorAll("button")).find((item) => item.textContent === "remoteAdmin.createPin")!;
+    const pair = Array.from(container.querySelectorAll("button")).find(
+      (item) => item.textContent === "remoteAdmin.createPin",
+    )!;
     await act(async () => pair.click());
     expect(container.textContent).toContain("123456");
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
     expect(container.textContent).not.toContain("123456");
   } finally {
     await act(async () => root.unmount());
@@ -442,9 +501,13 @@ it("disables startup and explains unsupported platforms", async () => {
     await act(async () => root.render(<RemoteSettings />));
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("remoteAdmin.unsupported");
     expect(container.querySelector<HTMLInputElement>("#remote-port")?.disabled).toBe(true);
-    const enable = Array.from(container.querySelectorAll("button")).find((item) => item.textContent === "remoteAdmin.enable")!;
+    const enable = Array.from(container.querySelectorAll("button")).find(
+      (item) => item.textContent === "remoteAdmin.enable",
+    )!;
     expect(enable.disabled).toBe(true);
-    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
@@ -456,7 +519,8 @@ it("disables startup and explains unsupported platforms", async () => {
 it("reports when running games cannot be checked", async () => {
   mocks.gamesError = true;
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_remote_status") return { gameId: "game-1", origin: "https://device.tailnet.ts.net", port: 4321 };
+    if (command === "get_remote_status")
+      return { gameId: "game-1", origin: "https://device.tailnet.ts.net", port: 4321 };
     if (command === "list_remote_devices") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -489,10 +553,15 @@ it("allows enabling the service when running game information is unavailable", a
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteSettings />));
-    const enable = Array.from(container.querySelectorAll("button")).find((item) => item.textContent === "remoteAdmin.enable")!;
+    const enable = Array.from(container.querySelectorAll("button")).find(
+      (item) => item.textContent === "remoteAdmin.enable",
+    )!;
     expect(enable.disabled).toBe(false);
     await act(async () => enable.click());
-    expect(mocks.invoke).toHaveBeenCalledWith("start_remote", { gameId: null, origin: "https://device.tailnet.ts.net" });
+    expect(mocks.invoke).toHaveBeenCalledWith("start_remote", {
+      gameId: null,
+      origin: "https://device.tailnet.ts.net",
+    });
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -502,8 +571,12 @@ it("allows enabling the service when running game information is unavailable", a
 it("starts registration without selecting a game", async () => {
   let started = false;
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_remote_status") return started ? { gameId: null, origin: "https://device.tailnet.ts.net", port: 4321 } : null;
-    if (command === "start_remote") { started = true; return 4321; }
+    if (command === "get_remote_status")
+      return started ? { gameId: null, origin: "https://device.tailnet.ts.net", port: 4321 } : null;
+    if (command === "start_remote") {
+      started = true;
+      return 4321;
+    }
     if (command === "list_remote_devices") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -516,12 +589,20 @@ it("starts registration without selecting a game", async () => {
     await act(async () => root.render(<RemoteSettings />));
     const input = container.querySelector<HTMLInputElement>("#remote-origin")!;
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "https://device.tailnet.ts.net");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "https://device.tailnet.ts.net",
+      );
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    const start = Array.from(container.querySelectorAll("button")).find((item) => item.textContent === "remoteAdmin.enable")!;
+    const start = Array.from(container.querySelectorAll("button")).find(
+      (item) => item.textContent === "remoteAdmin.enable",
+    )!;
     await act(async () => start.click());
-    expect(mocks.invoke).toHaveBeenCalledWith("start_remote", { gameId: null, origin: "https://device.tailnet.ts.net" });
+    expect(mocks.invoke).toHaveBeenCalledWith("start_remote", {
+      gameId: null,
+      origin: "https://device.tailnet.ts.net",
+    });
     expect(container.textContent).toContain("remoteAdmin.pairingOnlyActive");
     expect(container.textContent).toContain("remoteAdmin.createPin");
     expect(container.textContent).not.toContain("remoteAdmin.activeGame");
@@ -532,63 +613,76 @@ it("starts registration without selecting a game", async () => {
 });
 
 it("shows stream changes as information without stream controls", async () => {
-    let gameId: string | null = null;
-    mocks.invoke.mockImplementation(async (command: string) => {
-      if (command === "get_remote_status") return { gameId, origin: "https://device.tailnet.ts.net", port: 4321, streamError: null };
-      if (command === "list_remote_devices") return [{ id: "0123456789abcdef0123456789abcdef", name: "Phone" }];
-      throw new Error(`Unexpected command: ${command}`);
+  let gameId: string | null = null;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_remote_status")
+      return { gameId, origin: "https://device.tailnet.ts.net", port: 4321, streamError: null };
+    if (command === "list_remote_devices") return [{ id: "0123456789abcdef0123456789abcdef", name: "Phone" }];
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  vi.useFakeTimers();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteSettings />));
+    expect(container.querySelector("#remote-game")).toBeNull();
+    expect(container.textContent).toContain("remoteAdmin.pairingOnlyActive");
+    gameId = "game-1";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
     });
-    vi.useFakeTimers();
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    try {
-      await act(async () => root.render(<RemoteSettings />));
-      expect(container.querySelector("#remote-game")).toBeNull();
-      expect(container.textContent).toContain("remoteAdmin.pairingOnlyActive");
-      gameId = "game-1";
-      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-      expect(container.textContent).toContain("remoteAdmin.activeGame: Game");
-      expect(container.textContent).not.toContain("remoteAdmin.start");
-      expect(container.textContent).not.toContain("remoteAdmin.stopStream");
-      gameId = null;
-      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-      expect(container.textContent).toContain("remoteAdmin.pairingOnlyActive");
-      expect(container.textContent).toContain("127.0.0.1:4321");
-      expect(container.textContent).toContain("Phone");
-      expect(mocks.invoke).not.toHaveBeenCalledWith("stop_remote");
-    } finally {
-      await act(async () => root.unmount());
-      container.remove();
-      vi.useRealTimers();
-    }
+    expect(container.textContent).toContain("remoteAdmin.activeGame: Game");
+    expect(container.textContent).not.toContain("remoteAdmin.start");
+    expect(container.textContent).not.toContain("remoteAdmin.stopStream");
+    gameId = null;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(container.textContent).toContain("remoteAdmin.pairingOnlyActive");
+    expect(container.textContent).toContain("127.0.0.1:4321");
+    expect(container.textContent).toContain("Phone");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("stop_remote");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+  }
 });
 
 it("shows a stream failure while keeping the service controls", async () => {
-    mocks.invoke.mockImplementation(async (command: string) => {
-      if (command === "get_remote_status") return { gameId: null, origin: "https://device.tailnet.ts.net", port: 4321, streamError: "Window unavailable" };
-      if (command === "list_remote_devices") return [];
-      throw new Error(`Unexpected command: ${command}`);
-    });
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_remote_status")
+      return { gameId: null, origin: "https://device.tailnet.ts.net", port: 4321, streamError: "Window unavailable" };
+    if (command === "list_remote_devices") return [];
+    throw new Error(`Unexpected command: ${command}`);
+  });
 
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    try {
-      await act(async () => root.render(<RemoteSettings />));
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain("Window unavailable");
-      expect(container.textContent).toContain("remoteAdmin.stop");
-    } finally {
-      await act(async () => root.unmount());
-      container.remove();
-    }
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteSettings />));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Window unavailable");
+    expect(container.textContent).toContain("remoteAdmin.stop");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
 });
 
 it("warns when automatic focus fails while keeping streaming active", async () => {
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_remote_status") return { gameId: "game-1", origin: "https://device.tailnet.ts.net", port: 4321, streamError: null, focusFailed: true };
+    if (command === "get_remote_status")
+      return {
+        gameId: "game-1",
+        origin: "https://device.tailnet.ts.net",
+        port: 4321,
+        streamError: null,
+        focusFailed: true,
+      };
     if (command === "list_remote_devices") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -599,7 +693,9 @@ it("warns when automatic focus fails while keeping streaming active", async () =
   try {
     await act(async () => root.render(<RemoteSettings />));
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("remoteAdmin.focusFailed");
-    const stop = Array.from(container.querySelectorAll("button")).find((item) => item.textContent === "remoteAdmin.stop")!;
+    const stop = Array.from(container.querySelectorAll("button")).find(
+      (item) => item.textContent === "remoteAdmin.stop",
+    )!;
     expect(stop.disabled).toBe(false);
   } finally {
     await act(async () => root.unmount());

@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activityRanges, activityTicks, adjacentHistoryDates, availableHistoryDates, centeredScrollLeft, formatMinute, localDateString, parseLocalDate, resizedScrollLeft, visibleAxisRange } from "../src/features/playtime/activity.ts";
+import {
+  activityRanges,
+  activityTicks,
+  adjacentHistoryDates,
+  availableHistoryDates,
+  centeredScrollLeft,
+  formatMinute,
+  localDateString,
+  parseLocalDate,
+  resizedScrollLeft,
+  visibleAxisRange,
+} from "../src/features/playtime/activity.ts";
 
 test("decodes and merges recorded minutes including both day boundaries", () => {
   const bytes = Array<number>(180).fill(0);
@@ -8,8 +19,10 @@ test("decodes and merges recorded minutes including both day boundaries", () => 
     bytes[Math.floor(minute / 8)] |= 1 << (minute % 8);
   }
   assert.deepEqual(activityRanges(bytes), [
-    { start: 0, end: 1 }, { start: 7, end: 10 },
-    { start: 60, end: 61 }, { start: 1438, end: 1440 },
+    { start: 0, end: 1 },
+    { start: 7, end: 10 },
+    { start: 60, end: 61 },
+    { start: 1438, end: 1440 },
   ]);
   assert.equal(formatMinute(1440), "24:00");
   assert.deepEqual(activityRanges(Array<number>(180).fill(255)), [{ start: 0, end: 1440 }]);
@@ -34,11 +47,34 @@ test("calendar dates round-trip as local dates including early years", () => {
 
 test("uses 3-hour and 90-minute ticks at 2x and 4x zoom", () => {
   assert.deepEqual(activityTicks(2).map(formatMinute), [
-    "00:00", "03:00", "06:00", "09:00", "12:00", "15:00", "18:00", "21:00", "24:00",
+    "00:00",
+    "03:00",
+    "06:00",
+    "09:00",
+    "12:00",
+    "15:00",
+    "18:00",
+    "21:00",
+    "24:00",
   ]);
   assert.deepEqual(activityTicks(4).map(formatMinute), [
-    "00:00", "01:30", "03:00", "04:30", "06:00", "07:30", "09:00", "10:30", "12:00",
-    "13:30", "15:00", "16:30", "18:00", "19:30", "21:00", "22:30", "24:00",
+    "00:00",
+    "01:30",
+    "03:00",
+    "04:30",
+    "06:00",
+    "07:30",
+    "09:00",
+    "10:30",
+    "12:00",
+    "13:30",
+    "15:00",
+    "16:30",
+    "18:00",
+    "19:30",
+    "21:00",
+    "22:30",
+    "24:00",
   ]);
   assert.equal(activityTicks(1)[1], 360);
   assert.equal(activityTicks(8)[1], 60);

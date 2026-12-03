@@ -23,12 +23,8 @@ const autoRefreshInterval = 5000;
 const failedRefreshInterval = 1000;
 
 async function getRegisteredPaths(windows: WindowInfo[]) {
-  const paths = windows.flatMap((windowInfo) =>
-    windowInfo.exePath ? [windowInfo.exePath] : []
-  );
-  const registeredPaths = paths.length
-    ? await invoke<string[]>("registered_window_paths", { paths })
-    : [];
+  const paths = windows.flatMap((windowInfo) => (windowInfo.exePath ? [windowInfo.exePath] : []));
+  const registeredPaths = paths.length ? await invoke<string[]>("registered_window_paths", { paths }) : [];
   return new Set(registeredPaths);
 }
 
@@ -37,14 +33,12 @@ export function useWindowList(autoRefresh: boolean) {
   const [windows, setWindows] = useState<WindowInfo[] | null>(null);
   const [registrationRevision, setRegistrationRevision] = useState(0);
   const registrationRevisionRef = useRef(0);
-  const [registrationCheck, setRegistrationCheck] =
-    useState<RegistrationCheck | null>(null);
+  const [registrationCheck, setRegistrationCheck] = useState<RegistrationCheck | null>(null);
   const isLoadingRef = useRef(false);
   const manualRequestRef = useRef(false);
   const [error, setError] = useState<{ message: string; automatic: boolean } | null>(null);
   const currentCheck =
-    registrationCheck?.windows === windows &&
-    registrationCheck.revision === registrationRevision
+    registrationCheck?.windows === windows && registrationCheck.revision === registrationRevision
       ? registrationCheck
       : null;
   const registeredPaths = currentCheck?.paths;
@@ -52,10 +46,7 @@ export function useWindowList(autoRefresh: boolean) {
   const unregisteredWindows =
     windows !== null && currentCheck !== null
       ? registeredPaths
-        ? windows.filter(
-            (windowInfo) =>
-              !windowInfo.exePath || !registeredPaths.has(windowInfo.exePath)
-          )
+        ? windows.filter((windowInfo) => !windowInfo.exePath || !registeredPaths.has(windowInfo.exePath))
         : windows
       : null;
 
@@ -103,49 +94,52 @@ export function useWindowList(autoRefresh: boolean) {
     };
   }, [windows, registrationRevision, currentCheck]);
 
-  const loadWindows = useCallback(async (automatic = false) => {
-    if (isLoadingRef.current) {
-      if (!automatic) manualRequestRef.current = true;
-      return;
-    }
-    isLoadingRef.current = true;
-    manualRequestRef.current = !automatic;
+  const loadWindows = useCallback(
+    async (automatic = false) => {
+      if (isLoadingRef.current) {
+        if (!automatic) manualRequestRef.current = true;
+        return;
+      }
+      isLoadingRef.current = true;
+      manualRequestRef.current = !automatic;
 
-    try {
-      const result = await invoke<WindowInfo[]>("list_windows");
-      const revision = registrationRevisionRef.current;
-      let paths: Set<string> | null;
       try {
-        paths = await getRegisteredPaths(result);
-      } catch (error) {
-        console.error("Failed to check registered window paths:", error);
-        paths = null;
-      }
-      const automaticResult = !manualRequestRef.current;
-      setWindows(result);
-      setRegistrationCheck((previous) => ({
-        windows: result,
-        revision,
-        paths,
-        automatic: automaticResult && (previous?.paths !== null || previous.automatic),
-      }));
-      setError(null);
-    } catch (error) {
-      setWindows(null);
-      if (error === "unsupported_platform") {
-        setError({ message: t("home.unsupportedPlatform"), automatic: false });
-      } else {
-        console.error("Failed to retrieve windows:", error);
+        const result = await invoke<WindowInfo[]>("list_windows");
+        const revision = registrationRevisionRef.current;
+        let paths: Set<string> | null;
+        try {
+          paths = await getRegisteredPaths(result);
+        } catch (error) {
+          console.error("Failed to check registered window paths:", error);
+          paths = null;
+        }
         const automaticResult = !manualRequestRef.current;
-        setError((previous) => ({
-          message: t("home.loadError"),
-          automatic: automaticResult && (previous === null || previous.automatic),
+        setWindows(result);
+        setRegistrationCheck((previous) => ({
+          windows: result,
+          revision,
+          paths,
+          automatic: automaticResult && (previous?.paths !== null || previous.automatic),
         }));
+        setError(null);
+      } catch (error) {
+        setWindows(null);
+        if (error === "unsupported_platform") {
+          setError({ message: t("home.unsupportedPlatform"), automatic: false });
+        } else {
+          console.error("Failed to retrieve windows:", error);
+          const automaticResult = !manualRequestRef.current;
+          setError((previous) => ({
+            message: t("home.loadError"),
+            automatic: automaticResult && (previous === null || previous.automatic),
+          }));
+        }
+      } finally {
+        isLoadingRef.current = false;
       }
-    } finally {
-      isLoadingRef.current = false;
-    }
-  }, [t]);
+    },
+    [t],
+  );
 
   useEffect(() => {
     if (!autoRefresh) {

@@ -5,7 +5,10 @@ import { beginThumbnailCacheRead, setThumbnailCacheTargets } from "../src/featur
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((success, failure) => { resolve = success; reject = failure; });
+  const promise = new Promise<T>((success, failure) => {
+    resolve = success;
+    reject = failure;
+  });
   return { promise, resolve, reject };
 }
 
@@ -23,7 +26,10 @@ async function setup(name: string, invoke: (command: string, args?: Record<strin
 test("an earlier operation prevents update until it finishes and reports failure", async () => {
   const operation = deferred<void>();
   const calls: string[] = [];
-  const service = await setup("pending", async (command) => { calls.push(command); return idle; });
+  const service = await setup("pending", async (command) => {
+    calls.push(command);
+    return idle;
+  });
   const tracked = service.trackErogamescapeOperation(() => operation.promise);
   void tracked.catch(() => {});
   service.startErogamescapeUpdate();
@@ -139,7 +145,10 @@ test("a timed-out start that reached the backend remains blocked while running",
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(service.getErogamescapeUpdateSnapshot().update.status, "running");
   assert.equal(service.getErogamescapeUpdateSnapshot().startError, false);
-  await assert.rejects(service.trackErogamescapeOperation(async () => {}), (error) => error === "update_in_progress");
+  await assert.rejects(
+    service.trackErogamescapeOperation(async () => {}),
+    (error) => error === "update_in_progress",
+  );
 });
 
 test("status polling recovers even if the start resolution response is lost", async (context) => {

@@ -21,12 +21,17 @@ if (!gstreamer) {
 const env = {
   ...process.env,
   PATH: [path.join(gstreamer, "bin"), process.env.PATH].filter(Boolean).join(path.delimiter),
-  PKG_CONFIG_PATH: [path.join(gstreamer, "lib", "pkgconfig"), process.env.PKG_CONFIG_PATH].filter(Boolean).join(path.delimiter),
+  PKG_CONFIG_PATH: [path.join(gstreamer, "lib", "pkgconfig"), process.env.PKG_CONFIG_PATH]
+    .filter(Boolean)
+    .join(path.delimiter),
 };
 const manifest = path.join(root, "primula-remote", "Cargo.toml");
-const metadata = JSON.parse(execFileSync("cargo", [
-  "metadata", "--locked", "--format-version", "1", "--no-deps", "--manifest-path", manifest,
-], { encoding: "utf8", env }));
+const metadata = JSON.parse(
+  execFileSync("cargo", ["metadata", "--locked", "--format-version", "1", "--no-deps", "--manifest-path", manifest], {
+    encoding: "utf8",
+    env,
+  }),
+);
 const buildArgs = ["build", "--locked", "--target", target, "--manifest-path", manifest];
 if (!dev) buildArgs.push("--release");
 execFileSync("cargo", buildArgs, { stdio: "inherit", env });
@@ -37,7 +42,10 @@ try {
   await copyFile(source, destination);
 } catch (error) {
   if (dev && ["EBUSY", "EACCES", "EPERM"].includes(error?.code)) {
-    throw new Error("Cannot update the remote development sidecar. Stop the previous development service and try again.", { cause: error });
+    throw new Error(
+      "Cannot update the remote development sidecar. Stop the previous development service and try again.",
+      { cause: error },
+    );
   }
   throw error;
 }

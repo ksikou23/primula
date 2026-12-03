@@ -8,7 +8,11 @@ import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
 function serveKuromojiDictionaries(directory: string) {
-  return (request: import("node:http").IncomingMessage, response: import("node:http").ServerResponse, next: (error?: unknown) => void) => {
+  return (
+    request: import("node:http").IncomingMessage,
+    response: import("node:http").ServerResponse,
+    next: (error?: unknown) => void,
+  ) => {
     const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
     const prefix = "/kuromoji-dict/";
     const filename = pathname.startsWith(prefix) ? pathname.slice(prefix.length) : "";
@@ -47,7 +51,9 @@ export default defineConfig(() => ({
         server.middlewares.use(serveKuromojiDictionaries(path.join(server.config.publicDir, "kuromoji-dict")));
       },
       configurePreviewServer(server) {
-        server.middlewares.use(serveKuromojiDictionaries(path.resolve(server.config.root, server.config.build.outDir, "kuromoji-dict")));
+        server.middlewares.use(
+          serveKuromojiDictionaries(path.resolve(server.config.root, server.config.build.outDir, "kuromoji-dict")),
+        );
       },
     },
   ],

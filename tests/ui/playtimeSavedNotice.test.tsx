@@ -28,9 +28,13 @@ it("reconnects a temporary subscription failure before displaying an error", asy
   try {
     await initializeGameData();
     await act(async () => root.render(<DailyReviewFeature />));
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
     expect(mocks.listen.mock.calls.filter(([name]) => name === "playtime-saved")).toHaveLength(2);
-    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
     expect(container.textContent).not.toContain("history.autoUpdateError");
   } finally {
     await act(async () => root.unmount());

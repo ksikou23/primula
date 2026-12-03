@@ -17,7 +17,9 @@ export function PlaytimeSettings() {
     <section className="space-y-4 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm">
       <h2 className="text-base font-semibold">{t("playtime.settingsTitle")}</h2>
       <div className="flex items-center justify-between gap-4">
-        <label htmlFor="playtime-activeOnly" className="text-sm">{t("playtime.activeOnly")}</label>
+        <label htmlFor="playtime-activeOnly" className="text-sm">
+          {t("playtime.activeOnly")}
+        </label>
         <Switch.Root
           id="playtime-activeOnly"
           checked={settings.activeOnly}

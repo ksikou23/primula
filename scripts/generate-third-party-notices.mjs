@@ -58,7 +58,11 @@ async function collectNpmPackages() {
   const rootManifest = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
   const packages = new Map();
   const visited = new Set();
-  const queue = Object.keys(rootManifest.dependencies ?? {}).map((name) => ({ name, from: projectRoot, required: true }));
+  const queue = Object.keys(rootManifest.dependencies ?? {}).map((name) => ({
+    name,
+    from: projectRoot,
+    required: true,
+  }));
 
   while (queue.length > 0) {
     const { name, from, required } = queue.shift();
@@ -104,12 +108,7 @@ function hostTarget() {
 async function collectCargoPackages(manifest, target) {
   const output = execFileSync(
     "cargo",
-    [
-      "metadata",
-      "--format-version", "1",
-      "--filter-platform", target,
-      "--manifest-path", manifest,
-    ],
+    ["metadata", "--format-version", "1", "--filter-platform", target, "--manifest-path", manifest],
     { encoding: "utf8", maxBuffer: 512 * 1024 * 1024 },
   );
   const metadata = JSON.parse(output);
@@ -174,9 +173,7 @@ function renderSection(title, packages) {
     })
     .sort((a, b) => a.packages[0].name.localeCompare(b.packages[0].name))
     .map((group) => {
-      const header = group.packages
-        .map((item) => `- ${item.name} ${item.version} (${item.license})`)
-        .join("\n");
+      const header = group.packages.map((item) => `- ${item.name} ${item.version} (${item.license})`).join("\n");
       if (group.texts.length > 0) {
         return `${header}\n\n${group.texts.join("\n\n")}`;
       }
@@ -212,4 +209,6 @@ const content = [
 
 await mkdir(path.dirname(target), { recursive: true });
 await writeFile(target, content, "utf8");
-console.log(`Wrote ${path.relative(projectRoot, target)} (${npmPackages.length} npm packages, ${cargoPackages.length} Rust crates)`);
+console.log(
+  `Wrote ${path.relative(projectRoot, target)} (${npmPackages.length} npm packages, ${cargoPackages.length} Rust crates)`,
+);
