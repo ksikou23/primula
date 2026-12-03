@@ -624,6 +624,51 @@ it.each([
   }
 });
 
+it("keeps the screen awake only while connected and requests it again after returning", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (_path: string) => successResponse(true)));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  const locks: { released: boolean; release: ReturnType<typeof vi.fn> }[] = [];
+  const request = vi.fn(async () => {
+    const lock = { released: false, release: vi.fn(async () => { lock.released = true; }) };
+    locks.push(lock);
+    return lock;
+  });
+  Object.defineProperty(navigator, "wakeLock", { configurable: true, value: { request } });
+  let callbacks!: RemoteConnectionEvents;
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close: vi.fn() };
+  });
+  let hidden = false;
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    expect(request).not.toHaveBeenCalled();
+    await act(async () => { callbacks.onConnectionState("connected"); });
+    expect(request).toHaveBeenCalledExactlyOnceWith("screen");
+
+    hidden = true;
+    locks[0].released = true;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    hidden = false;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(request).toHaveBeenCalledTimes(2);
+
+    await act(async () => button(container, "remote.disconnect").click());
+    expect(locks[1].release).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    delete (navigator as { wakeLock?: unknown }).wakeLock;
+    delete (document as { hidden?: unknown }).hidden;
+    container.remove();
+  }
+});
+
 it("keeps the stream screen visible when streaming fails", async () => {
   vi.useFakeTimers();
   let failed = false;
