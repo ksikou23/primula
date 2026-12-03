@@ -515,6 +515,10 @@ async fn client_games(State(state): State<AppState>, headers: HeaderMap, Json(re
     client_request(state, headers, ClientAction::Games { offset: request.offset }).await
 }
 
+async fn client_game_status(State(state): State<AppState>, headers: HeaderMap, Json(_request): Json<EmptyRequest>) -> Response {
+    client_request(state, headers, ClientAction::GameStatus {}).await
+}
+
 async fn client_launch(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<GameRequest>) -> Response {
     client_request(state, headers, ClientAction::Launch { game_id: request.game_id }).await
 }
@@ -765,6 +769,7 @@ impl AuthServer {
                 .route("/api/pair", post(pair))
                 .route("/api/session", post(session))
                 .route("/api/games", post(client_games))
+                .route("/api/games/status", post(client_game_status))
                 .route("/api/games/thumbnail", post(client_thumbnail))
                 .route("/api/games/launch", post(client_launch))
                 .route("/api/stream/prepare", post(client_prepare_stream))

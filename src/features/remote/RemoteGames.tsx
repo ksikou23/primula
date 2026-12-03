@@ -1,15 +1,75 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { ThumbnailSource } from "../../settings";
+import { ArrowDown, ArrowUp, Play, RefreshCw } from "lucide-react";
+import type { GameSort, ThumbnailSource } from "../../settings";
+import { prioritizeRunningGames, sortGames } from "../games/gameSorting";
 import { thumbnailDisplay } from "../games/thumbnailDisplay";
 
-type Game = { gameId: string; title: string | null; running: boolean | null };
+type Game = {
+  gameId: string;
+  title: string | null;
+  furigana: string | null;
+  releaseDate: string | null;
+  lastPlayedAt: string | null;
+  totalPlaytimeSeconds: number;
+  running: boolean | null;
+};
 type GamePage = { games: Game[]; more: boolean; streamGameId: string | null };
+type GameStatus = { runningGameIds: Set<string>; uncertainGameIds: Set<string>; incomplete: boolean; streamGameId: string | null };
 type Thumbnail = { data: string; source: ThumbnailSource | null; wide: boolean };
+type SortPreferences = { sort: GameSort; reversed: boolean; prioritizeRunning: boolean };
 const WINDOW_WAIT_MS = 60_000;
 const WINDOW_RETRY_MS = 1_000;
 const STREAM_START_RETRIES = 3;
 const REQUEST_TIMEOUT_MS = 12_000;
+const STATUS_INTERVAL_MS = 5_000;
+const MAX_GAME_PAGES = 1_000;
+const SORT_STORAGE_KEY = "primula.remote.gameSort";
+const SORTS: readonly GameSort[] = ["recently_registered", "recently_played", "title_ascending", "furigana",
+  "release_date_descending", "total_playtime_descending"];
+const SORT_LABELS: Record<GameSort, string> = {
+  recently_registered: "games.sort.recentlyRegistered",
+  recently_played: "games.sort.recentlyPlayed",
+  title_ascending: "games.sort.titleAscending",
+  furigana: "games.sort.furigana",
+  release_date_descending: "games.sort.releaseDate",
+  total_playtime_descending: "games.sort.totalPlaytime",
+};
+const DEFAULT_SORT: SortPreferences = { sort: "recently_played", reversed: false, prioritizeRunning: false };
+
+function isGameSort(value: unknown): value is GameSort {
+  return typeof value === "string" && (SORTS as readonly string[]).includes(value);
+}
+
+function loadSortPreferences(): SortPreferences {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(SORT_STORAGE_KEY) ?? "null");
+    if (value && typeof value === "object" && "sort" in value && isGameSort(value.sort)
+      && "reversed" in value && typeof value.reversed === "boolean"
+      && "prioritizeRunning" in value && typeof value.prioritizeRunning === "boolean") {
+      return { sort: value.sort, reversed: value.reversed, prioritizeRunning: value.prioritizeRunning };
+    }
+  } catch (reason) {
+    console.error("Failed to read remote game sort preferences:", reason);
+  }
+  return DEFAULT_SORT;
+}
+
+function saveSortPreferences(preferences: SortPreferences) {
+  try {
+    localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify(preferences));
+  } catch (reason) {
+    console.error("Failed to save remote game sort preferences:", reason);
+  }
+}
+
+function optionalString(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
 
 function isThumbnail(value: unknown): value is Thumbnail {
   if (!value || typeof value !== "object" || !("data" in value) || typeof value.data !== "string"
@@ -40,27 +100,67 @@ function waitForRetry(delay: number, signal: AbortSignal): Promise<void> {
 function gamePage(value: unknown): GamePage {
   if (!value || typeof value !== "object" || !("games" in value) || !Array.isArray(value.games)
     || !("more" in value) || typeof value.more !== "boolean"
-    || !("streamGameId" in value) || (value.streamGameId !== null && typeof value.streamGameId !== "string")
-    || !value.games.every((game: unknown) => game && typeof game === "object"
-      && "gameId" in game && typeof game.gameId === "string"
-      && "title" in game && (typeof game.title === "string" || game.title === null)
-      && "running" in game && (typeof game.running === "boolean" || game.running === null))) {
+    || !("streamGameId" in value) || (value.streamGameId !== null && typeof value.streamGameId !== "string")) {
     throw new Error("Invalid game list response");
   }
-  return { games: value.games, more: value.more, streamGameId: value.streamGameId };
+  const games = value.games.map((game: unknown): Game => {
+    if (!game || typeof game !== "object"
+      || !("gameId" in game) || typeof game.gameId !== "string"
+      || !("title" in game) || (typeof game.title !== "string" && game.title !== null)
+      || !("running" in game) || (typeof game.running !== "boolean" && game.running !== null)) {
+      throw new Error("Invalid game list response");
+    }
+    const furigana = "furigana" in game ? game.furigana : null;
+    const releaseDate = "releaseDate" in game ? game.releaseDate : null;
+    const lastPlayedAt = "lastPlayedAt" in game ? game.lastPlayedAt : null;
+    const playtime = "totalPlaytimeSeconds" in game ? game.totalPlaytimeSeconds : 0;
+    if (!optionalString(furigana) || !optionalString(releaseDate) || !optionalString(lastPlayedAt)
+      || typeof playtime !== "number" || !Number.isFinite(playtime) || playtime < 0) {
+      throw new Error("Invalid game list response");
+    }
+    return {
+      gameId: game.gameId, title: game.title, running: game.running,
+      furigana: furigana ?? null, releaseDate: releaseDate ?? null, lastPlayedAt: lastPlayedAt ?? null,
+      totalPlaytimeSeconds: playtime,
+    };
+  });
+  return { games, more: value.more, streamGameId: value.streamGameId };
+}
+
+function gameStatus(value: unknown): GameStatus {
+  if (!value || typeof value !== "object"
+    || !("runningGameIds" in value) || !isStringArray(value.runningGameIds)
+    || !("uncertainGameIds" in value) || !isStringArray(value.uncertainGameIds)
+    || !("incomplete" in value) || typeof value.incomplete !== "boolean"
+    || !("streamGameId" in value) || (value.streamGameId !== null && typeof value.streamGameId !== "string")) {
+    throw new Error("Invalid game status response");
+  }
+  return {
+    runningGameIds: new Set(value.runningGameIds), uncertainGameIds: new Set(value.uncertainGameIds),
+    incomplete: value.incomplete, streamGameId: value.streamGameId,
+  };
+}
+
+function runningState(game: Game, status: GameStatus | null): boolean | null {
+  if (!status) return game.running;
+  if (status.runningGameIds.has(game.gameId)) return true;
+  return status.incomplete || status.uncertainGameIds.has(game.gameId) ? null : false;
 }
 
 type Props = {
+  visible: boolean;
   available: boolean;
   onStreamChanged: (available: boolean) => void;
   onStreamReady: () => void;
   onUnauthorized: () => void;
 };
 
-export function RemoteGames({ available, onStreamChanged, onStreamReady, onUnauthorized }: Props) {
+export function RemoteGames({ visible, available, onStreamChanged, onStreamReady, onUnauthorized }: Props) {
   const { t } = useTranslation();
-  const [offset, setOffset] = useState(0);
-  const [page, setPage] = useState<GamePage | null>(null);
+  const [games, setGames] = useState<Game[] | null>(null);
+  const [status, setStatus] = useState<GameStatus | null>(null);
+  const [streamGameId, setStreamGameId] = useState<string | null>(null);
+  const [preferences, setPreferences] = useState(loadSortPreferences);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [listError, setListError] = useState("");
@@ -70,6 +170,12 @@ export function RemoteGames({ available, onStreamChanged, onStreamReady, onUnaut
   const [switchConfirmation, setSwitchConfirmation] = useState<{ game: Game; confirmation: string } | null>(null);
   const switchDialog = useRef<HTMLDialogElement>(null);
   const imageCache = useRef<Record<string, Thumbnail | null>>({});
+  const imageRequests = useRef(new Set<string>());
+  const imageQueue = useRef<string[]>([]);
+  const imageLoading = useRef(false);
+  const imageController = useRef(new AbortController());
+  const imageObserver = useRef<IntersectionObserver | null>(null);
+  const listController = useRef<AbortController | null>(null);
   const active = useRef(true);
   const busyRef = useRef(false);
   const workflow = useRef<AbortController | null>(null);
@@ -78,11 +184,19 @@ export function RemoteGames({ available, onStreamChanged, onStreamReady, onUnaut
 
   useEffect(() => {
     active.current = true;
+    imageController.current = new AbortController();
     const cancel = () => workflow.current?.abort();
     window.addEventListener("pagehide", cancel);
     return () => {
       active.current = false;
       cancel();
+      listController.current?.abort();
+      imageController.current.abort();
+      imageObserver.current?.disconnect();
+      imageObserver.current = null;
+      imageQueue.current = [];
+      imageRequests.current.clear();
+      imageLoading.current = false;
       window.removeEventListener("pagehide", cancel);
     };
   }, []);
@@ -124,18 +238,48 @@ export function RemoteGames({ available, onStreamChanged, onStreamReady, onUnaut
     return response.json();
   }, [onUnauthorized]);
 
-  const refresh = useCallback(async (signal?: AbortSignal) => {
+  const refresh = useCallback(async () => {
+    listController.current?.abort();
+    const controller = new AbortController();
+    listController.current = controller;
+    const signal = controller.signal;
     try {
-      const result = gamePage(await request("/api/games", { offset }, signal));
-      if (signal?.aborted || !active.current) return;
-      setPage(result);
+      const loaded = new Map<string, Game>();
+      let offset = 0;
+      let latestStream: string | null = null;
+      for (let page = 0; ; page++) {
+        if (page >= MAX_GAME_PAGES) throw new Error("Too many game list pages");
+        const result = gamePage(await request("/api/games", { offset }, signal));
+        if (signal.aborted || !active.current) return;
+        for (const game of result.games) loaded.set(game.gameId, game);
+        latestStream = result.streamGameId;
+        if (!result.more || result.games.length === 0) break;
+        offset += result.games.length;
+      }
+      setGames([...loaded.values()]);
+      setStatus(null);
+      setStreamGameId(latestStream);
       setListError("");
     } catch (reason) {
-      if (signal?.aborted || !active.current) return;
+      if (signal.aborted || !active.current) return;
       console.error("Failed to load remote games:", reason);
       setListError(t("remote.gamesError"));
+    } finally {
+      if (listController.current === controller) listController.current = null;
     }
-  }, [offset, request, t]);
+  }, [request, t]);
+
+  const refreshStatus = useCallback(async (signal: AbortSignal) => {
+    try {
+      const result = gameStatus(await request("/api/games/status", {}, signal));
+      if (signal.aborted || !active.current) return;
+      setStatus(result);
+      setStreamGameId(result.streamGameId);
+    } catch (reason) {
+      if (signal.aborted || !active.current) return;
+      console.error("Failed to load remote game status:", reason);
+    }
+  }, [request]);
 
   async function workflowRequest(path: string, body: object, signal: AbortSignal) {
     if (signal.aborted) throw new DOMException("Aborted", "AbortError");
@@ -159,28 +303,41 @@ export function RemoteGames({ available, onStreamChanged, onStreamReady, onUnaut
   }
 
   useEffect(() => {
-    if (busy) return;
+    if (busy || !visible) return;
+    void refresh();
+    const reload = () => { if (document.visibilityState === "visible") void refresh(); };
+    document.addEventListener("visibilitychange", reload);
+    return () => {
+      document.removeEventListener("visibilitychange", reload);
+      listController.current?.abort();
+    };
+  }, [available, busy, visible, refresh]);
+
+  useEffect(() => {
+    if (busy || !visible) return;
     const controller = new AbortController();
     let timer: number;
     const poll = async () => {
-      await refresh(controller.signal);
-      if (!controller.signal.aborted) timer = window.setTimeout(() => void poll(), 5000);
+      if (document.visibilityState === "visible") await refreshStatus(controller.signal);
+      if (!controller.signal.aborted) timer = window.setTimeout(() => void poll(), STATUS_INTERVAL_MS);
     };
-    void poll();
+    timer = window.setTimeout(() => void poll(), STATUS_INTERVAL_MS);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [available, busy, refresh]);
+  }, [busy, visible, refreshStatus]);
 
-  const imageIds = JSON.stringify(page?.games.map((item) => item.gameId) ?? []);
-  useEffect(() => {
-    const gameIds: string[] = JSON.parse(imageIds);
-    if (gameIds.length === 0) return;
-    const controller = new AbortController();
-    async function loadImages() {
-      for (const gameId of gameIds) {
-        if (gameId in imageCache.current) continue;
+  const requestRef = useRef(request);
+  requestRef.current = request;
+
+  const loadQueuedImages = useCallback(async () => {
+    if (imageLoading.current) return;
+    imageLoading.current = true;
+    const signal = imageController.current.signal;
+    try {
+      for (let gameId = imageQueue.current.shift(); gameId !== undefined; gameId = imageQueue.current.shift()) {
+        if (signal.aborted) return;
         try {
-          const value = await request("/api/games/thumbnail", { gameId }, controller.signal);
-          if (controller.signal.aborted) return;
+          const value = await requestRef.current("/api/games/thumbnail", { gameId }, signal);
+          if (signal.aborted) return;
           if (!value || typeof value !== "object" || !("image" in value)
             || (value.image !== null && !isThumbnail(value.image))) {
             throw new Error("Invalid thumbnail response");
@@ -189,14 +346,62 @@ export function RemoteGames({ available, onStreamChanged, onStreamReady, onUnaut
           imageCache.current[gameId] = image;
           setImages((current) => ({ ...current, [gameId]: image }));
         } catch (reason) {
-          if (controller.signal.aborted) return;
+          if (signal.aborted) return;
+          imageRequests.current.delete(gameId);
           console.error("Failed to load remote thumbnail:", reason);
         }
       }
+    } finally {
+      if (!signal.aborted) imageLoading.current = false;
     }
-    void loadImages();
-    return () => controller.abort();
-  }, [imageIds, request]);
+  }, []);
+
+  const requestImage = useCallback((gameId: string) => {
+    if (gameId in imageCache.current || imageRequests.current.has(gameId)) return;
+    imageRequests.current.add(gameId);
+    imageQueue.current.push(gameId);
+    void loadQueuedImages();
+  }, [loadQueuedImages]);
+
+  const observeCard = useCallback((node: HTMLLIElement | null) => {
+    const gameId = node?.dataset.gameId;
+    if (!node || !gameId) return;
+    if (typeof IntersectionObserver === "undefined") {
+      requestImage(gameId);
+      return;
+    }
+    imageObserver.current ??= new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const id = entry.target instanceof HTMLElement ? entry.target.dataset.gameId : undefined;
+        if (entry.isIntersecting && id) requestImage(id);
+      }
+    }, { rootMargin: "50% 0px" });
+    const observer = imageObserver.current;
+    observer.observe(node);
+    return () => observer.unobserve(node);
+  }, [requestImage]);
+
+  const retainedRunning = useRef<ReadonlySet<string>>(new Set());
+  const displayedGames = useMemo(() => {
+    if (!games) return null;
+    const locale = document.documentElement.lang || navigator.language;
+    const sorted = sortGames(games, preferences.sort, locale, preferences.reversed, t("games.unknownTitle"));
+    // Like the desktop list, keep a previously running game prioritized while its state is uncertain.
+    const previous = retainedRunning.current;
+    const running = new Set(games.filter((game) => {
+      const state = runningState(game, status);
+      return state === true || (state === null && previous.has(game.gameId));
+    }).map((game) => game.gameId));
+    retainedRunning.current = running;
+    return preferences.prioritizeRunning ? prioritizeRunningGames(sorted, running) : sorted;
+  }, [games, preferences, status, t]);
+
+  function updatePreferences(next: SortPreferences) {
+    setPreferences(next);
+    saveSortPreferences(next);
+  }
+
+  const ascending = (preferences.sort === "title_ascending" || preferences.sort === "furigana") !== preferences.reversed;
 
   function reportActionError(reason: unknown) {
     console.error("Remote game action failed:", reason);
@@ -207,7 +412,7 @@ export function RemoteGames({ available, onStreamChanged, onStreamReady, onUnaut
   }
 
   async function startGame(game: Game, confirmation?: string) {
-    if (busyRef.current || (game.running === null && (!availableRef.current || page?.streamGameId !== game.gameId))) return;
+    if (busyRef.current || (game.running === null && (!availableRef.current || streamGameId !== game.gameId))) return;
     busyRef.current = true;
     const controller = new AbortController();
     workflow.current = controller;
@@ -282,42 +487,68 @@ export function RemoteGames({ available, onStreamChanged, onStreamReady, onUnaut
   }
 
   return <section className="remote-games">
-    <h2 className="remote-games-heading">{t("remote.games")}</h2>
-      {error && <p role="alert">{error}</p>}
-      {listError && <p role="alert">{listError}</p>}
-      {notice && <p role="status">{notice}</p>}
-      {progress && <p role="status">{progress}</p>}
-      {!page ? !listError && <p>{t("remote.gamesLoading")}</p> : page.games.length === 0
-        ? <p>{t("remote.gamesEmpty")}</p>
-        : <>
-          <ul className="remote-game-grid">
-            {page.games.map((item) => {
-              const image = images[item.gameId];
-              const display = image && thumbnailDisplay(image.source, image.wide);
-              return <li key={item.gameId} className="remote-game-card">
+    <div className="remote-games-header">
+      <h2 className="remote-games-heading">{t("remote.games")}</h2>
+      <button type="button" className="remote-icon-button" disabled={busy} onClick={() => void refresh()}
+        aria-label={t("remote.refreshGames")} title={t("remote.refreshGames")}>
+        <RefreshCw aria-hidden="true" />
+      </button>
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {listError && <p role="alert">{listError}</p>}
+    {notice && <p role="status">{notice}</p>}
+    {progress && <div className="remote-games-progress">
+      <p role="status">{progress}</p>
+      <button type="button" onClick={() => workflow.current?.abort()}>{t("remote.cancelLaunch")}</button>
+    </div>}
+    {!displayedGames ? !listError && <p>{t("remote.gamesLoading")}</p> : displayedGames.length === 0
+      ? <p>{t("remote.gamesEmpty")}</p>
+      : <>
+        <div className="remote-games-toolbar">
+          <label className="remote-sort">
+            <span>{t("games.sortBy")}</span>
+            <select value={preferences.sort} onChange={(event) => {
+              if (isGameSort(event.target.value)) updatePreferences({ ...preferences, sort: event.target.value, reversed: false });
+            }}>
+              {SORTS.map((sort) => <option key={sort} value={sort}>{t(SORT_LABELS[sort])}</option>)}
+            </select>
+          </label>
+          <button type="button" onClick={() => updatePreferences({ ...preferences, reversed: !preferences.reversed })}
+            aria-label={t(ascending ? "games.sort.switchToDescending" : "games.sort.switchToAscending")}>
+            {ascending ? <ArrowUp aria-hidden="true" /> : <ArrowDown aria-hidden="true" />}
+            {t(ascending ? "games.sort.ascending" : "games.sort.descending")}
+          </button>
+          <label className="remote-switch">
+            <input type="checkbox" role="switch" checked={preferences.prioritizeRunning}
+              onChange={(event) => updatePreferences({ ...preferences, prioritizeRunning: event.target.checked })} />
+            <span>{t("games.prioritizeRunning")}</span>
+          </label>
+        </div>
+        <ul className="remote-game-grid">
+          {displayedGames.map((game) => {
+            const item = { ...game, running: runningState(game, status) };
+            const image = images[item.gameId];
+            const display = image && thumbnailDisplay(image.source, image.wide);
+            const streaming = available && streamGameId === item.gameId;
+            const title = item.title || t("remote.untitledGame");
+            return <li key={item.gameId} ref={observeCard} data-game-id={item.gameId} className="remote-game-card">
               <button className="remote-game-cover" onClick={() => void startGame(item)}
-                disabled={busy || (item.running === null && (!available || page.streamGameId !== item.gameId))}
-                aria-label={t("remote.launchGameNamed", { title: item.title || t("remote.untitledGame") })}>
+                disabled={busy || (item.running === null && !streaming)}
+                aria-label={t("remote.launchGameNamed", { title })}>
                 {image ? <img src={image.data} alt="" loading="lazy" className={`remote-thumbnail-${display}`} />
-                  : <span aria-hidden="true">▶</span>}
+                  : <span className="remote-game-placeholder" aria-hidden="true">{Array.from(title)[0]}</span>}
                 <span className="remote-game-badges">
-                  {item.running && <span className="remote-game-badge">{t("remote.gameRunning")}</span>}
-                  {available && page.streamGameId === item.gameId && <span className="remote-game-badge remote-game-streaming">{t("remote.gameStreaming")}</span>}
+                  {item.running && <span className="remote-game-badge"><span className="remote-running-dot" aria-hidden="true">●</span>{t("remote.gameRunning")}</span>}
+                  {streaming && <span className="remote-game-badge"><span className="remote-streaming-dot" aria-hidden="true">●</span>{t("remote.gameStreaming")}</span>}
                 </span>
-                {images[item.gameId] && <span className="remote-game-play" aria-hidden="true">▶</span>}
+                <span className="remote-game-play" aria-hidden="true"><Play /></span>
               </button>
-              <div className="remote-game-title">{item.title || t("remote.untitledGame")}</div>
-              {item.running === null && (!available || page.streamGameId !== item.gameId) && <div role="status">{t("remote.gameUnknown")}</div>}
+              <div className="remote-game-title">{title}</div>
+              {item.running === null && !streaming && <div role="status" className="remote-game-unknown">{t("remote.gameUnknown")}</div>}
             </li>;
-            })}
-          </ul>
-        </>}
-      <div className="controls">
-        {progress && <button onClick={() => workflow.current?.abort()}>{t("remote.cancelLaunch")}</button>}
-        <button disabled={busy || offset === 0} onClick={() => { setPage(null); setOffset(Math.max(0, offset - 20)); }}>{t("remote.previousGames")}</button>
-        <button disabled={busy || !page?.more} onClick={() => { setPage(null); setOffset(offset + 20); }}>{t("remote.nextGames")}</button>
-        <button disabled={busy} onClick={() => void refresh()}>{t("remote.refreshGames")}</button>
-      </div>
+          })}
+        </ul>
+      </>}
       {switchConfirmation && <dialog ref={switchDialog} aria-labelledby="remote-switch-confirmation"
         onCancel={(event) => { event.preventDefault(); setSwitchConfirmation(null); }}>
         <p id="remote-switch-confirmation">{t("remote.switchConfirmation")}</p>

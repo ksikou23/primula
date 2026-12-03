@@ -287,6 +287,7 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
         &[assets.to_str().unwrap()],
     );
     assert_eq!(request(server.port, "/api/games", &trusted_headers(), r#"{"offset":0}"#).status, 401);
+    assert_eq!(request(server.port, "/api/games/status", &trusted_headers(), "{}").status, 401);
     assert_eq!(request(server.port, "/api/games/thumbnail", &trusted_headers(), r#"{"gameId":"registered-id"}"#).status, 401);
     assert_eq!(request(server.port, "/api/stream/prepare", &trusted_headers(), r#"{"gameId":"registered-id"}"#).status, 401);
     for (path, body) in [
@@ -350,6 +351,16 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
     assert_eq!(server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"], true);
     assert_eq!(server.parent(json!({"action":"client_complete","id":event["id"],"ok":true,"data":{"image":null}}))["ok"], true);
     assert_eq!(serde_json::from_str::<Value>(&thumbnail.join().unwrap().body).unwrap(), json!({"image":null}));
+
+    let status = send("/api/games/status", "{}");
+    let mut line = String::new();
+    server.output.read_line(&mut line).unwrap();
+    let event: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(event["request"], json!({"action":"game_status"}));
+    let status_data = json!({"runningGameIds":["registered-id"],"uncertainGameIds":[],"incomplete":false,"streamGameId":null});
+    assert_eq!(server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"], true);
+    assert_eq!(server.parent(json!({"action":"client_complete","id":event["id"],"ok":true,"data":status_data.clone()}))["ok"], true);
+    assert_eq!(serde_json::from_str::<Value>(&status.join().unwrap().body).unwrap(), status_data);
 
     let prepare = send("/api/stream/prepare", r#"{"gameId":"registered-id"}"#);
     let mut line = String::new();

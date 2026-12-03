@@ -98,8 +98,6 @@
     "launchCancelled": "処理を中止しました。実行中の要求が完了する場合があります。",
     "stopStream": "配信を停止",
     "stopStreamError": "配信を停止できませんでした。PC側の状態を確認してください。",
-    "previousGames": "前のページ",
-    "nextGames": "次のページ",
     "refreshGames": "一覧を更新",
     "gameActionError": "操作を実行できませんでした。PC側の状態を確認してください。",
     "gameErrors": {

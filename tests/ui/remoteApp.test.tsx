@@ -1147,6 +1147,72 @@ it.each([500, 401, 504])("handles a stream stop failure with status %s", async (
   }
 });
 
+it("loads every game page, sorts by the saved preference, and refreshes running badges", async () => {
+  vi.useFakeTimers();
+  localStorage.setItem("primula.remote.gameSort", JSON.stringify({ sort: "title_ascending", reversed: false, prioritizeRunning: true }));
+  let statusCalls = 0;
+  const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+    if (path === "/api/session") return successResponse(false);
+    if (path === "/api/games") {
+      const { offset } = JSON.parse(String(init?.body)) as { offset: number };
+      return {
+        ok: true, status: 200, json: async () => offset === 0
+          ? { games: [{ gameId: "c", title: "Charlie", running: false }, { gameId: "a", title: "Alpha", running: false }], more: true, streamGameId: null }
+          : { games: [{ gameId: "b", title: "Bravo", running: true }], more: false, streamGameId: null },
+      };
+    }
+    if (path === "/api/games/status") {
+      statusCalls++;
+      return {
+        ok: true, status: 200, json: async () => statusCalls === 1
+          ? { runningGameIds: ["c"], uncertainGameIds: [], incomplete: false, streamGameId: null }
+          : { runningGameIds: [], uncertainGameIds: ["c"], incomplete: false, streamGameId: null },
+      };
+    }
+    return successResponse(false);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const order = () => [...container.querySelectorAll<HTMLElement>(".remote-game-card")].map((card) => card.dataset.gameId);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/games").map(([, init]) => JSON.parse(String(init?.body))))
+      .toEqual([{ offset: 0 }, { offset: 2 }]);
+    expect(order()).toEqual(["b", "a", "c"]);
+    expect(container.textContent).not.toContain("remote.previousGames");
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(order()).toEqual(["c", "a", "b"]);
+    expect(container.querySelector('[data-game-id="b"] .remote-game-badge')).toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(statusCalls).toBe(2);
+    expect(order()).toEqual(["c", "a", "b"]);
+    expect(container.querySelector('[data-game-id="c"] .remote-game-badge')).toBeNull();
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    delete (document as { visibilityState?: unknown }).visibilityState;
+    expect(statusCalls).toBe(2);
+
+    const prioritize = container.querySelector<HTMLInputElement>('.remote-switch input')!;
+    await act(async () => prioritize.click());
+    expect(order()).toEqual(["a", "b", "c"]);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="games.sort.switchToDescending"]')!.click());
+    expect(order()).toEqual(["c", "b", "a"]);
+    expect(JSON.parse(localStorage.getItem("primula.remote.gameSort")!))
+      .toEqual({ sort: "title_ascending", reversed: true, prioritizeRunning: false });
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    localStorage.removeItem("primula.remote.gameSort");
+  }
+});
+
 it("shows the streamed game below its running badge and reconnects without stopping it", async () => {
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "active" }) };
@@ -1170,12 +1236,12 @@ it("shows the streamed game below its running badge and reconnects without stopp
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteApp />));
-    const cards = container.querySelectorAll(".remote-game-card");
-    expect([...cards[0].querySelectorAll(".remote-game-badge")].map((badge) => badge.textContent))
-      .toEqual(["remote.gameRunning", "remote.gameStreaming"]);
-    expect(cards[1].textContent).not.toContain("remote.gameStreaming");
+    const streamedCard = container.querySelector('[data-game-id="game-1"]')!;
+    expect([...streamedCard.querySelectorAll(".remote-game-badge")].map((badge) => badge.textContent))
+      .toEqual(["●remote.gameRunning", "●remote.gameStreaming"]);
+    expect(container.querySelector('[data-game-id="game-2"]')!.textContent).not.toContain("remote.gameStreaming");
     expect(gameCover(container).disabled).toBe(false);
-    await act(async () => gameCover(container).click());
+    await act(async () => streamedCard.querySelector<HTMLButtonElement>(".remote-game-cover")!.click());
     expect(fetchMock.mock.calls.some(([path]) => path === "/api/games/launch" || path === "/api/stream/start")).toBe(false);
     expect(mocks.connect).toHaveBeenCalledOnce();
     expect(container.querySelector(".remote-games")!.parentElement!.hidden).toBe(true);
@@ -1203,10 +1269,10 @@ it("clears the streaming badge when the stream stops", async () => {
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteApp />));
-    expect(container.querySelector(".remote-game-streaming")).not.toBeNull();
+    expect(container.querySelector(".remote-streaming-dot")).not.toBeNull();
     streaming = false;
     await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
-    expect(container.querySelector(".remote-game-streaming")).toBeNull();
+    expect(container.querySelector(".remote-streaming-dot")).toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();

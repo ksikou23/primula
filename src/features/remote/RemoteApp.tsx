@@ -942,7 +942,7 @@ export function RemoteApp() {
         </form>}
         {registration === "ready" && <>
           <div hidden={screen !== "library"}>
-            <RemoteGames available={available} onStreamChanged={streamChanged} onStreamReady={streamReady} onUnauthorized={unauthorized} />
+            <RemoteGames visible={screen === "library"} available={available} onStreamChanged={streamChanged} onStreamReady={streamReady} onUnauthorized={unauthorized} />
           </div>
           <div hidden={screen !== "stream"}>
           <button disabled={stopBusy} onClick={() => { disconnect(); setScreen("library"); }}>{t("remote.backToGames")}</button>

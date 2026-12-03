@@ -97,6 +97,7 @@ struct WriteRequest {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum ClientAction {
     Games { offset: u32 },
+    GameStatus {},
     Thumbnail { game_id: String },
     Launch { game_id: String },
     PrepareStream { game_id: String, confirmation: Option<String> },
@@ -931,6 +932,10 @@ fn run_client_action(app: &tauri::AppHandle, instance: uuid::Uuid, device_id: &s
         ClientAction::Games { offset } => {
             let session = supervisor.status_for(Some(instance))?.ok_or("Remote session is missing")?;
             crate::games::remote_game_list(app, offset, session.game_id.as_deref())
+        }
+        ClientAction::GameStatus {} => {
+            let session = supervisor.status_for(Some(instance))?.ok_or("Remote session is missing")?;
+            crate::games::remote_game_status(app, session.game_id.as_deref())
         }
         ClientAction::Thumbnail { game_id } => {
             uuid::Uuid::parse_str(&game_id).map_err(|_| "not_found")?;

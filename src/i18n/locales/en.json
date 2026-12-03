@@ -98,8 +98,6 @@
     "launchCancelled": "Operation cancelled. A request already in progress may still complete.",
     "stopStream": "Stop stream",
     "stopStreamError": "Could not stop the stream. Check the PC.",
-    "previousGames": "Previous page",
-    "nextGames": "Next page",
     "refreshGames": "Refresh games",
     "gameActionError": "The action failed. Check the PC.",
     "gameErrors": {

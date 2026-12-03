@@ -47,13 +47,81 @@ pub(crate) struct GameListItem {
     total_playtime_seconds: u64,
 }
 
+// Remote responses are relayed through a 64 KiB stdio command limit.
+#[cfg(target_os = "windows")]
+const REMOTE_PAGE_BYTES: usize = 48 * 1024;
+#[cfg(target_os = "windows")]
+const REMOTE_STATUS_GAME_IDS: usize = 500;
+
 #[cfg(target_os = "windows")]
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteGame {
     game_id: String,
     title: Option<String>,
+    furigana: Option<String>,
+    release_date: Option<String>,
+    last_played_at: Option<String>,
+    total_playtime_seconds: u64,
     running: Option<bool>,
+}
+
+#[cfg(target_os = "windows")]
+fn remote_text(text: String) -> String {
+    let mut chars = text.chars();
+    let mut shortened: String = chars.by_ref().take(256).collect();
+    if chars.next().is_some() {
+        shortened.push('…');
+    }
+    shortened
+}
+
+#[cfg(target_os = "windows")]
+fn remote_running(snapshot: &crate::running_games::RunningGamesState, game_id: &str) -> Option<bool> {
+    match snapshot {
+        crate::running_games::RunningGamesState::Loaded { result, .. } => {
+            if result.games.iter().any(|running| running.game_id == game_id) {
+                Some(true)
+            } else if result.incomplete || result.uncertain_game_ids.iter().any(|id| id == game_id) {
+                None
+            } else {
+                Some(false)
+            }
+        }
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn remote_game_page(
+    games: Vec<GameListItem>,
+    snapshot: &crate::running_games::RunningGamesState,
+    offset: u32,
+    stream_game_id: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let total = games.len();
+    let mut page = Vec::new();
+    let mut bytes = 0;
+    for game in games.into_iter().skip(offset as usize) {
+        let running = remote_running(snapshot, &game.game_id);
+        let item = RemoteGame {
+            game_id: game.game_id,
+            title: game.title.map(remote_text),
+            furigana: game.furigana.map(remote_text),
+            release_date: game.release_date,
+            last_played_at: game.last_played_at,
+            total_playtime_seconds: game.total_playtime_seconds,
+            running,
+        };
+        let size = serde_json::to_vec(&item).map_err(|error| error.to_string())?.len() + 1;
+        if !page.is_empty() && bytes + size > REMOTE_PAGE_BYTES {
+            break;
+        }
+        bytes += size;
+        page.push(item);
+    }
+    let more = (offset as usize).saturating_add(page.len()) < total;
+    Ok(serde_json::json!({ "games": page, "more": more, "streamGameId": stream_game_id }))
 }
 
 #[cfg(target_os = "windows")]
@@ -68,31 +136,39 @@ pub(crate) fn remote_game_list(
         "database_error".to_owned()
     })?;
     let snapshot = app.state::<crate::running_games::RunningGamesMonitor>().snapshot()?;
-    let more = games.len() > offset as usize + 20;
-    let games: Vec<_> = games.into_iter().skip(offset as usize).take(20).map(|game| {
-        let running = match &snapshot {
-            crate::running_games::RunningGamesState::Loaded { result, .. } => {
-                if result.games.iter().any(|running| running.game_id == game.game_id) {
-                    Some(true)
-                } else if result.incomplete || result.uncertain_game_ids.contains(&game.game_id) {
-                    None
-                } else {
-                    Some(false)
-                }
-            }
-            _ => None,
-        };
-        let title = game.title.map(|title| {
-            let mut chars = title.chars();
-            let mut shortened: String = chars.by_ref().take(256).collect();
-            if chars.next().is_some() {
-                shortened.push('…');
-            }
-            shortened
-        });
-        RemoteGame { game_id: game.game_id, title, running }
-    }).collect();
-    Ok(serde_json::json!({ "games": games, "more": more, "streamGameId": stream_game_id }))
+    remote_game_page(games, &snapshot, offset, stream_game_id)
+}
+
+#[cfg(target_os = "windows")]
+fn remote_status_value(
+    snapshot: &crate::running_games::RunningGamesState,
+    stream_game_id: Option<&str>,
+) -> serde_json::Value {
+    let (running, uncertain, incomplete) = match snapshot {
+        crate::running_games::RunningGamesState::Loaded { result, .. } => {
+            let running: Vec<&str> = result.games.iter().map(|game| game.game_id.as_str()).collect();
+            let uncertain: Vec<&str> = result.uncertain_game_ids.iter().map(String::as_str).collect();
+            let truncated = running.len() > REMOTE_STATUS_GAME_IDS || uncertain.len() > REMOTE_STATUS_GAME_IDS;
+            (running, uncertain, result.incomplete || truncated)
+        }
+        _ => (Vec::new(), Vec::new(), true),
+    };
+    serde_json::json!({
+        "runningGameIds": &running[..running.len().min(REMOTE_STATUS_GAME_IDS)],
+        "uncertainGameIds": &uncertain[..uncertain.len().min(REMOTE_STATUS_GAME_IDS)],
+        "incomplete": incomplete,
+        "streamGameId": stream_game_id,
+    })
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn remote_game_status(
+    app: &tauri::AppHandle,
+    stream_game_id: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    use tauri::Manager;
+    let snapshot = app.state::<crate::running_games::RunningGamesMonitor>().snapshot()?;
+    Ok(remote_status_value(&snapshot, stream_game_id))
 }
 
 #[cfg(target_os = "windows")]
@@ -147,6 +223,77 @@ mod running_games_serialization_tests {
             serialized["uncertainGameIds"],
             serde_json::json!(["game-a"])
         );
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod remote_tests {
+    use super::*;
+    use crate::running_games::RunningGamesState;
+
+    fn item(game_id: String, title: String) -> GameListItem {
+        GameListItem {
+            game_id,
+            title: Some(title),
+            executable_path: String::new(),
+            linked_id: None,
+            furigana: Some("ふりがな".repeat(100)),
+            vndb_aliases: Vec::new(),
+            release_date: Some("2024-01-02".to_owned()),
+            last_played_at: None,
+            total_playtime_seconds: 42,
+        }
+    }
+
+    fn loaded(running: &[&str], uncertain: Vec<String>, incomplete: bool) -> RunningGamesState {
+        RunningGamesState::Loaded {
+            result: RunningGames {
+                games: running.iter().map(|id| Game {
+                    game_id: (*id).to_owned(),
+                    title: None,
+                    executable_path: String::new(),
+                    linked_id: None,
+                    registered_at: String::new(),
+                }).collect(),
+                incomplete,
+                title_update_failed: false,
+                titles_changed: false,
+                uncertain_game_ids: uncertain,
+            },
+            foreground_tracking_failed: false,
+        }
+    }
+
+    #[test]
+    fn game_pages_stay_within_the_relay_limit_and_cover_every_game() {
+        let games = (0..200).map(|index| item(format!("game-{index:03}"), "長".repeat(300))).collect::<Vec<_>>();
+        let snapshot = loaded(&["game-001"], Vec::new(), false);
+        let mut offset = 0;
+        let mut seen = Vec::new();
+        loop {
+            let games = (0..200).map(|index| item(format!("game-{index:03}"), "長".repeat(300))).collect();
+            let page = remote_game_page(games, &snapshot, offset, Some("game-001")).unwrap();
+            assert!(serde_json::to_vec(&page).unwrap().len() < 60_000);
+            let items = page["games"].as_array().unwrap();
+            assert!(!items.is_empty());
+            assert_eq!(items[0]["title"].as_str().unwrap().chars().count(), 257);
+            seen.extend(items.iter().map(|game| game["gameId"].as_str().unwrap().to_owned()));
+            offset += items.len() as u32;
+            if !page["more"].as_bool().unwrap() {
+                break;
+            }
+        }
+        assert_eq!(seen, games.iter().map(|game| game.game_id.clone()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn status_marks_truncated_running_information_as_incomplete() {
+        let uncertain = (0..=REMOTE_STATUS_GAME_IDS).map(|index| format!("game-{index}")).collect();
+        let status = remote_status_value(&loaded(&["running"], uncertain, false), None);
+        assert_eq!(status["runningGameIds"], serde_json::json!(["running"]));
+        assert_eq!(status["uncertainGameIds"].as_array().unwrap().len(), REMOTE_STATUS_GAME_IDS);
+        assert_eq!(status["incomplete"], true);
+        assert_eq!(remote_status_value(&RunningGamesState::Loading, Some("game"))["incomplete"], true);
     }
 }
 
