@@ -8,7 +8,8 @@ export interface JapaneseReading {
   toRomaji(value: string, system: RomanizationSystem): Promise<string | null>;
 }
 
-type SearchTerm = { value: string; priority: number };
+export type SearchTerm = { value: string; priority: number };
+type Searchable = { id: string; title: string | null; terms: SearchTerm[] };
 
 export type SearchCandidate =
   | { kind: "game"; id: string; title: string | null; game: Game; terms: SearchTerm[] }
@@ -133,11 +134,12 @@ export async function buildSearchIndex(
   return { candidates, readingError: hasReadingError };
 }
 
-export function searchIndex(
-  candidates: SearchCandidate[],
+export function searchIndex<T extends Searchable>(
+  candidates: T[],
   query: string,
   locale: string,
-): SearchCandidate[] {
+  limit = resultLimit,
+): T[] {
   const normalizedQuery = normalizeSearchText(query);
   if (!normalizedQuery) return [];
 
@@ -157,6 +159,6 @@ export function searchIndex(
       || collator.compare(left.candidate.title ?? "", right.candidate.title ?? "")
       || left.candidate.id.localeCompare(right.candidate.id),
     )
-    .slice(0, resultLimit)
+    .slice(0, limit)
     .map(({ candidate }) => candidate);
 }

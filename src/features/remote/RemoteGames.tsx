@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, Play, RefreshCw } from "lucide-react";
+import { ArrowDown, ArrowUp, Play, RefreshCw, Search, X } from "lucide-react";
 import type { GameSort, ThumbnailSource } from "../../settings";
 import { prioritizeRunningGames, sortGames } from "../games/gameSorting";
 import { thumbnailDisplay } from "../games/thumbnailDisplay";
+import { normalizeSearchText, searchIndex, type SearchTerm } from "../search/searchIndex";
 
 type Game = {
   gameId: string;
@@ -13,6 +14,7 @@ type Game = {
   lastPlayedAt: string | null;
   totalPlaytimeSeconds: number;
   running: boolean | null;
+  searchTerms: SearchTerm[] | null;
 };
 type GamePage = { games: Game[]; more: boolean; streamGameId: string | null };
 type GameStatus = { runningGameIds: Set<string>; uncertainGameIds: Set<string>; incomplete: boolean; streamGameId: string | null };
@@ -71,6 +73,21 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
+function isSearchTerms(value: unknown): value is SearchTerm[] {
+  return Array.isArray(value) && value.every((term: unknown) => term && typeof term === "object"
+    && "value" in term && typeof term.value === "string"
+    && "priority" in term && typeof term.priority === "number" && Number.isFinite(term.priority));
+}
+
+// Used until the desktop window has generated dictionary-based readings.
+function fallbackSearchTerms(game: Game): SearchTerm[] {
+  return [{ value: game.title, priority: 0 }, { value: game.furigana, priority: 1 }]
+    .flatMap(({ value, priority }) => {
+      const normalized = value ? normalizeSearchText(value) : "";
+      return normalized ? [{ value: normalized, priority }] : [];
+    });
+}
+
 function isThumbnail(value: unknown): value is Thumbnail {
   if (!value || typeof value !== "object" || !("data" in value) || typeof value.data !== "string"
     || !value.data.startsWith("data:image/jpeg;base64,") || !("wide" in value) || typeof value.wide !== "boolean"
@@ -114,14 +131,16 @@ function gamePage(value: unknown): GamePage {
     const releaseDate = "releaseDate" in game ? game.releaseDate : null;
     const lastPlayedAt = "lastPlayedAt" in game ? game.lastPlayedAt : null;
     const playtime = "totalPlaytimeSeconds" in game ? game.totalPlaytimeSeconds : 0;
+    const searchTerms = "searchTerms" in game ? game.searchTerms : null;
     if (!optionalString(furigana) || !optionalString(releaseDate) || !optionalString(lastPlayedAt)
-      || typeof playtime !== "number" || !Number.isFinite(playtime) || playtime < 0) {
+      || typeof playtime !== "number" || !Number.isFinite(playtime) || playtime < 0
+      || (searchTerms !== null && searchTerms !== undefined && !isSearchTerms(searchTerms))) {
       throw new Error("Invalid game list response");
     }
     return {
       gameId: game.gameId, title: game.title, running: game.running,
       furigana: furigana ?? null, releaseDate: releaseDate ?? null, lastPlayedAt: lastPlayedAt ?? null,
-      totalPlaytimeSeconds: playtime,
+      totalPlaytimeSeconds: playtime, searchTerms: searchTerms ?? null,
     };
   });
   return { games, more: value.more, streamGameId: value.streamGameId };
@@ -161,6 +180,7 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
   const [status, setStatus] = useState<GameStatus | null>(null);
   const [streamGameId, setStreamGameId] = useState<string | null>(null);
   const [preferences, setPreferences] = useState(loadSortPreferences);
+  const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [listError, setListError] = useState("");
@@ -382,9 +402,9 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
   }, [requestImage]);
 
   const retainedRunning = useRef<ReadonlySet<string>>(new Set());
+  const locale = document.documentElement.lang || navigator.language;
   const displayedGames = useMemo(() => {
     if (!games) return null;
-    const locale = document.documentElement.lang || navigator.language;
     const sorted = sortGames(games, preferences.sort, locale, preferences.reversed, t("games.unknownTitle"));
     // Like the desktop list, keep a previously running game prioritized while its state is uncertain.
     const previous = retainedRunning.current;
@@ -394,7 +414,16 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
     }).map((game) => game.gameId));
     retainedRunning.current = running;
     return preferences.prioritizeRunning ? prioritizeRunningGames(sorted, running) : sorted;
-  }, [games, preferences, status, t]);
+  }, [games, locale, preferences, status, t]);
+
+  const searchCandidates = useMemo(() => (games ?? []).map((game) => ({
+    id: game.gameId, title: game.title, terms: game.searchTerms ?? fallbackSearchTerms(game), game,
+  })), [games]);
+  const searching = normalizeSearchText(query).length > 0;
+  const visibleGames = useMemo(() => {
+    if (!displayedGames || !searching) return displayedGames;
+    return searchIndex(searchCandidates, query, locale, Number.POSITIVE_INFINITY).map((candidate) => candidate.game);
+  }, [displayedGames, locale, query, searchCandidates, searching]);
 
   function updatePreferences(next: SortPreferences) {
     setPreferences(next);
@@ -501,10 +530,20 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
       <p role="status">{progress}</p>
       <button type="button" onClick={() => workflow.current?.abort()}>{t("remote.cancelLaunch")}</button>
     </div>}
-    {!displayedGames ? !listError && <p>{t("remote.gamesLoading")}</p> : displayedGames.length === 0
+    {!displayedGames || !visibleGames ? !listError && <p>{t("remote.gamesLoading")}</p> : displayedGames.length === 0
       ? <p>{t("remote.gamesEmpty")}</p>
       : <>
-        <div className="remote-games-toolbar">
+        <div className="remote-search">
+          <Search aria-hidden="true" className="remote-search-icon" />
+          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+            aria-label={t("remote.searchGames")} placeholder={t("remote.searchGames")}
+            autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} enterKeyHint="search" />
+          {query && <button type="button" className="remote-search-clear" onClick={() => setQuery("")}
+            aria-label={t("search.clear")} title={t("search.clear")}>
+            <X aria-hidden="true" />
+          </button>}
+        </div>
+        {!searching && <div className="remote-games-toolbar">
           <label className="remote-sort">
             <span>{t("games.sortBy")}</span>
             <select value={preferences.sort} onChange={(event) => {
@@ -523,9 +562,10 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
               onChange={(event) => updatePreferences({ ...preferences, prioritizeRunning: event.target.checked })} />
             <span>{t("games.prioritizeRunning")}</span>
           </label>
-        </div>
+        </div>}
+        {searching && visibleGames.length === 0 && <p role="status">{t("remote.searchNoResults")}</p>}
         <ul className="remote-game-grid">
-          {displayedGames.map((game) => {
+          {visibleGames.map((game) => {
             const item = { ...game, running: runningState(game, status) };
             const image = images[item.gameId];
             const display = image && thumbnailDisplay(image.source, image.wide);

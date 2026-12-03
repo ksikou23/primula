@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -44,6 +45,11 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBa
       if (cancelled) return;
       setCandidates(result.candidates);
       setReadingError(result.readingError);
+      const games = result.candidates.flatMap((candidate) =>
+        candidate.kind === "game" ? [{ gameId: candidate.id, terms: candidate.terms }] : []);
+      invoke("set_remote_search_terms", { games }).catch((error: unknown) => {
+        console.error("Failed to share search readings with remote play:", error);
+      });
     }).catch((error: unknown) => {
       if (cancelled) return;
       console.error("Failed to build the search index:", error);

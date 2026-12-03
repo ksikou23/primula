@@ -99,6 +99,8 @@
     "stopStream": "Stop stream",
     "stopStreamError": "Could not stop the stream. Check the PC.",
     "refreshGames": "Refresh games",
+    "searchGames": "Search games",
+    "searchNoResults": "No matching games.",
     "gameActionError": "The action failed. Check the PC.",
     "gameErrors": {
       "not_found": "Registered game not found.",

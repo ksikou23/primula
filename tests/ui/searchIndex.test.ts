@@ -101,6 +101,7 @@ describe("search index", () => {
     const found = searchIndex(result.candidates, "search", "en");
     expect(found).toHaveLength(10);
     expect(new Set(found.map((candidate) => `${candidate.kind}:${candidate.id}`)).size).toBe(10);
+    expect(searchIndex(result.candidates, "search", "en", Number.POSITIVE_INFINITY)).toHaveLength(12);
   });
 
   it("retains direct matches and reports failed reading generation", async () => {

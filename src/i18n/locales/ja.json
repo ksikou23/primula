@@ -99,6 +99,8 @@
     "stopStream": "配信を停止",
     "stopStreamError": "配信を停止できませんでした。PC側の状態を確認してください。",
     "refreshGames": "一覧を更新",
+    "searchGames": "ゲームを検索",
+    "searchNoResults": "該当するゲームがありません。",
     "gameActionError": "操作を実行できませんでした。PC側の状態を確認してください。",
     "gameErrors": {
       "not_found": "登録済みゲームが見つかりません。",

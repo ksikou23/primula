@@ -1213,6 +1213,48 @@ it("loads every game page, sorts by the saved preference, and refreshes running 
   }
 });
 
+it("searches remote games with desktop readings and falls back to titles and furigana", async () => {
+  const fetchMock = vi.fn(async (path: string) => {
+    if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+    if (path === "/api/session") return successResponse(false);
+    if (path === "/api/games") return {
+      ok: true, status: 200, json: async () => ({
+        games: [
+          { gameId: "photo", title: "写真", furigana: null, running: false,
+            searchTerms: [{ value: "写真", priority: 0 }, { value: "しゃしん", priority: 1 }, { value: "shashin", priority: 3 }] },
+          { gameId: "title", title: "Shashin Story", furigana: null, running: false, searchTerms: [{ value: "shashin story", priority: 0 }] },
+          { gameId: "fallback", title: "東京", furigana: "とうきょう", running: false },
+        ], more: false, streamGameId: null,
+      }),
+    };
+    return successResponse(false);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const order = () => [...container.querySelectorAll<HTMLElement>(".remote-game-card")].map((card) => card.dataset.gameId);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    const input = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+    await act(async () => change(input, "ＳＨＡＳＨＩＮ"));
+    expect(order()).toEqual(["title", "photo"]);
+    expect(container.querySelector(".remote-games-toolbar")).toBeNull();
+    await act(async () => change(input, "とうきょう"));
+    expect(order()).toEqual(["fallback"]);
+    await act(async () => change(input, "missing"));
+    expect(order()).toEqual([]);
+    expect(container.textContent).toContain("remote.searchNoResults");
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="search.clear"]')!.click());
+    expect(order()).toHaveLength(3);
+    expect(container.querySelector(".remote-games-toolbar")).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("shows the streamed game below its running badge and reconnects without stopping it", async () => {
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "active" }) };

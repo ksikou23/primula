@@ -226,6 +226,7 @@ pub fn run() {
             startup_step!("audio notices", audio_notices::setup(app));
             #[cfg(target_os = "windows")]
             app.manage(remote_process::RemoteSupervisor::default());
+            app.manage(games::RemoteSearchTerms::default());
             #[cfg(target_os = "windows")]
             app.manage(games::sandboxie_monitor::SandboxieNotices::default());
             #[cfg(target_os = "windows")]
@@ -305,6 +306,7 @@ pub fn run() {
             games::set_game_background_mute_delay_override,
             games::registered_window_paths,
             games::delete_game,
+            games::set_remote_search_terms,
             #[cfg(target_os = "windows")]
             erogamescape::search_erogamescape,
             #[cfg(target_os = "windows")]
