@@ -24,7 +24,7 @@ function successResponse(streamAvailable = true, streamEndReason: "window_closed
 }
 
 function button(container: HTMLElement, key: string): HTMLButtonElement {
-  const result = [...container.querySelectorAll("button")].find((item) => item.textContent === key);
+  const result = [...container.querySelectorAll("button")].find((item) => item.textContent === key || item.getAttribute("aria-label") === key);
   if (!result) throw new Error(`Missing button: ${key}`);
   return result;
 }
@@ -52,6 +52,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   mocks.connect.mockReset();
+  localStorage.clear();
 });
 
 it.each([401, 503])("keeps page reload available when session checking returns %s", async (status) => {
@@ -314,6 +315,42 @@ it("continues loading covers when the game list refreshes", async () => {
   }
 });
 
+it("opens remote settings over the stream and keeps input settings on this device", async () => {
+  localStorage.setItem("primula.remote.inputSettings", JSON.stringify({ reverseSwipe: true, mouseHover: "invalid" }));
+  vi.stubGlobal("fetch", vi.fn(async (_path: string) => successResponse(true)));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  const close = vi.fn();
+  mocks.connect.mockReturnValue({ sendInput: vi.fn(), close });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const option = (key: string) => [...container.querySelectorAll("label")]
+    .find((label) => label.textContent === key)!.querySelector<HTMLInputElement>("input")!;
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    await act(async () => button(container, "remote.settings").click());
+    const settings = container.querySelector<HTMLElement>(".remote-settings")!;
+    expect(settings.hidden).toBe(false);
+    expect(button(container, "remote.backToGames").closest("[hidden]")).not.toBeNull();
+    expect(container.querySelector(".remote-display")?.hasAttribute("hidden")).toBe(true);
+    expect(option("remote.reverseSwipe").checked).toBe(true);
+    expect(option("remote.mouseHover").checked).toBe(true);
+    await act(async () => option("remote.reverseWheel").click());
+    expect(JSON.parse(localStorage.getItem("primula.remote.inputSettings")!))
+      .toEqual({ blackBarClick: true, mouseHover: true, reverseWheel: true, reverseSwipe: true });
+    await act(async () => button(container, "remote.closeSettings").click());
+    expect(settings.hidden).toBe(true);
+    expect(button(container, "remote.backToGames").closest("[hidden]")).toBeNull();
+    expect(container.querySelector(".remote-display")?.hasAttribute("hidden")).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("connects when opening an existing stream and reconnects after returning to the library", async () => {
   const fetchMock = vi.fn(async (_path: string) => successResponse(true));
   vi.stubGlobal("fetch", fetchMock);
@@ -327,7 +364,7 @@ it("connects when opening an existing stream and reconnects after returning to t
   try {
     await act(async () => root.render(<RemoteApp />));
     expect(mocks.connect).not.toHaveBeenCalled();
-    expect(button(container, "remote.reloadPage").nextElementSibling).toBe(button(container, "remote.openStream"));
+    expect(button(container, "remote.openStream").closest(".remote-header")).toBeNull();
     expect(container.querySelector(".remote-games")?.contains(button(container, "remote.openStream"))).toBe(false);
     await act(async () => button(container, "remote.openStream").click());
     expect(mocks.connect).toHaveBeenCalledOnce();
@@ -1199,7 +1236,7 @@ it("loads every game page, sorts by the saved preference, and refreshes running 
     delete (document as { visibilityState?: unknown }).visibilityState;
     expect(statusCalls).toBe(2);
 
-    const prioritize = container.querySelector<HTMLInputElement>('.remote-switch input')!;
+    const prioritize = container.querySelector<HTMLInputElement>('.remote-games .remote-switch input')!;
     await act(async () => prioritize.click());
     expect(order()).toEqual(["a", "b", "c"]);
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="games.sort.switchToDescending"]')!.click());
@@ -1915,7 +1952,7 @@ it("maps horizontal and vertical black bars to the center only when enabled", as
       setPointerCapture: { value: vi.fn() },
       getBoundingClientRect: { value: () => box },
     });
-    const option = container.querySelector<HTMLInputElement>(".remote-black-bar-option input")!;
+    const option = [...container.querySelectorAll("label")].find((label) => label.textContent === "remote.blackBarClick")!.querySelector<HTMLInputElement>("input")!;
     expect(option.checked).toBe(true);
     await act(async () => { pointer(video, "pointerdown", 1, 10, 50); pointer(video, "pointerup", 1, 10, 50); });
     expect(sendInput).toHaveBeenCalledWith({ action: "click", x: 0.5, y: 0.5 }, 0);
@@ -1994,7 +2031,7 @@ it("routes black-bar mouse right-clicks and wheel input only when enabled", asyn
       video.dispatchEvent(event);
       return event;
     };
-    const option = container.querySelector<HTMLInputElement>(".remote-black-bar-option input")!;
+    const option = [...container.querySelectorAll("label")].find((label) => label.textContent === "remote.blackBarClick")!.querySelector<HTMLInputElement>("input")!;
     await act(async () => option.click());
     let disabledWheel!: WheelEvent;
     await act(async () => {
@@ -2620,7 +2657,7 @@ it("updates stream availability and disconnects when streaming stops or registra
     expect(container.textContent).not.toContain("remote.pairingOnly");
     expect(container.textContent).not.toContain("remote.openStream");
     await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
-    expect(button(container, "remote.reloadPage").nextElementSibling).toBe(button(container, "remote.openStream"));
+    expect(button(container, "remote.openStream").closest(".remote-header")).toBeNull();
     expect(button(container, "remote.connect")).not.toBeNull();
     await act(async () => { button(container, "remote.connect").click(); });
     await act(async () => { await vi.advanceTimersByTimeAsync(3000); });

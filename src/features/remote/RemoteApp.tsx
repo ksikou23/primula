@@ -3,10 +3,37 @@ import { useTranslation } from "react-i18next";
 import { calculateReceivedBitrates, connectRemote, type ReceivedBitrates, type ReceivedMediaSample, type RemoteConnection, type RemoteDialog, type RemoteInput } from "./remoteConnection";
 import { RemoteInputController, type PointerInput, type Position } from "./remoteInput";
 import { RemoteGames } from "./RemoteGames";
+import { ArrowLeft, RotateCw, Settings } from "lucide-react";
 
 type Registration = "checking" | "pair" | "ready" | "error";
 type DisplayMode = "normal" | "expanded" | "fullscreen";
 type VideoInfo = { width: number; height: number; fps: number | null; fpsAvailable: boolean };
+type InputSettings = { blackBarClick: boolean; mouseHover: boolean; reverseWheel: boolean; reverseSwipe: boolean };
+
+const INPUT_SETTINGS_STORAGE_KEY = "primula.remote.inputSettings";
+const DEFAULT_INPUT_SETTINGS: InputSettings = { blackBarClick: true, mouseHover: true, reverseWheel: false, reverseSwipe: false };
+
+function loadInputSettings(): InputSettings {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(INPUT_SETTINGS_STORAGE_KEY) ?? "null");
+    if (value && typeof value === "object") {
+      const stored = value as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(DEFAULT_INPUT_SETTINGS).map(([key, fallback]) =>
+        [key, typeof stored[key] === "boolean" ? stored[key] : fallback])) as InputSettings;
+    }
+  } catch (reason) {
+    console.error("Failed to read remote input settings:", reason);
+  }
+  return DEFAULT_INPUT_SETTINGS;
+}
+
+function saveInputSettings(settings: InputSettings) {
+  try {
+    localStorage.setItem(INPUT_SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch (reason) {
+    console.error("Failed to save remote input settings:", reason);
+  }
+}
 
 function videoPosition(video: HTMLVideoElement, clientX: number, clientY: number, image?: HTMLImageElement | null): Position | null {
   const box = video.getBoundingClientRect();
@@ -87,10 +114,12 @@ export function RemoteApp() {
   const [bitrates, setBitrates] = useState<ReceivedBitrates | null>(null);
   const [remoteAddress, setRemoteAddress] = useState<string | null | undefined>(undefined);
   const [statsError, setStatsError] = useState(false);
-  const [blackBarClick, setBlackBarClick] = useState(true);
-  const [mouseHover, setMouseHover] = useState(true);
-  const [reverseWheel, setReverseWheel] = useState(false);
-  const [reverseSwipe, setReverseSwipe] = useState(false);
+  const [initialInputSettings] = useState(loadInputSettings);
+  const [blackBarClick, setBlackBarClick] = useState(initialInputSettings.blackBarClick);
+  const [mouseHover, setMouseHover] = useState(initialInputSettings.mouseHover);
+  const [reverseWheel, setReverseWheel] = useState(initialInputSettings.reverseWheel);
+  const [reverseSwipe, setReverseSwipe] = useState(initialInputSettings.reverseSwipe);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [gameExitTarget, setGameExitTarget] = useState<{ targetId: string; title: string | null } | null>(null);
   const [gameExitBusy, setGameExitBusy] = useState(false);
   const [gameExitNotice, setGameExitNotice] = useState("");
@@ -206,7 +235,12 @@ export function RemoteApp() {
     setEndNotice("");
     setRegistration("pair");
     setScreen("library");
+    setSettingsOpen(false);
   }, [disconnect]);
+
+  useEffect(() => {
+    saveInputSettings({ blackBarClick, mouseHover, reverseWheel, reverseSwipe });
+  }, [blackBarClick, mouseHover, reverseWheel, reverseSwipe]);
 
   const streamSwitched = useCallback(() => {
     streamRevision.current++;
@@ -918,12 +952,22 @@ export function RemoteApp() {
   return (
     <main>
       <div inert={displayMode !== "normal" ? true : undefined}>
-        <h1>{t("remote.title")}</h1>
-        <div className="controls">
-          <button onClick={() => window.location.reload()}>{t("remote.reloadPage")}</button>
-          {registration === "ready" && screen === "library" && available &&
-            <button onClick={() => { setScreen("stream"); connect(); }}>{t("remote.openStream")}</button>}
-        </div>
+        <header className="remote-header">
+          <h1>{t("remote.title")}</h1>
+          <div className="remote-header-actions">
+            <button type="button" className="remote-icon-button" onClick={() => window.location.reload()}
+              aria-label={t("remote.reloadPage")} title={t("remote.reloadPage")}>
+              <RotateCw aria-hidden="true" />
+            </button>
+            {registration === "ready" && <button type="button" className="remote-icon-button" aria-pressed={settingsOpen}
+              onClick={() => setSettingsOpen((open) => !open)} aria-label={t("remote.settings")} title={t("remote.settings")}>
+              <Settings aria-hidden="true" />
+            </button>}
+          </div>
+        </header>
+        {!settingsOpen && registration === "ready" && screen === "library" && available && <div className="controls">
+          <button onClick={() => { setScreen("stream"); connect(); }}>{t("remote.openStream")}</button>
+        </div>}
         {error && <p role="alert">{error}</p>}
         {inputError && <p role="alert">{inputError}</p>}
         {connectionError && <p role="alert">{connectionError}</p>}
@@ -941,10 +985,39 @@ export function RemoteApp() {
           <button disabled={busy}>{t("remote.pair")}</button>
         </form>}
         {registration === "ready" && <>
-          <div hidden={screen !== "library"}>
-            <RemoteGames visible={screen === "library"} available={available} onStreamChanged={streamChanged} onStreamReady={streamReady} onUnauthorized={unauthorized} />
+          <section className="remote-settings" hidden={!settingsOpen} aria-labelledby="remote-settings-title">
+            <div className="remote-settings-header">
+              <button type="button" className="remote-icon-button" onClick={() => setSettingsOpen(false)}
+                aria-label={t("remote.closeSettings")} title={t("remote.closeSettings")}>
+                <ArrowLeft aria-hidden="true" />
+              </button>
+              <h2 id="remote-settings-title">{t("remote.settings")}</h2>
+            </div>
+            <h3>{t("remote.inputSettings")}</h3>
+            <label className="remote-switch">
+              <input type="checkbox" role="switch" checked={blackBarClick} onChange={(event) => {
+                controls.current?.cancel();
+                setBlackBarClick(event.target.checked);
+              }} />
+              <span>{t("remote.blackBarClick")}</span>
+            </label>
+            <label className="remote-switch">
+              <input type="checkbox" role="switch" checked={mouseHover} onChange={(event) => setMouseHover(event.target.checked)} />
+              <span>{t("remote.mouseHover")}</span>
+            </label>
+            <label className="remote-switch">
+              <input type="checkbox" role="switch" checked={reverseWheel} onChange={(event) => setReverseWheel(event.target.checked)} />
+              <span>{t("remote.reverseWheel")}</span>
+            </label>
+            <label className="remote-switch">
+              <input type="checkbox" role="switch" checked={reverseSwipe} onChange={(event) => setReverseSwipe(event.target.checked)} />
+              <span>{t("remote.reverseSwipe")}</span>
+            </label>
+          </section>
+          <div hidden={settingsOpen || screen !== "library"}>
+            <RemoteGames visible={!settingsOpen && screen === "library"} available={available} onStreamChanged={streamChanged} onStreamReady={streamReady} onUnauthorized={unauthorized} />
           </div>
-          <div hidden={screen !== "stream"}>
+          <div hidden={settingsOpen || screen !== "stream"}>
           <button disabled={stopBusy} onClick={() => { disconnect(); setScreen("library"); }}>{t("remote.backToGames")}</button>
           <div className="controls">
             {available && (!connecting && !connected
@@ -972,25 +1045,6 @@ export function RemoteApp() {
           {available && <>
             <p role="status">{t(connected ? "remote.connected" : connecting ? "remote.connecting" : "remote.disconnected")}</p>
             <p>{t(inputReady ? "remote.inputReady" : "remote.inputUnavailable")}</p>
-            <label className="remote-black-bar-option">
-              <input type="checkbox" checked={blackBarClick} onChange={(event) => {
-                controls.current?.cancel();
-                setBlackBarClick(event.target.checked);
-              }} />
-              {t("remote.blackBarClick")}
-            </label>
-            <label className="remote-black-bar-option">
-              <input type="checkbox" checked={mouseHover} onChange={(event) => setMouseHover(event.target.checked)} />
-              {t("remote.mouseHover")}
-            </label>
-            <label className="remote-black-bar-option">
-              <input type="checkbox" checked={reverseWheel} onChange={(event) => setReverseWheel(event.target.checked)} />
-              {t("remote.reverseWheel")}
-            </label>
-            <label className="remote-black-bar-option">
-              <input type="checkbox" checked={reverseSwipe} onChange={(event) => setReverseSwipe(event.target.checked)} />
-              {t("remote.reverseSwipe")}
-            </label>
             <p>{t("remote.expandHint")}</p>
           </>}
           {gameExitTarget && <dialog ref={gameExitDialog} aria-labelledby="remote-game-exit-title"
@@ -1006,7 +1060,7 @@ export function RemoteApp() {
           </div>
         </>}
       </div>
-      {registration === "ready" && available && <div hidden={screen !== "stream"} ref={display} className={displayMode === "expanded" ? "remote-display expanded" : "remote-display"}>
+      {registration === "ready" && available && <div hidden={settingsOpen || screen !== "stream"} ref={display} className={displayMode === "expanded" ? "remote-display expanded" : "remote-display"}>
         {displayMode !== "normal" && (displayError || error || inputError || connectionError || playbackError || sessionError) &&
           <div className="remote-display-error">
             {displayError && <p role="alert">{displayError}</p>}
