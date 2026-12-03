@@ -170,6 +170,10 @@ export function RemoteApp() {
   const pendingAutoDisplay = useRef(false);
   const streamRevision = useRef(0);
   const streamIdentity = useRef<string | null>(null);
+  const resumeStream = useRef(false);
+  const resumeWatchUntil = useRef(0);
+  const resumeAudio = useRef<"enabled" | "muted" | null>(null);
+  const lastAudio = useRef<"enabled" | "muted" | null>(null);
   const availableRef = useRef(available);
   availableRef.current = available;
   const sendInput = useRef<(input: RemoteInput) => boolean>(() => false);
@@ -202,6 +206,9 @@ export function RemoteApp() {
   }, [clearMiddlePress, t]);
 
   const clearMedia = useCallback(() => {
+    if (stream.current && video.current) {
+      lastAudio.current = !video.current.muted ? "enabled" : mutedByUser.current ? "muted" : null;
+    }
     playbackAttempt.current++;
     audioPromptOffered.current = false;
     mutedByUser.current = false;
@@ -220,6 +227,8 @@ export function RemoteApp() {
   }, [clearMiddlePress]);
 
   const disconnect = useCallback(() => {
+    resumeWatchUntil.current = 0;
+    resumeAudio.current = null;
     setGameExitTarget(null);
     controls.current?.cancel();
     generation.current++;
@@ -405,36 +414,86 @@ export function RemoteApp() {
     setSessionError("");
     try {
       const response = await post("/api/session", {}, signal);
-      if (signal?.aborted) return false;
+      if (signal?.aborted) return null;
       if (response.ok) {
-        const { available: canStream } = await sessionStatus(response);
-        if (signal?.aborted) return false;
-        setAvailable(canStream);
+        const status = await sessionStatus(response);
+        if (signal?.aborted) return null;
+        setAvailable(status.available);
         setRegistration("ready");
-        return canStream;
+        return status;
       }
       else if (response.status === 401) setRegistration("pair");
       else throw new Error(`HTTP ${response.status}`);
     } catch (reason) {
-      if (signal?.aborted) return false;
+      if (signal?.aborted) return null;
       console.error("Failed to check remote session:", reason);
       setRegistration("error");
       setError(t("remote.sessionError"));
     }
-    return false;
+    return null;
   }, [t]);
 
   const recheckStream = useCallback(async () => {
+    const identity = streamIdentity.current;
+    const wasAvailable = availableRef.current;
     disconnect();
+    resumeAudio.current = lastAudio.current;
     const current = generation.current;
+    const revision = streamRevision.current;
     setRechecking(true);
     try {
       // Keep the stream screen mounted while checking, and skip reconnecting if the user left or reconnected meanwhile.
-      if (await checkSession(undefined, true) && current === generation.current) setConnectAfterStart(true);
+      const status = await checkSession(undefined, true);
+      if (!status || current !== generation.current || revision !== streamRevision.current) return;
+      if (identity && status.switchedStreamIds.includes(identity)) {
+        streamSwitched();
+        setAvailable(status.available);
+      } else if (!status.available) {
+        if (!wasAvailable) return;
+        if (status.endReason === "window_closed" || status.endReason === "stopped" || status.endReason === "switched") {
+          setEndNotice(t(status.endReason === "window_closed" ? "remote.windowClosed" : status.endReason === "switched" ? "remote.streamSwitched" : "remote.streamStopped"));
+          setScreen("library");
+        } else {
+          setConnectionError(t("remote.streamFailed"));
+        }
+      } else {
+        setConnectAfterStart(true);
+        return;
+      }
+      resumeAudio.current = null;
     } finally {
       setRechecking(false);
     }
-  }, [checkSession, disconnect]);
+  }, [checkSession, disconnect, streamSwitched, t]);
+
+  useEffect(() => {
+    const leave = () => {
+      if (!resumeStream.current) resumeStream.current = screen === "stream" && available && (connected || connecting);
+    };
+    const resume = () => {
+      if (document.hidden || !resumeStream.current) return;
+      resumeStream.current = false;
+      if (screen !== "stream") return;
+      // iOS may report the connection as alive until shortly after returning, so keep watching for a drop.
+      if (connected) resumeWatchUntil.current = Date.now() + 10000;
+      else void recheckStream();
+    };
+    const visibility = () => { if (document.hidden) leave(); else resume(); };
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("pagehide", leave);
+    window.addEventListener("pageshow", resume);
+    return () => {
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("pagehide", leave);
+      window.removeEventListener("pageshow", resume);
+    };
+  }, [available, connected, connecting, recheckStream, screen]);
+
+  useEffect(() => {
+    if (connected || Date.now() > resumeWatchUntil.current) return;
+    resumeWatchUntil.current = 0;
+    void recheckStream();
+  }, [connected, recheckStream]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -717,10 +776,16 @@ export function RemoteApp() {
     setPlaybackError("");
     setConnecting(true);
     const current = ++generation.current;
+    const audio = resumeAudio.current;
+    resumeAudio.current = null;
     try {
       const media = new MediaStream();
       stream.current = media;
       setMuted(true);
+      if (audio === "muted") {
+        mutedByUser.current = true;
+        audioPromptOffered.current = true;
+      }
       if (video.current) {
         video.current.muted = true;
         video.current.srcObject = media;
@@ -729,7 +794,7 @@ export function RemoteApp() {
         onTrack(track) {
           if (current !== generation.current) return;
           media.addTrack(track);
-          play(false);
+          play(audio === "enabled");
         },
         onConnectionState(state) {
           if (current !== generation.current) return;

@@ -489,6 +489,141 @@ it("reconnects after rechecking an available stream", async () => {
   }
 });
 
+it("reconnects a dropped stream after returning to the page", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (_path: string) => successResponse(true)));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close: vi.fn() };
+  });
+  let hidden = false;
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+  const setHidden = async (value: boolean) => {
+    hidden = value;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  };
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    await act(async () => { callbacks.onConnectionState("connected"); });
+    expect(mocks.connect).toHaveBeenCalledOnce();
+
+    await setHidden(true);
+    await act(async () => { callbacks.onConnectionState("closed"); });
+    await setHidden(false);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+
+    await act(async () => { callbacks.onConnectionState("connected"); });
+    await setHidden(true);
+    await setHidden(false);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    await act(async () => { callbacks.onConnectionState("disconnected"); });
+    expect(mocks.connect).toHaveBeenCalledTimes(3);
+
+    await act(async () => { callbacks.onConnectionState("connected"); });
+    await act(async () => button(container, "remote.disconnect").click());
+    await setHidden(true);
+    await setHidden(false);
+    expect(mocks.connect).toHaveBeenCalledTimes(3);
+  } finally {
+    await act(async () => root.unmount());
+    delete (document as { hidden?: unknown }).hidden;
+    container.remove();
+  }
+});
+
+it.each([
+  ["stopped", { streamAvailable: false, streamEndReason: "stopped", switchedStreamIds: [] }, "remote.streamStopped"],
+  ["switched", { streamAvailable: true, streamEndReason: null, switchedStreamIds: ["stream-1"] }, "remote.streamSwitched"],
+] as const)("returns to the library instead of reconnecting when the stream was %s while away", async (_, status, notice) => {
+  let session: object = { streamAvailable: true, streamEndReason: null, switchedStreamIds: [] };
+  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ ...session, games: [], more: false, streamGameId: null }) })));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close: vi.fn() };
+  });
+  let hidden = false;
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+  const setHidden = async (value: boolean) => {
+    hidden = value;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  };
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    await act(async () => {
+      callbacks.onStreamIdentity("stream-1");
+      callbacks.onConnectionState("connected");
+    });
+    await setHidden(true);
+    session = status;
+    await act(async () => { callbacks.onConnectionState("closed"); });
+    await setHidden(false);
+    expect(mocks.connect).toHaveBeenCalledOnce();
+    expect(container.querySelector<HTMLElement>(".remote-games")!.parentElement!.hidden).toBe(false);
+    expect(container.textContent).toContain(notice);
+  } finally {
+    await act(async () => root.unmount());
+    delete (document as { hidden?: unknown }).hidden;
+    container.remove();
+  }
+});
+
+it.each([
+  ["muted", true],
+  ["enabled", false],
+] as const)("keeps %s audio when reconnecting after returning to the page", async (choice, muted) => {
+  vi.stubGlobal("fetch", vi.fn(async (_path: string) => successResponse(true)));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  let callbacks!: RemoteConnectionEvents;
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close: vi.fn() };
+  });
+  let hidden = false;
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+  const setHidden = async (value: boolean) => {
+    hidden = value;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  };
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    await act(async () => {
+      callbacks.onConnectionState("connected");
+      callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
+    });
+    await act(async () => button(container, choice === "muted" ? "remote.continueMuted" : "remote.enableAudio").click());
+    await setHidden(true);
+    await act(async () => { callbacks.onConnectionState("closed"); });
+    await setHidden(false);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    await act(async () => { callbacks.onTrack({ kind: "audio" } as MediaStreamTrack); });
+    expect(container.querySelector("video")?.muted).toBe(muted);
+    expect(container.querySelector("dialog")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    delete (document as { hidden?: unknown }).hidden;
+    container.remove();
+  }
+});
+
 it("keeps the stream screen visible when streaming fails", async () => {
   vi.useFakeTimers();
   let failed = false;
