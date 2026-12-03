@@ -12,16 +12,31 @@ const MAX_PENDING: usize = 8;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ClientAction {
-    Games { offset: u32 },
+    Games {
+        offset: u32,
+    },
     GameStatus {},
-    Thumbnail { game_id: String },
-    Launch { game_id: String },
-    PrepareStream { game_id: String, confirmation: Option<String> },
-    StartStream { game_id: String },
+    Thumbnail {
+        game_id: String,
+    },
+    Launch {
+        game_id: String,
+    },
+    PrepareStream {
+        game_id: String,
+        confirmation: Option<String>,
+    },
+    StartStream {
+        game_id: String,
+    },
     StopStream {},
     PrepareTerminate {},
-    Terminate { target_id: String },
-    CloseGame { target_id: String },
+    Terminate {
+        target_id: String,
+    },
+    CloseGame {
+        target_id: String,
+    },
 }
 
 #[derive(Serialize)]

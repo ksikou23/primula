@@ -425,8 +425,7 @@ impl MouseBackend for WindowBackend {
     }
 
     fn target_available(&self) -> bool {
-        (unsafe { GetForegroundWindow() }) == self.hwnd as HWND
-            && self.validate_target().is_ok()
+        (unsafe { GetForegroundWindow() }) == self.hwnd as HWND && self.validate_target().is_ok()
     }
 }
 
@@ -603,7 +602,11 @@ impl WindowController {
         enable_dpi_awareness()?;
         validate_window(hwnd, pid)?;
         Ok(Self(Controller {
-            backend: WindowBackend { game: hwnd, hwnd, pid },
+            backend: WindowBackend {
+                game: hwnd,
+                hwnd,
+                pid,
+            },
             left_pressed: false,
             right_pressed: false,
         }))
@@ -1115,12 +1118,21 @@ mod tests {
             left_pressed: false,
             right_pressed: false,
         };
-        controller.handle(Command::Click { x: 0.5, y: 0.5 }).unwrap();
-        controller.handle(Command::Right { x: 0.5, y: 0.5 }).unwrap();
-        assert_eq!(*events.borrow(), vec![
-            (MOUSEEVENTF_LEFTDOWN, 0), (MOUSEEVENTF_LEFTUP, 0),
-            (MOUSEEVENTF_RIGHTDOWN, 0), (MOUSEEVENTF_RIGHTUP, 0),
-        ]);
+        controller
+            .handle(Command::Click { x: 0.5, y: 0.5 })
+            .unwrap();
+        controller
+            .handle(Command::Right { x: 0.5, y: 0.5 })
+            .unwrap();
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                (MOUSEEVENTF_LEFTDOWN, 0),
+                (MOUSEEVENTF_LEFTUP, 0),
+                (MOUSEEVENTF_RIGHTDOWN, 0),
+                (MOUSEEVENTF_RIGHTUP, 0),
+            ]
+        );
         let times = times.borrow();
         assert!(times[1].duration_since(times[0]) >= CLICK_HOLD_DURATION);
         assert!(times[3].duration_since(times[2]) >= CLICK_HOLD_DURATION);
@@ -1199,14 +1211,24 @@ mod tests {
         };
         for key in ["enter", "tab", "escape", "Backspace"] {
             let message = serde_json::json!({ "action": "key", "key": key }).to_string();
-            assert!(handle_message(&mut controller, message.as_bytes()).unwrap().is_err());
+            assert!(
+                handle_message(&mut controller, message.as_bytes())
+                    .unwrap()
+                    .is_err()
+            );
         }
         assert_eq!(attempts.get(), 0);
         let message = r#"{"action":"key","key":"backspace"}"#;
-        handle_message(&mut controller, message.as_bytes()).unwrap().unwrap();
+        handle_message(&mut controller, message.as_bytes())
+            .unwrap()
+            .unwrap();
         assert_eq!(attempts.get(), 1);
         controller.handle(Command::Down { x: 0.5, y: 0.5 }).unwrap();
-        assert!(controller.handle(Command::Key { key: EditKey::Left }).is_err());
+        assert!(
+            controller
+                .handle(Command::Key { key: EditKey::Left })
+                .is_err()
+        );
         assert_eq!(*keys.borrow(), vec![EditKey::Backspace]);
     }
 
@@ -1222,11 +1244,17 @@ mod tests {
             })
             .collect();
         let ext = KEYEVENTF_EXTENDEDKEY;
-        assert_eq!(keys, vec![
-            (VK_BACK, 0x0e, 0), (VK_BACK, 0x0e, KEYEVENTF_KEYUP),
-            (VK_DELETE, 0x53, ext), (VK_DELETE, 0x53, ext | KEYEVENTF_KEYUP),
-            (VK_LEFT, 0x4b, ext), (VK_LEFT, 0x4b, ext | KEYEVENTF_KEYUP),
-        ]);
+        assert_eq!(
+            keys,
+            vec![
+                (VK_BACK, 0x0e, 0),
+                (VK_BACK, 0x0e, KEYEVENTF_KEYUP),
+                (VK_DELETE, 0x53, ext),
+                (VK_DELETE, 0x53, ext | KEYEVENTF_KEYUP),
+                (VK_LEFT, 0x4b, ext),
+                (VK_LEFT, 0x4b, ext | KEYEVENTF_KEYUP),
+            ]
+        );
     }
 
     #[test]

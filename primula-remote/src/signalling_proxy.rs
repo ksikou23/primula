@@ -9,7 +9,11 @@ use gst_plugin_webrtc_signalling::server::async_tungstenite::{
     },
 };
 use gst_plugin_webrtc_signalling_protocol::{IncomingMessage, PeerRole};
-use std::{collections::{HashMap, VecDeque}, sync::{Arc, Mutex}, time::{Duration, Instant}};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use tokio::sync::{broadcast, watch};
 
 const MAX_SIGNAL_BYTES: usize = 65_536;
@@ -99,16 +103,28 @@ impl UpstreamRegistry {
         self.update(None, Some(reason))
     }
 
-    fn update(&self, upstream: Option<Upstream>, end_reason: Option<StreamEndReason>) -> Result<(), String> {
+    fn update(
+        &self,
+        upstream: Option<Upstream>,
+        end_reason: Option<StreamEndReason>,
+    ) -> Result<(), String> {
         let mut state = self.state.lock().map_err(|_| "Upstream lock poisoned")?;
-        let revision = state.revision.checked_add(1).ok_or("Stream revision exhausted")?;
+        let revision = state
+            .revision
+            .checked_add(1)
+            .ok_or("Stream revision exhausted")?;
         let generation = if upstream.is_some() {
-            state.generation.checked_add(1).ok_or("Stream generation exhausted")?
+            state
+                .generation
+                .checked_add(1)
+                .ok_or("Stream generation exhausted")?
         } else {
             state.generation
         };
         if let Some(previous) = state.current.take() {
-            let _ = previous.stopping.send(Some(end_reason.unwrap_or(StreamEndReason::Stopped)));
+            let _ = previous
+                .stopping
+                .send(Some(end_reason.unwrap_or(StreamEndReason::Stopped)));
         }
         if end_reason == Some(StreamEndReason::Switched) {
             let generation = state.generation;
@@ -137,32 +153,59 @@ impl UpstreamRegistry {
     #[cfg(test)]
     pub(crate) fn subscribe(&self) -> Result<Option<(Upstream, StopReceiver)>, String> {
         let state = self.state.lock().map_err(|_| "Upstream lock poisoned")?;
-        Ok(state.current
+        Ok(state
+            .current
             .as_ref()
             .map(|current| (current.upstream.clone(), current.stopping.subscribe())))
     }
 
-    pub(crate) fn subscribe_viewer(self: &Arc<Self>, device_id: &str) -> Result<Option<ViewerSubscription>, String> {
+    pub(crate) fn subscribe_viewer(
+        self: &Arc<Self>,
+        device_id: &str,
+    ) -> Result<Option<ViewerSubscription>, String> {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|error| error.to_string())?;
         let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let mut state = self.state.lock().map_err(|_| "Upstream lock poisoned")?;
-        let Some(current) = state.current.as_ref() else { return Ok(None) };
+        let Some(current) = state.current.as_ref() else {
+            return Ok(None);
+        };
         let upstream = current.upstream.clone();
         let stopping = current.stopping.subscribe();
         let generation = state.generation.to_string();
         if state.viewers.contains_key(&token) {
             return Err("Viewer token collision".to_owned());
         }
-        state.revision = state.revision.checked_add(1).ok_or("Stream revision exhausted")?;
-        state.viewers.insert(token.clone(), Viewer { device_id: device_id.to_owned(), used: false });
-        Ok(Some(ViewerSubscription { upstream, stopping, viewer: ViewerGuard { registry: Arc::clone(self), token }, generation }))
+        state.revision = state
+            .revision
+            .checked_add(1)
+            .ok_or("Stream revision exhausted")?;
+        state.viewers.insert(
+            token.clone(),
+            Viewer {
+                device_id: device_id.to_owned(),
+                used: false,
+            },
+        );
+        Ok(Some(ViewerSubscription {
+            upstream,
+            stopping,
+            viewer: ViewerGuard {
+                registry: Arc::clone(self),
+                token,
+            },
+            generation,
+        }))
     }
 
     pub(crate) fn identify_viewer(&self, token: &str) -> Result<Option<String>, String> {
         let mut state = self.state.lock().map_err(|_| "Upstream lock poisoned")?;
-        let Some(viewer) = state.viewers.get_mut(token) else { return Ok(None) };
-        if viewer.used { return Ok(None) }
+        let Some(viewer) = state.viewers.get_mut(token) else {
+            return Ok(None);
+        };
+        if viewer.used {
+            return Ok(None);
+        }
         viewer.used = true;
         Ok(Some(viewer.device_id.clone()))
     }
@@ -179,22 +222,36 @@ impl UpstreamRegistry {
             available: state.current.is_some(),
             end_reason: state.end_reason,
             stream_id: state.current.as_ref().map(|_| state.generation.to_string()),
-            switched: state.switched.iter().map(|(id, _)| id.to_string()).collect(),
+            switched: state
+                .switched
+                .iter()
+                .map(|(id, _)| id.to_string())
+                .collect(),
         })
     }
 
-    pub(crate) fn prepare_switch(&self, device_id: &str, confirmation: Option<&str>) -> Result<Option<String>, String> {
+    pub(crate) fn prepare_switch(
+        &self,
+        device_id: &str,
+        confirmation: Option<&str>,
+    ) -> Result<Option<String>, String> {
         let mut state = self.state.lock().map_err(|_| "Upstream lock poisoned")?;
         if state.current.is_none() {
             return Err("No active stream".to_owned());
         }
         let revision = state.revision.to_string();
-        if state.viewers.values().any(|viewer| viewer.device_id != device_id)
+        if state
+            .viewers
+            .values()
+            .any(|viewer| viewer.device_id != device_id)
             && confirmation != Some(revision.as_str())
         {
             return Ok(Some(revision));
         }
-        let revision = state.revision.checked_add(1).ok_or("Stream revision exhausted")?;
+        let revision = state
+            .revision
+            .checked_add(1)
+            .ok_or("Stream revision exhausted")?;
         let previous = state.current.take().ok_or("No active stream")?;
         let _ = previous.stopping.send(Some(StreamEndReason::Switched));
         let generation = state.generation;
@@ -208,7 +265,11 @@ impl UpstreamRegistry {
 
 fn prune_switches(state: &mut UpstreamState) {
     let now = Instant::now();
-    while state.switched.front().is_some_and(|(_, at)| now.duration_since(*at) > SWITCH_HISTORY_DURATION) {
+    while state
+        .switched
+        .front()
+        .is_some_and(|(_, at)| now.duration_since(*at) > SWITCH_HISTORY_DURATION)
+    {
         state.switched.pop_front();
     }
 }
@@ -254,13 +315,22 @@ pub(crate) async fn relay(
     device_id: String,
     primula_protocol: bool,
 ) {
-    let ViewerSubscription { upstream, mut stopping, viewer, generation } = subscription;
+    let ViewerSubscription {
+        upstream,
+        mut stopping,
+        viewer,
+        generation,
+    } = subscription;
     if stopping.borrow().is_some() {
         return;
     }
     if primula_protocol {
         let hello = serde_json::json!({ "type": "primulaSession", "token": viewer.token, "streamId": generation }).to_string();
-        if client.send(ClientMessage::Text(hello.into())).await.is_err() {
+        if client
+            .send(ClientMessage::Text(hello.into()))
+            .await
+            .is_err()
+        {
             eprintln!("Failed to send remote session identity");
             return;
         }
@@ -403,10 +473,19 @@ mod tests {
     #[test]
     fn viewer_tokens_are_single_use_and_expire_with_the_socket() {
         let registry = Arc::new(UpstreamRegistry::default());
-        registry.replace(Some(Upstream { port: 1, token: "upstream".into() })).unwrap();
-        let ViewerSubscription { viewer, .. } = registry.subscribe_viewer("device-a").unwrap().unwrap();
+        registry
+            .replace(Some(Upstream {
+                port: 1,
+                token: "upstream".into(),
+            }))
+            .unwrap();
+        let ViewerSubscription { viewer, .. } =
+            registry.subscribe_viewer("device-a").unwrap().unwrap();
         let token = viewer.token.clone();
-        assert_eq!(registry.identify_viewer(&token).unwrap().as_deref(), Some("device-a"));
+        assert_eq!(
+            registry.identify_viewer(&token).unwrap().as_deref(),
+            Some("device-a")
+        );
         assert_eq!(registry.identify_viewer(&token).unwrap(), None);
         assert!(registry.viewer_active(&token).unwrap());
         drop(viewer);
@@ -416,26 +495,71 @@ mod tests {
     #[test]
     fn switch_confirmation_is_invalidated_by_viewer_or_stream_changes() {
         let registry = Arc::new(UpstreamRegistry::default());
-        registry.replace(Some(Upstream { port: 1, token: "first".into() })).unwrap();
-        let ViewerSubscription { mut stopping, viewer: _other, generation: first_id, .. } = registry.subscribe_viewer("other").unwrap().unwrap();
+        registry
+            .replace(Some(Upstream {
+                port: 1,
+                token: "first".into(),
+            }))
+            .unwrap();
+        let ViewerSubscription {
+            mut stopping,
+            viewer: _other,
+            generation: first_id,
+            ..
+        } = registry.subscribe_viewer("other").unwrap().unwrap();
         let confirmation = registry.prepare_switch("requester", None).unwrap().unwrap();
         let extra = registry.subscribe_viewer("another").unwrap().unwrap();
-        let updated = registry.prepare_switch("requester", Some(&confirmation)).unwrap().unwrap();
+        let updated = registry
+            .prepare_switch("requester", Some(&confirmation))
+            .unwrap()
+            .unwrap();
         assert_ne!(confirmation, updated);
         drop(extra);
-        let updated = registry.prepare_switch("requester", Some(&updated)).unwrap().unwrap();
-        assert_eq!(registry.prepare_switch("requester", Some(&updated)).unwrap(), None);
-        assert_eq!(*stopping.borrow_and_update(), Some(StreamEndReason::Switched));
-        registry.replace(Some(Upstream { port: 2, token: "second".into() })).unwrap();
-        assert!(registry.session_info().unwrap().switched.contains(&first_id));
+        let updated = registry
+            .prepare_switch("requester", Some(&updated))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            registry
+                .prepare_switch("requester", Some(&updated))
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            *stopping.borrow_and_update(),
+            Some(StreamEndReason::Switched)
+        );
+        registry
+            .replace(Some(Upstream {
+                port: 2,
+                token: "second".into(),
+            }))
+            .unwrap();
+        assert!(
+            registry
+                .session_info()
+                .unwrap()
+                .switched
+                .contains(&first_id)
+        );
         let _new_viewer = registry.subscribe_viewer("other").unwrap().unwrap();
-        assert!(registry.prepare_switch("requester", Some(&updated)).unwrap().is_some());
+        assert!(
+            registry
+                .prepare_switch("requester", Some(&updated))
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
     fn switching_with_only_the_requesting_device_needs_no_confirmation() {
         let registry = Arc::new(UpstreamRegistry::default());
-        registry.replace(Some(Upstream { port: 1, token: "first".into() })).unwrap();
+        registry
+            .replace(Some(Upstream {
+                port: 1,
+                token: "first".into(),
+            }))
+            .unwrap();
         let _viewer = registry.subscribe_viewer("requester").unwrap().unwrap();
         assert_eq!(registry.prepare_switch("requester", None).unwrap(), None);
     }

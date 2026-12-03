@@ -1,5 +1,5 @@
-use crate::pairing::{Device, PIN_LIFETIME, Pairing, PairingRejected};
 use crate::client_requests::{ClientAction, ClientRequests};
+use crate::pairing::{Device, PIN_LIFETIME, Pairing, PairingRejected};
 use crate::signalling_proxy::{self, Upstream, UpstreamRegistry};
 use axum::{
     Json, Router,
@@ -185,7 +185,12 @@ mod tests {
         state.upstream.replace(Some(upstream(&first))).unwrap();
         let runtime = Runtime::new().unwrap();
         runtime.block_on(async {
-            async fn assert_availability(state: &AppState, token: &str, expected: bool, reason: Option<&str>) {
+            async fn assert_availability(
+                state: &AppState,
+                token: &str,
+                expected: bool,
+                reason: Option<&str>,
+            ) {
                 let mut headers = HeaderMap::new();
                 headers.insert(
                     header::COOKIE,
@@ -233,7 +238,10 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .unwrap();
-            state.upstream.end(crate::signalling_proxy::StreamEndReason::WindowClosed).unwrap();
+            state
+                .upstream
+                .end(crate::signalling_proxy::StreamEndReason::WindowClosed)
+                .unwrap();
             assert_availability(&state, &token, false, Some("window_closed")).await;
             tokio::time::timeout(Duration::from_secs(5), async {
                 while let Some(Ok(message)) = socket.next().await {
@@ -316,8 +324,14 @@ mod tests {
 
 async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let static_request = request.method() == Method::GET
-        && matches!(request.uri().path(), "/" | "/remote.js" | "/remote.css"
-            | "/manifest.webmanifest" | "/remote-icon-192.png" | "/remote-icon-512.png");
+        && matches!(
+            request.uri().path(),
+            "/" | "/remote.js"
+                | "/remote.css"
+                | "/manifest.webmanifest"
+                | "/remote-icon-192.png"
+                | "/remote-icon-512.png"
+        );
     let mut response = if state.accepts_headers(request.headers(), !static_request) {
         next.run(request).await
     } else {
@@ -483,7 +497,11 @@ async fn session(
 
 async fn client_request(state: AppState, headers: HeaderMap, action: ClientAction) -> Response {
     if !state.client_requests_enabled {
-        return (StatusCode::SERVICE_UNAVAILABLE, "Game management unavailable").into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Game management unavailable",
+        )
+            .into_response();
     }
     let Some(token) = cookie_token(&headers) else {
         return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response();
@@ -500,55 +518,161 @@ async fn client_request(state: AppState, headers: HeaderMap, action: ClientActio
         Ok(request) => request,
         Err(error) => {
             eprintln!("Failed to submit client request: {error}");
-            return (StatusCode::SERVICE_UNAVAILABLE, "Game management unavailable").into_response();
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Game management unavailable",
+            )
+                .into_response();
         }
     };
     match tokio::time::timeout(Duration::from_secs(8), response).await {
         Ok(Ok(Ok(result))) => Json(result).into_response(),
-        Ok(Ok(Err(error))) => (StatusCode::CONFLICT, Json(serde_json::json!({ "error": error }))).into_response(),
-        Ok(Err(_)) => (StatusCode::SERVICE_UNAVAILABLE, "Game management unavailable").into_response(),
-        Err(_) => (StatusCode::GATEWAY_TIMEOUT, "Request timed out; result may be unknown").into_response(),
+        Ok(Ok(Err(error))) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+        Ok(Err(_)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Game management unavailable",
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            "Request timed out; result may be unknown",
+        )
+            .into_response(),
     }
 }
 
-async fn client_games(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<GamesRequest>) -> Response {
-    client_request(state, headers, ClientAction::Games { offset: request.offset }).await
+async fn client_games(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<GamesRequest>,
+) -> Response {
+    client_request(
+        state,
+        headers,
+        ClientAction::Games {
+            offset: request.offset,
+        },
+    )
+    .await
 }
 
-async fn client_game_status(State(state): State<AppState>, headers: HeaderMap, Json(_request): Json<EmptyRequest>) -> Response {
+async fn client_game_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(_request): Json<EmptyRequest>,
+) -> Response {
     client_request(state, headers, ClientAction::GameStatus {}).await
 }
 
-async fn client_launch(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<GameRequest>) -> Response {
-    client_request(state, headers, ClientAction::Launch { game_id: request.game_id }).await
+async fn client_launch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<GameRequest>,
+) -> Response {
+    client_request(
+        state,
+        headers,
+        ClientAction::Launch {
+            game_id: request.game_id,
+        },
+    )
+    .await
 }
 
-async fn client_thumbnail(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<GameRequest>) -> Response {
-    client_request(state, headers, ClientAction::Thumbnail { game_id: request.game_id }).await
+async fn client_thumbnail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<GameRequest>,
+) -> Response {
+    client_request(
+        state,
+        headers,
+        ClientAction::Thumbnail {
+            game_id: request.game_id,
+        },
+    )
+    .await
 }
 
-async fn client_start_stream(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<GameRequest>) -> Response {
-    client_request(state, headers, ClientAction::StartStream { game_id: request.game_id }).await
+async fn client_start_stream(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<GameRequest>,
+) -> Response {
+    client_request(
+        state,
+        headers,
+        ClientAction::StartStream {
+            game_id: request.game_id,
+        },
+    )
+    .await
 }
 
-async fn client_prepare_stream(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<PrepareStreamRequest>) -> Response {
-    client_request(state, headers, ClientAction::PrepareStream { game_id: request.game_id, confirmation: request.confirmation }).await
+async fn client_prepare_stream(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<PrepareStreamRequest>,
+) -> Response {
+    client_request(
+        state,
+        headers,
+        ClientAction::PrepareStream {
+            game_id: request.game_id,
+            confirmation: request.confirmation,
+        },
+    )
+    .await
 }
 
-async fn client_stop_stream(State(state): State<AppState>, headers: HeaderMap, Json(_request): Json<EmptyRequest>) -> Response {
+async fn client_stop_stream(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(_request): Json<EmptyRequest>,
+) -> Response {
     client_request(state, headers, ClientAction::StopStream {}).await
 }
 
-async fn client_prepare_game_exit(State(state): State<AppState>, headers: HeaderMap, Json(_request): Json<EmptyRequest>) -> Response {
+async fn client_prepare_game_exit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(_request): Json<EmptyRequest>,
+) -> Response {
     client_request(state, headers, ClientAction::PrepareTerminate {}).await
 }
 
-async fn client_close_game(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<ExitGameRequest>) -> Response {
-    client_request(state, headers, ClientAction::CloseGame { target_id: request.target_id }).await
+async fn client_close_game(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ExitGameRequest>,
+) -> Response {
+    client_request(
+        state,
+        headers,
+        ClientAction::CloseGame {
+            target_id: request.target_id,
+        },
+    )
+    .await
 }
 
-async fn client_terminate_game(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<ExitGameRequest>) -> Response {
-    client_request(state, headers, ClientAction::Terminate { target_id: request.target_id }).await
+async fn client_terminate_game(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ExitGameRequest>,
+) -> Response {
+    client_request(
+        state,
+        headers,
+        ClientAction::Terminate {
+            target_id: request.target_id,
+        },
+    )
+    .await
 }
 
 async fn signalling_socket(
@@ -580,20 +704,28 @@ async fn signalling_socket(
     };
     let subscription = match state.upstream.subscribe_viewer(&device_id) {
         Ok(Some(upstream)) => upstream,
-        Ok(None) => return (StatusCode::SERVICE_UNAVAILABLE, "Signalling unavailable").into_response(),
+        Ok(None) => {
+            return (StatusCode::SERVICE_UNAVAILABLE, "Signalling unavailable").into_response();
+        }
         Err(error) => return server_error(error),
     };
     let lifetime = state.lifetime;
-    let primula_protocol = headers.get(header::SEC_WEBSOCKET_PROTOCOL)
+    let primula_protocol = headers
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.split(',').any(|protocol| protocol.trim() == "primula-v1"));
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|protocol| protocol.trim() == "primula-v1")
+        });
     upgrade
         .protocols(["primula-v1"])
         .max_message_size(65_536)
         .max_frame_size(65_536)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            let relay = signalling_proxy::relay(socket, subscription, revoked, device_id, primula_protocol);
+            let relay =
+                signalling_proxy::relay(socket, subscription, revoked, device_id, primula_protocol);
             match lifetime {
                 Lifetime::Diagnostic => {
                     if tokio::time::timeout(Duration::from_secs(60), relay)
@@ -613,14 +745,30 @@ async fn signalling_socket(
 enum ParentCommand {
     Begin {},
     List {},
-    Revoke { id: String },
-    StartStream { hwnd: usize, pid: u32, owner_device_id: Option<String> },
+    Revoke {
+        id: String,
+    },
+    StartStream {
+        hwnd: usize,
+        pid: u32,
+        owner_device_id: Option<String>,
+    },
     StartSynthetic {},
     StopStream {},
-    StopStreamForSwitch { device_id: String, confirmation: Option<String> },
+    StopStreamForSwitch {
+        device_id: String,
+        confirmation: Option<String>,
+    },
     StreamStatus {},
-    ClientClaim { id: u64 },
-    ClientComplete { id: u64, ok: bool, data: Option<serde_json::Value>, error: Option<String> },
+    ClientClaim {
+        id: u64,
+    },
+    ClientComplete {
+        id: u64,
+        ok: bool,
+        data: Option<serde_json::Value>,
+        error: Option<String>,
+    },
 }
 
 pub(crate) struct StreamRequest {
@@ -673,13 +821,21 @@ fn read_parent(
                     }
                     ParentCommand::ClientClaim { id } => {
                         let device_id = state.client_requests.claim(id, |device_id| {
-                            let pairing = state.pairing.lock().map_err(|error| error.to_string())?;
-                            pairing.list().map(|devices| devices.iter().any(|device| device.id == device_id))
+                            let pairing =
+                                state.pairing.lock().map_err(|error| error.to_string())?;
+                            pairing
+                                .list()
+                                .map(|devices| devices.iter().any(|device| device.id == device_id))
                                 .map_err(|error| error.to_string())
                         })?;
                         Ok(serde_json::json!({ "device_id": device_id }))
                     }
-                    ParentCommand::ClientComplete { id, ok, data, error } => {
+                    ParentCommand::ClientComplete {
+                        id,
+                        ok,
+                        data,
+                        error,
+                    } => {
                         let result = match (ok, data, error) {
                             (true, Some(data), None) => Ok(data),
                             (false, None, Some(error)) if !error.is_empty() => Err(error),
@@ -740,7 +896,8 @@ impl AuthServer {
         let mut state = AppState::new(Pairing::new(Connection::open(path)?)?, origin)?;
         state.assets = assets.map(StaticAssets::load).transpose()?.map(Arc::new);
         state.lifetime = lifetime;
-        state.client_requests_enabled = matches!(lifetime, Lifetime::Managed) && stream_commands.is_some();
+        state.client_requests_enabled =
+            matches!(lifetime, Lifetime::Managed) && stream_commands.is_some();
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
@@ -902,7 +1059,11 @@ fn serve_inner(
     while !server.check()? {
         while let Ok(request) = commands_rx.try_recv() {
             let result = match request.command {
-                ParentCommand::StartStream { hwnd, pid, owner_device_id } => {
+                ParentCommand::StartStream {
+                    hwnd,
+                    pid,
+                    owner_device_id,
+                } => {
                     #[cfg(windows)]
                     {
                         streams
@@ -916,9 +1077,10 @@ fn serve_inner(
                     }
                 }
                 ParentCommand::StopStream {} => streams.stop().map(|()| serde_json::json!({})),
-                ParentCommand::StopStreamForSwitch { device_id, confirmation } => {
-                    streams.stop_for_switch(&device_id, confirmation.as_deref())
-                }
+                ParentCommand::StopStreamForSwitch {
+                    device_id,
+                    confirmation,
+                } => streams.stop_for_switch(&device_id, confirmation.as_deref()),
                 ParentCommand::StreamStatus {} => Ok(streams.status()),
                 ParentCommand::StartSynthetic {} if allow_synthetic => {
                     streams.start_synthetic().map(|()| serde_json::json!({}))

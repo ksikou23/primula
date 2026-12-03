@@ -50,7 +50,9 @@ impl CaptureProgress {
         if self.recovery_attempted || now.duration_since(resized_at) > RESIZE_RECOVERY_WINDOW {
             return false;
         }
-        let last_progress = self.last_frame.map_or(resized_at, |frame| frame.max(resized_at));
+        let last_progress = self
+            .last_frame
+            .map_or(resized_at, |frame| frame.max(resized_at));
         if now.duration_since(last_progress) < RESIZE_STALL_TIMEOUT {
             return false;
         }
@@ -60,55 +62,74 @@ impl CaptureProgress {
 }
 
 fn restart_video_source(source: &gst::Element) -> Result<(), Box<dyn Error>> {
-    source.set_state(gst::State::Null)
+    source
+        .set_state(gst::State::Null)
         .map_err(|error| format!("Failed to stop video capture for recovery: {error}"))?;
-    source.sync_state_with_parent()
+    source
+        .sync_state_with_parent()
         .map_err(|error| format!("Failed to restart video capture: {error}"))?;
     Ok(())
 }
 
-fn monitor_video_source(source: &gst::Element) -> Result<Arc<Mutex<CaptureProgress>>, Box<dyn Error>> {
-    let pad = source.static_pad("src").ok_or("Video capture source pad missing")?;
+fn monitor_video_source(
+    source: &gst::Element,
+) -> Result<Arc<Mutex<CaptureProgress>>, Box<dyn Error>> {
+    let pad = source
+        .static_pad("src")
+        .ok_or("Video capture source pad missing")?;
     let progress = Arc::new(Mutex::new(CaptureProgress::default()));
     if let Some(caps) = pad.current_caps()
         && let Some(caps) = caps.structure(0)
         && let (Ok(width), Ok(height)) = (caps.get::<i32>("width"), caps.get::<i32>("height"))
     {
-        progress.lock().map_err(|error| format!("Failed to monitor video capture: {error}"))?
+        progress
+            .lock()
+            .map_err(|error| format!("Failed to monitor video capture: {error}"))?
             .caps((width, height), Instant::now());
     }
     let progress_for_probe = Arc::clone(&progress);
-    pad.add_probe(gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
-        let mut progress = match progress_for_probe.lock() {
-            Ok(progress) => progress,
-            Err(error) => {
-                eprintln!("Failed to monitor video capture: {error}");
-                return gst::PadProbeReturn::Remove;
-            }
-        };
-        match &info.data {
-            Some(gst::PadProbeData::Buffer(_)) => progress.frame(Instant::now()),
-            Some(gst::PadProbeData::Event(event)) => {
-                if let gst::EventView::Caps(event) = event.view()
-                    && let Some(caps) = event.caps().structure(0)
-                    && let (Ok(width), Ok(height)) = (caps.get::<i32>("width"), caps.get::<i32>("height"))
-                {
-                    eprintln!(
-                        "Remote capture: {width}x{height}, pixel aspect {}",
-                        caps.get::<gst::Fraction>("pixel-aspect-ratio").unwrap_or(gst::Fraction::new(1, 1))
-                    );
-                    progress.caps((width, height), Instant::now());
+    pad.add_probe(
+        gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM,
+        move |_, info| {
+            let mut progress = match progress_for_probe.lock() {
+                Ok(progress) => progress,
+                Err(error) => {
+                    eprintln!("Failed to monitor video capture: {error}");
+                    return gst::PadProbeReturn::Remove;
                 }
+            };
+            match &info.data {
+                Some(gst::PadProbeData::Buffer(_)) => progress.frame(Instant::now()),
+                Some(gst::PadProbeData::Event(event)) => {
+                    if let gst::EventView::Caps(event) = event.view()
+                        && let Some(caps) = event.caps().structure(0)
+                        && let (Ok(width), Ok(height)) =
+                            (caps.get::<i32>("width"), caps.get::<i32>("height"))
+                    {
+                        eprintln!(
+                            "Remote capture: {width}x{height}, pixel aspect {}",
+                            caps.get::<gst::Fraction>("pixel-aspect-ratio")
+                                .unwrap_or(gst::Fraction::new(1, 1))
+                        );
+                        progress.caps((width, height), Instant::now());
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        }
-        gst::PadProbeReturn::Ok
-    }).ok_or("Failed to monitor video capture")?;
+            gst::PadProbeReturn::Ok
+        },
+    )
+    .ok_or("Failed to monitor video capture")?;
     Ok(progress)
 }
 
-fn monitor_encoder_format(encoder: &gst::Element, requests: mpsc::Sender<Result<gst::Pad, String>>) -> Result<(), String> {
-    let pad = encoder.static_pad("src").ok_or("Video encoder source pad missing")?;
+fn monitor_encoder_format(
+    encoder: &gst::Element,
+    requests: mpsc::Sender<Result<gst::Pad, String>>,
+) -> Result<(), String> {
+    let pad = encoder
+        .static_pad("src")
+        .ok_or("Video encoder source pad missing")?;
     let previous_size = Mutex::new(None);
     pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |pad, info| {
         if let Some(gst::PadProbeData::Event(event)) = &info.data
@@ -116,7 +137,8 @@ fn monitor_encoder_format(encoder: &gst::Element, requests: mpsc::Sender<Result<
             && let Some(caps) = event.caps().structure(0)
             && let (Ok(width), Ok(height)) = (caps.get::<i32>("width"), caps.get::<i32>("height"))
         {
-            let aspect = caps.get::<gst::Fraction>("pixel-aspect-ratio")
+            let aspect = caps
+                .get::<gst::Fraction>("pixel-aspect-ratio")
                 .unwrap_or(gst::Fraction::new(1, 1));
             let size = (width, height, aspect);
             let Ok(mut previous_size) = previous_size.lock() else {
@@ -136,11 +158,17 @@ fn monitor_encoder_format(encoder: &gst::Element, requests: mpsc::Sender<Result<
             *previous_size = Some(size);
         }
         gst::PadProbeReturn::Ok
-    }).ok_or("Failed to monitor video encoder format")?;
+    })
+    .ok_or("Failed to monitor video encoder format")?;
     Ok(())
 }
 
-fn video_mitigation_caps(info: &gstreamer_video::VideoInfo, bitrate: i32, downscaled: bool, downsampled: bool) -> gst::Caps {
+fn video_mitigation_caps(
+    info: &gstreamer_video::VideoInfo,
+    bitrate: i32,
+    downscaled: bool,
+    downsampled: bool,
+) -> gst::Caps {
     let mut structure = gst::Structure::new_empty("video/x-raw");
     structure.set("pixel-aspect-ratio", gst::Fraction::new(1, 1));
     structure.set("width", gst::IntRange::with_step(2, i32::MAX - 1, 2));
@@ -153,7 +181,10 @@ fn video_mitigation_caps(info: &gstreamer_video::VideoInfo, bitrate: i32, downsc
         } else {
             info.height() as i32
         };
-        structure.set("height", gst::IntRange::new(1, height.min(info.height() as i32)));
+        structure.set(
+            "height",
+            gst::IntRange::new(1, height.min(info.height() as i32)),
+        );
     }
     if bitrate < 500_000 && downsampled {
         let fps = info.fps() * gst::Fraction::new(1, 2);
@@ -161,7 +192,9 @@ fn video_mitigation_caps(info: &gstreamer_video::VideoInfo, bitrate: i32, downsc
             structure.set("framerate", fps);
         }
     }
-    gst::Caps::builder_full_with_any_features().structure(structure).build()
+    gst::Caps::builder_full_with_any_features()
+        .structure(structure)
+        .build()
 }
 
 #[derive(Debug)]
@@ -248,10 +281,15 @@ fn start_pipeline(pipeline: &gst::Pipeline, bus: &gst::Bus) -> Result<(), Box<dy
                 "WebRTC pipeline failed to start: {} ({:?}, source: {})",
                 details.error(),
                 details.debug(),
-                message.src().map(|source| source.path_string()).unwrap_or_default()
+                message
+                    .src()
+                    .map(|source| source.path_string())
+                    .unwrap_or_default()
             ))));
         }
-        return Err(Box::new(PipelineStartError(format!("WebRTC pipeline failed to start: {error}"))));
+        return Err(Box::new(PipelineStartError(format!(
+            "WebRTC pipeline failed to start: {error}"
+        ))));
     }
     Ok(())
 }
@@ -366,7 +404,9 @@ impl Stream {
             .map_err(|_| "WebRTC pipeline could not be created")?;
         let pipeline = RunningPipeline(pipeline);
         let sink = pipeline.0.by_name("s").ok_or("WebRTC sink missing")?;
-        let mitigation_property = sink.find_property("enable-mitigation-modes").ok_or("WebRTC mitigation modes missing")?;
+        let mitigation_property = sink
+            .find_property("enable-mitigation-modes")
+            .ok_or("WebRTC mitigation modes missing")?;
         let mitigation_flags = gst::glib::FlagsClass::with_type(mitigation_property.value_type())
             .ok_or("Invalid WebRTC mitigation modes")?;
         if mitigation_flags.value_by_nick("downscaled").is_none()
@@ -375,17 +415,25 @@ impl Stream {
             return Err("Unsupported WebRTC mitigation modes".into());
         }
         sink.connect("configure-mitigation-caps", false, move |values| {
-            let info = values[2].get::<gstreamer_video::VideoInfo>().expect("mitigation video info");
+            let info = values[2]
+                .get::<gstreamer_video::VideoInfo>()
+                .expect("mitigation video info");
             let bitrate = values[3].get::<i32>().expect("mitigation bitrate");
-            Some(video_mitigation_caps(
-                &info,
-                bitrate,
-                mitigation_flags.is_set_by_nick(&values[4], "downscaled"),
-                mitigation_flags.is_set_by_nick(&values[4], "downsampled"),
-            ).to_value())
+            Some(
+                video_mitigation_caps(
+                    &info,
+                    bitrate,
+                    mitigation_flags.is_set_by_nick(&values[4], "downscaled"),
+                    mitigation_flags.is_set_by_nick(&values[4], "downsampled"),
+                )
+                .to_value(),
+            )
         });
         let capture_progress = if matches!(source, capture::CaptureSource::Window { .. }) {
-            let video_source = pipeline.0.by_name("video_source").ok_or("Video capture source missing")?;
+            let video_source = pipeline
+                .0
+                .by_name("video_source")
+                .ok_or("Video capture source missing")?;
             Some(monitor_video_source(&video_source)?)
         } else {
             None
@@ -430,7 +478,8 @@ impl Stream {
             }
             if pad_name.starts_with("video_") && !H264_ENCODERS.contains(&name.as_str()) {
                 let _ = unexpected_tx.send(name);
-            } else if pad_name.starts_with("video_") && consumer != "discovery"
+            } else if pad_name.starts_with("video_")
+                && consumer != "discovery"
                 && let Err(error) = monitor_encoder_format(&encoder, keyframe_tx.clone())
             {
                 let _ = keyframe_tx.send(Err(error));
@@ -440,7 +489,10 @@ impl Stream {
         let bus = pipeline.0.bus().ok_or("WebRTC pipeline has no bus")?;
         if let Err(error) = start_pipeline(&pipeline.0, &bus) {
             if let Err(cleanup) = pipeline.0.set_state(gst::State::Null) {
-                return Err(format!("{error}; failed to stop pipeline after startup failure: {cleanup}").into());
+                return Err(format!(
+                    "{error}; failed to stop pipeline after startup failure: {cleanup}"
+                )
+                .into());
             }
             return Err(error);
         }
@@ -522,12 +574,17 @@ impl Stream {
             self.unavailable_since = None;
         }
         if let Some(progress) = &self.capture_progress {
-            let should_recover = progress.lock()
+            let should_recover = progress
+                .lock()
                 .map_err(|error| format!("Failed to monitor video capture: {error}"))?
                 .should_recover(Instant::now());
             if should_recover {
                 eprintln!("Video capture stalled after a size change; restarting capture");
-                let source = self.pipeline.0.by_name("video_source").ok_or("Video capture source missing")?;
+                let source = self
+                    .pipeline
+                    .0
+                    .by_name("video_source")
+                    .ok_or("Video capture source missing")?;
                 restart_video_source(&source)?;
             }
         }
@@ -619,19 +676,30 @@ impl StreamManager {
         }
     }
 
-    fn start(&mut self, source: capture::CaptureSource, mode: InputMode, preferred_device: Option<String>) -> Result<(), String> {
+    fn start(
+        &mut self,
+        source: capture::CaptureSource,
+        mode: InputMode,
+        preferred_device: Option<String>,
+    ) -> Result<(), String> {
         if self.stream.is_some() {
             return Err("A stream is already running".to_owned());
         }
-        let stream = Stream::start(source, 0, mode, Some(Arc::clone(&self.upstream)), preferred_device)
-            .map_err(|error| {
-                if error.is::<PipelineStartError>() {
-                    eprintln!("{error}");
-                    "stream_start_failed".to_owned()
-                } else {
-                    error.to_string()
-                }
-            })?;
+        let stream = Stream::start(
+            source,
+            0,
+            mode,
+            Some(Arc::clone(&self.upstream)),
+            preferred_device,
+        )
+        .map_err(|error| {
+            if error.is::<PipelineStartError>() {
+                eprintln!("{error}");
+                "stream_start_failed".to_owned()
+            } else {
+                error.to_string()
+            }
+        })?;
         self.upstream.replace(Some(stream.upstream()?))?;
         self.stream = Some(stream);
         self.error = None;
@@ -639,7 +707,12 @@ impl StreamManager {
     }
 
     #[cfg(windows)]
-    pub(crate) fn start_window(&mut self, hwnd: usize, pid: u32, preferred_device: Option<String>) -> Result<(), String> {
+    pub(crate) fn start_window(
+        &mut self,
+        hwnd: usize,
+        pid: u32,
+        preferred_device: Option<String>,
+    ) -> Result<(), String> {
         if hwnd == 0 || pid == 0 {
             return Err("Window handle and process ID must be nonzero".to_owned());
         }
@@ -658,14 +731,22 @@ impl StreamManager {
         self.stop_with_reason(StreamEndReason::Stopped)
     }
 
-    pub(crate) fn stop_for_switch(&mut self, device_id: &str, confirmation: Option<&str>) -> Result<serde_json::Value, String> {
+    pub(crate) fn stop_for_switch(
+        &mut self,
+        device_id: &str,
+        confirmation: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
         if self.stream.is_none() {
             return Err("No active stream".to_owned());
         }
         if let Some(revision) = self.upstream.prepare_switch(device_id, confirmation)? {
-            return Ok(serde_json::json!({ "status": "confirmation_required", "confirmation": revision }));
+            return Ok(
+                serde_json::json!({ "status": "confirmation_required", "confirmation": revision }),
+            );
         }
-        if let Some(mut stream) = self.stream.take() && let Err(error) = stream.stop() {
+        if let Some(mut stream) = self.stream.take()
+            && let Err(error) = stream.stop()
+        {
             self.upstream.end(StreamEndReason::Failed)?;
             return Err(error);
         }
@@ -685,7 +766,9 @@ impl StreamManager {
         };
         if let Err(error) = stopped {
             if let Err(reset_error) = self.upstream.end(StreamEndReason::Failed) {
-                return Err(format!("{error}; failed to report stream failure: {reset_error}"));
+                return Err(format!(
+                    "{error}; failed to report stream failure: {reset_error}"
+                ));
             }
             if let Err(unpublish_error) = unpublished {
                 return Err(format!("{unpublish_error}; {error}"));
@@ -854,8 +937,11 @@ mod tests {
     #[test]
     fn mitigation_keeps_square_pixels_and_bitrate_limits() {
         gst::init().unwrap();
-        let info = gstreamer_video::VideoInfo::builder(gstreamer_video::VideoFormat::I420, 1920, 1080)
-            .fps(gst::Fraction::new(30, 1)).build().unwrap();
+        let info =
+            gstreamer_video::VideoInfo::builder(gstreamer_video::VideoFormat::I420, 1920, 1080)
+                .fps(gst::Fraction::new(30, 1))
+                .build()
+                .unwrap();
         for (bitrate, max_height, fps) in [
             (499_999, 360, Some(gst::Fraction::new(15, 1))),
             (1_000_000, 720, None),
@@ -863,8 +949,16 @@ mod tests {
         ] {
             let caps = video_mitigation_caps(&info, bitrate, true, true);
             let structure = caps.structure(0).unwrap();
-            assert_eq!(structure.get::<gst::Fraction>("pixel-aspect-ratio").unwrap(), gst::Fraction::new(1, 1));
-            assert_eq!(structure.get::<gst::IntRange<i32>>("height").unwrap().max(), max_height);
+            assert_eq!(
+                structure
+                    .get::<gst::Fraction>("pixel-aspect-ratio")
+                    .unwrap(),
+                gst::Fraction::new(1, 1)
+            );
+            assert_eq!(
+                structure.get::<gst::IntRange<i32>>("height").unwrap().max(),
+                max_height
+            );
             assert_eq!(structure.get::<gst::Fraction>("framerate").ok(), fps);
         }
         let caps = video_mitigation_caps(&info, 300_000, false, false);
@@ -872,17 +966,29 @@ mod tests {
         assert!(!structure.has_field("height"));
         assert!(!structure.has_field("framerate"));
 
-        let info = gstreamer_video::VideoInfo::builder(gstreamer_video::VideoFormat::I420, 1920, 1080)
-            .fps(gst::Fraction::new(60, 1)).build().unwrap();
+        let info =
+            gstreamer_video::VideoInfo::builder(gstreamer_video::VideoFormat::I420, 1920, 1080)
+                .fps(gst::Fraction::new(60, 1))
+                .build()
+                .unwrap();
         let caps = video_mitigation_caps(&info, 499_999, true, true);
-        assert_eq!(caps.structure(0).unwrap().get::<gst::Fraction>("framerate").unwrap(), gst::Fraction::new(30, 1));
+        assert_eq!(
+            caps.structure(0)
+                .unwrap()
+                .get::<gst::Fraction>("framerate")
+                .unwrap(),
+            gst::Fraction::new(30, 1)
+        );
     }
 
     #[test]
     fn mitigation_scales_within_bitrate_limit_without_upscaling() {
         gst::init().unwrap();
-        let info = gstreamer_video::VideoInfo::builder(gstreamer_video::VideoFormat::I420, 1920, 1080)
-            .fps(gst::Fraction::new(30, 1)).build().unwrap();
+        let info =
+            gstreamer_video::VideoInfo::builder(gstreamer_video::VideoFormat::I420, 1920, 1080)
+                .fps(gst::Fraction::new(30, 1))
+                .build()
+                .unwrap();
         for (source_width, source_height, bitrate, expected_width, expected_height) in [
             (1920, 1080, 900_000, 640, 360),
             (1440, 1080, 1_500_000, 960, 720),
@@ -892,20 +998,32 @@ mod tests {
                 "videotestsrc num-buffers=1 ! video/x-raw,width={source_width},height={source_height},framerate=30/1 \
                  ! videoscale ! capsfilter name=limit ! fakesink"
             );
-            let pipeline = gst::parse::launch(&description).unwrap().downcast::<gst::Pipeline>().unwrap();
+            let pipeline = gst::parse::launch(&description)
+                .unwrap()
+                .downcast::<gst::Pipeline>()
+                .unwrap();
             let pipeline = RunningPipeline(pipeline);
             let filter = pipeline.0.by_name("limit").unwrap();
             filter.set_property("caps", video_mitigation_caps(&info, bitrate, true, true));
             pipeline.0.set_state(gst::State::Playing).unwrap();
-            let message = pipeline.0.bus().unwrap()
-                .timed_pop_filtered(gst::ClockTime::from_seconds(10), &[gst::MessageType::Eos, gst::MessageType::Error])
+            let message = pipeline
+                .0
+                .bus()
+                .unwrap()
+                .timed_pop_filtered(
+                    gst::ClockTime::from_seconds(10),
+                    &[gst::MessageType::Eos, gst::MessageType::Error],
+                )
                 .expect("scaling pipeline timed out");
             assert_eq!(message.type_(), gst::MessageType::Eos, "{message:?}");
             let caps = filter.static_pad("src").unwrap().current_caps().unwrap();
             let caps = caps.structure(0).unwrap();
             assert_eq!(caps.get::<i32>("width").unwrap(), expected_width);
             assert_eq!(caps.get::<i32>("height").unwrap(), expected_height);
-            assert_eq!(caps.get::<gst::Fraction>("pixel-aspect-ratio").unwrap(), gst::Fraction::new(1, 1));
+            assert_eq!(
+                caps.get::<gst::Fraction>("pixel-aspect-ratio").unwrap(),
+                gst::Fraction::new(1, 1)
+            );
         }
     }
 
@@ -913,7 +1031,9 @@ mod tests {
     fn encoder_requests_keyframe_when_pixel_aspect_changes() {
         gst::init().unwrap();
         let pipeline = gst::parse::launch("identity name=encoder ! fakesink sync=false")
-            .unwrap().downcast::<gst::Pipeline>().unwrap();
+            .unwrap()
+            .downcast::<gst::Pipeline>()
+            .unwrap();
         let pipeline = RunningPipeline(pipeline);
         let encoder = pipeline.0.by_name("encoder").unwrap();
         let pad = encoder.static_pad("src").unwrap();
@@ -921,9 +1041,13 @@ mod tests {
         monitor_encoder_format(&encoder, sender).unwrap();
         pipeline.0.set_state(gst::State::Playing).unwrap();
         assert!(pad.push_event(gst::event::StreamStart::new("test")));
-        let caps = |aspect| gst::Caps::builder("video/x-h264")
-            .field("width", 800_i32).field("height", 600_i32)
-            .field("pixel-aspect-ratio", aspect).build();
+        let caps = |aspect| {
+            gst::Caps::builder("video/x-h264")
+                .field("width", 800_i32)
+                .field("height", 600_i32)
+                .field("pixel-aspect-ratio", aspect)
+                .build()
+        };
         assert!(pad.push_event(gst::event::Caps::new(&caps(gst::Fraction::new(1, 1)))));
         assert!(requests.try_recv().is_err());
         assert!(pad.push_event(gst::event::Caps::new(&caps(gst::Fraction::new(4, 9)))));
@@ -956,7 +1080,10 @@ mod tests {
 
         let resized_again = resized_again + Duration::from_secs(14);
         progress.caps((1920, 1080), resized_again);
-        assert!(!progress.should_recover(resized_again + RESIZE_RECOVERY_WINDOW + Duration::from_secs(1)));
+        assert!(
+            !progress
+                .should_recover(resized_again + RESIZE_RECOVERY_WINDOW + Duration::from_secs(1))
+        );
     }
 
     #[cfg(windows)]
@@ -966,13 +1093,26 @@ mod tests {
         let hwnd = std::env::var("PRIMULA_TEST_HWND").unwrap().parse().unwrap();
         let pid = std::env::var("PRIMULA_TEST_PID").unwrap().parse().unwrap();
         let mut stream = Stream::start(
-            capture::CaptureSource::Window { hwnd, pid }, 0, InputMode::None, None, None,
-        ).unwrap();
+            capture::CaptureSource::Window { hwnd, pid },
+            0,
+            InputMode::None,
+            None,
+            None,
+        )
+        .unwrap();
         let progress = Arc::clone(stream.capture_progress.as_ref().unwrap());
         let wait_for_frame = |stream: &mut Stream, after: Instant| {
             let deadline = Instant::now() + Duration::from_secs(15);
-            while !progress.lock().unwrap().last_frame.is_some_and(|frame| frame > after) {
-                assert!(Instant::now() < deadline, "window capture did not produce a frame");
+            while !progress
+                .lock()
+                .unwrap()
+                .last_frame
+                .is_some_and(|frame| frame > after)
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "window capture did not produce a frame"
+                );
                 stream.check().unwrap();
             }
         };
@@ -988,8 +1128,12 @@ mod tests {
         gst::init().unwrap();
         let directory = tempfile::tempdir().unwrap();
         let source = gst::ElementFactory::make("filesrc")
-            .property("location", directory.path().join("missing").to_str().unwrap())
-            .build().unwrap();
+            .property(
+                "location",
+                directory.path().join("missing").to_str().unwrap(),
+            )
+            .build()
+            .unwrap();
         let sink = gst::ElementFactory::make("fakesink").build().unwrap();
         let pipeline = gst::Pipeline::new();
         pipeline.add_many([&source, &sink]).unwrap();
@@ -1001,7 +1145,10 @@ mod tests {
         pipeline.set_state(gst::State::Null).unwrap();
         assert!(error.contains("WebRTC pipeline failed to start"), "{error}");
         assert!(error.contains("filesrc"), "{error}");
-        assert!(!error.contains("Element failed to change its state"), "{error}");
+        assert!(
+            !error.contains("Element failed to change its state"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1024,7 +1171,10 @@ mod tests {
         );
         manager.stop().unwrap();
         assert!(!upstream.available().unwrap());
-        assert_eq!(upstream.status().unwrap(), (false, Some(StreamEndReason::Stopped)));
+        assert_eq!(
+            upstream.status().unwrap(),
+            (false, Some(StreamEndReason::Stopped))
+        );
         assert_eq!(*stopped.borrow(), Some(StreamEndReason::Stopped));
         assert_eq!(
             manager.status(),
@@ -1042,7 +1192,10 @@ mod tests {
             .unwrap();
         manager.check().unwrap();
         assert!(!upstream.available().unwrap());
-        assert_eq!(upstream.status().unwrap(), (false, Some(StreamEndReason::Failed)));
+        assert_eq!(
+            upstream.status().unwrap(),
+            (false, Some(StreamEndReason::Failed))
+        );
         assert_eq!(manager.status()["active"], false);
         assert!(
             manager.status()["error"]
@@ -1064,7 +1217,7 @@ mod tests {
     #[test]
     fn closed_window_ends_stream_without_reporting_a_failure() {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE,
+            CreateWindowExW, DestroyWindow, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow,
             WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
         };
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
@@ -1075,7 +1228,10 @@ mod tests {
                 class.as_ptr(),
                 title.as_ptr(),
                 WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                0, 0, 320, 240,
+                0,
+                0,
+                320,
+                240,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
@@ -1093,7 +1249,10 @@ mod tests {
         unsafe { ShowWindow(hwnd, SW_HIDE) };
         manager.check().unwrap();
         assert_eq!(upstream.status().unwrap(), (true, None));
-        assert_eq!(manager.status(), serde_json::json!({ "active": true, "error": null }));
+        assert_eq!(
+            manager.status(),
+            serde_json::json!({ "active": true, "error": null })
+        );
         unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
         manager.check().unwrap();
         assert!(manager.stream.as_ref().unwrap().unavailable_since.is_none());
@@ -1102,7 +1261,10 @@ mod tests {
         manager.stream.as_mut().unwrap().unavailable_since =
             Some(Instant::now() - WINDOW_UNAVAILABLE_GRACE);
         manager.check().unwrap();
-        assert_eq!(upstream.status().unwrap(), (false, Some(StreamEndReason::Failed)));
+        assert_eq!(
+            upstream.status().unwrap(),
+            (false, Some(StreamEndReason::Failed))
+        );
         assert!(manager.status()["error"].is_string());
         unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
         manager.start_synthetic().unwrap();
@@ -1115,8 +1277,14 @@ mod tests {
         assert_eq!(upstream.status().unwrap(), (true, None));
         assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
         manager.check().unwrap();
-        assert_eq!(upstream.status().unwrap(), (false, Some(StreamEndReason::WindowClosed)));
-        assert_eq!(manager.status(), serde_json::json!({ "active": false, "error": null }));
+        assert_eq!(
+            upstream.status().unwrap(),
+            (false, Some(StreamEndReason::WindowClosed))
+        );
+        assert_eq!(
+            manager.status(),
+            serde_json::json!({ "active": false, "error": null })
+        );
     }
 
     #[cfg(windows)]
@@ -1138,9 +1306,18 @@ mod tests {
         let title: Vec<u16> = "Primula stream test\0".encode_utf16().collect();
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), title.as_ptr(),
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 320, 240,
-                std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(),
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                0,
+                0,
+                320,
+                240,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
             )
         };
         assert!(!hwnd.is_null());
@@ -1154,7 +1331,10 @@ mod tests {
         };
         stop_signalling(stream);
         manager.check().unwrap();
-        assert_eq!(upstream.status().unwrap(), (false, Some(StreamEndReason::Failed)));
+        assert_eq!(
+            upstream.status().unwrap(),
+            (false, Some(StreamEndReason::Failed))
+        );
         assert!(manager.status()["error"].is_string());
         manager.start_synthetic().unwrap();
         let stream = manager.stream.as_mut().unwrap();
@@ -1165,8 +1345,14 @@ mod tests {
         stop_signalling(stream);
         assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
         manager.check().unwrap();
-        assert_eq!(upstream.status().unwrap(), (false, Some(StreamEndReason::WindowClosed)));
-        assert_eq!(manager.status(), serde_json::json!({ "active": false, "error": null }));
+        assert_eq!(
+            upstream.status().unwrap(),
+            (false, Some(StreamEndReason::WindowClosed))
+        );
+        assert_eq!(
+            manager.status(),
+            serde_json::json!({ "active": false, "error": null })
+        );
     }
 
     #[cfg(windows)]
@@ -1187,9 +1373,18 @@ mod tests {
             let title: Vec<u16> = "Primula stream test\0".encode_utf16().collect();
             let hwnd = unsafe {
                 CreateWindowExW(
-                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), title.as_ptr(),
-                    WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 320, 240,
-                    std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(),
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    class.as_ptr(),
+                    title.as_ptr(),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    0,
+                    0,
+                    320,
+                    240,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
                 )
             };
             assert!(!hwnd.is_null());
@@ -1207,8 +1402,14 @@ mod tests {
         close_tx.send(()).unwrap();
         manager.check().unwrap();
         window_thread.join().unwrap();
-        assert_eq!(upstream.status().unwrap(), (false, Some(StreamEndReason::WindowClosed)));
-        assert_eq!(manager.status(), serde_json::json!({ "active": false, "error": null }));
+        assert_eq!(
+            upstream.status().unwrap(),
+            (false, Some(StreamEndReason::WindowClosed))
+        );
+        assert_eq!(
+            manager.status(),
+            serde_json::json!({ "active": false, "error": null })
+        );
     }
 
     #[test]
@@ -1228,36 +1429,58 @@ mod tests {
         };
 
         fn receive_media(stream: &mut Stream, stop_after_receiving: bool) {
-            assert_eq!(stream.pipeline.0.by_name("s").unwrap().property::<u32>("max-bitrate"), 65_536_000);
+            assert_eq!(
+                stream
+                    .pipeline
+                    .0
+                    .by_name("s")
+                    .unwrap()
+                    .property::<u32>("max-bitrate"),
+                65_536_000
+            );
             let upstream = stream.upstream().unwrap();
-            stream.pipeline.0.by_name("video_source").unwrap().set_property_from_str("pattern", "white");
+            stream
+                .pipeline
+                .0
+                .by_name("video_source")
+                .unwrap()
+                .set_property_from_str("pattern", "white");
             let non_square = Arc::new(AtomicUsize::new(0));
             let reported = Arc::clone(&non_square);
             let audio_encoder = Arc::new(Mutex::new(None));
             let configured_audio_encoder = Arc::clone(&audio_encoder);
-            stream.pipeline.0.by_name("s").unwrap().connect("encoder-setup", false, move |values| {
-                let consumer = values[1].get::<String>().unwrap();
-                let pad_name = values[2].get::<String>().unwrap();
-                if consumer != "discovery" && pad_name.starts_with("audio_") {
-                    *configured_audio_encoder.lock().unwrap() = Some(values[3].get::<gst::Element>().unwrap());
-                }
-                if consumer != "discovery" && pad_name.starts_with("video_") {
-                    let encoder = values[3].get::<gst::Element>().unwrap();
-                    let reported = Arc::clone(&reported);
-                    encoder.static_pad("src").unwrap().add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
-                        if let Some(gst::PadProbeData::Event(event)) = &info.data
-                            && let gst::EventView::Caps(event) = event.view()
-                            && let Some(caps) = event.caps().structure(0)
-                            && let Ok(par) = caps.get::<gst::Fraction>("pixel-aspect-ratio")
-                            && par != gst::Fraction::new(1, 1)
-                        {
-                            reported.fetch_add(1, Ordering::Relaxed);
-                        }
-                        gst::PadProbeReturn::Ok
-                    }).unwrap();
-                }
-                Some(false.to_value())
-            });
+            stream.pipeline.0.by_name("s").unwrap().connect(
+                "encoder-setup",
+                false,
+                move |values| {
+                    let consumer = values[1].get::<String>().unwrap();
+                    let pad_name = values[2].get::<String>().unwrap();
+                    if consumer != "discovery" && pad_name.starts_with("audio_") {
+                        *configured_audio_encoder.lock().unwrap() =
+                            Some(values[3].get::<gst::Element>().unwrap());
+                    }
+                    if consumer != "discovery" && pad_name.starts_with("video_") {
+                        let encoder = values[3].get::<gst::Element>().unwrap();
+                        let reported = Arc::clone(&reported);
+                        encoder
+                            .static_pad("src")
+                            .unwrap()
+                            .add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+                                if let Some(gst::PadProbeData::Event(event)) = &info.data
+                                    && let gst::EventView::Caps(event) = event.view()
+                                    && let Some(caps) = event.caps().structure(0)
+                                    && let Ok(par) = caps.get::<gst::Fraction>("pixel-aspect-ratio")
+                                    && par != gst::Fraction::new(1, 1)
+                                {
+                                    reported.fetch_add(1, Ordering::Relaxed);
+                                }
+                                gst::PadProbeReturn::Ok
+                            })
+                            .unwrap();
+                    }
+                    Some(false.to_value())
+                },
+            );
             let receiver = gst::parse::launch(
                 "webrtcsrc name=receiver connect-to-first-producer=true stun-server=\"\" \
                  receiver.video_0 ! queue ! videoconvert ! video/x-raw,format=RGB ! fakesink name=video signal-handoffs=true sync=false \
@@ -1294,18 +1517,26 @@ mod tests {
                             && let Ok(pad) = values[2].get::<gst::Pad>()
                             && let Some(caps) = pad.current_caps()
                             && let Some(caps) = caps.structure(0)
-                            && let (Ok(width), Ok(height)) = (caps.get::<i32>("width"), caps.get::<i32>("height"))
+                            && let (Ok(width), Ok(height)) =
+                                (caps.get::<i32>("width"), caps.get::<i32>("height"))
                             && let Ok(buffer) = values[1].get::<gst::Buffer>()
                             && let Ok(map) = buffer.map_readable()
                         {
-                            let par = caps.get::<gst::Fraction>("pixel-aspect-ratio")
+                            let par = caps
+                                .get::<gst::Fraction>("pixel-aspect-ratio")
                                 .unwrap_or(gst::Fraction::new(1, 1));
                             let stride = (width as usize * 3 + 3) & !3;
-                            let pixel = |x: usize, y: usize| map.as_slice().get(y * stride + x * 3).copied();
+                            let pixel = |x: usize, y: usize| {
+                                map.as_slice().get(y * stride + x * 3).copied()
+                            };
                             let w = width as usize;
                             let h = height as usize;
-                            let edges = [pixel(w / 2, h / 20), pixel(w / 2, h * 19 / 20),
-                                pixel(w / 20, h / 2), pixel(w * 19 / 20, h / 2)];
+                            let edges = [
+                                pixel(w / 2, h / 20),
+                                pixel(w / 2, h * 19 / 20),
+                                pixel(w / 20, h / 2),
+                                pixel(w * 19 / 20, h / 2),
+                            ];
                             *video_size.lock().unwrap() = Some((width, height, par, edges));
                         }
                         None
@@ -1329,35 +1560,60 @@ mod tests {
                     panic!("receiver stopped: {message:?}");
                 }
             }
-            let encoder = audio_encoder.lock().unwrap().clone().expect("audio encoder was not configured");
+            let encoder = audio_encoder
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("audio encoder was not configured");
             assert_eq!(encoder.factory().unwrap().name(), "opusenc");
             assert_eq!(encoder.property::<i32>("bitrate"), 256_000);
             if !stop_after_receiving {
                 let source = stream.pipeline.0.by_name("video_source").unwrap();
                 let progress = monitor_video_source(&source).unwrap();
                 stream.capture_progress = Some(Arc::clone(&progress));
-                let filter = stream.pipeline.0.iterate_elements().into_iter()
+                let filter = stream
+                    .pipeline
+                    .0
+                    .iterate_elements()
+                    .into_iter()
                     .map(|element| element.unwrap())
-                    .find(|element| element.factory().is_some_and(|factory| factory.name() == "capsfilter"))
+                    .find(|element| {
+                        element
+                            .factory()
+                            .is_some_and(|factory| factory.name() == "capsfilter")
+                    })
                     .unwrap();
-                filter.set_property("caps", gst::Caps::builder("video/x-raw")
-                    .field("width", 800_i32).field("height", 600_i32)
-                    .field("framerate", gst::Fraction::new(30, 1)).build());
+                filter.set_property(
+                    "caps",
+                    gst::Caps::builder("video/x-raw")
+                        .field("width", 800_i32)
+                        .field("height", 600_i32)
+                        .field("framerate", gst::Fraction::new(30, 1))
+                        .build(),
+                );
                 let deadline = Instant::now() + Duration::from_secs(10);
                 while progress.lock().unwrap().size != Some((800, 600)) {
-                    assert!(Instant::now() < deadline, "video size change was not observed");
+                    assert!(
+                        Instant::now() < deadline,
+                        "video size change was not observed"
+                    );
                     stream.check().unwrap();
                 }
                 source.set_state(gst::State::Null).unwrap();
                 let deadline = Instant::now() + RESIZE_STALL_TIMEOUT + Duration::from_secs(10);
                 while !progress.lock().unwrap().recovery_attempted {
-                    assert!(Instant::now() < deadline, "stalled capture was not restarted");
+                    assert!(
+                        Instant::now() < deadline,
+                        "stalled capture was not restarted"
+                    );
                     stream.check().unwrap();
                 }
                 let video_target = video.load(Ordering::Relaxed) + 60;
                 let audio_target = audio.load(Ordering::Relaxed) + 60;
                 let deadline = Instant::now() + Duration::from_secs(20);
-                while video.load(Ordering::Relaxed) < video_target || audio.load(Ordering::Relaxed) < audio_target {
+                while video.load(Ordering::Relaxed) < video_target
+                    || audio.load(Ordering::Relaxed) < audio_target
+                {
                     assert!(
                         Instant::now() < deadline,
                         "media reception after capture restart timed out: video={} audio={}",
@@ -1373,18 +1629,35 @@ mod tests {
                     }
                 }
                 assert_eq!(stream.upstream().unwrap().token, upstream.token);
-                for (width, height) in [(640, 360), (640, 1080), (1920, 1080), (1440, 1080), (640, 1080), (800, 600)] {
-                    filter.set_property("caps", gst::Caps::builder("video/x-raw")
-                        .field("width", width).field("height", height)
-                        .field("framerate", gst::Fraction::new(30, 1)).build());
+                for (width, height) in [
+                    (640, 360),
+                    (640, 1080),
+                    (1920, 1080),
+                    (1440, 1080),
+                    (640, 1080),
+                    (800, 600),
+                ] {
+                    filter.set_property(
+                        "caps",
+                        gst::Caps::builder("video/x-raw")
+                            .field("width", width)
+                            .field("height", height)
+                            .field("framerate", gst::Fraction::new(30, 1))
+                            .build(),
+                    );
                     thread::sleep(Duration::from_millis(50));
                     stream.check().unwrap();
                 }
                 for (width, height) in [(800, 600), (640, 360), (800, 600), (640, 360)] {
                     let start_video = video.load(Ordering::Relaxed);
-                    filter.set_property("caps", gst::Caps::builder("video/x-raw")
-                        .field("width", width).field("height", height)
-                        .field("framerate", gst::Fraction::new(30, 1)).build());
+                    filter.set_property(
+                        "caps",
+                        gst::Caps::builder("video/x-raw")
+                            .field("width", width)
+                            .field("height", height)
+                            .field("framerate", gst::Fraction::new(30, 1))
+                            .build(),
+                    );
                     let start_audio = audio.load(Ordering::Relaxed);
                     let deadline = Instant::now() + Duration::from_secs(10);
                     loop {
@@ -1392,18 +1665,30 @@ mod tests {
                         if progress.lock().unwrap().size == Some((width, height))
                             && video.load(Ordering::Relaxed) > start_video
                             && size.is_some_and(|(w, h, par, edges)| {
-                                par == gst::Fraction::new(1, 1) && w <= width && h <= height
+                                par == gst::Fraction::new(1, 1)
+                                    && w <= width
+                                    && h <= height
                                     && (i64::from(w) * i64::from(par.numer()) * i64::from(height)
-                                    - i64::from(h) * i64::from(par.denom()) * i64::from(width)).abs()
-                                    <= i64::from(height) * i64::from(par.denom()) * 2
-                                    && edges.iter().all(|edge| edge.is_some_and(|value| value > 180))
+                                        - i64::from(h) * i64::from(par.denom()) * i64::from(width))
+                                    .abs()
+                                        <= i64::from(height) * i64::from(par.denom()) * 2
+                                    && edges
+                                        .iter()
+                                        .all(|edge| edge.is_some_and(|value| value > 180))
                             })
                             && audio.load(Ordering::Relaxed) > start_audio
                         {
                             break;
                         }
-                        assert_eq!(non_square.load(Ordering::Relaxed), 0, "encoder emitted non-square pixel aspect");
-                        assert!(Instant::now() < deadline, "incorrect received aspect ratio: {size:?}, expected {width}x{height}");
+                        assert_eq!(
+                            non_square.load(Ordering::Relaxed),
+                            0,
+                            "encoder emitted non-square pixel aspect"
+                        );
+                        assert!(
+                            Instant::now() < deadline,
+                            "incorrect received aspect ratio: {size:?}, expected {width}x{height}"
+                        );
                         stream.check().unwrap();
                     }
                 }
@@ -1466,8 +1751,14 @@ mod tests {
             receive_media(stream, stop_after_receiving);
         }
 
-        let mut first =
-            Stream::start(capture::CaptureSource::Synthetic, 0, InputMode::None, None, None).unwrap();
+        let mut first = Stream::start(
+            capture::CaptureSource::Synthetic,
+            0,
+            InputMode::None,
+            None,
+            None,
+        )
+        .unwrap();
         let upstream = first.upstream().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1504,8 +1795,14 @@ mod tests {
         assert!(first.check().is_err());
         assert!(first.upstream().is_err());
         first.stop().unwrap();
-        let mut second =
-            Stream::start(capture::CaptureSource::Synthetic, 0, InputMode::None, None, None).unwrap();
+        let mut second = Stream::start(
+            capture::CaptureSource::Synthetic,
+            0,
+            InputMode::None,
+            None,
+            None,
+        )
+        .unwrap();
         assert_ne!(second.upstream().unwrap().token, upstream.token);
         verify_media(&mut second, false);
         second.stop().unwrap();

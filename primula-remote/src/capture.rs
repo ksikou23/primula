@@ -175,13 +175,38 @@ mod tests {
         gst::init().unwrap();
         let (video, _) = sources(CaptureSource::Window { hwnd: 1, pid: 1 });
         let pipeline = gst::parse::launch(&format!("{video} ! fakesink name=video_check"))
-            .unwrap().downcast::<gst::Pipeline>().unwrap();
+            .unwrap()
+            .downcast::<gst::Pipeline>()
+            .unwrap();
         let source = pipeline.by_name("video_source").unwrap();
-        let source_caps = source.static_pad("src").unwrap().peer().unwrap().query_caps(None);
-        assert_eq!(source_caps.structure(0).unwrap().get::<gst::Fraction>("framerate").unwrap(), gst::Fraction::new(60, 1));
+        let source_caps = source
+            .static_pad("src")
+            .unwrap()
+            .peer()
+            .unwrap()
+            .query_caps(None);
+        assert_eq!(
+            source_caps
+                .structure(0)
+                .unwrap()
+                .get::<gst::Fraction>("framerate")
+                .unwrap(),
+            gst::Fraction::new(60, 1)
+        );
         let sink = pipeline.by_name("video_check").unwrap();
-        let caps = sink.static_pad("sink").unwrap().peer().unwrap().query_caps(None);
-        assert_eq!(caps.structure(0).unwrap().get::<gst::Fraction>("framerate").unwrap(), gst::Fraction::new(60, 1));
+        let caps = sink
+            .static_pad("sink")
+            .unwrap()
+            .peer()
+            .unwrap()
+            .query_caps(None);
+        assert_eq!(
+            caps.structure(0)
+                .unwrap()
+                .get::<gst::Fraction>("framerate")
+                .unwrap(),
+            gst::Fraction::new(60, 1)
+        );
     }
 
     #[test]

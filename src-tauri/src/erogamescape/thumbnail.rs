@@ -1177,14 +1177,23 @@ pub(crate) fn remote_cached_thumbnail(
     let Some(cache) = read_cache(&path)? else {
         return Ok(None);
     };
-    cache.image.map(|data| {
-        let (data, wide) = remote_thumbnail_image(&data)?;
-        Ok(RemoteThumbnail { data, source: cache.source, wide })
-    }).transpose()
+    cache
+        .image
+        .map(|data| {
+            let (data, wide) = remote_thumbnail_image(&data)?;
+            Ok(RemoteThumbnail {
+                data,
+                source: cache.source,
+                wide,
+            })
+        })
+        .transpose()
 }
 
 fn remote_thumbnail_image(data: &str) -> Result<(String, bool), String> {
-    let (_, encoded) = data.split_once(";base64,").ok_or("Invalid cached thumbnail")?;
+    let (_, encoded) = data
+        .split_once(";base64,")
+        .ok_or("Invalid cached thumbnail")?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .map_err(|error| error.to_string())?;
@@ -1209,10 +1218,13 @@ fn remote_thumbnail_image(data: &str) -> Result<(String, bool), String> {
     if output.len() > 40_000 {
         return Err("Remote thumbnail exceeds size limit".to_owned());
     }
-    Ok((format!(
-        "data:image/jpeg;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(output)
-    ), wide))
+    Ok((
+        format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(output)
+        ),
+        wide,
+    ))
 }
 
 #[tauri::command]
@@ -1229,26 +1241,38 @@ mod tests {
 
     #[test]
     fn remote_thumbnail_is_resized_and_bounded_for_ipc() {
-        let image = image::RgbImage::from_fn(400, 600, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 80]));
+        let image = image::RgbImage::from_fn(400, 600, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 80])
+        });
         let mut png = Cursor::new(Vec::new());
         image.write_to(&mut png, ImageFormat::Png).unwrap();
-        let data = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.into_inner()));
+        let data = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+        );
         let (result, wide) = remote_thumbnail_image(&data).unwrap();
         assert!(!wide);
         assert!(result.len() < 65_536);
         let bytes = base64::engine::general_purpose::STANDARD
-            .decode(result.strip_prefix("data:image/jpeg;base64,").unwrap()).unwrap();
+            .decode(result.strip_prefix("data:image/jpeg;base64,").unwrap())
+            .unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (160, 240));
         let image = image::RgbImage::new(1000, 1001);
         let mut png = Cursor::new(Vec::new());
         image.write_to(&mut png, ImageFormat::Png).unwrap();
-        let data = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.into_inner()));
+        let data = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+        );
         assert!(!remote_thumbnail_image(&data).unwrap().1);
         let image = image::RgbImage::new(10, 10);
         let mut png = Cursor::new(Vec::new());
         image.write_to(&mut png, ImageFormat::Png).unwrap();
-        let data = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.into_inner()));
+        let data = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+        );
         assert!(remote_thumbnail_image(&data).unwrap().1);
         assert!(remote_thumbnail_image("invalid").is_err());
     }

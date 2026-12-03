@@ -111,32 +111,44 @@ pub(super) fn show_game_in_sandboxie(app: &tauri::AppHandle, game_id: &str) -> R
 }
 
 fn start_sandboxie(app: &tauri::AppHandle, game: &Game, explorer: bool) -> Result<(), String> {
-    let global = app.state::<crate::settings::SettingsState>().get()?.sandboxie;
+    let global = app
+        .state::<crate::settings::SettingsState>()
+        .get()?
+        .sandboxie;
     if !global.enabled {
         return Err("sandboxie_disabled".to_owned());
     }
-    let settings = launcher_storage::get(app, &game.game_id).map_err(|error| {
-        eprintln!("Failed to read Sandboxie launcher configuration: {error}");
-        "sandboxie_launch_error".to_owned()
-    })?.ok_or("not_found")?;
+    let settings = launcher_storage::get(app, &game.game_id)
+        .map_err(|error| {
+            eprintln!("Failed to read Sandboxie launcher configuration: {error}");
+            "sandboxie_launch_error".to_owned()
+        })?
+        .ok_or("not_found")?;
     if !settings.enabled {
         eprintln!("Sandboxie launcher configuration is not enabled");
         return Err("sandboxie_launch_error".to_owned());
     }
     let box_name = resolve_box_name(settings.box_name.as_deref(), &global.default_box)?;
-    let api = crate::sandboxie::Sandboxie::connect(global.install_dir.as_deref()).map_err(|error| {
-        eprintln!("Failed to connect to Sandboxie: {error}");
-        "sandboxie_launch_error".to_owned()
-    })?;
+    let api =
+        crate::sandboxie::Sandboxie::connect(global.install_dir.as_deref()).map_err(|error| {
+            eprintln!("Failed to connect to Sandboxie: {error}");
+            "sandboxie_launch_error".to_owned()
+        })?;
     let start = api.start_exe().map_err(|error| {
         eprintln!("Failed to locate Sandboxie Start.exe: {error}");
         "sandboxie_launch_error".to_owned()
     })?;
-    let directory = Path::new(&game.executable_path).parent().ok_or("sandboxie_launch_error")?;
+    let directory = Path::new(&game.executable_path)
+        .parent()
+        .ok_or("sandboxie_launch_error")?;
     let mut command = std::process::Command::new(start);
-    command.arg(format!("/box:{box_name}")).current_dir(directory);
+    command
+        .arg(format!("/box:{box_name}"))
+        .current_dir(directory);
     if explorer {
-        let folder = Path::new(&settings.virtual_executable_path).parent().ok_or("sandboxie_launch_error")?;
+        let folder = Path::new(&settings.virtual_executable_path)
+            .parent()
+            .ok_or("sandboxie_launch_error")?;
         command.arg("explorer.exe").arg(folder);
     } else {
         command.arg(&settings.virtual_executable_path);
@@ -183,7 +195,11 @@ fn registered_game(app: &tauri::AppHandle, game_id: &str) -> Result<Game, String
         .ok_or_else(|| "not_found".to_owned())
 }
 
-fn focus_game(app: &tauri::AppHandle, game: &Game, missing_window_error: &str) -> Result<(), String> {
+fn focus_game(
+    app: &tauri::AppHandle,
+    game: &Game,
+    missing_window_error: &str,
+) -> Result<(), String> {
     let (window_id, _) = game_window(app, game)?.ok_or(missing_window_error)?;
     focus_window(window_id as HWND)
 }
@@ -212,7 +228,10 @@ pub(crate) fn focus_remote_window(window_id: usize, pid: u32) -> Result<(), Stri
         if unsafe { GetWindowThreadProcessId(hwnd, &mut actual_pid) } == 0 || actual_pid != pid {
             return Err("focus_error".to_owned());
         }
-        if hwnd != game && capture_window(hwnd as usize, pid).map_err(|_| "focus_error".to_owned())? != window_id {
+        if hwnd != game
+            && capture_window(hwnd as usize, pid).map_err(|_| "focus_error".to_owned())?
+                != window_id
+        {
             return Err("focus_error".to_owned());
         }
         if unsafe { GetForegroundWindow() } == hwnd && unsafe { IsIconic(hwnd) } == 0 {
@@ -226,9 +245,13 @@ pub(crate) fn focus_remote_window(window_id: usize, pid: u32) -> Result<(), Stri
 }
 
 fn remote_focus_target(game: HWND, popup: HWND, pid: u32) -> Result<HWND, String> {
-    if unsafe { IsWindowEnabled(game) } == 0 && popup != game && !popup.is_null()
-        && unsafe { IsWindowVisible(popup) } != 0 && unsafe { IsWindowEnabled(popup) } != 0
-        && capture_window(popup as usize, pid).map_err(|_| "focus_error".to_owned())? == game as usize
+    if unsafe { IsWindowEnabled(game) } == 0
+        && popup != game
+        && !popup.is_null()
+        && unsafe { IsWindowVisible(popup) } != 0
+        && unsafe { IsWindowEnabled(popup) } != 0
+        && capture_window(popup as usize, pid).map_err(|_| "focus_error".to_owned())?
+            == game as usize
     {
         Ok(popup)
     } else {
@@ -248,7 +271,8 @@ pub(crate) fn remote_game_window(
 fn capture_window(window_id: usize, pid: u32) -> Result<usize, String> {
     let mut hwnd = window_id as HWND;
     let mut actual_pid = 0;
-    if unsafe { GetWindowThreadProcessId(hwnd, &mut actual_pid) } == 0 || actual_pid != pid
+    if unsafe { GetWindowThreadProcessId(hwnd, &mut actual_pid) } == 0
+        || actual_pid != pid
         || unsafe { IsWindowVisible(hwnd) } == 0
     {
         return Err("window_not_found".to_owned());
@@ -257,7 +281,8 @@ fn capture_window(window_id: usize, pid: u32) -> Result<usize, String> {
         return Ok(window_id);
     }
     for _ in 0..16 {
-        if unsafe { GetWindowThreadProcessId(hwnd, &mut actual_pid) } == 0 || actual_pid != pid
+        if unsafe { GetWindowThreadProcessId(hwnd, &mut actual_pid) } == 0
+            || actual_pid != pid
             || unsafe { IsWindowVisible(hwnd) } == 0
         {
             return Err("window_not_found".to_owned());
@@ -278,8 +303,10 @@ fn capture_window(window_id: usize, pid: u32) -> Result<usize, String> {
         if unsafe { GetWindowThreadProcessId(owner, &mut owner_pid) } == 0 {
             return Err("window_not_found".to_owned());
         }
-        if owner_pid != pid || unsafe { IsWindowVisible(owner) } == 0
-            || unsafe { IsIconic(owner) } != 0 || unsafe { IsWindowEnabled(owner) } != 0
+        if owner_pid != pid
+            || unsafe { IsWindowVisible(owner) } == 0
+            || unsafe { IsIconic(owner) } != 0
+            || unsafe { IsWindowEnabled(owner) } != 0
         {
             return Ok(hwnd as usize);
         }
@@ -394,23 +421,38 @@ mod tests {
     fn remote_capture_uses_disabled_owner_of_standard_modal_dialog() {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+            CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+            WS_VISIBLE,
         };
 
         struct TestWindow(HWND);
         impl Drop for TestWindow {
             fn drop(&mut self) {
-                unsafe { DestroyWindow(self.0); }
+                unsafe {
+                    DestroyWindow(self.0);
+                }
             }
         }
         fn create(class: &str, owner: HWND) -> TestWindow {
             let class: Vec<u16> = class.encode_utf16().chain(Some(0)).collect();
-            let title: Vec<u16> = "Primula capture test".encode_utf16().chain(Some(0)).collect();
+            let title: Vec<u16> = "Primula capture test"
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
             let hwnd = unsafe {
                 CreateWindowExW(
-                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), title.as_ptr(),
-                    WS_POPUP | WS_VISIBLE, -30000, -30000, 300, 120, owner,
-                    std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(),
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    class.as_ptr(),
+                    title.as_ptr(),
+                    WS_POPUP | WS_VISIBLE,
+                    -30000,
+                    -30000,
+                    300,
+                    120,
+                    owner,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
                 )
             };
             assert!(!hwnd.is_null());
@@ -420,16 +462,38 @@ mod tests {
         let pid = std::process::id();
         let game = create("STATIC", std::ptr::null_mut());
         let dialog = create("#32770", game.0);
-        assert_eq!(capture_window(dialog.0 as usize, pid).unwrap(), dialog.0 as usize);
+        assert_eq!(
+            capture_window(dialog.0 as usize, pid).unwrap(),
+            dialog.0 as usize
+        );
         assert_eq!(remote_focus_target(game.0, dialog.0, pid).unwrap(), game.0);
-        unsafe { EnableWindow(game.0, 0); }
-        assert_eq!(capture_window(game.0 as usize, pid).unwrap(), game.0 as usize);
-        assert_eq!(capture_window(dialog.0 as usize, pid).unwrap(), game.0 as usize);
-        assert_eq!(remote_focus_target(game.0, dialog.0, pid).unwrap(), dialog.0);
-        unsafe { EnableWindow(dialog.0, 0); }
+        unsafe {
+            EnableWindow(game.0, 0);
+        }
+        assert_eq!(
+            capture_window(game.0 as usize, pid).unwrap(),
+            game.0 as usize
+        );
+        assert_eq!(
+            capture_window(dialog.0 as usize, pid).unwrap(),
+            game.0 as usize
+        );
+        assert_eq!(
+            remote_focus_target(game.0, dialog.0, pid).unwrap(),
+            dialog.0
+        );
+        unsafe {
+            EnableWindow(dialog.0, 0);
+        }
         let nested = create("#32770", dialog.0);
-        assert_eq!(capture_window(nested.0 as usize, pid).unwrap(), game.0 as usize);
-        assert_eq!(remote_focus_target(game.0, nested.0, pid).unwrap(), nested.0);
+        assert_eq!(
+            capture_window(nested.0 as usize, pid).unwrap(),
+            game.0 as usize
+        );
+        assert_eq!(
+            remote_focus_target(game.0, nested.0, pid).unwrap(),
+            nested.0
+        );
         assert!(capture_window(nested.0 as usize, 0).is_err());
     }
 
@@ -556,13 +620,22 @@ fn main() {
         assert_eq!(run_sandboxie_start(&mut success), Ok(()));
         let mut failure = std::process::Command::new(command);
         failure.args(["/c", "exit", "7"]);
-        assert_eq!(run_sandboxie_start(&mut failure), Err("sandboxie_launch_error".to_owned()));
+        assert_eq!(
+            run_sandboxie_start(&mut failure),
+            Err("sandboxie_launch_error".to_owned())
+        );
     }
 
     #[test]
     fn only_a_null_box_inherits_the_current_default() {
-        assert_eq!(resolve_box_name(Some("GameBox"), "First").unwrap(), "GameBox");
-        assert_eq!(resolve_box_name(Some("GameBox"), "Second").unwrap(), "GameBox");
+        assert_eq!(
+            resolve_box_name(Some("GameBox"), "First").unwrap(),
+            "GameBox"
+        );
+        assert_eq!(
+            resolve_box_name(Some("GameBox"), "Second").unwrap(),
+            "GameBox"
+        );
         assert_eq!(resolve_box_name(None, "Second").unwrap(), "Second");
         assert!(resolve_box_name(Some("__ask__"), "DefaultBox").is_err());
     }

@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     ffi::{OsStr, OsString},
     io::{BufRead, BufReader, Read, Write},
-    os::windows::{io::{AsRawHandle, FromRawHandle, OwnedHandle}, process::CommandExt},
+    os::windows::{
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, mpsc},
@@ -10,13 +13,15 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::Manager;
-use windows_sys::Win32::{
-    Foundation::{CompareObjectHandles, WAIT_OBJECT_0, WAIT_TIMEOUT},
-    System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject},
-    UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW, WM_CLOSE},
-};
 #[cfg(not(debug_assertions))]
 use tauri::path::BaseDirectory;
+use windows_sys::Win32::{
+    Foundation::{CompareObjectHandles, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    },
+    UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW, WM_CLOSE},
+};
 
 const MAX_RESPONSE_BYTES: u64 = 65_536;
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -96,16 +101,31 @@ struct WriteRequest {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum ClientAction {
-    Games { offset: u32 },
+    Games {
+        offset: u32,
+    },
     GameStatus {},
-    Thumbnail { game_id: String },
-    Launch { game_id: String },
-    PrepareStream { game_id: String, confirmation: Option<String> },
-    StartStream { game_id: String },
+    Thumbnail {
+        game_id: String,
+    },
+    Launch {
+        game_id: String,
+    },
+    PrepareStream {
+        game_id: String,
+        confirmation: Option<String>,
+    },
+    StartStream {
+        game_id: String,
+    },
     StopStream {},
     PrepareTerminate {},
-    Terminate { target_id: String },
-    CloseGame { target_id: String },
+    Terminate {
+        target_id: String,
+    },
+    CloseGame {
+        target_id: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -142,9 +162,17 @@ impl TerminationTarget {
         }
         let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
         if handle.is_null() {
-            return Err(format!("Failed to open game process: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "Failed to open game process: {}",
+                std::io::Error::last_os_error()
+            ));
         }
-        let target = Self { id: uuid::Uuid::new_v4(), handle: unsafe { OwnedHandle::from_raw_handle(handle) }, hwnd, pid };
+        let target = Self {
+            id: uuid::Uuid::new_v4(),
+            handle: unsafe { OwnedHandle::from_raw_handle(handle) },
+            hwnd,
+            pid,
+        };
         target.ensure_running()?;
         Ok(target)
     }
@@ -154,11 +182,13 @@ impl TerminationTarget {
             return Err("The remote service cannot be the game process".to_owned());
         }
         let mut actual_pid = 0;
-        if unsafe { GetWindowThreadProcessId(hwnd as _, &mut actual_pid) } == 0 || actual_pid != pid {
+        if unsafe { GetWindowThreadProcessId(hwnd as _, &mut actual_pid) } == 0 || actual_pid != pid
+        {
             return Err("Game window no longer belongs to the selected process".to_owned());
         }
         let target = Self::open(hwnd, pid)?;
-        if unsafe { GetWindowThreadProcessId(hwnd as _, &mut actual_pid) } == 0 || actual_pid != pid {
+        if unsafe { GetWindowThreadProcessId(hwnd as _, &mut actual_pid) } == 0 || actual_pid != pid
+        {
             return Err("Game window changed while identifying its process".to_owned());
         }
         Ok(target)
@@ -168,7 +198,10 @@ impl TerminationTarget {
         match unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) } {
             WAIT_TIMEOUT => Ok(()),
             WAIT_OBJECT_0 => Err("game_not_running".to_owned()),
-            _ => Err(format!("Failed to check game process: {}", std::io::Error::last_os_error())),
+            _ => Err(format!(
+                "Failed to check game process: {}",
+                std::io::Error::last_os_error()
+            )),
         }
     }
 
@@ -176,36 +209,55 @@ impl TerminationTarget {
         self.ensure_running()?;
         let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, self.pid) };
         if handle.is_null() {
-            return Err(format!("Failed to open game process for termination: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "Failed to open game process for termination: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-        if unsafe { CompareObjectHandles(self.handle.as_raw_handle(), handle.as_raw_handle()) } == 0 {
+        if unsafe { CompareObjectHandles(self.handle.as_raw_handle(), handle.as_raw_handle()) } == 0
+        {
             return Err("game_target_changed".to_owned());
         }
         if unsafe { TerminateProcess(handle.as_raw_handle(), 1) } == 0 {
-            return Err(format!("Failed to terminate game process: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "Failed to terminate game process: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         match unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 3000) } {
             WAIT_OBJECT_0 => Ok(()),
             WAIT_TIMEOUT => Err("game_terminate_timeout".to_owned()),
-            _ => Err(format!("Failed to wait for game process: {}", std::io::Error::last_os_error())),
+            _ => Err(format!(
+                "Failed to wait for game process: {}",
+                std::io::Error::last_os_error()
+            )),
         }
     }
 
     fn close(&self) -> Result<(), String> {
         self.ensure_running()?;
         let mut actual_pid = 0;
-        if unsafe { GetWindowThreadProcessId(self.hwnd as _, &mut actual_pid) } == 0 || actual_pid != self.pid {
+        if unsafe { GetWindowThreadProcessId(self.hwnd as _, &mut actual_pid) } == 0
+            || actual_pid != self.pid
+        {
             return Err("game_window_changed".to_owned());
         }
         if unsafe { PostMessageW(self.hwnd as _, WM_CLOSE, 0, 0) } == 0 {
-            return Err(format!("Failed to request game close: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "Failed to request game close: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         Ok(())
     }
 }
 
-fn capture_termination_target(hwnd: usize, pid: u32, sidecar_pid: u32) -> Option<Arc<TerminationTarget>> {
+fn capture_termination_target(
+    hwnd: usize,
+    pid: u32,
+    sidecar_pid: u32,
+) -> Option<Arc<TerminationTarget>> {
     match TerminationTarget::capture(hwnd, pid, sidecar_pid) {
         Ok(target) => Some(Arc::new(target)),
         Err(error) => {
@@ -280,14 +332,17 @@ impl RemoteProcess {
                     let result = result.and_then(|line| {
                         let value: serde_json::Value = serde_json::from_slice(&line)
                             .map_err(|error| format!("Invalid remote response: {error}"))?;
-                        if value.get("event").and_then(serde_json::Value::as_str) == Some("client_request") {
+                        if value.get("event").and_then(serde_json::Value::as_str)
+                            == Some("client_request")
+                        {
                             let event: ClientEvent = serde_json::from_value(value)
                                 .map_err(|error| format!("Invalid client request: {error}"))?;
                             if event.event != "client_request" {
                                 return Err("Invalid client request event".to_owned());
                             }
-                            client_sender.try_send(event)
-                                .map_err(|error| format!("Failed to queue client request: {error}"))?;
+                            client_sender.try_send(event).map_err(|error| {
+                                format!("Failed to queue client request: {error}")
+                            })?;
                             Ok(None)
                         } else {
                             Ok(Some(line))
@@ -379,7 +434,10 @@ impl RemoteProcess {
             },
             WAIT_TIMEOUT => error,
             _ => {
-                eprintln!("Failed to wait for remote process: {}", std::io::Error::last_os_error());
+                eprintln!(
+                    "Failed to wait for remote process: {}",
+                    std::io::Error::last_os_error()
+                );
                 error
             }
         }
@@ -406,7 +464,9 @@ impl RemoteProcess {
         })?;
         message.push(b'\n');
         if message.len() as u64 > MAX_RESPONSE_BYTES {
-            return Err(RequestError::Transport("Remote command exceeds size limit".to_owned()));
+            return Err(RequestError::Transport(
+                "Remote command exceeds size limit".to_owned(),
+            ));
         }
         let (reply, result) = mpsc::channel();
         input
@@ -536,7 +596,11 @@ impl RemoteSupervisor {
         )
     }
 
-    fn start_pairing_server(&self, config: RemoteConfig<'_>, app: Option<&tauri::AppHandle>) -> Result<u16, String> {
+    fn start_pairing_server(
+        &self,
+        config: RemoteConfig<'_>,
+        app: Option<&tauri::AppHandle>,
+    ) -> Result<u16, String> {
         let command = Self::pairing_command(&config)?;
         self.start_command_with_stream(
             command,
@@ -618,7 +682,8 @@ impl RemoteSupervisor {
             origin: origin.to_owned(),
             stream_error: None,
             focus_failed,
-            termination_target: initial_stream.and_then(|(hwnd, pid, _)| capture_termination_target(hwnd, pid, child.child.id())),
+            termination_target: initial_stream
+                .and_then(|(hwnd, pid, _)| capture_termination_target(hwnd, pid, child.child.id())),
         });
         if let Some(app) = app {
             Self::attach_client_handler(app, &mut child)?;
@@ -743,8 +808,11 @@ impl RemoteSupervisor {
         )?;
         if status.active {
             if expected.is_some()
-                && process.as_ref().and_then(|child| child.session.as_ref())
-                    .and_then(|session| session.game_id.as_deref()) == Some(game_id)
+                && process
+                    .as_ref()
+                    .and_then(|child| child.session.as_ref())
+                    .and_then(|session| session.game_id.as_deref())
+                    == Some(game_id)
             {
                 return Ok(());
             }
@@ -759,7 +827,15 @@ impl RemoteSupervisor {
         session.termination_target = None;
         let focus_failed = try_focus_stream_window(hwnd, pid, focus);
         let _: Empty = Self::request_locked(&mut process, command)?;
-        let termination_target = capture_termination_target(hwnd, pid, process.as_ref().ok_or("Remote process is not running")?.child.id());
+        let termination_target = capture_termination_target(
+            hwnd,
+            pid,
+            process
+                .as_ref()
+                .ok_or("Remote process is not running")?
+                .child
+                .id(),
+        );
         let session = process
             .as_mut()
             .and_then(|child| child.session.as_mut())
@@ -771,9 +847,16 @@ impl RemoteSupervisor {
         Ok(())
     }
 
-    fn client_stream_already_running(&self, instance: uuid::Uuid, game_id: &str) -> Result<bool, String> {
+    fn client_stream_already_running(
+        &self,
+        instance: uuid::Uuid,
+        game_id: &str,
+    ) -> Result<bool, String> {
         let mut process = self.process.lock().map_err(|error| error.to_string())?;
-        if process.as_ref().is_none_or(|child| child.instance != instance) {
+        if process
+            .as_ref()
+            .is_none_or(|child| child.instance != instance)
+        {
             return Err("Remote service was restarted".to_owned());
         }
         let status: StreamStatus = Self::request_locked(
@@ -783,7 +866,9 @@ impl RemoteSupervisor {
         if !status.active {
             return Ok(false);
         }
-        let session = process.as_ref().and_then(|child| child.session.as_ref())
+        let session = process
+            .as_ref()
+            .and_then(|child| child.session.as_ref())
             .ok_or("Remote session is missing")?;
         if session.game_id.as_deref() != Some(game_id) {
             return Err("A stream is already running".to_owned());
@@ -791,9 +876,18 @@ impl RemoteSupervisor {
         Ok(true)
     }
 
-    fn prepare_client_stream(&self, instance: uuid::Uuid, game_id: &str, device_id: &str, confirmation: Option<&str>) -> Result<serde_json::Value, String> {
+    fn prepare_client_stream(
+        &self,
+        instance: uuid::Uuid,
+        game_id: &str,
+        device_id: &str,
+        confirmation: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
         let mut process = self.process.lock().map_err(|error| error.to_string())?;
-        if process.as_ref().is_none_or(|child| child.instance != instance) {
+        if process
+            .as_ref()
+            .is_none_or(|child| child.instance != instance)
+        {
             return Err("Remote service was restarted".to_owned());
         }
         let status: StreamStatus = Self::request_locked(
@@ -803,22 +897,36 @@ impl RemoteSupervisor {
         if status.active && status.error.is_some() {
             return Err("Invalid remote stream status".to_owned());
         }
-        let session = process.as_ref().and_then(|child| child.session.as_ref())
+        let session = process
+            .as_ref()
+            .and_then(|child| child.session.as_ref())
             .ok_or("Remote session is missing")?;
         if status.active && session.game_id.as_deref() == Some(game_id) {
             return Ok(serde_json::json!({ "status": "active" }));
         }
         if status.active {
-            let result: serde_json::Value = Self::request_locked(&mut process, serde_json::json!({
-                "action": "stop_stream_for_switch", "device_id": device_id, "confirmation": confirmation
-            }))?;
+            let result: serde_json::Value = Self::request_locked(
+                &mut process,
+                serde_json::json!({
+                    "action": "stop_stream_for_switch", "device_id": device_id, "confirmation": confirmation
+                }),
+            )?;
             match result.get("status").and_then(serde_json::Value::as_str) {
-                Some("confirmation_required") if result.get("confirmation").and_then(serde_json::Value::as_str).is_some() => return Ok(result),
+                Some("confirmation_required")
+                    if result
+                        .get("confirmation")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some() =>
+                {
+                    return Ok(result);
+                }
                 Some("stopped") => {}
                 _ => return Err("Invalid stream switch response".to_owned()),
             }
         }
-        let session = process.as_mut().and_then(|child| child.session.as_mut())
+        let session = process
+            .as_mut()
+            .and_then(|child| child.session.as_mut())
             .ok_or("Remote session is missing")?;
         session.game_id = None;
         session.stream_error = if status.active { None } else { status.error };
@@ -829,7 +937,11 @@ impl RemoteSupervisor {
 
     fn stop_stream_for(&self, expected: Option<uuid::Uuid>) -> Result<(), String> {
         let mut process = self.process.lock().map_err(|error| error.to_string())?;
-        if expected.is_some_and(|instance| process.as_ref().is_none_or(|child| child.instance != instance)) {
+        if expected.is_some_and(|instance| {
+            process
+                .as_ref()
+                .is_none_or(|child| child.instance != instance)
+        }) {
             return Err("Remote service was restarted".to_owned());
         }
         let _: Empty =
@@ -856,32 +968,60 @@ impl RemoteSupervisor {
         action: impl FnOnce(&TerminationTarget, &str) -> Result<T, String>,
     ) -> Result<T, String> {
         let mut process = self.process.lock().map_err(|error| error.to_string())?;
-        if process.as_ref().is_none_or(|child| child.instance != instance) {
+        if process
+            .as_ref()
+            .is_none_or(|child| child.instance != instance)
+        {
             return Err("Remote service was restarted".to_owned());
         }
-        let status: StreamStatus = Self::request_locked(&mut process, serde_json::json!({ "action": "stream_status" }))?;
+        let status: StreamStatus = Self::request_locked(
+            &mut process,
+            serde_json::json!({ "action": "stream_status" }),
+        )?;
         if !status.active {
             return Err("game_not_running".to_owned());
         }
-        let session = process.as_ref().and_then(|child| child.session.as_ref()).ok_or("Remote session is missing")?;
-        let target = session.termination_target.as_ref().ok_or("game_exit_unavailable")?;
+        let session = process
+            .as_ref()
+            .and_then(|child| child.session.as_ref())
+            .ok_or("Remote session is missing")?;
+        let target = session
+            .termination_target
+            .as_ref()
+            .ok_or("game_exit_unavailable")?;
         if target_id.is_some_and(|id| id != target.id) {
             return Err("game_target_changed".to_owned());
         }
         target.ensure_running()?;
-        action(target, session.game_id.as_deref().ok_or("Remote game is missing")?)
+        action(
+            target,
+            session.game_id.as_deref().ok_or("Remote game is missing")?,
+        )
     }
 
-    fn client_command<T: DeserializeOwned>(&self, instance: uuid::Uuid, command: serde_json::Value) -> Result<T, String> {
+    fn client_command<T: DeserializeOwned>(
+        &self,
+        instance: uuid::Uuid,
+        command: serde_json::Value,
+    ) -> Result<T, String> {
         let mut process = self.process.lock().map_err(|error| error.to_string())?;
-        if process.as_ref().is_none_or(|child| child.instance != instance) {
+        if process
+            .as_ref()
+            .is_none_or(|child| child.instance != instance)
+        {
             return Err("Remote service was restarted".to_owned());
         }
         Self::request_locked(&mut process, command)
     }
 
-    fn attach_client_handler(app: &tauri::AppHandle, child: &mut RemoteProcess) -> Result<(), String> {
-        let requests = child.client_requests.take().ok_or("Client handler already started")?;
+    fn attach_client_handler(
+        app: &tauri::AppHandle,
+        child: &mut RemoteProcess,
+    ) -> Result<(), String> {
+        let requests = child
+            .client_requests
+            .take()
+            .ok_or("Client handler already started")?;
         let instance = child.instance;
         let app = app.clone();
         thread::Builder::new().name("remote-client-requests".to_owned())
@@ -926,15 +1066,24 @@ impl RemoteSupervisor {
     }
 }
 
-fn run_client_action(app: &tauri::AppHandle, instance: uuid::Uuid, device_id: &str, action: ClientAction) -> Result<serde_json::Value, String> {
+fn run_client_action(
+    app: &tauri::AppHandle,
+    instance: uuid::Uuid,
+    device_id: &str,
+    action: ClientAction,
+) -> Result<serde_json::Value, String> {
     let supervisor = app.state::<RemoteSupervisor>();
     match action {
         ClientAction::Games { offset } => {
-            let session = supervisor.status_for(Some(instance))?.ok_or("Remote session is missing")?;
+            let session = supervisor
+                .status_for(Some(instance))?
+                .ok_or("Remote session is missing")?;
             crate::games::remote_game_list(app, offset, session.game_id.as_deref())
         }
         ClientAction::GameStatus {} => {
-            let session = supervisor.status_for(Some(instance))?.ok_or("Remote session is missing")?;
+            let session = supervisor
+                .status_for(Some(instance))?
+                .ok_or("Remote session is missing")?;
             crate::games::remote_game_status(app, session.game_id.as_deref())
         }
         ClientAction::Thumbnail { game_id } => {
@@ -950,7 +1099,10 @@ fn run_client_action(app: &tauri::AppHandle, instance: uuid::Uuid, device_id: &s
             crate::games::remote_launch_game(app, &game_id)?;
             Ok(serde_json::json!({}))
         }
-        ClientAction::PrepareStream { game_id, confirmation } => {
+        ClientAction::PrepareStream {
+            game_id,
+            confirmation,
+        } => {
             uuid::Uuid::parse_str(&game_id).map_err(|_| "not_found")?;
             if !crate::games::remote_game_exists(app, &game_id)? {
                 return Err("not_found".to_owned());
@@ -974,9 +1126,10 @@ fn run_client_action(app: &tauri::AppHandle, instance: uuid::Uuid, device_id: &s
             Ok(serde_json::json!({}))
         }
         ClientAction::PrepareTerminate {} => {
-            let (target_id, game_id) = supervisor.with_game_exit_target(instance, None, |target, game_id| {
-                Ok((target.id, game_id.to_owned()))
-            })?;
+            let (target_id, game_id) =
+                supervisor.with_game_exit_target(instance, None, |target, game_id| {
+                    Ok((target.id, game_id.to_owned()))
+                })?;
             let title = crate::games::remote_game_title(app, &game_id)?;
             Ok(serde_json::json!({ "targetId": target_id.to_string(), "title": title }))
         }
@@ -988,7 +1141,11 @@ fn run_client_action(app: &tauri::AppHandle, instance: uuid::Uuid, device_id: &s
             };
             let target_id = uuid::Uuid::parse_str(&target_id).map_err(|_| "game_target_changed")?;
             supervisor.with_game_exit_target(instance, Some(target_id), |target, _| {
-                if force { target.terminate() } else { target.close() }
+                if force {
+                    target.terminate()
+                } else {
+                    target.close()
+                }
             })?;
             crate::running_games::request_refresh(app);
             Ok(serde_json::json!({}))
@@ -1017,7 +1174,9 @@ fn bundled_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf), 
         .join("primula-remote-debug-x86_64-pc-windows-msvc.exe");
     #[cfg(debug_assertions)]
     if !sidecar.is_file() {
-        return Err("Remote development sidecar is missing; start Primula with pnpm dev:remote".to_owned());
+        return Err(
+            "Remote development sidecar is missing; start Primula with pnpm dev:remote".to_owned(),
+        );
     }
     #[cfg(debug_assertions)]
     let assets = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1061,7 +1220,10 @@ fn start_service(
 ) -> Result<u16, String> {
     validate_origin(origin)?;
     let (executable, assets, database) = bundled_paths(app)?;
-    let port = app.state::<crate::settings::SettingsState>().get()?.remote_port;
+    let port = app
+        .state::<crate::settings::SettingsState>()
+        .get()?
+        .remote_port;
     let config = RemoteConfig {
         executable: &executable,
         origin,
@@ -1109,29 +1271,34 @@ pub(crate) fn start_on_launch(app: tauri::AppHandle) {
         }
     }
     let task_app = app.clone();
-    if let Err(error) = thread::Builder::new().name("remote-startup".to_owned()).spawn(move || {
-        let supervisor = task_app.state::<RemoteSupervisor>();
-        let run = || {
-            let settings = task_app.state::<crate::settings::SettingsState>().get()?;
-            start_if_enabled(&settings.remote, |origin| start_service(&task_app, None, origin).map(|_| ()))
-        };
-        let finish = |result: Result<(), String>| {
-            if let Err(error) = &result {
-                eprintln!("Failed to automatically start remote service: {error}");
-            }
-            match supervisor.startup.lock() {
-                Ok(mut status) => {
-                    status.starting = false;
-                    status.error = result.err();
-                }
-                Err(error) => eprintln!("Failed to update remote startup status: {error}"),
+    if let Err(error) = thread::Builder::new()
+        .name("remote-startup".to_owned())
+        .spawn(move || {
+            let supervisor = task_app.state::<RemoteSupervisor>();
+            let run = || {
+                let settings = task_app.state::<crate::settings::SettingsState>().get()?;
+                start_if_enabled(&settings.remote, |origin| {
+                    start_service(&task_app, None, origin).map(|_| ())
+                })
             };
-        };
-        match supervisor.lifecycle.lock() {
-            Ok(_guard) => finish(run()),
-            Err(error) => finish(Err(error.to_string())),
-        };
-    }) {
+            let finish = |result: Result<(), String>| {
+                if let Err(error) = &result {
+                    eprintln!("Failed to automatically start remote service: {error}");
+                }
+                match supervisor.startup.lock() {
+                    Ok(mut status) => {
+                        status.starting = false;
+                        status.error = result.err();
+                    }
+                    Err(error) => eprintln!("Failed to update remote startup status: {error}"),
+                };
+            };
+            match supervisor.lifecycle.lock() {
+                Ok(_guard) => finish(run()),
+                Err(error) => finish(Err(error.to_string())),
+            };
+        })
+    {
         let error = format!("Failed to start remote startup task: {error}");
         eprintln!("{error}");
         if let Ok(mut status) = supervisor.startup.lock() {
@@ -1145,7 +1312,11 @@ pub(crate) fn start_on_launch(app: tauri::AppHandle) {
 pub(crate) fn get_remote_startup_status(
     supervisor: tauri::State<'_, RemoteSupervisor>,
 ) -> Result<StartupStatus, String> {
-    Ok(supervisor.startup.lock().map_err(|error| error.to_string())?.clone())
+    Ok(supervisor
+        .startup
+        .lock()
+        .map_err(|error| error.to_string())?
+        .clone())
 }
 
 #[tauri::command]
@@ -1227,8 +1398,12 @@ pub(crate) async fn start_remote_stream(
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let (hwnd, pid) = crate::games::remote_game_window(&app, &game_id)?;
-        app.state::<RemoteSupervisor>()
-            .start_stream_window(hwnd, pid, &game_id, crate::games::focus_remote_window)
+        app.state::<RemoteSupervisor>().start_stream_window(
+            hwnd,
+            pid,
+            &game_id,
+            crate::games::focus_remote_window,
+        )
     })
     .await
     .map_err(|error| format!("Remote stream start task failed: {error}"))?
@@ -1320,8 +1495,20 @@ mod tests {
         };
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
         let hwnd = unsafe {
-            CreateWindowExW(0, class.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0,
-                std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
         };
         assert!(!hwnd.is_null());
         let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, std::process::id()) };
@@ -1334,7 +1521,10 @@ mod tests {
         };
         target.close().unwrap();
         let mut message = MSG::default();
-        assert_ne!(unsafe { PeekMessageW(&mut message, hwnd, WM_CLOSE, WM_CLOSE, PM_REMOVE) }, 0);
+        assert_ne!(
+            unsafe { PeekMessageW(&mut message, hwnd, WM_CLOSE, WM_CLOSE, PM_REMOVE) },
+            0
+        );
         assert_eq!(message.message, WM_CLOSE);
         assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
     }
@@ -1370,7 +1560,14 @@ mod tests {
         );
         let supervisor = RemoteSupervisor::default();
         let timeout = Duration::from_secs(5);
-        supervisor.start_command_with_session(command, timeout, timeout, Some((Some("game"), "https://example.ts.net"))).unwrap();
+        supervisor
+            .start_command_with_session(
+                command,
+                timeout,
+                timeout,
+                Some((Some("game"), "https://example.ts.net")),
+            )
+            .unwrap();
         let instance = {
             let mut process = supervisor.process.lock().unwrap();
             let child = process.as_mut().unwrap();
@@ -1378,11 +1575,21 @@ mod tests {
             child.instance
         };
         assert_eq!(
-            supervisor.with_game_exit_target(instance, Some(uuid::Uuid::new_v4()), |_, _| -> Result<(), String> { panic!("stale target executed") }).unwrap_err(),
+            supervisor
+                .with_game_exit_target(
+                    instance,
+                    Some(uuid::Uuid::new_v4()),
+                    |_, _| -> Result<(), String> { panic!("stale target executed") }
+                )
+                .unwrap_err(),
             "game_target_changed"
         );
         assert_eq!(
-            supervisor.with_game_exit_target(instance, Some(target.id), |_, game_id| Ok(game_id.to_owned())).unwrap(),
+            supervisor
+                .with_game_exit_target(instance, Some(target.id), |_, game_id| Ok(
+                    game_id.to_owned()
+                ))
+                .unwrap(),
             "game"
         );
         supervisor.stop().unwrap();
@@ -1419,13 +1626,16 @@ mod tests {
         assert!(start_if_enabled(&settings, |_| panic!("invalid origin must not start")).is_err());
         settings.origin = "https://device.tailnet.ts.net".to_owned();
         start_if_enabled(&settings, |origin| {
-            supervisor.start_command_with_session(
-                responsive_child(),
-                Duration::from_secs(5),
-                Duration::from_secs(5),
-                Some((None, origin)),
-            ).map(|_| ())
-        }).unwrap();
+            supervisor
+                .start_command_with_session(
+                    responsive_child(),
+                    Duration::from_secs(5),
+                    Duration::from_secs(5),
+                    Some((None, origin)),
+                )
+                .map(|_| ())
+        })
+        .unwrap();
         let session = supervisor.status().unwrap().unwrap();
         assert_eq!(session.origin, settings.origin);
         assert!(session.game_id.is_none());
@@ -1443,7 +1653,10 @@ mod tests {
         let bin = directory.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let dll = bin.join("gstreamer-1.0-0.dll");
-        assert_eq!(gstreamer_search_path(&directory, None).unwrap_err(), "remote_gstreamer_path_invalid");
+        assert_eq!(
+            gstreamer_search_path(&directory, None).unwrap_err(),
+            "remote_gstreamer_path_invalid"
+        );
         std::fs::write(&dll, []).unwrap();
         let existing = std::env::join_paths([Path::new(r"C:\Windows\System32")]).unwrap();
         let path = gstreamer_search_path(&directory, Some(&existing)).unwrap();
@@ -1489,9 +1702,11 @@ mod tests {
         let search_path = std::env::join_paths([
             Path::new(&system_root).join("System32"),
             PathBuf::from(&system_root),
-        ]).unwrap();
+        ])
+        .unwrap();
         let mut command = Command::new(executable);
-        command.arg("--probe")
+        command
+            .arg("--probe")
             .env("PATH", search_path)
             .env_remove("GSTREAMER_1_0_ROOT_MSVC_X86_64");
         match RemoteProcess::start(command, Duration::from_secs(5), Duration::from_secs(5)) {
@@ -1569,7 +1784,14 @@ mod tests {
         supervisor.start_command(command, timeout, timeout).unwrap();
         assert_eq!(supervisor.begin_pairing().unwrap().pin, "123456");
         let mut process = supervisor.process.lock().unwrap();
-        let event = process.as_mut().unwrap().client_requests.take().unwrap().recv_timeout(timeout).unwrap();
+        let event = process
+            .as_mut()
+            .unwrap()
+            .client_requests
+            .take()
+            .unwrap()
+            .recv_timeout(timeout)
+            .unwrap();
         assert_eq!(event.id, 17);
         assert!(matches!(event.request, ClientAction::Games { offset: 20 }));
         drop(process);
@@ -1607,28 +1829,65 @@ mod tests {
             )
             .unwrap();
         assert_eq!(supervisor.status().unwrap().unwrap().game_id, None);
-        let instance = supervisor.process.lock().unwrap().as_ref().unwrap().instance;
-        assert_eq!(supervisor.prepare_client_stream(instance, "game-1", "device-1", None).unwrap()["status"], "inactive");
+        let instance = supervisor
+            .process
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .instance;
+        assert_eq!(
+            supervisor
+                .prepare_client_stream(instance, "game-1", "device-1", None)
+                .unwrap()["status"],
+            "inactive"
+        );
         supervisor
             .start_stream_window(1, 2, "game-1", |_, _| Err("focus_error".into()))
             .unwrap();
         let session = supervisor.status().unwrap().unwrap();
         assert_eq!(session.game_id.as_deref(), Some("game-1"));
         assert!(session.focus_failed);
-        assert!(supervisor.client_stream_already_running(instance, "game-1").unwrap());
-        assert_eq!(supervisor.prepare_client_stream(instance, "game-1", "device-1", None).unwrap()["status"], "active");
-        assert!(supervisor.client_stream_already_running(instance, "game-2").is_err());
-        supervisor.start_stream(
-            serde_json::json!({ "action": "start_stream", "hwnd": 1, "pid": 2 }),
-            "game-1", (1, 2, |_, _| Ok(())), Some(instance),
-        ).unwrap();
+        assert!(
+            supervisor
+                .client_stream_already_running(instance, "game-1")
+                .unwrap()
+        );
+        assert_eq!(
+            supervisor
+                .prepare_client_stream(instance, "game-1", "device-1", None)
+                .unwrap()["status"],
+            "active"
+        );
+        assert!(
+            supervisor
+                .client_stream_already_running(instance, "game-2")
+                .is_err()
+        );
+        supervisor
+            .start_stream(
+                serde_json::json!({ "action": "start_stream", "hwnd": 1, "pid": 2 }),
+                "game-1",
+                (1, 2, |_, _| Ok(())),
+                Some(instance),
+            )
+            .unwrap();
         assert!(
             supervisor
                 .start_stream_window(1, 2, "game-2", |_, _| Ok(()))
                 .is_err()
         );
-        assert_eq!(supervisor.prepare_client_stream(instance, "game-2", "device-1", None).unwrap()["status"], "stopped");
-        assert!(!supervisor.client_stream_already_running(instance, "game-1").unwrap());
+        assert_eq!(
+            supervisor
+                .prepare_client_stream(instance, "game-2", "device-1", None)
+                .unwrap()["status"],
+            "stopped"
+        );
+        assert!(
+            !supervisor
+                .client_stream_already_running(instance, "game-1")
+                .unwrap()
+        );
         let session = supervisor.status().unwrap().unwrap();
         assert_eq!(session.game_id, None);
         assert_eq!(session.port, 1234);
@@ -1658,12 +1917,31 @@ mod tests {
         );
         let supervisor = RemoteSupervisor::default();
         let timeout = Duration::from_secs(5);
-        supervisor.start_command_with_session(
-            command, timeout, timeout, Some((Some("game-1"), "https://example.ts.net")),
-        ).unwrap();
-        let instance = supervisor.process.lock().unwrap().as_ref().unwrap().instance;
-        assert_eq!(supervisor.prepare_client_stream(instance, "game-2", "device-1", None).unwrap_err(), "stop failed");
-        assert_eq!(supervisor.status().unwrap().unwrap().game_id.as_deref(), Some("game-1"));
+        supervisor
+            .start_command_with_session(
+                command,
+                timeout,
+                timeout,
+                Some((Some("game-1"), "https://example.ts.net")),
+            )
+            .unwrap();
+        let instance = supervisor
+            .process
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .instance;
+        assert_eq!(
+            supervisor
+                .prepare_client_stream(instance, "game-2", "device-1", None)
+                .unwrap_err(),
+            "stop failed"
+        );
+        assert_eq!(
+            supervisor.status().unwrap().unwrap().game_id.as_deref(),
+            Some("game-1")
+        );
         supervisor.stop().unwrap();
     }
 
@@ -1802,7 +2080,9 @@ mod tests {
         let started = Instant::now();
         let oversized: Result<Empty, RequestError> =
             child.request(serde_json::json!({ "message": "x".repeat(1_000_000) }));
-        assert!(matches!(oversized, Err(RequestError::Transport(error)) if error.contains("size limit")));
+        assert!(
+            matches!(oversized, Err(RequestError::Transport(error)) if error.contains("size limit"))
+        );
         let result: Result<Empty, RequestError> =
             child.request(serde_json::json!({ "message": "x".repeat(60_000) }));
         assert!(
@@ -1957,13 +2237,16 @@ mod tests {
         let assets = std::env::var_os("PRIMULA_REMOTE_ASSETS").expect("PRIMULA_REMOTE_ASSETS");
         let supervisor = RemoteSupervisor::default();
         let port = supervisor
-            .start_pairing_server(RemoteConfig {
-                executable: Path::new(&executable),
-                origin: "https://primula.example.ts.net",
-                database: Path::new(":memory:"),
-                assets: Path::new(&assets),
-                port: 0,
-            }, None)
+            .start_pairing_server(
+                RemoteConfig {
+                    executable: Path::new(&executable),
+                    origin: "https://primula.example.ts.net",
+                    database: Path::new(":memory:"),
+                    assets: Path::new(&assets),
+                    port: 0,
+                },
+                None,
+            )
             .unwrap();
         assert_ne!(port, 0);
         let session = supervisor.status().unwrap().unwrap();
@@ -1993,7 +2276,10 @@ mod tests {
         assert!(supervisor.start_pairing_server(config(), None).is_err());
         drop(listener);
         for _ in 0..2 {
-            assert_eq!(supervisor.start_pairing_server(config(), None).unwrap(), port);
+            assert_eq!(
+                supervisor.start_pairing_server(config(), None).unwrap(),
+                port
+            );
             assert_eq!(supervisor.status().unwrap().unwrap().port, port);
             supervisor.stop().unwrap();
         }

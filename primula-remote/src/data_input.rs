@@ -3,7 +3,11 @@ use crate::signalling_proxy::UpstreamRegistry;
 use gst::prelude::*;
 use gstreamer as gst;
 use gstreamer_webrtc::WebRTCDataChannel;
-use std::{collections::HashMap, sync::{Arc, Mutex, mpsc}, time::{Duration, Instant}};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, mpsc},
+    time::{Duration, Instant},
+};
 
 const CHANNEL_LABEL: &str = "primula-input";
 const RESERVATION_DURATION: Duration = Duration::from_secs(60);
@@ -59,16 +63,24 @@ fn notify_dialog(state: &State, only: Option<u64>) -> Result<(), String> {
     };
     let message = serde_json::json!({
         "type": "dialog", "view": state.view, "status": status, "image": state.image,
-    }).to_string();
+    })
+    .to_string();
     for (id, peer) in &state.peers {
-        if only.is_some_and(|only| only != *id) || peer.device_id.is_none()
+        if only.is_some_and(|only| only != *id)
+            || peer.device_id.is_none()
             || peer.channel.ready_state() != gstreamer_webrtc::WebRTCDataChannelState::Open
-        { continue }
+        {
+            continue;
+        }
         if let Some(registry) = &state.registry {
             let token = peer.viewer_token.as_deref().ok_or("Missing viewer token")?;
-            if !registry.viewer_active(token)? { continue }
+            if !registry.viewer_active(token)? {
+                continue;
+            }
         }
-        if status == "image" && peer.channel.buffered_amount() > 256 * 1024 { continue }
+        if status == "image" && peer.channel.buffered_amount() > 256 * 1024 {
+            continue;
+        }
         if let Err(error) = peer.channel.send_string_full(Some(&message)) {
             eprintln!("Failed to send dialog state: {error}");
         }
@@ -76,15 +88,27 @@ fn notify_dialog(state: &State, only: Option<u64>) -> Result<(), String> {
     Ok(())
 }
 
-fn input_view_is_current(view: u64, current_view: u64, displayed: Target, detected: Target, image_ready: bool) -> bool {
-    view == current_view && displayed == detected && displayed != Target::Unavailable
+fn input_view_is_current(
+    view: u64,
+    current_view: u64,
+    displayed: Target,
+    detected: Target,
+    image_ready: bool,
+) -> bool {
+    view == current_view
+        && displayed == detected
+        && displayed != Target::Unavailable
         && (!matches!(displayed, Target::Dialog(_)) || image_ready)
 }
 
 fn notify_control(state: &State) {
     for (id, peer) in &state.peers {
-        if peer.device_id.is_some() && peer.channel.ready_state() == gstreamer_webrtc::WebRTCDataChannelState::Open {
-            let message = serde_json::json!({ "type": "control", "owned": state.owner == Some(*id) }).to_string();
+        if peer.device_id.is_some()
+            && peer.channel.ready_state() == gstreamer_webrtc::WebRTCDataChannelState::Open
+        {
+            let message =
+                serde_json::json!({ "type": "control", "owned": state.owner == Some(*id) })
+                    .to_string();
             if let Err(error) = peer.channel.send_string_full(Some(&message)) {
                 eprintln!("Failed to notify input control state: {error}");
             }
@@ -95,7 +119,10 @@ fn notify_control(state: &State) {
 fn remove_peer(state: &Mutex<State>, id: u64) -> Result<(), String> {
     let mut state = state.lock().map_err(|_| "Input state lock poisoned")?;
     if state.owner == Some(id) {
-        state.controller.release().map_err(|error| error.to_string())?;
+        state
+            .controller
+            .release()
+            .map_err(|error| error.to_string())?;
         state.owner = None;
     }
     state.peers.remove(&id);
@@ -103,7 +130,12 @@ fn remove_peer(state: &Mutex<State>, id: u64) -> Result<(), String> {
     Ok(())
 }
 
-fn disconnect(state: &Mutex<State>, id: u64, errors: &mpsc::Sender<String>, channel: &WebRTCDataChannel) {
+fn disconnect(
+    state: &Mutex<State>,
+    id: u64,
+    errors: &mpsc::Sender<String>,
+    channel: &WebRTCDataChannel,
+) {
     if let Err(error) = remove_peer(state, id) {
         let _ = errors.send(error);
     }
@@ -124,7 +156,8 @@ impl DataInput {
             registry: registry.clone(),
             peers: HashMap::new(),
             owner: None,
-            reservation: preferred_device.map(|device| (device, Instant::now() + RESERVATION_DURATION)),
+            reservation: preferred_device
+                .map(|device| (device, Instant::now() + RESERVATION_DURATION)),
             next_id: 0,
             stopped: false,
             game,
@@ -138,7 +171,9 @@ impl DataInput {
         let added_state = Arc::clone(&state);
         let added_errors = error_tx.clone();
         sink.connect("consumer-added", false, move |values| {
-            let webrtcbin = values[2].get::<gst::Element>().expect("consumer-added webrtcbin");
+            let webrtcbin = values[2]
+                .get::<gst::Element>()
+                .expect("consumer-added webrtcbin");
             let id = {
                 let mut state = match added_state.lock() {
                     Ok(state) => state,
@@ -147,7 +182,9 @@ impl DataInput {
                         return None;
                     }
                 };
-                if state.stopped { return None }
+                if state.stopped {
+                    return None;
+                }
                 let Some(id) = state.next_id.checked_add(1) else {
                     let _ = added_errors.send("Input session ID exhausted".to_owned());
                     return None;
@@ -156,7 +193,8 @@ impl DataInput {
                 id
             };
             let channel = webrtcbin.emit_by_name::<Option<WebRTCDataChannel>>(
-                "create-data-channel", &[&CHANNEL_LABEL, &None::<gst::Structure>],
+                "create-data-channel",
+                &[&CHANNEL_LABEL, &None::<gst::Structure>],
             );
             let Some(channel) = channel else {
                 let _ = added_errors.send("Failed to create input data channel".to_owned());
@@ -179,17 +217,29 @@ impl DataInput {
                 if device_id.is_some() && state.owner.is_none() {
                     state.owner = Some(id);
                 }
-                state.peers.insert(id, Peer { webrtcbin, channel: channel.clone(), device_id, viewer_token: None });
+                state.peers.insert(
+                    id,
+                    Peer {
+                        webrtcbin,
+                        channel: channel.clone(),
+                        device_id,
+                        viewer_token: None,
+                    },
+                );
             }
             let open_state = Arc::clone(&added_state);
             let open_errors = added_errors.clone();
             channel.connect_on_open(move |_| {
-                let result = open_state.lock().map_err(|_| "Input state lock poisoned".to_owned())
+                let result = open_state
+                    .lock()
+                    .map_err(|_| "Input state lock poisoned".to_owned())
                     .and_then(|state| {
                         notify_control(&state);
                         notify_dialog(&state, Some(id))
                     });
-                if let Err(error) = result { let _ = open_errors.send(error); }
+                if let Err(error) = result {
+                    let _ = open_errors.send(error);
+                }
             });
             let message_state = Arc::clone(&added_state);
             let message_errors = added_errors.clone();
@@ -205,24 +255,47 @@ impl DataInput {
                     return;
                 }
                 let parsed = serde_json::from_str::<serde_json::Value>(message);
-                let action = parsed.as_ref().ok().and_then(|value| value.get("action")).and_then(serde_json::Value::as_str);
+                let action = parsed
+                    .as_ref()
+                    .ok()
+                    .and_then(|value| value.get("action"))
+                    .and_then(serde_json::Value::as_str);
                 let response = (|| -> Result<Option<String>, String> {
-                    let mut state = message_state.lock().map_err(|_| "Input state lock poisoned")?;
-                    let identified = state.peers.get(&id).is_some_and(|peer| peer.device_id.is_some());
+                    let mut state = message_state
+                        .lock()
+                        .map_err(|_| "Input state lock poisoned")?;
+                    let identified = state
+                        .peers
+                        .get(&id)
+                        .is_some_and(|peer| peer.device_id.is_some());
                     if action == Some("identify") {
-                        if identified { return Err("Duplicate input identification".to_owned()) }
+                        if identified {
+                            return Err("Duplicate input identification".to_owned());
+                        }
                         let value = parsed.as_ref().map_err(|error| error.to_string())?;
-                        let token = value.get("token").and_then(serde_json::Value::as_str).ok_or("Missing viewer token")?;
+                        let token = value
+                            .get("token")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or("Missing viewer token")?;
                         if value.as_object().is_none_or(|object| object.len() != 2) {
                             return Err("Invalid input identification".to_owned());
                         }
-                        let device_id = message_registry.as_ref().ok_or("Viewer authentication unavailable")?
-                            .identify_viewer(token)?.ok_or("Invalid viewer token")?;
+                        let device_id = message_registry
+                            .as_ref()
+                            .ok_or("Viewer authentication unavailable")?
+                            .identify_viewer(token)?
+                            .ok_or("Invalid viewer token")?;
                         let peer = state.peers.get_mut(&id).ok_or("Input peer is missing")?;
                         peer.device_id = Some(device_id.clone());
                         peer.viewer_token = Some(token.to_owned());
-                        let reserved = state.reservation.as_ref().is_some_and(|(_, until)| *until > Instant::now());
-                        let preferred = state.reservation.as_ref().is_some_and(|(device, _)| device == &device_id);
+                        let reserved = state
+                            .reservation
+                            .as_ref()
+                            .is_some_and(|(_, until)| *until > Instant::now());
+                        let preferred = state
+                            .reservation
+                            .as_ref()
+                            .is_some_and(|(device, _)| device == &device_id);
                         if state.owner.is_none() && (!reserved || preferred) {
                             state.owner = Some(id);
                             state.reservation = None;
@@ -231,21 +304,39 @@ impl DataInput {
                         notify_dialog(&state, Some(id))?;
                         return Ok(None);
                     }
-                    if !identified { return Err("Input peer is not authenticated".to_owned()) }
+                    if !identified {
+                        return Err("Input peer is not authenticated".to_owned());
+                    }
                     if let Some(registry) = &state.registry {
-                        let token = state.peers.get(&id).and_then(|peer| peer.viewer_token.as_deref()).ok_or("Missing viewer token")?;
-                        if !registry.viewer_active(token)? { return Err("Input viewer disconnected".to_owned()) }
+                        let token = state
+                            .peers
+                            .get(&id)
+                            .and_then(|peer| peer.viewer_token.as_deref())
+                            .ok_or("Missing viewer token")?;
+                        if !registry.viewer_active(token)? {
+                            return Err("Input viewer disconnected".to_owned());
+                        }
                     }
                     if action == Some("take_control") {
                         let value = parsed.as_ref().map_err(|error| error.to_string())?;
                         if value.as_object().is_none_or(|object| object.len() != 1) {
                             return Err("Invalid control request".to_owned());
                         }
-                        if state.reservation.as_ref().is_some_and(|(_, until)| *until > Instant::now()) {
-                            return Ok(Some(serde_json::json!({ "ok": false, "error": "control_reserved" }).to_string()));
+                        if state
+                            .reservation
+                            .as_ref()
+                            .is_some_and(|(_, until)| *until > Instant::now())
+                        {
+                            return Ok(Some(
+                                serde_json::json!({ "ok": false, "error": "control_reserved" })
+                                    .to_string(),
+                            ));
                         }
                         if state.owner != Some(id) {
-                            state.controller.release().map_err(|error| error.to_string())?;
+                            state
+                                .controller
+                                .release()
+                                .map_err(|error| error.to_string())?;
                             state.owner = Some(id);
                         }
                         state.reservation = None;
@@ -253,29 +344,51 @@ impl DataInput {
                         return Ok(None);
                     }
                     if state.owner != Some(id) {
-                        return Ok(Some(serde_json::json!({ "ok": false, "error": "not_controller" }).to_string()));
+                        return Ok(Some(
+                            serde_json::json!({ "ok": false, "error": "not_controller" })
+                                .to_string(),
+                        ));
                     }
                     let mut value = parsed.as_ref().map_err(|error| error.to_string())?.clone();
                     let object = value.as_object_mut().ok_or("Invalid input message")?;
-                    let view = object.remove("view").and_then(|value| value.as_u64()).ok_or("Missing input view")?;
+                    let view = object
+                        .remove("view")
+                        .and_then(|value| value.as_u64())
+                        .ok_or("Missing input view")?;
                     let current_target = match crate::dialog_capture::find(state.game, state.pid) {
                         Ok(None) => Target::Game,
                         Ok(Some(hwnd)) => Target::Dialog(hwnd),
                         Err(_) => Target::Unavailable,
                     };
-                    if !input_view_is_current(view, state.view, state.target, current_target,
-                        state.image.is_some() && !state.dialog_error) {
-                        state.controller.release().map_err(|error| error.to_string())?;
-                        return Ok(Some(serde_json::json!({ "ok": false, "error": "stale_view" }).to_string()));
+                    if !input_view_is_current(
+                        view,
+                        state.view,
+                        state.target,
+                        current_target,
+                        state.image.is_some() && !state.dialog_error,
+                    ) {
+                        state
+                            .controller
+                            .release()
+                            .map_err(|error| error.to_string())?;
+                        return Ok(Some(
+                            serde_json::json!({ "ok": false, "error": "stale_view" }).to_string(),
+                        ));
                     }
 
                     let input = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
-                    let result = state.controller.handle_message(&input).map_err(|error| error.to_string())?;
-                    Ok(Some(serde_json::json!({
-                        "ok": result.is_ok(),
-                        "error": result.as_ref().err().map(|error| error.to_string()),
-                        "action": action,
-                    }).to_string()))
+                    let result = state
+                        .controller
+                        .handle_message(&input)
+                        .map_err(|error| error.to_string())?;
+                    Ok(Some(
+                        serde_json::json!({
+                            "ok": result.is_ok(),
+                            "error": result.as_ref().err().map(|error| error.to_string()),
+                            "action": action,
+                        })
+                        .to_string(),
+                    ))
                 })();
                 match response {
                     Ok(Some(response)) => {
@@ -300,7 +413,9 @@ impl DataInput {
             let close_state = Arc::clone(&added_state);
             let close_errors = added_errors.clone();
             channel.connect_on_close(move |_| {
-                if let Err(error) = remove_peer(&close_state, id) { let _ = close_errors.send(error); }
+                if let Err(error) = remove_peer(&close_state, id) {
+                    let _ = close_errors.send(error);
+                }
             });
             let failed_state = Arc::clone(&added_state);
             let failed_errors = added_errors.clone();
@@ -312,48 +427,82 @@ impl DataInput {
         });
         let removed_state = Arc::clone(&state);
         sink.connect("consumer-removed", false, move |values| {
-            let webrtcbin = values[2].get::<gst::Element>().expect("consumer-removed webrtcbin");
+            let webrtcbin = values[2]
+                .get::<gst::Element>()
+                .expect("consumer-removed webrtcbin");
             let id = match removed_state.lock() {
-                Ok(state) => state.peers.iter().find(|(_, peer)| peer.webrtcbin == webrtcbin).map(|(id, _)| *id),
+                Ok(state) => state
+                    .peers
+                    .iter()
+                    .find(|(_, peer)| peer.webrtcbin == webrtcbin)
+                    .map(|(id, _)| *id),
                 Err(_) => {
                     let _ = error_tx.send("Input state lock poisoned".to_owned());
                     return None;
                 }
             };
-            if let Some(id) = id && let Err(error) = remove_peer(&removed_state, id) {
+            if let Some(id) = id
+                && let Err(error) = remove_peer(&removed_state, id)
+            {
                 let _ = error_tx.send(error);
             }
             None
         });
         Self {
-            state, errors, worker: crate::dialog_capture::Worker::new(),
-            capture_started: None, next_capture: Instant::now(), last_image_broadcast: None,
+            state,
+            errors,
+            worker: crate::dialog_capture::Worker::new(),
+            capture_started: None,
+            next_capture: Instant::now(),
+            last_image_broadcast: None,
         }
     }
 
     pub(crate) fn check(&mut self) -> Result<(), String> {
         match self.errors.try_recv() {
             Ok(error) => return Err(error),
-            Err(mpsc::TryRecvError::Disconnected) => return Err("Input channel monitor stopped".to_owned()),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Err("Input channel monitor stopped".to_owned());
+            }
             Err(mpsc::TryRecvError::Empty) => {}
         }
         let stale = {
             let mut state = self.state.lock().map_err(|_| "Input state lock poisoned")?;
-            state.controller.release_if_unavailable().map_err(|error| error.to_string())?;
+            state
+                .controller
+                .release_if_unavailable()
+                .map_err(|error| error.to_string())?;
             let target = match crate::dialog_capture::find(state.game, state.pid) {
                 Ok(None) => Target::Game,
                 Ok(Some(hwnd)) => Target::Dialog(hwnd),
                 Err(error) => {
-                    if state.target != Target::Unavailable { eprintln!("Dialog detection unavailable: {error}") }
+                    if state.target != Target::Unavailable {
+                        eprintln!("Dialog detection unavailable: {error}")
+                    }
                     Target::Unavailable
                 }
             };
             if state.target != target {
-                state.controller.release().map_err(|error| error.to_string())?;
-                let hwnd = match target { Target::Game => Some(state.game), Target::Dialog(hwnd) => Some(hwnd), Target::Unavailable => None };
-                if let Some(hwnd) = hwnd { state.controller.set_target(hwnd).map_err(|error| error.to_string())?; }
+                state
+                    .controller
+                    .release()
+                    .map_err(|error| error.to_string())?;
+                let hwnd = match target {
+                    Target::Game => Some(state.game),
+                    Target::Dialog(hwnd) => Some(hwnd),
+                    Target::Unavailable => None,
+                };
+                if let Some(hwnd) = hwnd {
+                    state
+                        .controller
+                        .set_target(hwnd)
+                        .map_err(|error| error.to_string())?;
+                }
                 state.target = target;
-                state.view = state.view.checked_add(1).ok_or("Dialog view ID exhausted")?;
+                state.view = state
+                    .view
+                    .checked_add(1)
+                    .ok_or("Dialog view ID exhausted")?;
                 state.image = None;
                 state.dialog_error = false;
                 self.next_capture = Instant::now();
@@ -363,18 +512,32 @@ impl DataInput {
             while let Ok((view, result)) = self.worker.frames.try_recv() {
                 self.capture_started = None;
                 match result {
-                    Ok(frame) if frame.game == state.game && frame.pid == state.pid
-                        && frame.view == state.view && state.target == Target::Dialog(frame.hwnd) =>
+                    Ok(frame)
+                        if frame.game == state.game
+                            && frame.pid == state.pid
+                            && frame.view == state.view
+                            && state.target == Target::Dialog(frame.hwnd) =>
                     {
-                        if state.image.as_deref() == Some(frame.image.as_str()) && !state.dialog_error {
-                            if self.last_image_broadcast.is_none_or(|last| last.elapsed() >= Duration::from_secs(3)) {
+                        if state.image.as_deref() == Some(frame.image.as_str())
+                            && !state.dialog_error
+                        {
+                            if self
+                                .last_image_broadcast
+                                .is_none_or(|last| last.elapsed() >= Duration::from_secs(3))
+                            {
                                 notify_dialog(&state, None)?;
                                 self.last_image_broadcast = Some(Instant::now());
                             }
                             continue;
                         }
-                        state.controller.release().map_err(|error| error.to_string())?;
-                        state.view = state.view.checked_add(1).ok_or("Dialog view ID exhausted")?;
+                        state
+                            .controller
+                            .release()
+                            .map_err(|error| error.to_string())?;
+                        state.view = state
+                            .view
+                            .checked_add(1)
+                            .ok_or("Dialog view ID exhausted")?;
                         state.image = Some(frame.image);
                         state.dialog_error = false;
                         notify_dialog(&state, None)?;
@@ -383,7 +546,9 @@ impl DataInput {
                     Ok(_) => {}
                     Err(error) => {
                         if view == state.view && matches!(state.target, Target::Dialog(_)) {
-                            if !state.dialog_error { eprintln!("Dialog capture failed: {error}") }
+                            if !state.dialog_error {
+                                eprintln!("Dialog capture failed: {error}")
+                            }
                             state.image = None;
                             state.dialog_error = true;
                             self.next_capture = Instant::now() + Duration::from_secs(2);
@@ -394,8 +559,10 @@ impl DataInput {
                 }
             }
             if let Some(started) = self.capture_started {
-                if started.elapsed() >= DIALOG_CAPTURE_TIMEOUT && !state.dialog_error
-                    && matches!(state.target, Target::Dialog(_)) {
+                if started.elapsed() >= DIALOG_CAPTURE_TIMEOUT
+                    && !state.dialog_error
+                    && matches!(state.target, Target::Dialog(_))
+                {
                     eprintln!("Dialog capture timed out");
                     state.image = None;
                     state.dialog_error = true;
@@ -410,7 +577,9 @@ impl DataInput {
                         self.next_capture = Instant::now() + DIALOG_FRAME_INTERVAL;
                     }
                     Err(error) => {
-                        if !state.dialog_error { eprintln!("{error}") }
+                        if !state.dialog_error {
+                            eprintln!("{error}")
+                        }
                         state.image = None;
                         state.dialog_error = true;
                         self.next_capture = Instant::now() + Duration::from_secs(2);
@@ -421,7 +590,9 @@ impl DataInput {
             let mut stale = Vec::new();
             if let Some(registry) = &state.registry {
                 for (id, peer) in &state.peers {
-                    if let Some(token) = &peer.viewer_token && !registry.viewer_active(token)? {
+                    if let Some(token) = &peer.viewer_token
+                        && !registry.viewer_active(token)?
+                    {
                         stale.push((*id, peer.channel.clone()));
                     }
                 }
@@ -439,7 +610,10 @@ impl DataInput {
         let mut state = self.state.lock().map_err(|_| "Input state lock poisoned")?;
         state.stopped = true;
         state.owner = None;
-        state.controller.release().map_err(|error| error.to_string())
+        state
+            .controller
+            .release()
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -449,11 +623,47 @@ mod tests {
 
     #[test]
     fn input_requires_the_current_visible_target() {
-        assert!(input_view_is_current(0, 0, Target::Game, Target::Game, false));
-        assert!(!input_view_is_current(0, 1, Target::Dialog(42), Target::Dialog(42), true));
-        assert!(!input_view_is_current(1, 1, Target::Dialog(42), Target::Game, true));
-        assert!(!input_view_is_current(1, 1, Target::Dialog(42), Target::Dialog(42), false));
-        assert!(!input_view_is_current(1, 1, Target::Unavailable, Target::Unavailable, true));
-        assert!(input_view_is_current(1, 1, Target::Dialog(42), Target::Dialog(42), true));
+        assert!(input_view_is_current(
+            0,
+            0,
+            Target::Game,
+            Target::Game,
+            false
+        ));
+        assert!(!input_view_is_current(
+            0,
+            1,
+            Target::Dialog(42),
+            Target::Dialog(42),
+            true
+        ));
+        assert!(!input_view_is_current(
+            1,
+            1,
+            Target::Dialog(42),
+            Target::Game,
+            true
+        ));
+        assert!(!input_view_is_current(
+            1,
+            1,
+            Target::Dialog(42),
+            Target::Dialog(42),
+            false
+        ));
+        assert!(!input_view_is_current(
+            1,
+            1,
+            Target::Unavailable,
+            Target::Unavailable,
+            true
+        ));
+        assert!(input_view_is_current(
+            1,
+            1,
+            Target::Dialog(42),
+            Target::Dialog(42),
+            true
+        ));
     }
 }

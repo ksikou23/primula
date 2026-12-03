@@ -71,9 +71,15 @@ struct FrontendStartupTimings {
 fn log_startup_timings(timings: FrontendStartupTimings) {
     eprintln!(
         "[startup/frontend] origin={:.0} ms, module={:.1} ms, settings={:?} ms, language_theme={:?} ms, database_check={:?} ms, game_data={:?} ms, running_games={:?} ms, app_commit={:?} ms, outcome={:?}",
-        timings.time_origin_ms, timings.module_loaded_ms, timings.settings_ms,
-        timings.language_theme_ms, timings.database_check_ms, timings.game_data_ms,
-        timings.running_games_ms, timings.app_committed_ms, timings.outcome,
+        timings.time_origin_ms,
+        timings.module_loaded_ms,
+        timings.settings_ms,
+        timings.language_theme_ms,
+        timings.database_check_ms,
+        timings.game_data_ms,
+        timings.running_games_ms,
+        timings.app_committed_ms,
+        timings.outcome,
     );
 }
 

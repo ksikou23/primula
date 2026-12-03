@@ -513,7 +513,9 @@ pub(crate) fn get_remote_port(state: State<'_, SettingsState>) -> Result<NonZero
 }
 
 #[tauri::command]
-pub(crate) fn get_remote_settings(state: State<'_, SettingsState>) -> Result<RemoteSettings, String> {
+pub(crate) fn get_remote_settings(
+    state: State<'_, SettingsState>,
+) -> Result<RemoteSettings, String> {
     Ok(state.get()?.remote)
 }
 
@@ -646,10 +648,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert_eq!(
-            load_settings(&path).unwrap().remote_port.get(),
-            4321
-        );
+        assert_eq!(load_settings(&path).unwrap().remote_port.get(), 4321);
         assert!(serde_json::from_str::<NonZeroU16>("0").is_err());
         assert!(serde_json::from_str::<NonZeroU16>("65536").is_err());
         let mut existing = serde_json::to_value(AppSettings::default()).unwrap();
@@ -670,18 +669,22 @@ mod tests {
             settings: Mutex::new(Ok(AppSettings::default())),
         };
         assert!(!state.get().unwrap().remote.enabled);
-        state.update(|settings| {
-            settings.remote.enabled = true;
-            settings.remote.origin = "https://device.tailnet.ts.net".to_owned();
-            Ok(())
-        }).unwrap();
+        state
+            .update(|settings| {
+                settings.remote.enabled = true;
+                settings.remote.origin = "https://device.tailnet.ts.net".to_owned();
+                Ok(())
+            })
+            .unwrap();
         let loaded = load_settings(&path).unwrap();
         assert!(loaded.remote.enabled);
         assert_eq!(loaded.remote.origin, "https://device.tailnet.ts.net");
-        state.update(|settings| {
-            settings.remote.enabled = false;
-            Ok(())
-        }).unwrap();
+        state
+            .update(|settings| {
+                settings.remote.enabled = false;
+                Ok(())
+            })
+            .unwrap();
         let loaded = load_settings(&path).unwrap();
         assert!(!loaded.remote.enabled);
         assert_eq!(loaded.remote.origin, "https://device.tailnet.ts.net");

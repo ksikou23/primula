@@ -92,10 +92,7 @@ fn scan(app: &tauri::AppHandle, games: &[Game]) -> Result<Vec<Observation>, Scan
             Ok(path) => path,
             Err(ExecutablePathError::ProcessUnavailable) => continue,
             Err(error) => {
-                return Err(format!(
-                    "Failed to inspect process {}: {error:?}",
-                    process.id
-                ).into());
+                return Err(format!("Failed to inspect process {}: {error:?}", process.id).into());
             }
         };
         let matching = index.paths(&path).map_err(|error| error.to_string())?;
@@ -108,7 +105,9 @@ fn scan(app: &tauri::AppHandle, games: &[Game]) -> Result<Vec<Observation>, Scan
         let current = executable_path(process.id)
             .map_err(|error| format!("Failed to recheck process {}: {error:?}", process.id))?;
         if !super::same_executable(&current, &path)? {
-            return Err(ScanError::Inspection("Process executable changed during Sandboxie inspection".into()));
+            return Err(ScanError::Inspection(
+                "Process executable changed during Sandboxie inspection".into(),
+            ));
         }
         for game_index in matching {
             let entries = boxes.entry(game_index).or_default();

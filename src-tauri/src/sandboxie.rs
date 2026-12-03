@@ -766,10 +766,20 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let path = dir.to_str().unwrap();
         std::fs::write(dir.join("SbieDll.dll"), []).unwrap();
-        assert!(Sandboxie::connect(Some(path)).err().unwrap().contains("Start.exe"));
+        assert!(
+            Sandboxie::connect(Some(path))
+                .err()
+                .unwrap()
+                .contains("Start.exe")
+        );
         std::fs::remove_file(dir.join("SbieDll.dll")).unwrap();
         std::fs::write(dir.join("Start.exe"), []).unwrap();
-        assert!(Sandboxie::connect(Some(path)).err().unwrap().contains("SbieDll.dll"));
+        assert!(
+            Sandboxie::connect(Some(path))
+                .err()
+                .unwrap()
+                .contains("SbieDll.dll")
+        );
         std::fs::remove_file(dir.join("Start.exe")).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
@@ -817,13 +827,23 @@ mod tests {
     #[test]
     #[ignore = "requires a running sandboxed process and expected values in the environment"]
     fn inspect_live_boxed_process() {
-        let pid: u32 = std::env::var("PRIMULA_SANDBOX_TEST_PID").unwrap().parse().unwrap();
+        let pid: u32 = std::env::var("PRIMULA_SANDBOX_TEST_PID")
+            .unwrap()
+            .parse()
+            .unwrap();
         let path = std::env::var("PRIMULA_SANDBOX_TEST_PATH").unwrap();
         let expected_box = std::env::var("PRIMULA_SANDBOX_TEST_BOX").unwrap();
         let expected_path = std::env::var("PRIMULA_SANDBOX_TEST_VIRTUAL_PATH").unwrap();
         let sandboxie = Sandboxie::connect(None).unwrap();
-        let process = sandboxie.inspect_process(pid, &path).unwrap().expect("process is not sandboxed");
+        let process = sandboxie
+            .inspect_process(pid, &path)
+            .unwrap()
+            .expect("process is not sandboxed");
         assert_eq!(process.box_name, expected_box);
-        assert!(eq(&process.virtual_executable_path, &expected_path), "virtual path: {}", process.virtual_executable_path);
+        assert!(
+            eq(&process.virtual_executable_path, &expected_path),
+            "virtual path: {}",
+            process.virtual_executable_path
+        );
     }
 }

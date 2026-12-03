@@ -104,11 +104,7 @@ fn build_ico(entry: &[u8], icon: &[u8]) -> Vec<u8> {
             && height % 2 == 0
         {
             directory_entry[0] = if width == 256 { 0 } else { width as u8 };
-            directory_entry[1] = if height == 512 {
-                0
-            } else {
-                (height / 2) as u8
-            };
+            directory_entry[1] = if height == 512 { 0 } else { (height / 2) as u8 };
         }
     }
 

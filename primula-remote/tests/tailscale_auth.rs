@@ -208,7 +208,11 @@ fn client_assets_allow_navigation_without_origin_but_not_untrusted_requests() {
         ("/", "<html>client</html>", "text/html; charset=utf-8"),
         ("/remote.js", "client();", "text/javascript; charset=utf-8"),
         ("/remote.css", "body{}", "text/css; charset=utf-8"),
-        ("/manifest.webmanifest", r#"{"display":"standalone"}"#, "application/manifest+json"),
+        (
+            "/manifest.webmanifest",
+            r#"{"display":"standalone"}"#,
+            "application/manifest+json",
+        ),
         ("/remote-icon-192.png", "icon-192", "image/png"),
         ("/remote-icon-512.png", "icon-512", "image/png"),
     ] {
@@ -228,8 +232,16 @@ fn client_assets_allow_navigation_without_origin_but_not_untrusted_requests() {
         ("X-Forwarded-Proto", "https"),
         ("Origin", "https://attacker.example"),
     ];
-    for path in ["/", "/manifest.webmanifest", "/remote-icon-192.png", "/remote-icon-512.png"] {
-        assert_eq!(request_method(server.port, "GET", path, &invalid_origin, "").status, 403);
+    for path in [
+        "/",
+        "/manifest.webmanifest",
+        "/remote-icon-192.png",
+        "/remote-icon-512.png",
+    ] {
+        assert_eq!(
+            request_method(server.port, "GET", path, &invalid_origin, "").status,
+            403
+        );
     }
     assert_eq!(
         request(server.port, "/api/session", &headers, "{}").status,
@@ -277,7 +289,11 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
     let directory = tempfile::tempdir().unwrap();
     let assets = directory.path().join("assets");
     std::fs::create_dir(&assets).unwrap();
-    for (name, body) in [("remote.html", "client"), ("remote.js", "script"), ("remote.css", "style")] {
+    for (name, body) in [
+        ("remote.html", "client"),
+        ("remote.js", "script"),
+        ("remote.css", "style"),
+    ] {
         std::fs::write(assets.join(name), body).unwrap();
     }
     add_pwa_assets(&assets);
@@ -286,28 +302,75 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
         "--tailscale-pairing-server",
         &[assets.to_str().unwrap()],
     );
-    assert_eq!(request(server.port, "/api/games", &trusted_headers(), r#"{"offset":0}"#).status, 401);
-    assert_eq!(request(server.port, "/api/games/status", &trusted_headers(), "{}").status, 401);
-    assert_eq!(request(server.port, "/api/games/thumbnail", &trusted_headers(), r#"{"gameId":"registered-id"}"#).status, 401);
-    assert_eq!(request(server.port, "/api/stream/prepare", &trusted_headers(), r#"{"gameId":"registered-id"}"#).status, 401);
+    assert_eq!(
+        request(
+            server.port,
+            "/api/games",
+            &trusted_headers(),
+            r#"{"offset":0}"#
+        )
+        .status,
+        401
+    );
+    assert_eq!(
+        request(server.port, "/api/games/status", &trusted_headers(), "{}").status,
+        401
+    );
+    assert_eq!(
+        request(
+            server.port,
+            "/api/games/thumbnail",
+            &trusted_headers(),
+            r#"{"gameId":"registered-id"}"#
+        )
+        .status,
+        401
+    );
+    assert_eq!(
+        request(
+            server.port,
+            "/api/stream/prepare",
+            &trusted_headers(),
+            r#"{"gameId":"registered-id"}"#
+        )
+        .status,
+        401
+    );
     for (path, body) in [
         ("/api/game/exit/prepare", "{}"),
         ("/api/game/exit/close", r#"{"targetId":"target"}"#),
         ("/api/game/exit/terminate", r#"{"targetId":"target"}"#),
     ] {
-        assert_eq!(request(server.port, path, &trusted_headers(), body).status, 401);
+        assert_eq!(
+            request(server.port, path, &trusted_headers(), body).status,
+            401
+        );
     }
     let (pin, cookie, device_id) = pair_test_device(&mut server);
     let port = server.port;
     let invalid = {
         let mut headers = trusted_headers();
         headers.push(("Cookie", &cookie));
-        request(port, "/api/games/launch", &headers, r#"{"gameId":"x","path":"C:\\bad.exe"}"#)
+        request(
+            port,
+            "/api/games/launch",
+            &headers,
+            r#"{"gameId":"x","path":"C:\\bad.exe"}"#,
+        )
     };
     assert_eq!(invalid.status, 422);
     let mut headers = trusted_headers();
     headers.push(("Cookie", &cookie));
-    assert_eq!(request(port, "/api/game/exit/terminate", &headers, r#"{"targetId":"target","pid":123}"#).status, 422);
+    assert_eq!(
+        request(
+            port,
+            "/api/game/exit/terminate",
+            &headers,
+            r#"{"targetId":"target","pid":123}"#
+        )
+        .status,
+        422
+    );
 
     let send = |path: &'static str, body: &'static str| {
         let cookie = cookie.clone();
@@ -330,7 +393,10 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
     }
     for event in events.iter().rev() {
         let id = event["id"].as_u64().unwrap();
-        assert_eq!(server.parent(json!({"action":"client_claim","id":id}))["ok"], true);
+        assert_eq!(
+            server.parent(json!({"action":"client_claim","id":id}))["ok"],
+            true
+        );
         let data = if event["request"]["action"] == "games" {
             assert_eq!(event["request"]["offset"], 20);
             json!({"games": [], "more": false, "streamGameId": "registered-id"})
@@ -338,19 +404,42 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
             assert_eq!(event["request"]["game_id"], "registered-id");
             json!({})
         };
-        assert_eq!(server.parent(json!({"action":"client_complete","id":id,"ok":true,"data":data}))["ok"], true);
+        assert_eq!(
+            server.parent(json!({"action":"client_complete","id":id,"ok":true,"data":data}))["ok"],
+            true
+        );
     }
-    assert_eq!(serde_json::from_str::<Value>(&first.join().unwrap().body).unwrap(), json!({"games": [], "more": false, "streamGameId": "registered-id"}));
-    assert_eq!(serde_json::from_str::<Value>(&second.join().unwrap().body).unwrap(), json!({}));
+    assert_eq!(
+        serde_json::from_str::<Value>(&first.join().unwrap().body).unwrap(),
+        json!({"games": [], "more": false, "streamGameId": "registered-id"})
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&second.join().unwrap().body).unwrap(),
+        json!({})
+    );
 
     let thumbnail = send("/api/games/thumbnail", r#"{"gameId":"registered-id"}"#);
     let mut line = String::new();
     server.output.read_line(&mut line).unwrap();
     let event: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(event["request"], json!({"action":"thumbnail","game_id":"registered-id"}));
-    assert_eq!(server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"], true);
-    assert_eq!(server.parent(json!({"action":"client_complete","id":event["id"],"ok":true,"data":{"image":null}}))["ok"], true);
-    assert_eq!(serde_json::from_str::<Value>(&thumbnail.join().unwrap().body).unwrap(), json!({"image":null}));
+    assert_eq!(
+        event["request"],
+        json!({"action":"thumbnail","game_id":"registered-id"})
+    );
+    assert_eq!(
+        server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"],
+        true
+    );
+    assert_eq!(
+        server.parent(
+            json!({"action":"client_complete","id":event["id"],"ok":true,"data":{"image":null}})
+        )["ok"],
+        true
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&thumbnail.join().unwrap().body).unwrap(),
+        json!({"image":null})
+    );
 
     let status = send("/api/games/status", "{}");
     let mut line = String::new();
@@ -358,57 +447,113 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
     let event: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(event["request"], json!({"action":"game_status"}));
     let status_data = json!({"runningGameIds":["registered-id"],"uncertainGameIds":[],"incomplete":false,"streamGameId":null});
-    assert_eq!(server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"], true);
+    assert_eq!(
+        server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"],
+        true
+    );
     assert_eq!(server.parent(json!({"action":"client_complete","id":event["id"],"ok":true,"data":status_data.clone()}))["ok"], true);
-    assert_eq!(serde_json::from_str::<Value>(&status.join().unwrap().body).unwrap(), status_data);
+    assert_eq!(
+        serde_json::from_str::<Value>(&status.join().unwrap().body).unwrap(),
+        status_data
+    );
 
     let prepare = send("/api/stream/prepare", r#"{"gameId":"registered-id"}"#);
     let mut line = String::new();
     server.output.read_line(&mut line).unwrap();
     let event: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(event["request"], json!({"action":"prepare_stream","game_id":"registered-id","confirmation":null}));
-    assert_eq!(server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"], true);
+    assert_eq!(
+        event["request"],
+        json!({"action":"prepare_stream","game_id":"registered-id","confirmation":null})
+    );
+    assert_eq!(
+        server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"],
+        true
+    );
     assert_eq!(server.parent(json!({"action":"client_complete","id":event["id"],"ok":true,"data":{"status":"stopped"}}))["ok"], true);
-    assert_eq!(serde_json::from_str::<Value>(&prepare.join().unwrap().body).unwrap(), json!({"status":"stopped"}));
+    assert_eq!(
+        serde_json::from_str::<Value>(&prepare.join().unwrap().body).unwrap(),
+        json!({"status":"stopped"})
+    );
 
     for (path, body, expected, reply) in [
-        ("/api/game/exit/prepare", "{}", json!({"action":"prepare_terminate"}), json!({"targetId":"target","title":"Game"})),
-        ("/api/game/exit/close", r#"{"targetId":"target"}"#, json!({"action":"close_game","target_id":"target"}), json!({})),
-        ("/api/game/exit/terminate", r#"{"targetId":"target"}"#, json!({"action":"terminate","target_id":"target"}), json!({})),
+        (
+            "/api/game/exit/prepare",
+            "{}",
+            json!({"action":"prepare_terminate"}),
+            json!({"targetId":"target","title":"Game"}),
+        ),
+        (
+            "/api/game/exit/close",
+            r#"{"targetId":"target"}"#,
+            json!({"action":"close_game","target_id":"target"}),
+            json!({}),
+        ),
+        (
+            "/api/game/exit/terminate",
+            r#"{"targetId":"target"}"#,
+            json!({"action":"terminate","target_id":"target"}),
+            json!({}),
+        ),
     ] {
         let response = send(path, body);
         let mut line = String::new();
         server.output.read_line(&mut line).unwrap();
         let event: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(event["request"], expected);
-        assert_eq!(server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"], true);
-        assert_eq!(server.parent(json!({"action":"client_complete","id":event["id"],"ok":true,"data":reply}))["ok"], true);
-        assert_eq!(serde_json::from_str::<Value>(&response.join().unwrap().body).unwrap(), reply);
+        assert_eq!(
+            server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"],
+            true
+        );
+        assert_eq!(
+            server.parent(
+                json!({"action":"client_complete","id":event["id"],"ok":true,"data":reply})
+            )["ok"],
+            true
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&response.join().unwrap().body).unwrap(),
+            reply
+        );
     }
 
     let waiting = send("/api/stream/start", r#"{"gameId":"registered-id"}"#);
     let mut line = String::new();
     server.output.read_line(&mut line).unwrap();
     let event: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"], true);
+    assert_eq!(
+        server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"],
+        true
+    );
     assert_eq!(
         server.parent(json!({"action":"client_complete","id":event["id"],"ok":false,"error":"window_not_found"}))["ok"],
         true
     );
     let response = waiting.join().unwrap();
     assert_eq!(response.status, 409);
-    assert_eq!(serde_json::from_str::<Value>(&response.body).unwrap(), json!({"error":"window_not_found"}));
+    assert_eq!(
+        serde_json::from_str::<Value>(&response.body).unwrap(),
+        json!({"error":"window_not_found"})
+    );
 
     let pending = send("/api/games", r#"{"offset":0}"#);
     let mut line = String::new();
     server.output.read_line(&mut line).unwrap();
     let event: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(server.parent(json!({"action":"revoke","id":device_id}))["ok"], true);
-    assert_eq!(server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"], false);
+    assert_eq!(
+        server.parent(json!({"action":"revoke","id":device_id}))["ok"],
+        true
+    );
+    assert_eq!(
+        server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"],
+        false
+    );
     assert_eq!(pending.join().unwrap().status, 409);
     let mut headers = trusted_headers();
     headers.push(("Cookie", &cookie));
-    assert_eq!(request(port, "/api/games", &headers, r#"{"offset":0}"#).status, 401);
+    assert_eq!(
+        request(port, "/api/games", &headers, r#"{"offset":0}"#).status,
+        401
+    );
     server.stop(&[&pin, cookie.split_once('=').unwrap().1]);
 }
 
@@ -689,12 +834,20 @@ fn wait_for_media(pipeline: &gst::Pipeline, video: &AtomicUsize, audio: &AtomicU
 fn another_viewer_requires_confirmation_and_receives_switch_notice() {
     let directory = tempfile::tempdir().unwrap();
     let mut server = TestServer::start_mode(
-        &directory.path().join("devices.sqlite3"), "--tailscale-managed-synthetic-check", &[],
+        &directory.path().join("devices.sqlite3"),
+        "--tailscale-managed-synthetic-check",
+        &[],
     );
     let (pin_a, cookie_a, _) = pair_test_device(&mut server);
     let (pin_b, cookie_b, device_b) = pair_test_device(&mut server);
-    assert_eq!(server.parent(json!({ "action": "start_synthetic" }))["ok"], true);
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    assert_eq!(
+        server.parent(json!({ "action": "start_synthetic" }))["ok"],
+        true
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     runtime.block_on(async {
         let mut socket_request = websocket_request(server.port, &cookie_a);
         socket_request.headers_mut().insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("primula-v1"));
@@ -724,7 +877,12 @@ fn another_viewer_requires_confirmation_and_receives_switch_notice() {
         let status: Value = serde_json::from_str(&request(server.port, "/api/session", &headers, "{}").body).unwrap();
         assert!(status["switchedStreamIds"].as_array().unwrap().iter().any(|id| id == stream_id));
     });
-    server.stop(&[&pin_a, &pin_b, cookie_a.split_once('=').unwrap().1, cookie_b.split_once('=').unwrap().1]);
+    server.stop(&[
+        &pin_a,
+        &pin_b,
+        cookie_a.split_once('=').unwrap().1,
+        cookie_b.split_once('=').unwrap().1,
+    ]);
 }
 
 #[test]
