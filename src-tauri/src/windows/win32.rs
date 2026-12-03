@@ -1,9 +1,12 @@
 use super::{ExecutablePathError, WindowInfo};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, GetLastError, HWND, LPARAM,
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, GetLastError, HWND, LPARAM, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
@@ -92,23 +95,23 @@ pub(crate) fn executable_path(process_id: u32) -> Result<String, ExecutablePathE
     if process.is_null() {
         return Err(path_error(unsafe { GetLastError() }));
     }
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    handle_executable_path(&process)
+}
 
+fn handle_executable_path(process: &OwnedHandle) -> Result<String, ExecutablePathError> {
     let mut path_buffer = vec![0_u16; 32_768];
     let mut path_length = path_buffer.len() as u32;
     let query_succeeded = unsafe {
-        QueryFullProcessImageNameW(process, 0, path_buffer.as_mut_ptr(), &mut path_length)
+        QueryFullProcessImageNameW(
+            process.as_raw_handle(),
+            0,
+            path_buffer.as_mut_ptr(),
+            &mut path_length,
+        )
     };
-    let query_error = if query_succeeded == 0 {
-        Some(unsafe { GetLastError() })
-    } else {
-        None
-    };
-    unsafe {
-        CloseHandle(process);
-    }
-
-    if let Some(error) = query_error {
-        return Err(path_error(error));
+    if query_succeeded == 0 {
+        return Err(path_error(unsafe { GetLastError() }));
     }
     if path_length == 0 {
         return Err(ExecutablePathError::Unknown);
@@ -117,6 +120,43 @@ pub(crate) fn executable_path(process_id: u32) -> Result<String, ExecutablePathE
     Ok(String::from_utf16_lossy(
         &path_buffer[..path_length as usize],
     ))
+}
+
+pub(crate) struct TerminableProcess(OwnedHandle);
+
+impl TerminableProcess {
+    // The path is read from the opened handle so a reused process ID cannot be terminated by mistake.
+    pub(crate) fn open(process_id: u32) -> Result<(Self, String), ExecutablePathError> {
+        let process = unsafe {
+            OpenProcess(
+                PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                process_id,
+            )
+        };
+        if process.is_null() {
+            return Err(path_error(unsafe { GetLastError() }));
+        }
+        let process = unsafe { OwnedHandle::from_raw_handle(process) };
+        let path = handle_executable_path(&process)?;
+        Ok((Self(process), path))
+    }
+
+    pub(crate) fn terminate(&self) -> std::io::Result<()> {
+        if unsafe { TerminateProcess(self.0.as_raw_handle(), 1) } != 0 || self.wait(0)? {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    pub(crate) fn wait(&self, timeout_ms: u32) -> std::io::Result<bool> {
+        match unsafe { WaitForSingleObject(self.0.as_raw_handle(), timeout_ms) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    }
 }
 
 fn path_error(error: u32) -> ExecutablePathError {
@@ -136,7 +176,7 @@ fn executable_name(path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{executable_name, executable_path};
+    use super::{TerminableProcess, executable_name, executable_path};
 
     #[test]
     fn gets_current_process_path_and_executable_name() {
@@ -157,5 +197,28 @@ mod tests {
             Some("ゲーム.exe")
         );
         assert_eq!(executable_name("C:\\"), None);
+    }
+
+    #[test]
+    fn terminates_opened_process_and_reports_its_path() {
+        let mut child = std::process::Command::new("ping.exe")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("child process");
+        let (process, path) = TerminableProcess::open(child.id()).expect("open child");
+
+        assert_eq!(
+            executable_name(&path)
+                .as_deref()
+                .map(str::to_lowercase)
+                .as_deref(),
+            Some("ping.exe")
+        );
+        assert!(!process.wait(0).unwrap());
+        process.terminate().unwrap();
+        assert!(process.wait(3000).unwrap());
+        process.terminate().unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(1));
     }
 }

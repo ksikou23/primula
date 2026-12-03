@@ -3,6 +3,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use tauri::Manager;
 use windows_sys::Win32::Foundation::{ERROR_CANCELLED, GetLastError, HWND};
@@ -17,8 +18,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, ShowWindowAsync,
 };
 
-use super::{Game, launcher_storage, running, storage};
-use crate::windows::{WindowInfo, enumerate_windows, executable_path, processes};
+use super::{ExecutableIndex, Game, launcher_storage, running, storage};
+use crate::windows::{
+    ExecutablePathError, TerminableProcess, WindowInfo, enumerate_windows, executable_path,
+    processes,
+};
 
 static LAUNCHING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
@@ -182,6 +186,94 @@ pub(super) fn show_running_game(app: &tauri::AppHandle, game_id: &str) -> Result
     let _guard = LaunchGuard::begin(game_id)?;
     let game = registered_game(app, game_id)?;
     focus_game(app, &game, "focus_error")
+}
+
+pub(super) fn terminate_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
+    let _guard = LaunchGuard::begin(game_id)?;
+    let game = registered_game(app, game_id)?;
+    let check_error = |error: &dyn std::fmt::Display| {
+        eprintln!("Failed to find game processes to terminate: {error}");
+        "running_check_error".to_owned()
+    };
+    let processes = processes::list_processes().map_err(|error| check_error(&error))?;
+    let index = ExecutableIndex::new([game.executable_path.as_str()])
+        .map_err(|error| check_error(&error))?;
+    let current = std::process::id();
+    let mut targets = Vec::new();
+    let mut denied = false;
+    for process in &processes {
+        if process.id == current
+            || index
+                .names(&process.name)
+                .map_err(|error| check_error(&error))?
+                .is_empty()
+        {
+            continue;
+        }
+        match TerminableProcess::open(process.id) {
+            Ok((target, path)) => {
+                if super::same_executable(&path, &game.executable_path)
+                    .map_err(|error| check_error(&error))?
+                {
+                    targets.push(target);
+                }
+            }
+            Err(ExecutablePathError::ProcessUnavailable) => {}
+            Err(error) => {
+                // A same-named process at another path is not the game, so only count matches or unknown paths.
+                let matches = match executable_path(process.id) {
+                    Ok(path) => super::same_executable(&path, &game.executable_path)
+                        .map_err(|error| check_error(&error))?,
+                    Err(ExecutablePathError::ProcessUnavailable) => false,
+                    Err(_) => true,
+                };
+                if matches {
+                    eprintln!(
+                        "Failed to open process {} for termination: {error:?}",
+                        process.id
+                    );
+                    denied = true;
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Err(if denied {
+            "game_terminate_denied"
+        } else {
+            "game_not_running"
+        }
+        .to_owned());
+    }
+    for target in &targets {
+        if let Err(error) = target.terminate() {
+            eprintln!("Failed to terminate game process: {error}");
+            denied = true;
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut timed_out = false;
+    for target in &targets {
+        let remaining = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u32;
+        match target.wait(remaining) {
+            Ok(true) => {}
+            Ok(false) => timed_out = true,
+            Err(error) => {
+                eprintln!("Failed to wait for game process termination: {error}");
+                timed_out = true;
+            }
+        }
+    }
+    crate::running_games::request_refresh(app);
+    if denied {
+        Err("game_terminate_denied".to_owned())
+    } else if timed_out {
+        Err("game_terminate_timeout".to_owned())
+    } else {
+        Ok(())
+    }
 }
 
 fn registered_game(app: &tauri::AppHandle, game_id: &str) -> Result<Game, String> {

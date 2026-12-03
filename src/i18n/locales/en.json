@@ -100,6 +100,11 @@
     "forceExitGame": "Force exit",
     "gameCloseRequested": "The game was asked to close. It may require confirmation in the game.",
     "gameTerminated": "The game was force exited.",
+    "terminateGameNamed": "Force exit {{title}}",
+    "terminateConfirmation": "Force exit \"{{title}}\"?",
+    "listTerminateHint": "Use this only when the game cannot be exited from the stream screen, such as when the stream was lost, the window cannot be found, or the game is frozen. All processes of the same executable are terminated. Otherwise, exit the game safely from the stream screen.",
+    "terminatingGame": "Force exiting the game…",
+    "gameAlreadyExited": "The game has already exited.",
     "gameExitError": "Could not exit the game. Check the PC.",
     "inputError": "Input could not be sent",
     "focusErrors": {
@@ -161,7 +166,8 @@
       "game_exit_unavailable": "Game exit is unavailable. Check PC permissions and logs.",
       "game_target_changed": "The game exit target changed. Please confirm again.",
       "game_window_changed": "The game window changed, so the close request was not sent.",
-      "game_terminate_timeout": "Force exit was requested, but the game did not exit in time. Check the PC."
+      "game_terminate_timeout": "Force exit was requested, but the game did not exit in time. Check the PC.",
+      "game_terminate_denied": "Some or all game processes could not be force exited. The game may be running as administrator, so exit it on the PC."
     }
   },
   "remoteAdmin": {

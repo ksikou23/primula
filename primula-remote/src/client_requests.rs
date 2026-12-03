@@ -22,6 +22,9 @@ pub(crate) enum ClientAction {
     Launch {
         game_id: String,
     },
+    TerminateGame {
+        game_id: String,
+    },
     PrepareStream {
         game_id: String,
         confirmation: Option<String>,

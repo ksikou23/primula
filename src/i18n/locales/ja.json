@@ -100,6 +100,11 @@
     "forceExitGame": "強制終了",
     "gameCloseRequested": "ゲームに終了を要求しました。ゲーム内で確認が必要な場合があります。",
     "gameTerminated": "ゲームを強制終了しました。",
+    "terminateGameNamed": "{{title}}を強制終了",
+    "terminateConfirmation": "「{{title}}」を強制終了しますか？",
+    "listTerminateHint": "配信が切れた、ウィンドウが見つからない、ゲームが固まったなど、配信画面から終了できない場合のための措置です。同じ実行ファイルのプロセスをすべて終了します。問題が発生していなければ、配信画面のゲーム終了から安全に終了してください。",
+    "terminatingGame": "ゲームを強制終了しています…",
+    "gameAlreadyExited": "ゲームはすでに終了しています。",
     "gameExitError": "ゲームを終了できませんでした。PC側の状態を確認してください。",
     "inputError": "操作を実行できませんでした",
     "focusErrors": {
@@ -161,7 +166,8 @@
       "game_exit_unavailable": "ゲームの終了操作を利用できません。PC側の権限とログを確認してください。",
       "game_target_changed": "終了対象のゲームが変わりました。もう一度確認してください。",
       "game_window_changed": "ゲームのウィンドウが変わったため、終了を要求できませんでした。",
-      "game_terminate_timeout": "強制終了を要求しましたが、終了を確認できませんでした。PC側の状態を確認してください。"
+      "game_terminate_timeout": "強制終了を要求しましたが、終了を確認できませんでした。PC側の状態を確認してください。",
+      "game_terminate_denied": "ゲームの一部または全部を強制終了できませんでした。管理者権限で動作している可能性があるため、PC側で終了してください。"
     }
   },
   "remoteAdmin": {

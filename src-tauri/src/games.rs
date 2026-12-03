@@ -260,6 +260,11 @@ pub(crate) fn remote_launch_game(app: &tauri::AppHandle, game_id: &str) -> Resul
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) fn remote_terminate_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
+    launch::terminate_game(app, game_id)
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) fn remote_game_exists(app: &tauri::AppHandle, game_id: &str) -> Result<bool, String> {
     storage::list(app)
         .map(|games| games.iter().any(|game| game.game_id == game_id))

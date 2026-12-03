@@ -111,6 +111,9 @@ enum ClientAction {
     Launch {
         game_id: String,
     },
+    TerminateGame {
+        game_id: String,
+    },
     PrepareStream {
         game_id: String,
         confirmation: Option<String>,
@@ -1049,7 +1052,7 @@ impl RemoteSupervisor {
                                 "not_found" | "launch_in_progress" | "running_check_error" |
                                 "focus_error" | "window_not_found" | "stream_start_failed" | "sandboxie_disabled" | "sandboxie_launch_error" |
                                 "database_error" | "game_not_running" | "game_exit_unavailable" |
-                                "game_target_changed" | "game_window_changed" | "game_terminate_timeout" => error.as_str(),
+                                "game_target_changed" | "game_window_changed" | "game_terminate_timeout" | "game_terminate_denied" => error.as_str(),
                                 "A stream is already running" => "stream_already_active",
                                 _ => "remote_error",
                             };
@@ -1097,6 +1100,11 @@ fn run_client_action(
         ClientAction::Launch { game_id } => {
             uuid::Uuid::parse_str(&game_id).map_err(|_| "not_found")?;
             crate::games::remote_launch_game(app, &game_id)?;
+            Ok(serde_json::json!({}))
+        }
+        ClientAction::TerminateGame { game_id } => {
+            uuid::Uuid::parse_str(&game_id).map_err(|_| "not_found")?;
+            crate::games::remote_terminate_game(app, &game_id)?;
             Ok(serde_json::json!({}))
         }
         ClientAction::PrepareStream {

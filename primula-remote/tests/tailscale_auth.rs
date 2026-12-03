@@ -337,6 +337,7 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
         401
     );
     for (path, body) in [
+        ("/api/games/terminate", r#"{"gameId":"registered-id"}"#),
         ("/api/game/exit/prepare", "{}"),
         ("/api/game/exit/close", r#"{"targetId":"target"}"#),
         ("/api/game/exit/terminate", r#"{"targetId":"target"}"#),
@@ -476,6 +477,12 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
     );
 
     for (path, body, expected, reply) in [
+        (
+            "/api/games/terminate",
+            r#"{"gameId":"registered-id"}"#,
+            json!({"action":"terminate_game","game_id":"registered-id"}),
+            json!({}),
+        ),
         (
             "/api/game/exit/prepare",
             "{}",

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, Play, RefreshCw, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Play, Power, RefreshCw, Search, X } from "lucide-react";
 import type { GameSort, ThumbnailSource } from "../../settings";
 import { prioritizeRunningGames, sortGames } from "../games/gameSorting";
 import { thumbnailDisplay } from "../games/thumbnailDisplay";
@@ -165,6 +165,15 @@ function runningState(game: Game, status: GameStatus | null): boolean | null {
   return status.incomplete || status.uncertainGameIds.has(game.gameId) ? null : false;
 }
 
+function showDialog(dialog: HTMLDialogElement) {
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.setAttribute("open", "");
+  return () => {
+    if (typeof dialog.close === "function") dialog.close();
+    else dialog.removeAttribute("open");
+  };
+}
+
 type Props = {
   visible: boolean;
   available: boolean;
@@ -188,6 +197,8 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
   const [images, setImages] = useState<Record<string, Thumbnail | null>>({});
   const [switchConfirmation, setSwitchConfirmation] = useState<{ game: Game; confirmation: string } | null>(null);
   const switchDialog = useRef<HTMLDialogElement>(null);
+  const [terminateConfirmation, setTerminateConfirmation] = useState<Game | null>(null);
+  const terminateDialog = useRef<HTMLDialogElement>(null);
   const imageCache = useRef<Record<string, Thumbnail | null>>({});
   const imageRequests = useRef(new Set<string>());
   const imageQueue = useRef<string[]>([]);
@@ -223,13 +234,14 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
   useEffect(() => {
     const dialog = switchDialog.current;
     if (!switchConfirmation || !dialog) return;
-    if (typeof dialog.showModal === "function") dialog.showModal();
-    else dialog.setAttribute("open", "");
-    return () => {
-      if (typeof dialog.close === "function") dialog.close();
-      else dialog.removeAttribute("open");
-    };
+    return showDialog(dialog);
   }, [switchConfirmation]);
+
+  useEffect(() => {
+    const dialog = terminateDialog.current;
+    if (!terminateConfirmation || !dialog) return;
+    return showDialog(dialog);
+  }, [terminateConfirmation]);
 
   const request = useCallback(async (path: string, body: object, signal?: AbortSignal): Promise<unknown> => {
     const response = await fetch(path, {
@@ -435,8 +447,35 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
     console.error("Remote game action failed:", reason);
     const code = reason instanceof TypeError ? "unknown_outcome" : reason instanceof Error ? reason.message : "";
     const known = ["not_found", "launch_in_progress", "running_check_error", "focus_error", "window_not_found", "stream_start_failed",
-      "sandboxie_disabled", "sandboxie_launch_error", "stream_already_active", "timeout", "unknown_outcome"];
+      "sandboxie_disabled", "sandboxie_launch_error", "stream_already_active", "timeout", "unknown_outcome",
+      "game_terminate_timeout", "game_terminate_denied"];
     setError(t(known.includes(code) ? `remote.gameErrors.${code}` : "remote.gameActionError"));
+  }
+
+  async function terminateGame(game: Game) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const controller = new AbortController();
+    workflow.current = controller;
+    setBusy(true);
+    setError("");
+    setNotice(t("remote.terminatingGame"));
+    try {
+      await workflowRequest("/api/games/terminate", { gameId: game.gameId }, controller.signal);
+      if (active.current) setNotice(t("remote.gameTerminated"));
+    } catch (reason) {
+      if (!active.current) return;
+      if (reason instanceof Error && reason.message === "game_not_running") {
+        setNotice(t("remote.gameAlreadyExited"));
+        return;
+      }
+      setNotice("");
+      reportActionError(reason);
+    } finally {
+      if (workflow.current === controller) workflow.current = null;
+      busyRef.current = false;
+      if (active.current) setBusy(false);
+    }
   }
 
   async function startGame(game: Game, confirmation?: string) {
@@ -579,6 +618,10 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
               </button>
               <div className="remote-game-title">{title}</div>
               {item.running === null && !streaming && <div role="status" className="remote-game-unknown">{t("remote.gameUnknown")}</div>}
+              {item.running === true && <button type="button" className="remote-game-terminate" disabled={busy}
+                onClick={() => setTerminateConfirmation(item)} aria-label={t("remote.terminateGameNamed", { title })}>
+                <Power aria-hidden="true" />{t("remote.forceExitGame")}
+              </button>}
             </li>;
           })}
         </ul>
@@ -593,6 +636,24 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
             setSwitchConfirmation(null);
             void startGame(game, confirmation);
           }}>{t("remote.confirmSwitch")}</button>
+        </div>
+      </dialog>}
+      {terminateConfirmation && <dialog ref={terminateDialog} aria-labelledby="remote-terminate-confirmation"
+        aria-describedby="remote-terminate-hint" onCancel={(event) => { event.preventDefault(); setTerminateConfirmation(null); }}>
+        <p id="remote-terminate-confirmation">{t("remote.terminateConfirmation", {
+          title: terminateConfirmation.title || t("remote.untitledGame"),
+        })}</p>
+        <div id="remote-terminate-hint">
+          <p>{t("remote.forceExitGameHint")}</p>
+          <p>{t("remote.listTerminateHint")}</p>
+        </div>
+        <div className="controls">
+          <button autoFocus onClick={() => setTerminateConfirmation(null)}>{t("remote.cancelExitGame")}</button>
+          <button className="remote-confirm-danger" onClick={() => {
+            const game = terminateConfirmation;
+            setTerminateConfirmation(null);
+            void terminateGame(game);
+          }}>{t("remote.forceExitGame")}</button>
         </div>
       </dialog>}
   </section>;

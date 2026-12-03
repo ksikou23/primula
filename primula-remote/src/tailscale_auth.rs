@@ -583,6 +583,21 @@ async fn client_launch(
     .await
 }
 
+async fn client_terminate_registered_game(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<GameRequest>,
+) -> Response {
+    client_request(
+        state,
+        headers,
+        ClientAction::TerminateGame {
+            game_id: request.game_id,
+        },
+    )
+    .await
+}
+
 async fn client_thumbnail(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -929,6 +944,10 @@ impl AuthServer {
                 .route("/api/games/status", post(client_game_status))
                 .route("/api/games/thumbnail", post(client_thumbnail))
                 .route("/api/games/launch", post(client_launch))
+                .route(
+                    "/api/games/terminate",
+                    post(client_terminate_registered_game),
+                )
                 .route("/api/stream/prepare", post(client_prepare_stream))
                 .route("/api/stream/start", post(client_start_stream))
                 .route("/api/stream/stop", post(client_stop_stream))

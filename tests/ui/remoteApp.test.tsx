@@ -1754,6 +1754,54 @@ it("asks before switching another device's stream and rechecks after confirmatio
   }
 });
 
+it.each(["reports success", "reports denial"])("force exits a running game from the list after confirmation and %s", async (outcome) => {
+  const fetchMock = vi.fn(async (path: string) => {
+    if (path === "/api/session") return successResponse(false);
+    if (path === "/api/games") return {
+      ok: true, status: 200, json: async () => ({
+        games: [{ gameId: "game-1", title: "Running", running: true }, { gameId: "game-2", title: "Stopped", running: false }],
+        more: false, streamGameId: null,
+      }),
+    };
+    if (path === "/api/games/terminate" && outcome === "reports denial") {
+      return { ok: false, status: 409, json: async () => ({ error: "game_terminate_denied" }) };
+    }
+    return successResponse(false);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const terminate = () => {
+    const buttons = container.querySelectorAll<HTMLButtonElement>(".remote-game-terminate");
+    expect(buttons).toHaveLength(1);
+    return buttons[0];
+  };
+  const terminateRequests = () => fetchMock.mock.calls.filter(([path]) => path === "/api/games/terminate");
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => terminate().click());
+    expect(container.textContent).toContain("remote.terminateConfirmation");
+    expect(container.textContent).toContain("remote.listTerminateHint");
+    await act(async () => button(container, "remote.cancelExitGame").click());
+    expect(container.querySelector("dialog")).toBeNull();
+    expect(terminateRequests()).toHaveLength(0);
+    await act(async () => terminate().click());
+    await act(async () => container.querySelector<HTMLButtonElement>("dialog .remote-confirm-danger")!.click());
+    expect(terminateRequests()).toEqual([["/api/games/terminate", expect.objectContaining({ body: '{"gameId":"game-1"}' })]]);
+    if (outcome === "reports success") {
+      expect(container.querySelector('[role="status"]')?.textContent).toBe("remote.gameTerminated");
+    } else {
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.gameErrors.game_terminate_denied");
+    }
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it.each(["notice", "status"])("reports a switched stream using %s", async (method) => {
   let switched = false;
   const fetchMock = vi.fn(async (path: string) => {
