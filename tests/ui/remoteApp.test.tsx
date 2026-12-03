@@ -429,11 +429,11 @@ it("connects when opening an existing stream and reconnects after returning to t
   try {
     await act(async () => root.render(<RemoteApp />));
     expect(mocks.connect).not.toHaveBeenCalled();
-    expect(button(container, "remote.openStream").closest(".remote-header")).toBeNull();
+    expect(button(container, "remote.openStream").closest(".remote-header-actions")?.firstElementChild).toBe(button(container, "remote.openStream"));
     expect(container.querySelector(".remote-games")?.contains(button(container, "remote.openStream"))).toBe(false);
     await act(async () => button(container, "remote.openStream").click());
     expect(mocks.connect).toHaveBeenCalledOnce();
-    expect(container.textContent).not.toContain("remote.openStream");
+    expect(container.querySelector('[aria-label="remote.openStream"]')).toBeNull();
     expect(button(container, "remote.backToGames").closest("[hidden]")).toBeNull();
     expect(container.querySelector<HTMLVideoElement>("video")?.srcObject).toBeInstanceOf(FakeMediaStream);
     await act(async () => button(container, "remote.backToGames").click());
@@ -2671,13 +2671,13 @@ it("allows pairing without presenting unavailable streaming controls", async () 
     await act(async () => { change(name, "Phone"); change(pin, "123456"); });
     await act(async () => { container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
     expect(container.textContent).not.toContain("remote.pairingOnly");
-    expect(container.textContent).not.toContain("remote.openStream");
+    expect(container.querySelector('[aria-label="remote.openStream"]')).toBeNull();
     expect(container.querySelector(".remote-games")).not.toBeNull();
     expect(container.querySelector("video")).toBeNull();
     expect(mocks.connect).not.toHaveBeenCalled();
     await act(async () => { button(container, "remote.retry").click(); });
     expect(container.textContent).not.toContain("remote.pairingOnly");
-    expect(container.textContent).not.toContain("remote.openStream");
+    expect(container.querySelector('[aria-label="remote.openStream"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -2720,15 +2720,15 @@ it("updates stream availability and disconnects when streaming stops or registra
   try {
     await act(async () => root.render(<RemoteApp />));
     expect(container.textContent).not.toContain("remote.pairingOnly");
-    expect(container.textContent).not.toContain("remote.openStream");
+    expect(container.querySelector('[aria-label="remote.openStream"]')).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
-    expect(button(container, "remote.openStream").closest(".remote-header")).toBeNull();
+    expect(button(container, "remote.openStream").closest(".remote-header-actions")?.firstElementChild).toBe(button(container, "remote.openStream"));
     expect(button(container, "remote.connect")).not.toBeNull();
     await act(async () => { button(container, "remote.connect").click(); });
     await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
     expect(close).toHaveBeenCalledOnce();
     expect(container.querySelector("video")).toBeNull();
-    expect(container.textContent).not.toContain("remote.openStream");
+    expect(container.querySelector('[aria-label="remote.openStream"]')).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
     expect(container.querySelector("form")).not.toBeNull();
   } finally {

@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { calculateReceivedBitrates, connectRemote, type ReceivedBitrates, type ReceivedMediaSample, type RemoteConnection, type RemoteDialog, type RemoteInput } from "./remoteConnection";
 import { RemoteInputController, type PointerInput, type Position } from "./remoteInput";
 import { RemoteGames } from "./RemoteGames";
-import { ArrowLeft, RotateCw, Settings } from "lucide-react";
+import { ArrowLeft, Radio, RotateCw, Settings } from "lucide-react";
 
 type Registration = "checking" | "pair" | "ready" | "error";
 type DisplayMode = "normal" | "expanded" | "fullscreen";
@@ -996,6 +996,13 @@ export function RemoteApp() {
         <header className="remote-header">
           <h1>{t("remote.title")}</h1>
           <div className="remote-header-actions">
+            {registration === "ready" && screen === "library" && available &&
+              <button type="button" className="remote-icon-button remote-stream-button"
+                onClick={() => { setSettingsOpen(false); pendingAutoDisplay.current = true; setScreen("stream"); connect(); }}
+                aria-label={t("remote.openStream")} title={t("remote.openStream")}>
+                <Radio aria-hidden="true" />
+                <span className="remote-stream-button-dot" aria-hidden="true" />
+              </button>}
             <button type="button" className="remote-icon-button" onClick={() => window.location.reload()}
               aria-label={t("remote.reloadPage")} title={t("remote.reloadPage")}>
               <RotateCw aria-hidden="true" />
@@ -1006,9 +1013,6 @@ export function RemoteApp() {
             </button>}
           </div>
         </header>
-        {!settingsOpen && registration === "ready" && screen === "library" && available && <div className="controls">
-          <button onClick={() => { pendingAutoDisplay.current = true; setScreen("stream"); connect(); }}>{t("remote.openStream")}</button>
-        </div>}
         {error && <p role="alert">{error}</p>}
         {inputError && <p role="alert">{inputError}</p>}
         {connectionError && <p role="alert">{connectionError}</p>}

@@ -6,6 +6,8 @@ h1 { font-size: 1.4rem; letter-spacing: -.03em; }
 .remote-header h1 { margin: .5rem 0; }
 .remote-header-actions { display: flex; gap: .5rem; margin-left: auto; }
 .remote-header-actions button[aria-pressed="true"] { background: #3a4458; border-color: #6b7a99; }
+.remote-stream-button { position: relative; color: #fca5a5; border-color: #7f3b3b; }
+.remote-stream-button-dot { position: absolute; top: .35rem; right: .35rem; width: .5rem; height: .5rem; border-radius: 50%; background: #f87171; }
 form { display: grid; gap: .75rem; max-width: 25rem; }
 label { display: grid; gap: .25rem; }
 input, select, button { font: inherit; padding: .6rem; }
