@@ -230,12 +230,11 @@ mod tests {
             Some("Registered")
         );
         db.execute_batch("BEGIN IMMEDIATE").unwrap();
-        assert!(audio_game_title_at(&path, "game").is_err());
-        db.execute_batch("ROLLBACK").unwrap();
         assert_eq!(
             audio_game_title_at(&path, "game").unwrap().as_deref(),
             Some("Registered")
         );
+        db.execute_batch("ROLLBACK").unwrap();
         db.execute("INSERT INTO game_erogamescape_links VALUES ('game', 1)", [])
             .unwrap();
         assert_eq!(

@@ -321,6 +321,10 @@ CREATE TABLE game_erogamescape_links (
             compare_paths(left, right, &flag)
         })?;
 
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version == SCHEMA_VERSION {
+            return Ok((connection, comparison_failed));
+        }
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 =
             transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -1177,6 +1181,24 @@ CREATE TABLE game_erogamescape_links (
             std::fs::remove_file(copy_path).unwrap();
             std::fs::remove_file(journal_path).unwrap();
             std::fs::remove_file(copy_journal_path).unwrap();
+        }
+
+        #[test]
+        fn audio_configuration_can_be_read_during_another_write() {
+            let path = std::env::temp_dir().join(format!(
+                "primula-audio-read-lock-{}.sqlite3",
+                uuid::Uuid::new_v4()
+            ));
+            let (writer, _) = open_database(&path).unwrap();
+            writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let result = open_audio_database(&path).and_then(|(connection, _)| {
+                connection.query_row("SELECT COUNT(*) FROM games", [], |row| row.get::<_, i64>(0))
+                    .map_err(Into::into)
+            });
+            writer.execute_batch("ROLLBACK").unwrap();
+            drop(writer);
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(result.unwrap(), 0);
         }
 
         #[test]
