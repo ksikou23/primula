@@ -16,7 +16,6 @@ type QueryPath =
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LoadLibraryExW(name: *const u16, file: Handle, flags: u32) -> Handle;
-    fn FreeLibrary(module: Handle) -> i32;
     fn GetProcAddress(module: Handle, name: *const u8) -> *mut c_void;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
     fn CloseHandle(handle: Handle) -> i32;
@@ -112,22 +111,20 @@ impl Drop for OwnedHandle {
         }
     }
 }
-struct Library(Handle);
-// All Sandboxie API calls are serialized, including across module instances.
-// The module reference stays alive for the entire call.
-unsafe impl Send for Library {}
-unsafe impl Sync for Library {}
+// All Sandboxie API calls are serialized.
 static SBIE_API_LOCK: Mutex<()> = Mutex::new(());
-impl Drop for Library {
-    fn drop(&mut self) {
-        unsafe {
-            FreeLibrary(self.0);
-        }
-    }
+
+#[derive(Clone, Copy)]
+struct SbieApi {
+    query_process: QueryProcess,
+    query_path: QueryPath,
 }
 
+// SbieDll allocates a TLS slot on every load and never frees it, and terminates
+// the process once slots run out. Each DLL is therefore loaded once and kept.
+static LOADED_APIS: Mutex<Vec<(PathBuf, Result<SbieApi, String>)>> = Mutex::new(Vec::new());
+
 pub(crate) struct Sandboxie {
-    _library: Library,
     query_process: QueryProcess,
     query_path: QueryPath,
     install_dir: PathBuf,
@@ -262,6 +259,39 @@ fn child_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn load_api(dll: &Path) -> Result<SbieApi, String> {
+    let mut loaded = LOADED_APIS
+        .lock()
+        .map_err(|_| "Sandboxie API cache is poisoned".to_owned())?;
+    if let Some((_, api)) = loaded.iter().find(|(path, _)| path == dll) {
+        return api.clone();
+    }
+    let library = unsafe {
+        LoadLibraryExW(
+            wide(dll.as_os_str())?.as_ptr(),
+            null_mut(),
+            0x00000100 | 0x00000800,
+        )
+    };
+    if library.is_null() {
+        return Err(win_error("loading SbieDll.dll"));
+    }
+    let api = unsafe {
+        let proc = GetProcAddress(library, c"SbieApi_QueryProcessEx2".as_ptr().cast());
+        let path = GetProcAddress(library, c"SbieApi_QueryProcessPath".as_ptr().cast());
+        if proc.is_null() || path.is_null() {
+            Err("SbieDll.dll lacks required process query exports".to_owned())
+        } else {
+            Ok(SbieApi {
+                query_process: std::mem::transmute::<*mut c_void, QueryProcess>(proc),
+                query_path: std::mem::transmute::<*mut c_void, QueryPath>(path),
+            })
+        }
+    };
+    loaded.push((dll.to_owned(), api.clone()));
+    api
+}
+
 impl Sandboxie {
     pub(crate) fn connect(install_dir: Option<&str>) -> Result<Self, String> {
         let dir = match install_dir {
@@ -288,30 +318,12 @@ impl Sandboxie {
             dir.clone()
         };
         let dll = child_file(&dll_dir, "SbieDll.dll")?;
-        let library = unsafe {
-            LoadLibraryExW(
-                wide(dll.as_os_str())?.as_ptr(),
-                null_mut(),
-                0x00000100 | 0x00000800,
-            )
-        };
-        if library.is_null() {
-            return Err(win_error("loading SbieDll.dll"));
-        }
-        let library = Library(library);
-        unsafe {
-            let proc = GetProcAddress(library.0, c"SbieApi_QueryProcessEx2".as_ptr().cast());
-            let path = GetProcAddress(library.0, c"SbieApi_QueryProcessPath".as_ptr().cast());
-            if proc.is_null() || path.is_null() {
-                return Err("SbieDll.dll lacks required process query exports".into());
-            }
-            Ok(Self {
-                query_process: std::mem::transmute::<*mut c_void, QueryProcess>(proc),
-                query_path: std::mem::transmute::<*mut c_void, QueryPath>(path),
-                _library: library,
-                install_dir: dir,
-            })
-        }
+        let api = load_api(&dll)?;
+        Ok(Self {
+            query_process: api.query_process,
+            query_path: api.query_path,
+            install_dir: dir,
+        })
     }
 
     pub(crate) fn start_exe(&self) -> Result<PathBuf, String> {
@@ -782,6 +794,15 @@ mod tests {
         );
         std::fs::remove_file(dir.join("Start.exe")).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires an installed, running Sandboxie service and driver"]
+    fn repeated_connections_do_not_exhaust_sbiedll_tls_slots() {
+        // Each SbieDll load consumes a TLS slot (at most 1088 per process).
+        for _ in 0..1200 {
+            Sandboxie::connect(None).unwrap();
+        }
     }
 
     #[test]
