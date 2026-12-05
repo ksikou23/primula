@@ -247,7 +247,23 @@
     "error": "Remote operation failed",
     "missingRuntime": "A required DLL was not found. Check the installation and configuration of the runtimes required for remote access, including GStreamer MSVC 64-bit.",
     "invalidGstreamerPath": "GStreamer MSVC 64-bit was not found in the folder specified by GSTREAMER_1_0_ROOT_MSVC_X86_64. Check the environment variable.",
-    "unsupported": "This feature is only available on Windows."
+    "unsupported": "This feature is only available on Windows.",
+    "audioIsolation": {
+      "title": "Keep streamed game audio off this PC",
+      "description": "Switches the streamed game's output to the dedicated output device chosen below and mutes that device. The remote device still receives the game audio. The output and mute are restored when the stream ends. This uses an undocumented Windows feature and may stop working after a Windows update.",
+      "device": "Dedicated output device",
+      "deviceDescription": "Choose an output device you do not normally use, such as monitor speakers. The default device cannot be chosen. All audio on this device is muted while streaming.",
+      "virtualDeviceHint": "If no output device is free, consider installing a free virtual audio device such as VB-CABLE. Installing one may change the default output device, so restore the default device in the Windows sound settings before choosing it here.",
+      "noDevice": "Select a device",
+      "defaultDevice": "{{name}} (default device)",
+      "missingDevice": "Disconnected device",
+      "refresh": "Refresh list",
+      "defaultSelected": "The selected device is the default output device, so game audio will not be separated. Choose another device.",
+      "deviceMissing": "The selected device was not found, so game audio will not be separated.",
+      "loadError": "Could not load the settings",
+      "devicesError": "Could not list output devices.",
+      "saveError": "Could not save the settings."
+    }
   },
   "navigation": {
     "home": "Home",

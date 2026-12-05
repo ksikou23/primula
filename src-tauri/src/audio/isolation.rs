@@ -1,0 +1,635 @@
+//! Keeps the streamed game silent on the PC by routing it to a dedicated output and muting that output.
+//!
+//! The stream captures the game's process tree regardless of its output, so the remote side still hears it.
+//! Windows persists per-application routes, so every change is journaled first and undone when the stream ends,
+//! at startup, or for routes of exited processes, the next time the game runs.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use super::ErrorLog;
+use super::output_policy::{self, PolicyConfig, same_endpoint};
+use super::stream_volume::process_tree;
+use crate::windows::processes::{ProcessInfo, list_processes};
+
+const SCAN_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Journal {
+    device: Option<DeviceRecord>,
+    routes: Vec<RouteRecord>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceRecord {
+    endpoint_id: String,
+    original_muted: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RouteRecord {
+    executable_path: String,
+    endpoint_id: String,
+    previous: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Target {
+    pub(super) process_id: u32,
+    pub(super) endpoint_id: String,
+}
+
+pub(super) trait Backend {
+    fn default_output(&mut self) -> Result<String, String>;
+    fn endpoint_muted(&mut self, endpoint_id: &str) -> Result<bool, String>;
+    fn set_endpoint_muted(&mut self, endpoint_id: &str, muted: bool) -> Result<(), String>;
+    fn output(&mut self, process_id: u32) -> Result<Option<String>, String>;
+    fn set_output(&mut self, process_id: u32, endpoint_id: Option<&str>) -> Result<(), String>;
+    fn processes(&mut self) -> Result<Vec<ProcessInfo>, String>;
+    fn executable_path(&mut self, process_id: u32) -> Result<String, String>;
+}
+
+#[derive(Default)]
+pub(super) struct SystemBackend {
+    policy: Option<PolicyConfig>,
+}
+
+impl SystemBackend {
+    fn policy(&mut self) -> Result<&PolicyConfig, String> {
+        if self.policy.is_none() {
+            self.policy = Some(PolicyConfig::new().map_err(|error| {
+                format!("Per-application audio routing is unavailable: {error}")
+            })?);
+        }
+        Ok(self.policy.as_ref().expect("initialized above"))
+    }
+}
+
+impl Backend for SystemBackend {
+    fn default_output(&mut self) -> Result<String, String> {
+        output_policy::default_output()
+    }
+
+    fn endpoint_muted(&mut self, endpoint_id: &str) -> Result<bool, String> {
+        output_policy::endpoint_muted(endpoint_id).map_err(|error| error.to_string())
+    }
+
+    fn set_endpoint_muted(&mut self, endpoint_id: &str, muted: bool) -> Result<(), String> {
+        output_policy::set_endpoint_muted(endpoint_id, muted).map_err(|error| error.to_string())
+    }
+
+    fn output(&mut self, process_id: u32) -> Result<Option<String>, String> {
+        self.policy()?
+            .output(process_id)
+            .map_err(|error| error.to_string())
+    }
+
+    fn set_output(&mut self, process_id: u32, endpoint_id: Option<&str>) -> Result<(), String> {
+        self.policy()?
+            .set_output(process_id, endpoint_id)
+            .map_err(|error| error.to_string())
+    }
+
+    fn processes(&mut self) -> Result<Vec<ProcessInfo>, String> {
+        list_processes().map_err(|error| error.to_string())
+    }
+
+    fn executable_path(&mut self, process_id: u32) -> Result<String, String> {
+        crate::windows::executable_path(process_id).map_err(|error| format!("{error:?}"))
+    }
+}
+
+struct Active {
+    target: Target,
+    /// Routed processes and their executables.
+    routed: HashMap<u32, String>,
+}
+
+pub(super) struct OutputIsolation<B> {
+    backend: B,
+    path: Option<PathBuf>,
+    journal: Journal,
+    active: Option<Active>,
+    /// A target that failed to start; it is not retried until the target changes.
+    failed: Option<Target>,
+    next_scan: Instant,
+}
+
+fn same_path(left: &str, right: &str) -> bool {
+    left.eq_ignore_ascii_case(right)
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+fn load_journal(path: &Path) -> Result<Journal, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Journal::default()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn save_journal(path: &Path, journal: &Journal) -> Result<(), String> {
+    if journal.device.is_none() && journal.routes.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+            _ => Ok(()),
+        };
+    }
+    let parent = path.parent().ok_or("Missing journal directory")?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let temporary = parent.join(format!(".audio-isolation-{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let bytes = serde_json::to_vec_pretty(journal).map_err(std::io::Error::other)?;
+        std::fs::write(&temporary, bytes)?;
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result.map_err(|error| error.to_string())
+}
+
+impl<B: Backend> OutputIsolation<B> {
+    pub(super) fn load(backend: B, path: Option<PathBuf>, errors: &mut ErrorLog) -> Self {
+        let journal = match path.as_deref().map(load_journal) {
+            Some(Ok(journal)) => journal,
+            Some(Err(error)) => {
+                errors.log("load-audio-isolation-journal", error);
+                Journal::default()
+            }
+            None => Journal::default(),
+        };
+        let mut isolation = Self {
+            backend,
+            path,
+            journal,
+            active: None,
+            failed: None,
+            next_scan: Instant::now(),
+        };
+        isolation.restore_device(errors);
+        isolation
+    }
+
+    fn save(&self) -> Result<(), String> {
+        match &self.path {
+            Some(path) => save_journal(path, &self.journal),
+            None => Ok(()),
+        }
+    }
+
+    pub(super) fn update(&mut self, target: Option<Target>, now: Instant, errors: &mut ErrorLog) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| Some(&active.target) != target.as_ref())
+        {
+            self.stop(errors);
+        }
+        if self.failed.as_ref() != target.as_ref() {
+            self.failed = None;
+        }
+        if let Some(target) = target
+            && self.active.is_none()
+            && self.failed.is_none()
+        {
+            match self.start(&target) {
+                Ok(()) => self.next_scan = now,
+                Err(error) => {
+                    errors.log("start-audio-isolation", error);
+                    self.failed = Some(target);
+                }
+            }
+        }
+        if now >= self.next_scan {
+            self.next_scan = now + SCAN_INTERVAL;
+            self.scan(errors);
+        }
+    }
+
+    fn start(&mut self, target: &Target) -> Result<(), String> {
+        let default = self.backend.default_output()?;
+        if same_endpoint(&default, &target.endpoint_id) {
+            return Err("The dedicated output is the default output".to_owned());
+        }
+        let muted = self.backend.endpoint_muted(&target.endpoint_id)?;
+        if self.journal.device.is_none() {
+            self.journal.device = Some(DeviceRecord {
+                endpoint_id: target.endpoint_id.clone(),
+                original_muted: muted,
+            });
+            self.save()?;
+        }
+        if !muted {
+            self.backend.set_endpoint_muted(&target.endpoint_id, true)?;
+        }
+        self.active = Some(Active {
+            target: target.clone(),
+            routed: HashMap::new(),
+        });
+        Ok(())
+    }
+
+    /// Undoes the routes and the device mute, leaving anything the user changed meanwhile.
+    pub(super) fn stop(&mut self, errors: &mut ErrorLog) {
+        let Some(active) = self.active.take() else {
+            return;
+        };
+        for (&process_id, executable) in &active.routed {
+            let Some(index) = self
+                .journal
+                .routes
+                .iter()
+                .position(|route| same_path(&route.executable_path, executable))
+            else {
+                continue;
+            };
+            if self.restore_route(process_id, index, errors) {
+                self.journal.routes.remove(index);
+            }
+        }
+        if let Err(error) = self.save() {
+            errors.log("save-audio-isolation-journal", error);
+        }
+        self.restore_device(errors);
+    }
+
+    /// Returns whether the route record is settled, either restored or changed by the user.
+    fn restore_route(&mut self, process_id: u32, index: usize, errors: &mut ErrorLog) -> bool {
+        let route = self.journal.routes[index].clone();
+        // An exited process ID may report no route or belong to another program; restore when the game runs again.
+        if !self
+            .backend
+            .executable_path(process_id)
+            .is_ok_and(|path| same_path(&path, &route.executable_path))
+        {
+            return false;
+        }
+        match self.backend.output(process_id) {
+            Ok(Some(current)) if same_endpoint(&current, &route.endpoint_id) => {
+                match self
+                    .backend
+                    .set_output(process_id, route.previous.as_deref())
+                {
+                    Ok(()) => true,
+                    Err(error) => {
+                        errors.log(format!("restore-audio-route-{process_id}"), error);
+                        false
+                    }
+                }
+            }
+            Ok(_) => true,
+            // The process exited; restore when the game runs again.
+            Err(_) => false,
+        }
+    }
+
+    fn restore_device(&mut self, errors: &mut ErrorLog) {
+        if self.active.is_some() {
+            return;
+        }
+        let Some(device) = self.journal.device.clone() else {
+            return;
+        };
+        let restored = match self.backend.endpoint_muted(&device.endpoint_id) {
+            Ok(true) if !device.original_muted => self
+                .backend
+                .set_endpoint_muted(&device.endpoint_id, false)
+                .map_err(|error| errors.log("restore-audio-isolation-device", error))
+                .is_ok(),
+            Ok(_) => true,
+            Err(error) => {
+                errors.log("read-audio-isolation-device", error);
+                false
+            }
+        };
+        if restored {
+            self.journal.device = None;
+            if let Err(error) = self.save() {
+                errors.log("save-audio-isolation-journal", error);
+            }
+        }
+    }
+
+    fn scan(&mut self, errors: &mut ErrorLog) {
+        let processes = match self.backend.processes() {
+            Ok(processes) => processes,
+            Err(error) => {
+                errors.log("list-audio-isolation-processes", error);
+                return;
+            }
+        };
+        if let Some(active) = &self.active {
+            let pending: Vec<u32> = process_tree(active.target.process_id, &processes)
+                .into_iter()
+                .filter(|process_id| !active.routed.contains_key(process_id))
+                .collect();
+            for process_id in pending {
+                self.route(process_id, errors);
+            }
+        } else {
+            self.restore_device(errors);
+        }
+        self.restore_pending_routes(&processes, errors);
+    }
+
+    fn route(&mut self, process_id: u32, errors: &mut ErrorLog) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let endpoint_id = active.target.endpoint_id.clone();
+        let result = (|| -> Result<String, String> {
+            let executable = self.backend.executable_path(process_id)?;
+            let previous = self.backend.output(process_id)?;
+            if !self
+                .journal
+                .routes
+                .iter()
+                .any(|route| same_path(&route.executable_path, &executable))
+            {
+                self.journal.routes.push(RouteRecord {
+                    executable_path: executable.clone(),
+                    endpoint_id: endpoint_id.clone(),
+                    previous,
+                });
+                self.save()?;
+            }
+            self.backend.set_output(process_id, Some(&endpoint_id))?;
+            Ok(executable)
+        })();
+        let executable = result.unwrap_or_else(|error| {
+            errors.log(format!("route-audio-isolation-{process_id}"), error);
+            String::new()
+        });
+        // Failed processes are not retried, to avoid repeating the error every scan.
+        if let Some(active) = &mut self.active {
+            active.routed.insert(process_id, executable);
+        }
+    }
+
+    /// Restores routes left by exited processes once a process of the same executable runs again.
+    fn restore_pending_routes(&mut self, processes: &[ProcessInfo], errors: &mut ErrorLog) {
+        let owned: HashSet<String> = self
+            .active
+            .as_ref()
+            .map(|active| {
+                active
+                    .routed
+                    .values()
+                    .map(|path| path.to_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut index = 0;
+        let mut changed = false;
+        while index < self.journal.routes.len() {
+            let route = self.journal.routes[index].clone();
+            if owned.contains(&route.executable_path.to_lowercase()) {
+                index += 1;
+                continue;
+            }
+            let name = file_name(&route.executable_path);
+            let process_id = processes
+                .iter()
+                .filter(|process| process.name.eq_ignore_ascii_case(name))
+                .map(|process| process.id)
+                .find(|&process_id| {
+                    self.backend
+                        .executable_path(process_id)
+                        .is_ok_and(|path| same_path(&path, &route.executable_path))
+                });
+            if let Some(process_id) = process_id
+                && self.restore_route(process_id, index, errors)
+            {
+                self.journal.routes.remove(index);
+                changed = true;
+            } else {
+                index += 1;
+            }
+        }
+        if changed && let Err(error) = self.save() {
+            errors.log("save-audio-isolation-journal", error);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct FakeBackend {
+        default: String,
+        muted: HashMap<String, bool>,
+        outputs: HashMap<String, Option<String>>,
+        processes: Vec<(u32, u32, String)>,
+        fail_output: bool,
+    }
+
+    impl FakeBackend {
+        fn path(&self, process_id: u32) -> Result<String, String> {
+            self.processes
+                .iter()
+                .find(|(id, _, _)| *id == process_id)
+                .map(|(_, _, path)| path.clone())
+                .ok_or_else(|| "exited".to_owned())
+        }
+    }
+
+    impl Backend for FakeBackend {
+        fn default_output(&mut self) -> Result<String, String> {
+            Ok(self.default.clone())
+        }
+        fn endpoint_muted(&mut self, endpoint_id: &str) -> Result<bool, String> {
+            Ok(*self.muted.get(endpoint_id).unwrap_or(&false))
+        }
+        fn set_endpoint_muted(&mut self, endpoint_id: &str, muted: bool) -> Result<(), String> {
+            self.muted.insert(endpoint_id.to_owned(), muted);
+            Ok(())
+        }
+        fn output(&mut self, process_id: u32) -> Result<Option<String>, String> {
+            let path = self.path(process_id)?;
+            Ok(self.outputs.get(&path.to_lowercase()).cloned().flatten())
+        }
+        fn set_output(&mut self, process_id: u32, endpoint_id: Option<&str>) -> Result<(), String> {
+            if self.fail_output {
+                return Err("unavailable".to_owned());
+            }
+            let path = self.path(process_id)?;
+            self.outputs
+                .insert(path.to_lowercase(), endpoint_id.map(str::to_owned));
+            Ok(())
+        }
+        fn processes(&mut self) -> Result<Vec<ProcessInfo>, String> {
+            Ok(self
+                .processes
+                .iter()
+                .map(|(id, parent_id, path)| ProcessInfo {
+                    id: *id,
+                    parent_id: *parent_id,
+                    name: file_name(path).to_owned(),
+                })
+                .collect())
+        }
+        fn executable_path(&mut self, process_id: u32) -> Result<String, String> {
+            self.path(process_id)
+        }
+    }
+
+    const GAME: &str = r"C:\Games\Game.exe";
+    const MOVIE: &str = r"C:\Games\movie.exe";
+
+    fn backend() -> FakeBackend {
+        FakeBackend {
+            default: "speakers".into(),
+            processes: vec![
+                (10, 1, GAME.into()),
+                (11, 10, MOVIE.into()),
+                (20, 1, r"C:\Other.exe".into()),
+            ],
+            ..FakeBackend::default()
+        }
+    }
+
+    fn target() -> Target {
+        Target {
+            process_id: 10,
+            endpoint_id: "display".into(),
+        }
+    }
+
+    fn output(isolation: &mut OutputIsolation<FakeBackend>, path: &str) -> Option<String> {
+        isolation
+            .backend
+            .outputs
+            .get(&path.to_lowercase())
+            .cloned()
+            .flatten()
+    }
+
+    #[test]
+    fn routes_the_game_tree_while_streaming_and_restores_afterwards() {
+        let mut errors = ErrorLog::default();
+        let mut fake = backend();
+        fake.outputs
+            .insert(MOVIE.to_lowercase(), Some("headphones".into()));
+        let mut isolation = OutputIsolation::load(fake, None, &mut errors);
+        let now = Instant::now();
+
+        isolation.update(Some(target()), now, &mut errors);
+        assert_eq!(isolation.backend.muted["display"], true);
+        assert_eq!(output(&mut isolation, GAME).as_deref(), Some("display"));
+        assert_eq!(output(&mut isolation, MOVIE).as_deref(), Some("display"));
+        assert_eq!(output(&mut isolation, r"C:\Other.exe"), None);
+        assert_eq!(isolation.journal.routes.len(), 2);
+
+        isolation.update(None, now + SCAN_INTERVAL, &mut errors);
+        assert_eq!(isolation.backend.muted["display"], false);
+        assert_eq!(output(&mut isolation, GAME), None);
+        assert_eq!(output(&mut isolation, MOVIE).as_deref(), Some("headphones"));
+        assert_eq!(isolation.journal, Journal::default());
+    }
+
+    #[test]
+    fn leaves_changes_the_user_made_during_the_stream() {
+        let mut errors = ErrorLog::default();
+        let mut isolation = OutputIsolation::load(backend(), None, &mut errors);
+        let now = Instant::now();
+        isolation.update(Some(target()), now, &mut errors);
+        isolation.backend.muted.insert("display".into(), false);
+        isolation
+            .backend
+            .outputs
+            .insert(GAME.to_lowercase(), Some("headphones".into()));
+
+        isolation.update(None, now, &mut errors);
+        assert_eq!(isolation.backend.muted["display"], false);
+        assert_eq!(output(&mut isolation, GAME).as_deref(), Some("headphones"));
+        assert_eq!(isolation.journal, Journal::default());
+    }
+
+    #[test]
+    fn keeps_an_already_muted_device_muted_and_refuses_the_default_output() {
+        let mut errors = ErrorLog::default();
+        let mut fake = backend();
+        fake.muted.insert("display".into(), true);
+        let mut isolation = OutputIsolation::load(fake, None, &mut errors);
+        let now = Instant::now();
+        isolation.update(Some(target()), now, &mut errors);
+        isolation.update(None, now, &mut errors);
+        assert_eq!(isolation.backend.muted["display"], true);
+
+        let default = Target {
+            process_id: 10,
+            endpoint_id: "SPEAKERS".into(),
+        };
+        isolation.update(Some(default.clone()), now, &mut errors);
+        assert!(isolation.active.is_none());
+        assert_eq!(isolation.failed, Some(default));
+        assert_eq!(output(&mut isolation, GAME), None);
+    }
+
+    #[test]
+    fn routes_of_exited_processes_are_restored_when_the_game_runs_again() {
+        let mut errors = ErrorLog::default();
+        let mut isolation = OutputIsolation::load(backend(), None, &mut errors);
+        let now = Instant::now();
+        isolation.update(Some(target()), now, &mut errors);
+        let game = isolation.backend.processes.remove(0);
+
+        isolation.update(None, now + SCAN_INTERVAL, &mut errors);
+        assert_eq!(isolation.journal.routes.len(), 1);
+        assert_eq!(output(&mut isolation, GAME).as_deref(), Some("display"));
+        assert_eq!(isolation.backend.muted["display"], false);
+
+        isolation.backend.processes.push((30, 1, game.2));
+        isolation.update(None, now + SCAN_INTERVAL * 2, &mut errors);
+        assert_eq!(output(&mut isolation, GAME), None);
+        assert_eq!(isolation.journal, Journal::default());
+    }
+
+    #[test]
+    fn journal_survives_a_crash_and_restores_the_device_on_load() {
+        let directory =
+            std::env::temp_dir().join(format!("primula-isolation-{}", uuid::Uuid::new_v4()));
+        let path = directory.join("audio-isolation.json");
+        let mut errors = ErrorLog::default();
+        let mut isolation = OutputIsolation::load(backend(), Some(path.clone()), &mut errors);
+        isolation.update(Some(target()), Instant::now(), &mut errors);
+        let crashed = std::mem::take(&mut isolation.backend);
+        assert!(path.is_file());
+
+        let mut recovered = OutputIsolation::load(crashed, Some(path.clone()), &mut errors);
+        assert_eq!(recovered.backend.muted["display"], false);
+        assert_eq!(recovered.journal.device, None);
+        assert_eq!(recovered.journal.routes.len(), 2);
+
+        recovered.update(None, Instant::now(), &mut errors);
+        assert_eq!(output(&mut recovered, GAME), None);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn failed_routing_is_not_retried_every_scan() {
+        let mut errors = ErrorLog::default();
+        let mut fake = backend();
+        fake.fail_output = true;
+        let mut isolation = OutputIsolation::load(fake, None, &mut errors);
+        let now = Instant::now();
+        isolation.update(Some(target()), now, &mut errors);
+        assert_eq!(isolation.active.as_ref().unwrap().routed.len(), 2);
+        isolation.backend.fail_output = false;
+        isolation.update(Some(target()), now + SCAN_INTERVAL, &mut errors);
+        assert_eq!(output(&mut isolation, GAME), None);
+    }
+}

@@ -571,9 +571,16 @@ impl Drop for RemoteProcess {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StreamedGame {
+    pub(crate) game_id: String,
+    /// The process owning the streamed window; audio is captured from its process tree.
+    pub(crate) process_id: u32,
+}
+
 #[derive(Default)]
 struct StreamingState {
-    game: Option<(uuid::Uuid, String)>,
+    game: Option<(uuid::Uuid, StreamedGame)>,
     ends: u64,
 }
 
@@ -593,10 +600,10 @@ impl StreamingGame {
     }
 
     /// Records a started stream unless it already ended after `ends_before` was read.
-    fn start(&self, instance: uuid::Uuid, game_id: &str, ends_before: u64) {
+    fn start(&self, instance: uuid::Uuid, game: StreamedGame, ends_before: u64) {
         let mut state = self.lock();
         if state.ends == ends_before {
-            state.game = Some((instance, game_id.to_owned()));
+            state.game = Some((instance, game));
         }
     }
 
@@ -612,11 +619,8 @@ impl StreamingGame {
         }
     }
 
-    pub(crate) fn game_id(&self) -> Option<String> {
-        self.lock()
-            .game
-            .as_ref()
-            .map(|(_, game_id)| game_id.clone())
+    pub(crate) fn game(&self) -> Option<StreamedGame> {
+        self.lock().game.as_ref().map(|(_, game)| game.clone())
     }
 }
 
@@ -776,10 +780,17 @@ impl RemoteSupervisor {
         if let Some(app) = app {
             Self::attach_client_handler(app, &mut child)?;
         }
-        if initial_stream.is_some()
+        if let Some((_, pid, _)) = initial_stream
             && let Some(game_id) = session.and_then(|(game_id, _)| game_id)
         {
-            self.streaming.start(child.instance, game_id, ends_before);
+            self.streaming.start(
+                child.instance,
+                StreamedGame {
+                    game_id: game_id.to_owned(),
+                    process_id: pid,
+                },
+                ends_before,
+            );
         }
         *process = Some(child);
         Ok(port)
@@ -945,7 +956,14 @@ impl RemoteSupervisor {
             .as_ref()
             .ok_or("Remote process is not running")?
             .instance;
-        self.streaming.start(instance, game_id, ends_before);
+        self.streaming.start(
+            instance,
+            StreamedGame {
+                game_id: game_id.to_owned(),
+                process_id: pid,
+            },
+            ends_before,
+        );
         Ok(())
     }
 
@@ -1628,8 +1646,8 @@ pub(crate) async fn revoke_remote_device(app: tauri::AppHandle, id: String) -> R
 }
 
 impl RemoteSupervisor {
-    pub(crate) fn streaming_game(&self) -> Option<String> {
-        self.streaming.game_id()
+    pub(crate) fn streaming_game(&self) -> Option<StreamedGame> {
+        self.streaming.game()
     }
 
     pub fn begin_pairing(&self) -> Result<PairingPin, String> {
@@ -2162,14 +2180,26 @@ mod tests {
         supervisor
             .start_stream_window(1, 2, "game-1", |_, _| Ok(()))
             .unwrap();
-        assert_eq!(supervisor.streaming_game().as_deref(), Some("game-1"));
+        assert_eq!(
+            supervisor
+                .streaming_game()
+                .map(|game| game.game_id)
+                .as_deref(),
+            Some("game-1")
+        );
         supervisor.stop_stream().unwrap();
         assert_eq!(supervisor.streaming_game(), None);
 
         supervisor
             .start_stream_window(1, 2, "game-2", |_, _| Ok(()))
             .unwrap();
-        assert_eq!(supervisor.streaming_game().as_deref(), Some("game-2"));
+        assert_eq!(
+            supervisor
+                .streaming_game()
+                .map(|game| game.game_id)
+                .as_deref(),
+            Some("game-2")
+        );
         // The remote side ended the stream on its own, e.g. because the window closed.
         assert_eq!(supervisor.status().unwrap().unwrap().game_id, None);
         assert_eq!(supervisor.streaming_game(), None);
@@ -2193,14 +2223,21 @@ mod tests {
 
         let ends = streaming.ends();
         streaming.end(first);
-        streaming.start(first, "ended-before-recorded", ends);
-        assert_eq!(streaming.game_id(), None);
+        let game = |game_id: &str| StreamedGame {
+            game_id: game_id.to_owned(),
+            process_id: 1,
+        };
+        streaming.start(first, game("ended-before-recorded"), ends);
+        assert_eq!(streaming.game(), None);
 
-        streaming.start(second, "game", streaming.ends());
+        streaming.start(second, game("game"), streaming.ends());
         streaming.end(first);
-        assert_eq!(streaming.game_id().as_deref(), Some("game"));
+        assert_eq!(
+            streaming.game().map(|game| game.game_id).as_deref(),
+            Some("game")
+        );
         streaming.end(second);
-        assert_eq!(streaming.game_id(), None);
+        assert_eq!(streaming.game(), None);
     }
 
     #[test]

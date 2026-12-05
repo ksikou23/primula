@@ -26,7 +26,7 @@ pub(crate) struct VolumeChange {
 }
 
 /// Collects the process and its descendants, matching what the stream captures.
-fn process_tree(root: u32, processes: &[ProcessInfo]) -> HashSet<u32> {
+pub(super) fn process_tree(root: u32, processes: &[ProcessInfo]) -> HashSet<u32> {
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     for process in processes {
         if process.id != process.parent_id {

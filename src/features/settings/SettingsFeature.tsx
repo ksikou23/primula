@@ -1,6 +1,7 @@
 import { AppearanceSettings } from "./appearance/AppearanceSettings";
 import { GeneralSettings } from "./general/GeneralSettings";
 import { GameLaunchSettings } from "./launch/GameLaunchSettings";
+import { RemoteAudioSettings } from "./remote/RemoteAudioSettings";
 import { RemoteSettings } from "./remote/RemoteSettings";
 import { Tabs, TabsIndicator, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Separator } from "@/components/ui/separator";
@@ -25,9 +26,18 @@ const settingsTabs = [
   {
     value: "remote",
     titleKey: "remoteAdmin.title",
-    Component: RemoteSettings,
+    Component: RemoteSettingsPage,
   },
 ] as const;
+
+function RemoteSettingsPage() {
+  return (
+    <div className="space-y-4">
+      <RemoteSettings />
+      <RemoteAudioSettings />
+    </div>
+  );
+}
 
 export function SettingsFeature() {
   const { t } = useTranslation();

@@ -26,8 +26,11 @@ use crate::windows::{
     ExecutablePathError, enumerate_windows, executable_path, foreground_process_id, processes,
 };
 
+mod isolation;
+mod output_policy;
 mod stream_volume;
 
+pub(crate) use output_policy::OutputDevice;
 pub(crate) use stream_volume::{StreamVolume, VolumeChange};
 
 const STREAM_VOLUME_TIMEOUT: Duration = Duration::from_secs(5);
@@ -53,6 +56,7 @@ enum AudioCommand {
         change: VolumeChange,
         reply: mpsc::Sender<Result<Option<StreamVolume>, String>>,
     },
+    OutputDevices(mpsc::Sender<Result<Vec<OutputDevice>, String>>),
 }
 
 pub(crate) struct AudioMonitor {
@@ -142,6 +146,25 @@ pub(crate) fn stream_volume(
         .map_err(|error| error.to_string())?
 }
 
+/// Lists active output devices for choosing the streamed game's dedicated output.
+#[tauri::command]
+pub(crate) async fn list_output_devices(
+    app: tauri::AppHandle,
+) -> Result<Vec<OutputDevice>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (reply, result) = mpsc::channel();
+        app.state::<AudioMonitor>()
+            .sender
+            .send(AudioCommand::OutputDevices(reply))
+            .map_err(|error| error.to_string())?;
+        result
+            .recv_timeout(STREAM_VOLUME_TIMEOUT)
+            .map_err(|error| error.to_string())?
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 pub(crate) fn acknowledge_review(
     app: &tauri::AppHandle,
     identifier: String,
@@ -192,6 +215,7 @@ fn run_worker(
             return;
         }
     };
+    let mut isolation = StreamIsolation::new(app.clone());
     let mut engine = AudioEngine::new(app);
     engine.recover();
     if let Err(error) = ready.send(Ok(())) {
@@ -202,6 +226,7 @@ fn run_worker(
     loop {
         match receiver.recv_timeout(POLL_INTERVAL) {
             Ok(AudioCommand::PrepareShutdown(reply)) => {
+                isolation.stop();
                 let result = engine.restore_all();
                 shutdown_prepared = result.is_ok();
                 engine.report_notices();
@@ -210,7 +235,10 @@ fn run_worker(
                 }
             }
             Ok(AudioCommand::Resume) => shutdown_prepared = false,
-            Ok(AudioCommand::Finish) => break,
+            Ok(AudioCommand::Finish) => {
+                isolation.stop();
+                break;
+            }
             Ok(AudioCommand::AcknowledgeReview {
                 identifier,
                 executable_path,
@@ -230,9 +258,18 @@ fn run_worker(
                     eprintln!("Failed to report stream volume result: {error:?}");
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) if !shutdown_prepared => engine.tick(),
+            Ok(AudioCommand::OutputDevices(reply)) => {
+                if let Err(error) = reply.send(output_policy::output_devices()) {
+                    eprintln!("Failed to report output devices: {error:?}");
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if !shutdown_prepared => {
+                isolation.tick();
+                engine.tick();
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
+                isolation.stop();
                 if let Err(error) = engine.restore_all() {
                     eprintln!("Failed to restore audio after monitor disconnect: {error}");
                 }
@@ -240,6 +277,64 @@ fn run_worker(
                 break;
             }
         }
+    }
+}
+
+/// Applies the remote audio isolation setting to the game being streamed.
+struct StreamIsolation {
+    app: tauri::AppHandle,
+    isolation: isolation::OutputIsolation<isolation::SystemBackend>,
+    device_id: Option<String>,
+    next_config_refresh: Instant,
+    errors: ErrorLog,
+}
+
+impl StreamIsolation {
+    fn new(app: tauri::AppHandle) -> Self {
+        let mut errors = ErrorLog::default();
+        let path = app
+            .path()
+            .app_data_dir()
+            .map(|directory| directory.join("audio-isolation.json"))
+            .map_err(|error| errors.log("locate-audio-isolation-journal", error))
+            .ok();
+        let isolation = isolation::OutputIsolation::load(
+            isolation::SystemBackend::default(),
+            path,
+            &mut errors,
+        );
+        Self {
+            app,
+            isolation,
+            device_id: None,
+            next_config_refresh: Instant::now(),
+            errors,
+        }
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        if now >= self.next_config_refresh {
+            self.next_config_refresh = now + CONFIG_REFRESH_INTERVAL;
+            match self.app.state::<SettingsState>().get() {
+                Ok(settings) => {
+                    self.device_id = settings.remote_audio.isolation_device().map(str::to_owned)
+                }
+                Err(error) => self.errors.log("read-remote-audio-settings", error),
+            }
+        }
+        let target = self.device_id.as_ref().and_then(|endpoint_id| {
+            let game = self.app.try_state::<RemoteSupervisor>()?.streaming_game()?;
+            Some(isolation::Target {
+                process_id: game.process_id,
+                endpoint_id: endpoint_id.clone(),
+            })
+        });
+        self.isolation.update(target, now, &mut self.errors);
+    }
+
+    fn stop(&mut self) {
+        self.isolation.stop(&mut self.errors);
     }
 }
 
@@ -1751,6 +1846,7 @@ impl AudioEngine {
             self.app
                 .try_state::<RemoteSupervisor>()
                 .and_then(|supervisor| supervisor.streaming_game())
+                .map(|game| game.game_id)
         } else {
             None
         };

@@ -222,6 +222,31 @@ pub(crate) struct RemoteSettings {
     pub(crate) origin: String,
 }
 
+/// Keeps the streamed game silent on the PC by routing it to a dedicated, muted output.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct RemoteAudioSettings {
+    pub(crate) isolate: bool,
+    pub(crate) device_id: Option<String>,
+}
+
+impl RemoteAudioSettings {
+    fn validate(&self) -> Result<(), String> {
+        match &self.device_id {
+            Some(id) if id.trim().is_empty() || id.contains('\0') => {
+                Err("invalid_device_id".to_owned())
+            }
+            None if self.isolate => Err("missing_device_id".to_owned()),
+            _ => Ok(()),
+        }
+    }
+
+    /// The output to isolate streamed games on, when isolation is on.
+    pub(crate) fn isolation_device(&self) -> Option<&str> {
+        self.device_id.as_deref().filter(|_| self.isolate)
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AppSettings {
@@ -235,6 +260,8 @@ pub(crate) struct AppSettings {
     pub(crate) remote_port: NonZeroU16,
     #[serde(default)]
     pub(crate) remote: RemoteSettings,
+    #[serde(default)]
+    pub(crate) remote_audio: RemoteAudioSettings,
     ui: UiSettings,
 }
 
@@ -247,6 +274,7 @@ impl Default for AppSettings {
             sandboxie: SandboxieSettings::default(),
             remote_port: default_remote_port(),
             remote: RemoteSettings::default(),
+            remote_audio: RemoteAudioSettings::default(),
             ui: UiSettings::default(),
         }
     }
@@ -509,6 +537,25 @@ pub(crate) fn set_background_mute_settings(
     settings.validate()?;
     state.update(|current| {
         current.background_mute = settings;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub(crate) fn get_remote_audio_settings(
+    state: State<'_, SettingsState>,
+) -> Result<RemoteAudioSettings, String> {
+    Ok(state.get()?.remote_audio)
+}
+
+#[tauri::command]
+pub(crate) fn set_remote_audio_settings(
+    state: State<'_, SettingsState>,
+    settings: RemoteAudioSettings,
+) -> Result<(), String> {
+    settings.validate()?;
+    state.update(|current| {
+        current.remote_audio = settings;
         Ok(())
     })
 }
@@ -884,6 +931,34 @@ mod tests {
             .validate(),
             Err("invalid_delay_seconds".to_owned())
         );
+    }
+
+    #[test]
+    fn remote_audio_settings_require_a_device_when_isolating() {
+        let settings = |isolate, device_id: Option<&str>| RemoteAudioSettings {
+            isolate,
+            device_id: device_id.map(str::to_owned),
+        };
+        assert!(settings(false, None).validate().is_ok());
+        assert_eq!(settings(false, None).isolation_device(), None);
+        assert_eq!(settings(false, Some("display")).isolation_device(), None);
+        assert_eq!(
+            settings(true, None).validate(),
+            Err("missing_device_id".to_owned())
+        );
+        assert_eq!(
+            settings(true, Some(" ")).validate(),
+            Err("invalid_device_id".to_owned())
+        );
+        assert_eq!(
+            settings(true, Some("display")).isolation_device(),
+            Some("display")
+        );
+
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("remoteAudio");
+        let loaded: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.remote_audio, RemoteAudioSettings::default());
     }
 
     #[test]
