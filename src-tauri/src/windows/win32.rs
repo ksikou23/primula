@@ -1,8 +1,8 @@
 use super::{ExecutablePathError, WindowInfo};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, GetLastError, HWND, LPARAM, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    ERROR_ACCESS_DENIED, ERROR_GEN_FAILURE, ERROR_INVALID_PARAMETER, GetLastError, HWND, LPARAM,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
@@ -163,6 +163,9 @@ fn path_error(error: u32) -> ExecutablePathError {
     match error {
         ERROR_ACCESS_DENIED => ExecutablePathError::AccessDenied,
         ERROR_INVALID_PARAMETER => ExecutablePathError::ProcessUnavailable,
+        // A process whose threads have all exited but that is still referenced by an open handle
+        // has no image left to query.
+        ERROR_GEN_FAILURE => ExecutablePathError::ProcessUnavailable,
         _ => ExecutablePathError::Unknown,
     }
 }
