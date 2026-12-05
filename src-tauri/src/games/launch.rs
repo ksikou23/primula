@@ -6,17 +6,19 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tauri::Manager;
-use windows_sys::Win32::Foundation::{ERROR_CANCELLED, GetLastError, HWND};
+use windows_sys::Win32::Foundation::{ERROR_CANCELLED, GetLastError, HWND, LPARAM, RECT};
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDNEXT, GW_OWNER, GetClassNameW, GetForegroundWindow, GetLastActivePopup, GetTopWindow,
-    GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL,
-    SetForegroundWindow, ShowWindowAsync,
+    EnumWindows, GA_ROOTOWNER, GW_HWNDNEXT, GW_OWNER, GWL_STYLE, GetAncestor, GetClassNameW,
+    GetForegroundWindow, GetLastActivePopup, GetTopWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL,
+    SetForegroundWindow, ShowWindowAsync, WS_CAPTION, WS_CHILD,
 };
+use windows_sys::core::BOOL;
 
 use super::{ExecutableIndex, Game, launcher_storage, running, storage};
 use crate::windows::{
@@ -341,7 +343,8 @@ pub(crate) fn focus_remote_window(window_id: usize, pid: u32) -> Result<(), Stri
     if unsafe { GetWindowThreadProcessId(game, &mut actual_pid) } == 0 || actual_pid != pid {
         return Err("focus_error".to_owned());
     }
-    let popup = unsafe { GetLastActivePopup(game) };
+    // A Delphi modal form is owned by the application window that owns the game, not the game.
+    let popup = unsafe { GetLastActivePopup(GetAncestor(game, GA_ROOTOWNER)) };
     let hwnd = remote_focus_target(game, popup, pid)?;
     focus_window(hwnd)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
@@ -434,6 +437,11 @@ fn capture_window(window_id: usize, pid: u32) -> Result<usize, String> {
             return Err("window_not_found".to_owned());
         }
         if String::from_utf16_lossy(&class[..length as usize]) != "#32770" {
+            if unsafe { IsWindowEnabled(hwnd) } != 0
+                && let Some(form) = disabled_sibling_form(hwnd, pid)
+            {
+                return Ok(form as usize);
+            }
             return Ok(hwnd as usize);
         }
         let owner = unsafe { GetWindow(hwnd, GW_OWNER) };
@@ -454,6 +462,73 @@ fn capture_window(window_id: usize, pid: u32) -> Result<usize, String> {
         hwnd = owner;
     }
     Err("window_not_found".to_owned())
+}
+
+struct SiblingSearch {
+    owner: HWND,
+    form: HWND,
+    pid: u32,
+    matches: Vec<HWND>,
+}
+
+unsafe extern "system" fn inspect_sibling(hwnd: HWND, data: LPARAM) -> BOOL {
+    let search = unsafe { &mut *(data as *mut SiblingSearch) };
+    let mut pid = 0;
+    if hwnd != search.form
+        && unsafe { GetWindow(hwnd, GW_OWNER) } == search.owner
+        && unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } != 0
+        && pid == search.pid
+        && unsafe { IsWindowVisible(hwnd) } != 0
+        && unsafe { IsIconic(hwnd) } == 0
+        && unsafe { IsWindowEnabled(hwnd) } == 0
+        && has_area(hwnd)
+    {
+        search.matches.push(hwnd);
+    }
+    1
+}
+
+fn has_area(hwnd: HWND) -> bool {
+    let mut rect = RECT::default();
+    let measured = unsafe { GetWindowRect(hwnd, &mut rect) } != 0;
+    measured && rect.right > rect.left && rect.bottom > rect.top
+}
+
+/// Delphi's VCL owns the main form and its modal forms by a zero-sized application window, so a
+/// modal form is a sibling of the main form, which is disabled while the modal form is shown.
+fn disabled_sibling_form(form: HWND, pid: u32) -> Option<HWND> {
+    let style = unsafe { GetWindowLongPtrW(form, GWL_STYLE) } as u32;
+    if style & WS_CAPTION != WS_CAPTION || style & WS_CHILD != 0 {
+        return None;
+    }
+    let owner = unsafe { GetWindow(form, GW_OWNER) };
+    let mut owner_pid = 0;
+    if owner.is_null()
+        || unsafe { GetWindowThreadProcessId(owner, &mut owner_pid) } == 0
+        || owner_pid != pid
+        || has_area(owner)
+    {
+        return None;
+    }
+    let mut search = SiblingSearch {
+        owner,
+        form,
+        pid,
+        matches: Vec::new(),
+    };
+    let enumerated = unsafe {
+        EnumWindows(
+            Some(inspect_sibling),
+            &mut search as *mut SiblingSearch as LPARAM,
+        )
+    };
+    if enumerated == 0 {
+        return None;
+    }
+    match search.matches.as_slice() {
+        [main] => Some(*main),
+        _ => None,
+    }
 }
 
 fn game_window(app: &tauri::AppHandle, game: &Game) -> Result<Option<(usize, u32)>, String> {
@@ -636,6 +711,80 @@ mod tests {
             nested.0
         );
         assert!(capture_window(nested.0 as usize, 0).is_err());
+    }
+
+    #[test]
+    fn remote_capture_uses_disabled_main_form_of_delphi_modal_form() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+            WS_VISIBLE,
+        };
+
+        struct TestWindow(HWND);
+        impl Drop for TestWindow {
+            fn drop(&mut self) {
+                unsafe {
+                    DestroyWindow(self.0);
+                }
+            }
+        }
+        fn create(style: u32, size: i32, owner: HWND) -> TestWindow {
+            let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    class.as_ptr(),
+                    class.as_ptr(),
+                    style | WS_POPUP | WS_VISIBLE,
+                    -30000,
+                    -30000,
+                    size,
+                    size,
+                    owner,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            TestWindow(hwnd)
+        }
+
+        // Delphi's VCL owns the main form and its modal forms by a zero-sized application window.
+        let pid = std::process::id();
+        let application = create(0, 0, std::ptr::null_mut());
+        let game = create(WS_CAPTION, 300, application.0);
+        let dialog = create(WS_CAPTION, 200, application.0);
+        let popup = create(0, 200, application.0);
+        assert_eq!(
+            capture_window(dialog.0 as usize, pid).unwrap(),
+            dialog.0 as usize
+        );
+        unsafe {
+            EnableWindow(game.0, 0);
+            EnableWindow(application.0, 0);
+        }
+        assert_eq!(
+            capture_window(dialog.0 as usize, pid).unwrap(),
+            game.0 as usize
+        );
+        assert_eq!(
+            remote_focus_target(game.0, dialog.0, pid).unwrap(),
+            dialog.0
+        );
+        assert_eq!(
+            capture_window(popup.0 as usize, pid).unwrap(),
+            popup.0 as usize
+        );
+        let other = create(WS_CAPTION, 300, application.0);
+        unsafe {
+            EnableWindow(other.0, 0);
+        }
+        assert_eq!(
+            capture_window(dialog.0 as usize, pid).unwrap(),
+            dialog.0 as usize
+        );
     }
 
     fn window(id: usize, last_active: Option<u64>) -> WindowInfo {
