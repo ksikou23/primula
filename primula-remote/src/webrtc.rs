@@ -362,6 +362,7 @@ struct Stream {
     keyframe_rx: mpsc::Receiver<Result<gst::Pad, String>>,
     capture_progress: Option<Arc<Mutex<CaptureProgress>>>,
     unavailable_since: Option<Instant>,
+    video_suspended: bool,
     stopped: bool,
 }
 
@@ -514,6 +515,7 @@ impl Stream {
             keyframe_rx,
             capture_progress,
             unavailable_since: None,
+            video_suspended: false,
             stopped: false,
         })
     }
@@ -534,6 +536,32 @@ impl Stream {
             return capture::window_closed(hwnd, pid);
         }
         false
+    }
+
+    /// A minimized window has an empty client area, which makes the capture source renegotiate
+    /// invalid caps repeatedly, so the source is stopped until the window is restored.
+    #[cfg(windows)]
+    fn suspend_video_while_minimized(&mut self, hwnd: usize) -> Result<(), Box<dyn Error>> {
+        let minimized = capture::window_minimized(hwnd);
+        if minimized == self.video_suspended {
+            return Ok(());
+        }
+        let source = self
+            .pipeline
+            .0
+            .by_name("video_source")
+            .ok_or("Video capture source missing")?;
+        if minimized {
+            source
+                .set_state(gst::State::Null)
+                .map_err(|error| format!("Failed to suspend video capture: {error}"))?;
+        } else {
+            source
+                .sync_state_with_parent()
+                .map_err(|error| format!("Failed to resume video capture: {error}"))?;
+        }
+        self.video_suspended = minimized;
+        Ok(())
     }
 
     fn check(&mut self) -> Result<(), Box<dyn Error>> {
@@ -565,7 +593,7 @@ impl Stream {
             if self.window_closed() {
                 return Err(Box::new(WindowClosed));
             }
-            if let Err(error) = capture::validate_window(hwnd, pid) {
+            if let Err(error) = capture::validate_window_shown(hwnd, pid) {
                 if self.window_closed() {
                     return Err(Box::new(WindowClosed));
                 }
@@ -576,8 +604,12 @@ impl Stream {
                 return Err(error);
             }
             self.unavailable_since = None;
+            #[cfg(windows)]
+            self.suspend_video_while_minimized(hwnd)?;
         }
-        if let Some(progress) = &self.capture_progress {
+        if self.video_suspended {
+            // No frames arrive while suspended, so a pending resize must not trigger recovery.
+        } else if let Some(progress) = &self.capture_progress {
             let should_recover = progress
                 .lock()
                 .map_err(|error| format!("Failed to monitor video capture: {error}"))?
@@ -1226,8 +1258,8 @@ mod tests {
     #[test]
     fn closed_window_ends_stream_without_reporting_a_failure() {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow,
-            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+            CreateWindowExW, DestroyWindow, SW_HIDE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
+            ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
         };
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
         let title: Vec<u16> = "Primula stream test\0".encode_utf16().collect();
@@ -1265,6 +1297,17 @@ mod tests {
         unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
         manager.check().unwrap();
         assert!(manager.stream.as_ref().unwrap().unavailable_since.is_none());
+        unsafe { ShowWindow(hwnd, SW_SHOWMINNOACTIVE) };
+        manager.check().unwrap();
+        assert!(manager.stream.as_ref().unwrap().unavailable_since.is_none());
+        assert!(manager.stream.as_ref().unwrap().video_suspended);
+        assert_eq!(upstream.status().unwrap(), (true, None));
+        unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        manager.check().unwrap();
+        let stream = manager.stream.as_ref().unwrap();
+        assert!(!stream.video_suspended);
+        let source = stream.pipeline.0.by_name("video_source").unwrap();
+        assert_eq!(source.current_state(), gst::State::Playing);
         unsafe { ShowWindow(hwnd, SW_HIDE) };
         manager.check().unwrap();
         manager.stream.as_mut().unwrap().unavailable_since =

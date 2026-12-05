@@ -62,10 +62,11 @@ pub(crate) fn window_closed(hwnd: usize, pid: u32) -> bool {
     }
 }
 
+/// Accepts minimized windows, which stop delivering frames until restored but keep the capture.
 #[cfg(windows)]
-pub(crate) fn validate_window(hwnd: usize, pid: u32) -> Result<(), Box<dyn Error>> {
+pub(crate) fn validate_window_shown(hwnd: usize, pid: u32) -> Result<(), Box<dyn Error>> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+        GetWindowThreadProcessId, IsWindow, IsWindowVisible,
     };
     let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
     let mut actual_pid = 0;
@@ -73,17 +74,35 @@ pub(crate) fn validate_window(hwnd: usize, pid: u32) -> Result<(), Box<dyn Error
     unsafe {
         if IsWindow(hwnd) == 0
             || IsWindowVisible(hwnd) == 0
-            || IsIconic(hwnd) != 0
             || GetWindowThreadProcessId(hwnd, &mut actual_pid) == 0
             || actual_pid != pid
         {
             return Err(
-                "The selected window is unavailable, minimized, or has a different process ID"
-                    .into(),
+                "The selected window is unavailable, hidden, or has a different process ID".into(),
             );
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn window_minimized(hwnd: usize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+    unsafe { IsIconic(hwnd as windows_sys::Win32::Foundation::HWND) != 0 }
+}
+
+#[cfg(windows)]
+pub(crate) fn validate_window(hwnd: usize, pid: u32) -> Result<(), Box<dyn Error>> {
+    validate_window_shown(hwnd, pid)?;
+    if window_minimized(hwnd) {
+        return Err("The selected window is minimized".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn validate_window_shown(_hwnd: usize, _pid: u32) -> Result<(), Box<dyn Error>> {
+    Err("Window capture is only supported on Windows".into())
 }
 
 #[cfg(not(windows))]
