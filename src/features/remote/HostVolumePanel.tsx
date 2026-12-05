@@ -1,17 +1,27 @@
 import { useEffect, useRef, useState } from "react";
-import { RotateCcw, Volume2, VolumeX, X } from "lucide-react";
+import { RotateCcw, Speaker, Volume2, VolumeX, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 export type HostVolume = { percent: number; muted: boolean };
+/** Whether the game is routed to the PC's muted dedicated output for this stream; `error` says why it is not. */
+export type Isolation = { enabled: boolean; deviceConfigured: boolean; active: boolean; error: string | null };
 /** `volume` is the game's own volume; `capture` is the remote service's capture volume, which only affects the stream. */
-export type VolumeState = { volume: HostVolume | null; capture: HostVolume | null; captureName: string | null };
+export type VolumeState = {
+  volume: HostVolume | null;
+  capture: HostVolume | null;
+  captureName: string | null;
+  isolation: Isolation;
+};
 /** A lowered capture volume and the executable name the PC's volume mixer shows it under. */
 export type CaptureNotice = { capture: HostVolume; name: string | null };
+/** Problems found on connecting that silence the stream or leave the game audible on the PC. */
+export type VolumeNotice = { capture: CaptureNotice | null; isolationError: string | null };
 type VolumeChange = { percent?: number; muted?: boolean };
 type RemoteRequest = (path: string, body: object) => Promise<unknown>;
 
 const SEND_INTERVAL_MS = 150;
 const knownErrors = new Set(["not_viewing", "game_not_running", "volume_unavailable", "unknown_outcome"]);
+const isolationErrors = new Set(["no_device", "default_device", "device_unavailable", "routing_unavailable"]);
 
 function parseHostVolume(volume: unknown): HostVolume | null {
   if (volume === null) return null;
@@ -28,6 +38,29 @@ function parseHostVolume(volume: unknown): HostVolume | null {
   throw new Error("Invalid volume response");
 }
 
+function parseIsolation(isolation: unknown): Isolation {
+  if (
+    isolation &&
+    typeof isolation === "object" &&
+    "enabled" in isolation &&
+    typeof isolation.enabled === "boolean" &&
+    "deviceConfigured" in isolation &&
+    typeof isolation.deviceConfigured === "boolean" &&
+    "active" in isolation &&
+    typeof isolation.active === "boolean" &&
+    "error" in isolation &&
+    (isolation.error === null || typeof isolation.error === "string")
+  ) {
+    return {
+      enabled: isolation.enabled,
+      deviceConfigured: isolation.deviceConfigured,
+      active: isolation.active,
+      error: isolation.error,
+    };
+  }
+  throw new Error("Invalid volume response");
+}
+
 export function parseVolumeState(value: unknown): VolumeState {
   if (
     !value ||
@@ -35,6 +68,7 @@ export function parseVolumeState(value: unknown): VolumeState {
     !("volume" in value) ||
     !("capture" in value) ||
     !("captureName" in value) ||
+    !("isolation" in value) ||
     (value.captureName !== null && typeof value.captureName !== "string")
   ) {
     throw new Error("Invalid volume response");
@@ -43,11 +77,61 @@ export function parseVolumeState(value: unknown): VolumeState {
     volume: parseHostVolume(value.volume),
     capture: parseHostVolume(value.capture),
     captureName: value.captureName,
+    isolation: parseIsolation(value.isolation),
   };
 }
 
 export function captureNotice(state: VolumeState): CaptureNotice | null {
   return captureVolumeChanged(state.capture) ? { capture: state.capture, name: state.captureName } : null;
+}
+
+export function volumeNotice(state: VolumeState): VolumeNotice | null {
+  const capture = captureNotice(state);
+  const isolationError = state.isolation.enabled ? state.isolation.error : null;
+  return capture || isolationError ? { capture, isolationError } : null;
+}
+
+function isolationErrorKey(error: string) {
+  return `remote.hostVolume.isolationErrors.${isolationErrors.has(error) ? error : "failed"}`;
+}
+
+/** Shows the problems found on connecting: a lowered capture volume and audio isolation that failed. */
+export function VolumeNotices({
+  notice,
+  request,
+  onChange,
+  onClose,
+}: {
+  notice: VolumeNotice;
+  request: RemoteRequest;
+  onChange: (notice: VolumeNotice | null) => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {notice.isolationError && (
+        <div className="remote-capture-notice" role="status">
+          <p className="remote-volume-note">{t(isolationErrorKey(notice.isolationError))}</p>
+          {!notice.capture && (
+            <div className="remote-volume-row remote-volume-actions">
+              <button type="button" onClick={onClose}>
+                {t("remote.hostVolume.dismissIsolation")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {notice.capture && (
+        <CaptureVolumeNotice
+          notice={notice.capture}
+          request={request}
+          onReset={(state) => onChange(volumeNotice(state))}
+          onClose={onClose}
+        />
+      )}
+    </>
+  );
 }
 
 export function captureVolumeChanged(capture: HostVolume | null): capture is HostVolume {
@@ -116,6 +200,8 @@ export function CaptureVolumeNotice({
 export function HostVolumePanel({ request, onClose }: { request: RemoteRequest; onClose: () => void }) {
   const { t } = useTranslation();
   const [volume, setVolume] = useState<HostVolume | null | undefined>(undefined);
+  const [isolation, setIsolation] = useState<Isolation | null>(null);
+  const [isolating, setIsolating] = useState(false);
   const [notice, setNotice] = useState<CaptureNotice | null>(null);
   const [draft, setDraft] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -139,10 +225,28 @@ export function HostVolumePanel({ request, onClose }: { request: RemoteRequest; 
     try {
       const result = parseVolumeState(await requestRef.current("/api/game/volume", {}));
       if (!mounted.current) return;
-      setVolume(result.volume);
-      setNotice(captureNotice(result));
+      apply(result);
     } catch (reason) {
       if (mounted.current) fail(reason);
+    }
+  }
+
+  function apply(state: VolumeState) {
+    setVolume(state.volume);
+    setIsolation(state.isolation);
+    setNotice(captureNotice(state));
+  }
+
+  async function toggleIsolation(enabled: boolean) {
+    setIsolating(true);
+    setError(null);
+    try {
+      const result = parseVolumeState(await requestRef.current("/api/game/isolation/set", { enabled }));
+      if (mounted.current) apply(result);
+    } catch (reason) {
+      if (mounted.current) fail(reason);
+    } finally {
+      if (mounted.current) setIsolating(false);
     }
   }
 
@@ -162,8 +266,7 @@ export function HostVolumePanel({ request, onClose }: { request: RemoteRequest; 
       );
       if (!mounted.current) return;
       setError(null);
-      setVolume(result.volume);
-      setNotice(captureNotice(result));
+      apply(result);
       if (!queued.current) setDraft((current) => (current === result.volume?.percent ? null : current));
     } catch (reason) {
       if (!mounted.current) return;
@@ -285,21 +388,38 @@ export function HostVolumePanel({ request, onClose }: { request: RemoteRequest; 
           {t("remote.hostVolume.refresh")}
         </button>
       </div>
+      <div className="remote-volume-isolation">
+        <div className="remote-volume-row">
+          <button
+            type="button"
+            className={isolation?.enabled ? "remote-stream-active" : undefined}
+            aria-pressed={isolation?.enabled ?? false}
+            disabled={isolating || !isolation || (!isolation.enabled && !isolation.deviceConfigured)}
+            onClick={() => isolation && void toggleIsolation(!isolation.enabled)}
+          >
+            <Speaker aria-hidden="true" />
+            <span>{t("remote.hostVolume.isolate")}</span>
+          </button>
+        </div>
+        <p className="remote-volume-note">{t("remote.hostVolume.isolateDescription")}</p>
+        {isolation && !isolation.deviceConfigured && !isolation.enabled && (
+          <p className="remote-volume-note">{t("remote.hostVolume.isolateNoDevice")}</p>
+        )}
+        {isolation?.enabled && isolation.active && (
+          <p className="remote-volume-note">{t("remote.hostVolume.isolateActive")}</p>
+        )}
+        {isolation?.enabled && isolation.error && (
+          <p role="alert" className="remote-volume-note">
+            {t(isolationErrorKey(isolation.error))}
+          </p>
+        )}
+      </div>
       {error && (
         <p role="alert" className="remote-volume-note">
           {t(`remote.hostVolume.errors.${error}`)}
         </p>
       )}
-      {notice && (
-        <CaptureVolumeNotice
-          notice={notice}
-          request={request}
-          onReset={(state) => {
-            setVolume(state.volume);
-            setNotice(captureNotice(state));
-          }}
-        />
-      )}
+      {notice && <CaptureVolumeNotice notice={notice} request={request} onReset={apply} />}
     </section>
   );
 }

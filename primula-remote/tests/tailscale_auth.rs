@@ -353,6 +353,7 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
         ("/api/game/volume", "{}"),
         ("/api/game/volume/set", r#"{"percent":50,"muted":false}"#),
         ("/api/game/volume/capture/reset", "{}"),
+        ("/api/game/isolation/set", r#"{"enabled":true}"#),
     ] {
         assert_eq!(
             request(server.port, path, &trusted_headers(), body).status,
@@ -540,6 +541,7 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
         ("/api/game/volume", "{}"),
         ("/api/game/volume/set", r#"{"percent":50,"muted":null}"#),
         ("/api/game/volume/capture/reset", "{}"),
+        ("/api/game/isolation/set", r#"{"enabled":false}"#),
     ] {
         let response = send(path, body).join().unwrap();
         assert_eq!(response.status, 409);

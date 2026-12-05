@@ -12,11 +12,11 @@ import {
 } from "./remoteConnection";
 import { RemoteInputController, type PointerInput, type Position } from "./remoteInput";
 import {
-  CaptureVolumeNotice,
   HostVolumePanel,
-  captureNotice as findCaptureNotice,
+  volumeNotice as findVolumeNotice,
+  VolumeNotices,
   parseVolumeState,
-  type CaptureNotice,
+  type VolumeNotice,
 } from "./HostVolumePanel";
 import { RemoteGames } from "./RemoteGames";
 import {
@@ -251,7 +251,7 @@ export function RemoteApp() {
   const [gameExitTarget, setGameExitTarget] = useState<{ targetId: string; title: string | null } | null>(null);
   const [textInputOpen, setTextInputOpen] = useState(false);
   const [hostVolumeOpen, setHostVolumeOpen] = useState(false);
-  const [captureNotice, setCaptureNotice] = useState<CaptureNotice | null>(null);
+  const [captureNotice, setCaptureNotice] = useState<VolumeNotice | null>(null);
   const [textInput, setTextInput] = useState("");
   const [keyboardFrame, setKeyboardFrame] = useState<{
     top: number;
@@ -596,23 +596,24 @@ export function RemoteApp() {
     if (!connected || screen !== "stream") setHostVolumeOpen(false);
   }, [connected, screen]);
 
-  const captureNoticeView = (notice: CaptureNotice) => (
-    <CaptureVolumeNotice
+  const captureNoticeView = (notice: VolumeNotice) => (
+    <VolumeNotices
       notice={notice}
       request={remoteActionRequest}
-      onReset={(state) => setCaptureNotice(findCaptureNotice(state))}
+      onChange={setCaptureNotice}
       onClose={() => setCaptureNotice(null)}
     />
   );
 
   // A capture volume lowered in the PC's mixer is remembered by Windows and silences every later stream.
+  // Audio isolation that failed leaves the game audible on the PC, which the remote side cannot notice by ear.
   useEffect(() => {
     setCaptureNotice(null);
     if (!connected) return;
     let cancelled = false;
     remoteActionRequest("/api/game/volume", {})
       .then((value) => {
-        if (!cancelled) setCaptureNotice(findCaptureNotice(parseVolumeState(value)));
+        if (!cancelled) setCaptureNotice(findVolumeNotice(parseVolumeState(value)));
       })
       .catch((reason: unknown) => {
         if (!cancelled) console.error("Failed to check the stream capture volume:", reason);

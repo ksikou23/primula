@@ -135,6 +135,9 @@ enum ClientAction {
         muted: Option<bool>,
     },
     ResetCaptureVolume {},
+    SetGameIsolation {
+        enabled: bool,
+    },
 }
 
 #[derive(Deserialize)]
@@ -1286,9 +1289,13 @@ fn run_client_action(
             let title = crate::games::remote_game_title(app, &game_id)?;
             Ok(serde_json::json!({ "targetId": target_id.to_string(), "title": title }))
         }
-        ClientAction::GameVolume {} => {
-            game_volume(app, supervisor.stream_processes(instance)?, None, None)
-        }
+        ClientAction::GameVolume {} => game_volume(
+            app,
+            supervisor.stream_processes(instance)?,
+            None,
+            None,
+            None,
+        ),
         ClientAction::ResetCaptureVolume {} => game_volume(
             app,
             supervisor.stream_processes(instance)?,
@@ -1297,6 +1304,14 @@ fn run_client_action(
                 percent: Some(100),
                 muted: Some(false),
             }),
+            None,
+        ),
+        ClientAction::SetGameIsolation { enabled } => game_volume(
+            app,
+            supervisor.stream_processes(instance)?,
+            None,
+            None,
+            Some(enabled),
         ),
         ClientAction::SetGameVolume { percent, muted } => {
             if percent.is_some_and(|percent| percent > 100)
@@ -1308,6 +1323,7 @@ fn run_client_action(
                 app,
                 supervisor.stream_processes(instance)?,
                 Some(crate::audio::VolumeChange { percent, muted }),
+                None,
                 None,
             )
         }
@@ -1331,14 +1347,20 @@ fn run_client_action(
     }
 }
 
-/// Reads or changes the game's volume and the remote service's capture volume.
+/// Reads or changes the game's volume, the remote service's capture volume, and whether the game is kept off the PC.
 /// The capture session's volume applies only to the stream, so a lowered value silences the remote side alone.
 fn game_volume(
     app: &tauri::AppHandle,
     (game_process_id, remote_process_id): (u32, u32),
     game_change: Option<crate::audio::VolumeChange>,
     capture_change: Option<crate::audio::VolumeChange>,
+    isolation_change: Option<bool>,
 ) -> Result<serde_json::Value, String> {
+    let isolation = crate::audio::stream_isolation(app, game_process_id, isolation_change)
+        .map_err(|error| {
+            eprintln!("Failed to control remote game audio isolation: {error}");
+            "volume_unavailable".to_owned()
+        })?;
     let control = |process_id, change: Option<crate::audio::VolumeChange>| {
         crate::audio::stream_volume(app, process_id, change.unwrap_or_default()).map_err(|error| {
             if error == "invalid_volume" {
@@ -1358,7 +1380,12 @@ fn game_volume(
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
         });
-    Ok(serde_json::json!({ "volume": volume, "capture": capture, "captureName": capture_name }))
+    Ok(serde_json::json!({
+        "volume": volume,
+        "capture": capture,
+        "captureName": capture_name,
+        "isolation": isolation,
+    }))
 }
 
 fn bundled_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf), String> {
@@ -2120,6 +2147,7 @@ mod tests {
                 ClientAction::GameVolume {} => (None, None, true),
                 ClientAction::SetGameVolume { percent, muted } => (percent, muted, false),
                 ClientAction::ResetCaptureVolume {} => (Some(100), Some(false), true),
+                ClientAction::SetGameIsolation { enabled } => (None, Some(enabled), false),
                 _ => panic!("unexpected action"),
             })
         };
@@ -2137,6 +2165,11 @@ mod tests {
             parse(serde_json::json!({ "action": "reset_capture_volume" })).unwrap(),
             (Some(100), Some(false), true)
         );
+        assert_eq!(
+            parse(serde_json::json!({ "action": "set_game_isolation", "enabled": false })).unwrap(),
+            (None, Some(false), false)
+        );
+        assert!(parse(serde_json::json!({ "action": "set_game_isolation" })).is_err());
     }
 
     #[test]

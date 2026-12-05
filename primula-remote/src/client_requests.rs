@@ -46,6 +46,9 @@ pub(crate) enum ClientAction {
         muted: Option<bool>,
     },
     ResetCaptureVolume {},
+    SetGameIsolation {
+        enabled: bool,
+    },
 }
 
 #[derive(Serialize)]

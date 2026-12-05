@@ -21,7 +21,7 @@ use crate::audio_notices::AudioNotices;
 use crate::games::audio_restore_storage::{AudioRestoreJournal, AudioRestoreRecord};
 use crate::games::{self, BackgroundMuteGame, ExecutableIndex};
 use crate::remote_process::RemoteSupervisor;
-use crate::settings::SettingsState;
+use crate::settings::{RemoteAudioSettings, SettingsState};
 use crate::windows::{
     ExecutablePathError, enumerate_windows, executable_path, foreground_process_id, processes,
 };
@@ -30,6 +30,7 @@ mod isolation;
 mod output_policy;
 mod stream_volume;
 
+pub(crate) use isolation::IsolationError;
 pub(crate) use output_policy::OutputDevice;
 pub(crate) use stream_volume::{StreamVolume, VolumeChange};
 
@@ -57,6 +58,11 @@ enum AudioCommand {
         reply: mpsc::Sender<Result<Option<StreamVolume>, String>>,
     },
     OutputDevices(mpsc::Sender<Result<Vec<OutputDevice>, String>>),
+    StreamIsolation {
+        process_id: u32,
+        enabled: Option<bool>,
+        reply: mpsc::Sender<StreamIsolationState>,
+    },
 }
 
 pub(crate) struct AudioMonitor {
@@ -144,6 +150,26 @@ pub(crate) fn stream_volume(
     result
         .recv_timeout(STREAM_VOLUME_TIMEOUT)
         .map_err(|error| error.to_string())?
+}
+
+/// Reads or changes, for the current stream only, whether the streamed game is kept off the PC.
+pub(crate) fn stream_isolation(
+    app: &tauri::AppHandle,
+    process_id: u32,
+    enabled: Option<bool>,
+) -> Result<StreamIsolationState, String> {
+    let (reply, result) = mpsc::channel();
+    app.state::<AudioMonitor>()
+        .sender
+        .send(AudioCommand::StreamIsolation {
+            process_id,
+            enabled,
+            reply,
+        })
+        .map_err(|error| error.to_string())?;
+    result
+        .recv_timeout(STREAM_VOLUME_TIMEOUT)
+        .map_err(|error| error.to_string())
 }
 
 /// Lists active output devices for choosing the streamed game's dedicated output.
@@ -258,6 +284,16 @@ fn run_worker(
                     eprintln!("Failed to report stream volume result: {error:?}");
                 }
             }
+            Ok(AudioCommand::StreamIsolation {
+                process_id,
+                enabled,
+                reply,
+            }) => {
+                let state = isolation.control(process_id, enabled, !shutdown_prepared);
+                if let Err(error) = reply.send(state) {
+                    eprintln!("Failed to report stream isolation state: {error:?}");
+                }
+            }
             Ok(AudioCommand::OutputDevices(reply)) => {
                 if let Err(error) = reply.send(output_policy::output_devices()) {
                     eprintln!("Failed to report output devices: {error:?}");
@@ -284,9 +320,21 @@ fn run_worker(
 struct StreamIsolation {
     app: tauri::AppHandle,
     isolation: isolation::OutputIsolation<isolation::SystemBackend>,
-    device_id: Option<String>,
+    settings: RemoteAudioSettings,
+    /// The remote client's choice for the current stream's game process, overriding the setting.
+    override_enabled: Option<(u32, bool)>,
     next_config_refresh: Instant,
     errors: ErrorLog,
+}
+
+/// Whether the streamed game is kept off the PC, as shown on the remote client.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StreamIsolationState {
+    pub(crate) enabled: bool,
+    pub(crate) device_configured: bool,
+    pub(crate) active: bool,
+    pub(crate) error: Option<IsolationError>,
 }
 
 impl StreamIsolation {
@@ -306,9 +354,17 @@ impl StreamIsolation {
         Self {
             app,
             isolation,
-            device_id: None,
+            settings: RemoteAudioSettings::default(),
+            override_enabled: None,
             next_config_refresh: Instant::now(),
             errors,
+        }
+    }
+
+    fn enabled(&self, process_id: u32) -> bool {
+        match self.override_enabled {
+            Some((overridden, enabled)) if overridden == process_id => enabled,
+            _ => self.settings.isolate,
         }
     }
 
@@ -317,20 +373,62 @@ impl StreamIsolation {
         if now >= self.next_config_refresh {
             self.next_config_refresh = now + CONFIG_REFRESH_INTERVAL;
             match self.app.state::<SettingsState>().get() {
-                Ok(settings) => {
-                    self.device_id = settings.remote_audio.isolation_device().map(str::to_owned)
-                }
+                Ok(settings) => self.settings = settings.remote_audio,
                 Err(error) => self.errors.log("read-remote-audio-settings", error),
             }
         }
-        let target = self.device_id.as_ref().and_then(|endpoint_id| {
-            let game = self.app.try_state::<RemoteSupervisor>()?.streaming_game()?;
-            Some(isolation::Target {
-                process_id: game.process_id,
-                endpoint_id: endpoint_id.clone(),
-            })
-        });
+        let process_id = self
+            .app
+            .try_state::<RemoteSupervisor>()
+            .and_then(|supervisor| supervisor.streaming_game())
+            .map(|game| game.process_id);
+        // The remote client's choice lasts only for the stream it was made in.
+        if self
+            .override_enabled
+            .is_some_and(|(overridden, _)| Some(overridden) != process_id)
+        {
+            self.override_enabled = None;
+        }
+        let target = process_id
+            .filter(|&process_id| self.enabled(process_id))
+            .zip(self.settings.device_id.clone())
+            .map(|(process_id, endpoint_id)| isolation::Target {
+                process_id,
+                endpoint_id,
+            });
         self.isolation.update(target, now, &mut self.errors);
+    }
+
+    /// Applies the remote client's choice for the streamed game of `process_id` and reports the result.
+    fn control(
+        &mut self,
+        process_id: u32,
+        enabled: Option<bool>,
+        apply: bool,
+    ) -> StreamIsolationState {
+        if let Some(enabled) = enabled {
+            self.override_enabled = Some((process_id, enabled));
+            // Shutdown already restored everything; the choice applies if the app resumes.
+            if apply {
+                self.tick();
+            }
+        }
+        let enabled = self.enabled(process_id);
+        let device_configured = self.settings.device_id.is_some();
+        let (active, error) = match self.isolation.status(process_id) {
+            _ if !enabled => (false, None),
+            _ if !device_configured => (false, Some(IsolationError::NoDevice)),
+            isolation::IsolationStatus::Active => (true, None),
+            isolation::IsolationStatus::Failed(error) => (false, Some(error)),
+            // Not started yet, such as before the stream registered the game.
+            isolation::IsolationStatus::Inactive => (false, None),
+        };
+        StreamIsolationState {
+            enabled,
+            device_configured,
+            active,
+            error,
+        }
     }
 
     fn stop(&mut self) {

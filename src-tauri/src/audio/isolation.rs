@@ -105,10 +105,34 @@ impl Backend for SystemBackend {
     }
 }
 
+/// Why the game could not be kept off the PC, as reported to the remote client.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum IsolationError {
+    /// No dedicated output is chosen in the settings.
+    NoDevice,
+    /// The dedicated output is the default output, so muting it would silence the PC.
+    DefaultDevice,
+    /// The dedicated output is disconnected or disabled.
+    DeviceUnavailable,
+    /// Windows refused per-application routing.
+    RoutingUnavailable,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum IsolationStatus {
+    Inactive,
+    Active,
+    Failed(IsolationError),
+}
+
 struct Active {
     target: Target,
     /// Routed processes and their executables.
     routed: HashMap<u32, String>,
+    /// Set when the game's own process could not be routed.
+    error: Option<IsolationError>,
 }
 
 pub(super) struct OutputIsolation<B> {
@@ -117,7 +141,7 @@ pub(super) struct OutputIsolation<B> {
     journal: Journal,
     active: Option<Active>,
     /// A target that failed to start; it is not retried until the target changes.
-    failed: Option<Target>,
+    failed: Option<(Target, IsolationError)>,
     next_scan: Instant,
 }
 
@@ -195,7 +219,7 @@ impl<B: Backend> OutputIsolation<B> {
         {
             self.stop(errors);
         }
-        if self.failed.as_ref() != target.as_ref() {
+        if self.failed.as_ref().map(|(failed, _)| failed) != target.as_ref() {
             self.failed = None;
         }
         if let Some(target) = target
@@ -204,9 +228,9 @@ impl<B: Backend> OutputIsolation<B> {
         {
             match self.start(&target) {
                 Ok(()) => self.next_scan = now,
-                Err(error) => {
-                    errors.log("start-audio-isolation", error);
-                    self.failed = Some(target);
+                Err((code, error)) => {
+                    errors.log(format!("start-audio-isolation-{code:?}"), error);
+                    self.failed = Some((target, code));
                 }
             }
         }
@@ -216,25 +240,56 @@ impl<B: Backend> OutputIsolation<B> {
         }
     }
 
-    fn start(&mut self, target: &Target) -> Result<(), String> {
-        let default = self.backend.default_output()?;
-        if same_endpoint(&default, &target.endpoint_id) {
-            return Err("The dedicated output is the default output".to_owned());
+    /// Reports whether the game of `process_id` is kept off the PC.
+    pub(super) fn status(&self, process_id: u32) -> IsolationStatus {
+        if let Some(active) = &self.active
+            && active.target.process_id == process_id
+        {
+            return active
+                .error
+                .map_or(IsolationStatus::Active, IsolationStatus::Failed);
         }
-        let muted = self.backend.endpoint_muted(&target.endpoint_id)?;
+        match &self.failed {
+            Some((target, code)) if target.process_id == process_id => {
+                IsolationStatus::Failed(*code)
+            }
+            _ => IsolationStatus::Inactive,
+        }
+    }
+
+    fn start(&mut self, target: &Target) -> Result<(), (IsolationError, String)> {
+        let failed = |error| (IsolationError::Failed, error);
+        let default = self.backend.default_output().map_err(failed)?;
+        if same_endpoint(&default, &target.endpoint_id) {
+            return Err((
+                IsolationError::DefaultDevice,
+                "The dedicated output is the default output".to_owned(),
+            ));
+        }
+        let muted = self
+            .backend
+            .endpoint_muted(&target.endpoint_id)
+            .map_err(|error| (IsolationError::DeviceUnavailable, error))?;
+        // Check routing before muting anything, so an unsupported Windows version changes nothing.
+        self.backend
+            .output(target.process_id)
+            .map_err(|error| (IsolationError::RoutingUnavailable, error))?;
         if self.journal.device.is_none() {
             self.journal.device = Some(DeviceRecord {
                 endpoint_id: target.endpoint_id.clone(),
                 original_muted: muted,
             });
-            self.save()?;
+            self.save().map_err(failed)?;
         }
         if !muted {
-            self.backend.set_endpoint_muted(&target.endpoint_id, true)?;
+            self.backend
+                .set_endpoint_muted(&target.endpoint_id, true)
+                .map_err(failed)?;
         }
         self.active = Some(Active {
             target: target.clone(),
             routed: HashMap::new(),
+            error: None,
         });
         Ok(())
     }
@@ -366,12 +421,16 @@ impl<B: Backend> OutputIsolation<B> {
             self.backend.set_output(process_id, Some(&endpoint_id))?;
             Ok(executable)
         })();
+        let failed = result.is_err();
         let executable = result.unwrap_or_else(|error| {
             errors.log(format!("route-audio-isolation-{process_id}"), error);
             String::new()
         });
         // Failed processes are not retried, to avoid repeating the error every scan.
         if let Some(active) = &mut self.active {
+            if failed && process_id == active.target.process_id {
+                active.error = Some(IsolationError::RoutingUnavailable);
+            }
             active.routed.insert(process_id, executable);
         }
     }
@@ -433,6 +492,7 @@ mod tests {
         outputs: HashMap<String, Option<String>>,
         processes: Vec<(u32, u32, String)>,
         fail_output: bool,
+        missing: bool,
     }
 
     impl FakeBackend {
@@ -450,6 +510,9 @@ mod tests {
             Ok(self.default.clone())
         }
         fn endpoint_muted(&mut self, endpoint_id: &str) -> Result<bool, String> {
+            if self.missing {
+                return Err("not found".to_owned());
+            }
             Ok(*self.muted.get(endpoint_id).unwrap_or(&false))
         }
         fn set_endpoint_muted(&mut self, endpoint_id: &str, muted: bool) -> Result<(), String> {
@@ -530,6 +593,8 @@ mod tests {
         assert_eq!(output(&mut isolation, GAME).as_deref(), Some("display"));
         assert_eq!(output(&mut isolation, MOVIE).as_deref(), Some("display"));
         assert_eq!(output(&mut isolation, r"C:\Other.exe"), None);
+        assert_eq!(isolation.status(10), IsolationStatus::Active);
+        assert_eq!(isolation.status(20), IsolationStatus::Inactive);
         assert_eq!(isolation.journal.routes.len(), 2);
 
         isolation.update(None, now + SCAN_INTERVAL, &mut errors);
@@ -574,7 +639,10 @@ mod tests {
         };
         isolation.update(Some(default.clone()), now, &mut errors);
         assert!(isolation.active.is_none());
-        assert_eq!(isolation.failed, Some(default));
+        assert_eq!(
+            isolation.status(10),
+            IsolationStatus::Failed(IsolationError::DefaultDevice)
+        );
         assert_eq!(output(&mut isolation, GAME), None);
     }
 
@@ -620,6 +688,20 @@ mod tests {
     }
 
     #[test]
+    fn reports_a_missing_device_without_changing_anything() {
+        let mut errors = ErrorLog::default();
+        let mut isolation = OutputIsolation::load(backend(), None, &mut errors);
+        isolation.backend.missing = true;
+        isolation.update(Some(target()), Instant::now(), &mut errors);
+        assert_eq!(
+            isolation.status(10),
+            IsolationStatus::Failed(IsolationError::DeviceUnavailable)
+        );
+        assert_eq!(isolation.journal, Journal::default());
+        assert_eq!(output(&mut isolation, GAME), None);
+    }
+
+    #[test]
     fn failed_routing_is_not_retried_every_scan() {
         let mut errors = ErrorLog::default();
         let mut fake = backend();
@@ -628,6 +710,10 @@ mod tests {
         let now = Instant::now();
         isolation.update(Some(target()), now, &mut errors);
         assert_eq!(isolation.active.as_ref().unwrap().routed.len(), 2);
+        assert_eq!(
+            isolation.status(10),
+            IsolationStatus::Failed(IsolationError::RoutingUnavailable)
+        );
         isolation.backend.fail_output = false;
         isolation.update(Some(target()), now + SCAN_INTERVAL, &mut errors);
         assert_eq!(output(&mut isolation, GAME), None);

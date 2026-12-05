@@ -240,11 +240,6 @@ impl RemoteAudioSettings {
             _ => Ok(()),
         }
     }
-
-    /// The output to isolate streamed games on, when isolation is on.
-    pub(crate) fn isolation_device(&self) -> Option<&str> {
-        self.device_id.as_deref().filter(|_| self.isolate)
-    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -940,8 +935,7 @@ mod tests {
             device_id: device_id.map(str::to_owned),
         };
         assert!(settings(false, None).validate().is_ok());
-        assert_eq!(settings(false, None).isolation_device(), None);
-        assert_eq!(settings(false, Some("display")).isolation_device(), None);
+        assert!(settings(false, Some("display")).validate().is_ok());
         assert_eq!(
             settings(true, None).validate(),
             Err("missing_device_id".to_owned())
@@ -950,10 +944,7 @@ mod tests {
             settings(true, Some(" ")).validate(),
             Err("invalid_device_id".to_owned())
         );
-        assert_eq!(
-            settings(true, Some("display")).isolation_device(),
-            Some("display")
-        );
+        assert!(settings(true, Some("display")).validate().is_ok());
 
         let mut value = serde_json::to_value(AppSettings::default()).unwrap();
         value.as_object_mut().unwrap().remove("remoteAudio");

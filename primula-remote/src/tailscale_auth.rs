@@ -415,6 +415,12 @@ struct GameVolumeRequest {
     muted: Option<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GameIsolationRequest {
+    enabled: bool,
+}
+
 fn server_error(error: impl std::fmt::Display) -> Response {
     eprintln!("Remote authentication error: {error}");
     (
@@ -526,6 +532,7 @@ async fn client_request(state: AppState, headers: HeaderMap, action: ClientActio
         ClientAction::GameVolume {}
             | ClientAction::SetGameVolume { .. }
             | ClientAction::ResetCaptureVolume {}
+            | ClientAction::SetGameIsolation { .. }
     ) {
         match state.upstream.device_viewing(&device.id) {
             Ok(true) => {}
@@ -745,6 +752,21 @@ async fn client_reset_capture_volume(
     Json(_request): Json<EmptyRequest>,
 ) -> Response {
     client_request(state, headers, ClientAction::ResetCaptureVolume {}).await
+}
+
+async fn client_set_game_isolation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<GameIsolationRequest>,
+) -> Response {
+    client_request(
+        state,
+        headers,
+        ClientAction::SetGameIsolation {
+            enabled: request.enabled,
+        },
+    )
+    .await
 }
 
 async fn signalling_socket(
@@ -1024,6 +1046,7 @@ impl AuthServer {
                     "/api/game/volume/capture/reset",
                     post(client_reset_capture_volume),
                 )
+                .route("/api/game/isolation/set", post(client_set_game_isolation))
                 .route("/ws", get(signalling_socket))
                 .layer(DefaultBodyLimit::max(2048))
                 .layer(middleware::from_fn_with_state(state.clone(), guard))

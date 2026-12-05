@@ -819,6 +819,16 @@ dialog::backdrop {
 .remote-volume-panel {
   margin: 0.5rem 0;
 }
+.remote-volume-isolation {
+  display: grid;
+  gap: 0.375rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid #454c58;
+}
+.remote-volume-panel .remote-volume-isolation .remote-stream-active {
+  background: #24485a;
+  border-color: #3f7d99;
+}
 .remote-capture-notice {
   display: grid;
   gap: 0.5rem;
