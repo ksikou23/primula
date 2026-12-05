@@ -39,6 +39,8 @@ export type SandboxieSettings = {
   enabled: boolean;
   installDir: string | null;
   defaultBox: string;
+  /** Remembers the volume of sandboxed games, which Windows forgets between launches. */
+  keepVolume: boolean;
 };
 
 type SaveKey =

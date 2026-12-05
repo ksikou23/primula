@@ -722,6 +722,8 @@
         "installDir": "Sandboxie installation folder",
         "installDirDescription": "Leave empty to detect automatically, or enter the absolute path to the Sandboxie installation folder containing SbieDll.dll and Start.exe.",
         "defaultBox": "Default box name",
+        "keepVolume": "Remember the volume of games run in Sandboxie",
+        "keepVolumeDescription": "Windows does not keep the volume and mute of games run in Sandboxie for the next launch. When on, Primula remembers them and sets them again once the game starts playing sound.",
         "invalidBox": "Enter a default box name.",
         "loadError": "Could not load Sandboxie settings.",
         "saveError": "Could not save Sandboxie settings. Check the installation folder and box name."

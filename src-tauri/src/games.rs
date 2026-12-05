@@ -3106,6 +3106,16 @@ pub(crate) fn background_mute_games(
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) fn sandboxed_game_ids(
+    app: &tauri::AppHandle,
+) -> Result<std::collections::HashSet<String>, String> {
+    background_mute_storage::sandboxed_game_ids(app).map_err(|error| {
+        eprintln!("Failed to retrieve Sandboxie games: {error}");
+        "database_error".to_owned()
+    })
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) fn audio_game_title(
     app: &tauri::AppHandle,
     game_id: &str,

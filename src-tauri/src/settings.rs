@@ -181,6 +181,8 @@ pub(crate) struct SandboxieSettings {
     pub(crate) enabled: bool,
     pub(crate) install_dir: Option<String>,
     pub(crate) default_box: String,
+    /// Remembers the volume of sandboxed games, which Windows forgets between launches.
+    pub(crate) keep_volume: bool,
 }
 
 impl Default for SandboxieSettings {
@@ -189,6 +191,7 @@ impl Default for SandboxieSettings {
             enabled: false,
             install_dir: None,
             default_box: "DefaultBox".to_owned(),
+            keep_volume: true,
         }
     }
 }
@@ -663,6 +666,7 @@ mod tests {
             enabled: true,
             install_dir: None,
             default_box: "Games".to_owned(),
+            keep_volume: false,
         };
         settings.validate().unwrap();
         state
@@ -675,6 +679,9 @@ mod tests {
         assert!(loaded.sandboxie.enabled);
         assert_eq!(loaded.sandboxie.default_box, "Games");
         assert!(loaded.sandboxie.install_dir.is_none());
+        assert!(!loaded.sandboxie.keep_volume);
+        let missing: SandboxieSettings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(missing.keep_volume);
         assert!(loaded.tray_enabled);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(directory).unwrap();

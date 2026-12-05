@@ -29,6 +29,7 @@ use crate::windows::{
 mod game_audio;
 mod isolation;
 mod output_policy;
+mod sandbox_volume;
 mod stream_volume;
 
 pub(crate) use game_audio::{GameAudio, GameAudioChange};
@@ -1530,6 +1531,9 @@ struct AudioEngine {
     foreground_process_cache: Option<ForegroundProcessCache>,
     configs: Option<Arc<AudioGames>>,
     skip_streaming_games: bool,
+    sandbox_volumes: sandbox_volume::SandboxVolumes,
+    sandboxed_games: HashSet<String>,
+    keep_sandboxed_volume: bool,
     visible_games: Option<HashSet<String>>,
     uncertain_games: HashSet<String>,
     available_sessions: HashSet<String>,
@@ -1547,6 +1551,14 @@ struct AudioEngine {
 
 impl AudioEngine {
     fn new(app: tauri::AppHandle) -> Self {
+        let mut errors = ErrorLog::default();
+        let levels_path = app
+            .path()
+            .app_data_dir()
+            .map(|directory| directory.join("sandboxie-audio-levels.json"))
+            .map_err(|error| errors.log("locate-sandboxie-audio-levels", error))
+            .ok();
+        let sandbox_volumes = sandbox_volume::SandboxVolumes::load(levels_path, &mut errors);
         Self {
             app,
             journal: None,
@@ -1555,6 +1567,9 @@ impl AudioEngine {
             foreground_process_cache: None,
             configs: None,
             skip_streaming_games: false,
+            sandbox_volumes,
+            sandboxed_games: HashSet::new(),
+            keep_sandboxed_volume: false,
             visible_games: None,
             uncertain_games: HashSet::new(),
             available_sessions: HashSet::new(),
@@ -1567,7 +1582,7 @@ impl AudioEngine {
             next_session_refresh: Instant::now(),
             next_config_refresh: Instant::now(),
             next_cleanup_retry: Instant::now(),
-            errors: ErrorLog::default(),
+            errors,
         }
     }
 
@@ -1773,6 +1788,12 @@ impl AudioEngine {
                 .map_err(|error| error.to_string())?;
             let mute = settings.background_mute;
             self.skip_streaming_games = mute.skip_streaming_games();
+            self.keep_sandboxed_volume = settings.sandboxie.keep_volume;
+            // Loaded even while disabled, so enabling it later leaves already running sessions alone.
+            match games::sandboxed_game_ids(&self.app) {
+                Ok(ids) => self.sandboxed_games = ids,
+                Err(error) => self.errors.log("read-sandboxed-games", error),
+            }
             games::background_mute_games(&self.app, mute.enabled(), mute.delay_seconds())
         })();
         let result = result.and_then(|configs| {
@@ -1928,15 +1949,17 @@ impl AudioEngine {
         if now >= self.next_session_refresh {
             self.next_session_refresh = now + SESSION_REFRESH_INTERVAL;
             match enumerate_sessions(&configs, &mut self.errors) {
-                Ok(enumeration) => {
+                Ok(mut enumeration) => {
                     self.available_sessions = enumeration
                         .snapshots
                         .iter()
                         .map(|snapshot| snapshot.key.identifier.clone())
                         .collect();
+                    let sandboxed = self.restore_sandboxed_volumes(&mut enumeration.snapshots);
                     for snapshot in enumeration.snapshots {
                         self.sync_session(snapshot);
                     }
+                    self.record_sandboxed_volumes(sandboxed);
                     session_enumeration =
                         Some((enumeration.complete_endpoints, enumeration.seen_sessions));
                 }
@@ -2052,6 +2075,85 @@ impl AudioEngine {
             &mut self.errors,
         );
         self.report_notices();
+    }
+
+    /// Applies the remembered volume to new sessions of sandboxed games, before background muting
+    /// takes them over, and returns the sandboxed sessions to record changes from.
+    fn restore_sandboxed_volumes(
+        &mut self,
+        snapshots: &mut [SessionSnapshot],
+    ) -> Vec<sandbox_volume::ObservedSession> {
+        let mut observed = Vec::new();
+        let mut journaled: Option<HashSet<String>> = None;
+        for snapshot in snapshots {
+            let Some(game_id) = snapshot
+                .game_id
+                .as_ref()
+                .filter(|game_id| self.sandboxed_games.contains(*game_id))
+            else {
+                continue;
+            };
+            let identifier = &snapshot.key.identifier;
+            if self.keep_sandboxed_volume
+                && !self.sessions.contains_key(identifier)
+                && let Some(level) = self
+                    .sandbox_volumes
+                    .level_for_new_session(identifier, game_id)
+                && !level.matches(snapshot.state)
+            {
+                // A session left muted by a crash is restored by background muting instead.
+                let journaled = journaled.get_or_insert_with(|| match &self.journal {
+                    Some(journal) => journal
+                        .records()
+                        .map(|records| {
+                            records
+                                .into_iter()
+                                .map(|record| record.session_identifier)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    None => HashSet::new(),
+                });
+                if !journaled.contains(identifier) {
+                    // Written without Primula's context, like the user's own change.
+                    let result = unsafe {
+                        snapshot
+                            .volume
+                            .SetMasterVolume(level.volume, std::ptr::null())
+                            .and_then(|()| snapshot.volume.SetMute(level.muted, std::ptr::null()))
+                    };
+                    match result {
+                        Ok(()) => snapshot.state = level,
+                        Err(error) => self
+                            .errors
+                            .log(format!("restore-sandboxed-volume-{identifier}"), error),
+                    }
+                }
+            }
+            observed.push(sandbox_volume::ObservedSession {
+                identifier: identifier.clone(),
+                game_id: game_id.clone(),
+                user_state: snapshot.state,
+            });
+        }
+        observed
+    }
+
+    /// Records the level the user chose, using the level saved before background muting where it applies.
+    fn record_sandboxed_volumes(&mut self, mut observed: Vec<sandbox_volume::ObservedSession>) {
+        for session in &mut observed {
+            if let Some(managed) = self.sessions.get(&session.identifier)
+                && managed.controlled()
+                && let Some(baseline) = &managed.baseline
+            {
+                session.user_state = AudioState {
+                    volume: baseline.volume,
+                    muted: baseline.muted,
+                };
+            }
+        }
+        self.sandbox_volumes
+            .observe(observed, self.keep_sandboxed_volume, &mut self.errors);
     }
 
     fn sync_session(&mut self, mut snapshot: SessionSnapshot) {

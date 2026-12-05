@@ -34,7 +34,7 @@ async function setup(
         sandboxieFailures -= 1;
         throw new Error("failed to load");
       }
-      return { enabled: globalEnabled, installDir, defaultBox: "DefaultBox" };
+      return { enabled: globalEnabled, installDir, defaultBox: "DefaultBox", keepVolume: true };
     }
     if (command === "get_game_sandboxie_settings")
       return { enabled: gameEnabled, boxName, virtualExecutablePath: "C:\\sandbox\\game.exe" };
@@ -128,13 +128,29 @@ it("saves the global switch immediately and rolls back a failed save", async () 
     });
     await act(async () => toggle.click());
     expect(mocks.invoke).toHaveBeenLastCalledWith("set_sandboxie_settings", {
-      settings: { enabled: true, installDir: null, defaultBox: "DefaultBox" },
+      settings: { enabled: true, installDir: null, defaultBox: "DefaultBox", keepVolume: true },
     });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(getSettingsNotices().map((notice) => notice.message)).toContain("settings.launch.sandboxie.saveError");
     await act(async () => toggle.click());
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(document.body.textContent).not.toContain("common.save");
+  } finally {
+    await cleanup();
+  }
+});
+
+it("saves the volume memory switch", async () => {
+  const { root, cleanup } = await setup(false, false);
+  try {
+    await act(async () => root.render(<SandboxieSettings />));
+    const toggle = document.querySelectorAll<HTMLElement>('[role="switch"]')[1];
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await act(async () => toggle.click());
+    expect(mocks.invoke).toHaveBeenLastCalledWith("set_sandboxie_settings", {
+      settings: { enabled: false, installDir: null, defaultBox: "DefaultBox", keepVolume: false },
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
   } finally {
     await cleanup();
   }
@@ -153,8 +169,8 @@ it("saves global text on blur and retains concurrent switch changes", async () =
     });
     const saves = mocks.invoke.mock.calls.filter(([command]) => command === "set_sandboxie_settings");
     expect(saves.map(([, args]) => args.settings)).toEqual([
-      { enabled: false, installDir: null, defaultBox: "Games" },
-      { enabled: true, installDir: null, defaultBox: "Games" },
+      { enabled: false, installDir: null, defaultBox: "Games", keepVolume: true },
+      { enabled: true, installDir: null, defaultBox: "Games", keepVolume: true },
     ]);
     expect(box.value).toBe("Games");
   } finally {
@@ -181,8 +197,8 @@ it("queues a switch change behind an unfinished global text save", async () => {
     await act(async () => finish());
     const saves = mocks.invoke.mock.calls.filter(([command]) => command === "set_sandboxie_settings");
     expect(saves.map(([, args]) => args.settings)).toEqual([
-      { enabled: false, installDir: null, defaultBox: "Games" },
-      { enabled: true, installDir: null, defaultBox: "Games" },
+      { enabled: false, installDir: null, defaultBox: "Games", keepVolume: true },
+      { enabled: true, installDir: null, defaultBox: "Games", keepVolume: true },
     ]);
   } finally {
     await cleanup();

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
@@ -72,6 +73,31 @@ pub(super) fn audio_games(
     }
     let (connection, _) = open_audio_database(&path)?;
     read_audio_games(&connection, global_enabled, global_delay_seconds)
+}
+
+/// Games launched in Sandboxie, whose volume Windows does not remember between launches.
+pub(super) fn sandboxed_game_ids(app: &tauri::AppHandle) -> StorageResult<HashSet<String>> {
+    let path = database_path(app)?;
+    if !path.try_exists()? {
+        return Ok(HashSet::new());
+    }
+    let (connection, _) = open_audio_database(&path)?;
+    read_sandboxed_game_ids(&connection)
+}
+
+fn read_sandboxed_game_ids(connection: &Connection) -> StorageResult<HashSet<String>> {
+    // Databases created before Sandboxie support have no such table.
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'game_sandboxie_settings')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(HashSet::new());
+    }
+    let mut statement = connection.prepare("SELECT game_id FROM game_sandboxie_settings")?;
+    let rows = statement.query_map([], |row| row.get(0))?;
+    Ok(rows.collect::<Result<HashSet<String>, _>>()?)
 }
 
 pub(super) fn audio_game_title(
@@ -204,6 +230,21 @@ mod tests {
         )
         .unwrap();
         db
+    }
+
+    #[test]
+    fn lists_sandboxed_games_and_tolerates_a_missing_table() {
+        let db = override_database();
+        assert!(read_sandboxed_game_ids(&db).unwrap().is_empty());
+        db.execute_batch(
+            "CREATE TABLE game_sandboxie_settings (game_id TEXT PRIMARY KEY NOT NULL);
+             INSERT INTO game_sandboxie_settings VALUES ('other');",
+        )
+        .unwrap();
+        assert_eq!(
+            read_sandboxed_game_ids(&db).unwrap(),
+            HashSet::from(["other".to_owned()])
+        );
     }
 
     #[test]

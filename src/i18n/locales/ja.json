@@ -728,6 +728,8 @@
         "installDir": "Sandboxie インストールフォルダー",
         "installDirDescription": "空欄の場合は自動検出します。手動で指定する場合は、SbieDll.dll と Start.exe を含む Sandboxie のインストールフォルダーの絶対パスを入力してください。",
         "defaultBox": "既定のボックス名",
+        "keepVolume": "Sandboxie で起動したゲームの音量を記憶する",
+        "keepVolumeDescription": "Sandboxie で起動したゲームは、Windows が音量とミュートを次回に持ち越しません。オンにすると Primula が記憶し、次回の起動時に音声が鳴り始めたところで設定し直します。",
         "invalidBox": "既定のボックス名を入力してください。",
         "loadError": "Sandboxie 設定を読み込めませんでした。",
         "saveError": "Sandboxie 設定を保存できませんでした。インストールフォルダーとボックス名を確認してください。"

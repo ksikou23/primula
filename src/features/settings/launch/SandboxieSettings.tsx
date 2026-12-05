@@ -17,11 +17,13 @@ export function SandboxieSettings() {
   const [enabled, setEnabled] = useState(sandboxie?.enabled ?? false);
   const [installDir, setInstallDir] = useState(sandboxie?.installDir ?? "");
   const [defaultBox, setDefaultBox] = useState(sandboxie?.defaultBox ?? "");
+  const [keepVolume, setKeepVolume] = useState(sandboxie?.keepVolume ?? true);
   const [error, setError] = useState(false);
   const [saveError, setSaveError] = useState(false);
   const enabledId = useId();
   const installId = useId();
   const boxId = useId();
+  const keepVolumeId = useId();
   const saved = useRef<Settings | null>(sandboxie);
   const pending = useRef<Promise<boolean> | null>(null);
 
@@ -34,6 +36,7 @@ export function SandboxieSettings() {
         setEnabled(sandboxie.enabled);
         setInstallDir(sandboxie.installDir ?? "");
         setDefaultBox(sandboxie.defaultBox);
+        setKeepVolume(sandboxie.keepVolume);
       }
       saved.current = sandboxie;
     }
@@ -48,7 +51,8 @@ export function SandboxieSettings() {
         if (
           next.enabled === saved.current.enabled &&
           next.installDir === saved.current.installDir &&
-          next.defaultBox === saved.current.defaultBox
+          next.defaultBox === saved.current.defaultBox &&
+          next.keepVolume === saved.current.keepVolume
         )
           return true;
         const ok = await setSandboxieSettings(next);
@@ -76,6 +80,13 @@ export function SandboxieSettings() {
     setEnabled(value);
     void saveChange({ enabled: value }).then((ok) => {
       if (!ok) setEnabled((current) => (current === value ? (saved.current?.enabled ?? false) : current));
+    });
+  }
+
+  function changeKeepVolume(value: boolean) {
+    setKeepVolume(value);
+    void saveChange({ keepVolume: value }).then((ok) => {
+      if (!ok) setKeepVolume((current) => (current === value ? (saved.current?.keepVolume ?? true) : current));
     });
   }
 
@@ -169,6 +180,23 @@ export function SandboxieSettings() {
             }
           }}
         />
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <div className="space-y-1">
+          <label htmlFor={keepVolumeId} className="text-sm">
+            {t("settings.launch.sandboxie.keepVolume")}
+          </label>
+          <p className="text-sm text-muted-foreground">{t("settings.launch.sandboxie.keepVolumeDescription")}</p>
+        </div>
+        <Switch.Root
+          id={keepVolumeId}
+          checked={keepVolume}
+          disabled={!sandboxie}
+          onCheckedChange={changeKeepVolume}
+          className="inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-input p-0.5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-primary disabled:opacity-50"
+        >
+          <Switch.Thumb className="size-4 rounded-full bg-white shadow-sm transition-transform data-checked:translate-x-4" />
+        </Switch.Root>
       </div>
       {error && (
         <p role="alert" className="text-sm text-destructive">
