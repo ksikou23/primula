@@ -2,15 +2,15 @@ use super::{ExecutablePathError, WindowInfo};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_GEN_FAILURE, ERROR_INVALID_PARAMETER, GetLastError, HWND, LPARAM,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
+    RECT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindowVisible,
+    EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible,
 };
 use windows_sys::core::BOOL;
 
@@ -50,7 +50,7 @@ pub(crate) fn foreground_executable() -> Result<Option<String>, String> {
 }
 
 unsafe extern "system" fn collect_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    if unsafe { IsWindowVisible(hwnd) } == 0 {
+    if unsafe { IsWindowVisible(hwnd) } == 0 || !has_area(hwnd) {
         return 1;
     }
 
@@ -88,6 +88,19 @@ unsafe extern "system" fn collect_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
     });
 
     1
+}
+
+// Some frameworks such as Delphi's VCL keep a visible zero-sized application window titled like
+// the main form; it stands in for the app only while minimized.
+fn has_area(hwnd: HWND) -> bool {
+    if unsafe { IsIconic(hwnd) } != 0 {
+        return true;
+    }
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+        return true;
+    }
+    rect.right > rect.left && rect.bottom > rect.top
 }
 
 pub(crate) fn executable_path(process_id: u32) -> Result<String, ExecutablePathError> {
