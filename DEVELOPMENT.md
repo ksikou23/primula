@@ -51,3 +51,5 @@ When launching a game after it closes, the remote page waits for a window or for
 To develop without building the remote service, use `pnpm tauri dev`. If remote access is enabled, start with `pnpm dev:remote` at least once to prepare the development sidecar.
 
 Development and installed builds use the same settings, game data and remote port. Exit the installed app, including from the system tray, before starting the development app. Starting the development app can automatically start the remote service if remote access is enabled.
+
+Sandboxie is accessed through `primula-sandboxie.exe`, a helper built from `src-tauri/src/bin/primula-sandboxie` alongside Primula and installed next to `primula.exe`. Primula starts it for each request, so `SbieDll.dll` is never loaded into Primula itself; a crash or hang in the DLL fails only that request, and a DLL replaced by a Sandboxie update is used from the next request without restarting Primula.

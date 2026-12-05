@@ -72,20 +72,20 @@ fn scan(app: &tauri::AppHandle, games: &[Game]) -> Result<Vec<Observation>, Scan
     if !global.enabled {
         return Ok(Vec::new());
     }
-    let api = crate::sandboxie::Sandboxie::connect(global.install_dir.as_deref())
-        .map_err(ScanError::Unavailable)?;
-    if games.is_empty() {
-        return Ok(Vec::new());
-    }
-    let processes = processes::list_processes().map_err(|error| error.to_string())?;
+    let install_dir = global.install_dir.as_deref();
+    let processes = if games.is_empty() {
+        Vec::new()
+    } else {
+        processes::list_processes().map_err(|error| error.to_string())?
+    };
     let index = super::ExecutableIndex::new(games.iter().map(|game| game.executable_path.as_str()))
         .map_err(|error| error.to_string())?;
-    let mut boxes: HashMap<usize, Vec<launcher_storage::SandboxieConfiguration>> = HashMap::new();
+    let mut candidates = Vec::new();
     for process in processes {
-        let candidates = index
+        let names = index
             .names(&process.name)
             .map_err(|error| error.to_string())?;
-        if candidates.is_empty() {
+        if names.is_empty() {
             continue;
         }
         let path = match executable_path(process.id) {
@@ -99,11 +99,27 @@ fn scan(app: &tauri::AppHandle, games: &[Game]) -> Result<Vec<Observation>, Scan
         if matching.is_empty() {
             continue;
         }
-        let Some(sandboxed) = api.inspect_process(process.id, &path)? else {
+        candidates.push((process.id, path, matching));
+    }
+    // The helper is also called without candidates to report availability.
+    let queries: Vec<_> = candidates
+        .iter()
+        .map(|(pid, path, _)| (*pid, path.as_str()))
+        .collect();
+    let results =
+        crate::sandboxie::inspect_processes(install_dir, &queries).map_err(
+            |error| match error {
+                crate::sandboxie::Error::Unavailable(error) => ScanError::Unavailable(error),
+                crate::sandboxie::Error::Failed(error) => ScanError::Inspection(error),
+            },
+        )?;
+    let mut boxes: HashMap<usize, Vec<launcher_storage::SandboxieConfiguration>> = HashMap::new();
+    for ((pid, path, matching), result) in candidates.into_iter().zip(results) {
+        let Some(sandboxed) = result? else {
             continue;
         };
-        let current = executable_path(process.id)
-            .map_err(|error| format!("Failed to recheck process {}: {error:?}", process.id))?;
+        let current = executable_path(pid)
+            .map_err(|error| format!("Failed to recheck process {pid}: {error:?}"))?;
         if !super::same_executable(&current, &path)? {
             return Err(ScanError::Inspection(
                 "Process executable changed during Sandboxie inspection".into(),

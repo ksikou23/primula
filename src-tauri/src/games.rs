@@ -1381,9 +1381,7 @@ CREATE TABLE game_erogamescape_links (
             let expected_title = std::env::var("PRIMULA_SANDBOX_TEST_STORED_TITLE").unwrap();
             let expected_box = std::env::var("PRIMULA_SANDBOX_TEST_BOX").unwrap();
             let expected_path = std::env::var("PRIMULA_SANDBOX_TEST_VIRTUAL_PATH").unwrap();
-            let detected = crate::sandboxie::Sandboxie::connect(None)
-                .unwrap()
-                .inspect_process(pid, &path)
+            let detected = crate::sandboxie::inspect_process(None, pid, &path)
                 .unwrap()
                 .expect("process is not sandboxed");
             let config = super::super::launcher_storage::SandboxieConfiguration {
@@ -3333,9 +3331,12 @@ pub(crate) async fn register_game(
                         if !same_executable(&current, &exe_path)? {
                             return Err("Window process executable has changed".into());
                         }
-                        let api =
-                            crate::sandboxie::Sandboxie::connect(config.install_dir.as_deref())?;
-                        let result = api.inspect_process(pid, &current)?;
+                        let result = crate::sandboxie::inspect_process(
+                            config.install_dir.as_deref(),
+                            pid,
+                            &current,
+                        )
+                        .map_err(|error| error.to_string())?;
                         let current_after =
                             crate::windows::executable_path(pid).map_err(|error| {
                                 format!("Failed to recheck window process: {error:?}")

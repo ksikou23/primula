@@ -133,12 +133,7 @@ fn start_sandboxie(app: &tauri::AppHandle, game: &Game, explorer: bool) -> Resul
         return Err("sandboxie_launch_error".to_owned());
     }
     let box_name = resolve_box_name(settings.box_name.as_deref(), &global.default_box)?;
-    let api =
-        crate::sandboxie::Sandboxie::connect(global.install_dir.as_deref()).map_err(|error| {
-            eprintln!("Failed to connect to Sandboxie: {error}");
-            "sandboxie_launch_error".to_owned()
-        })?;
-    let start = api.start_exe().map_err(|error| {
+    let start = crate::sandboxie::start_exe(global.install_dir.as_deref()).map_err(|error| {
         eprintln!("Failed to locate Sandboxie Start.exe: {error}");
         "sandboxie_launch_error".to_owned()
     })?;
