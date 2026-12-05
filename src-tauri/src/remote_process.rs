@@ -134,6 +134,7 @@ enum ClientAction {
         percent: Option<u8>,
         muted: Option<bool>,
     },
+    ResetCaptureVolume {},
 }
 
 #[derive(Deserialize)]
@@ -1064,7 +1065,8 @@ impl RemoteSupervisor {
         self.stop_stream_for(None)
     }
 
-    fn stream_process_id(&self, instance: uuid::Uuid) -> Result<u32, String> {
+    /// Returns the streamed game's process ID and the remote service's own process ID.
+    fn stream_processes(&self, instance: uuid::Uuid) -> Result<(u32, u32), String> {
         let mut process = self.process.lock().map_err(|error| error.to_string())?;
         if process
             .as_ref()
@@ -1079,11 +1081,13 @@ impl RemoteSupervisor {
         if !status.active {
             return Err("game_not_running".to_owned());
         }
-        process
+        let child = process.as_ref().ok_or("Remote process is not running")?;
+        let game = child
+            .session
             .as_ref()
-            .and_then(|child| child.session.as_ref())
             .and_then(|session| session.stream_process_id)
-            .ok_or_else(|| "game_not_running".to_owned())
+            .ok_or("game_not_running")?;
+        Ok((game, child.child.id()))
     }
 
     fn with_game_exit_target<T>(
@@ -1265,8 +1269,17 @@ fn run_client_action(
             Ok(serde_json::json!({ "targetId": target_id.to_string(), "title": title }))
         }
         ClientAction::GameVolume {} => {
-            game_volume(app, supervisor.stream_process_id(instance)?, None)
+            game_volume(app, supervisor.stream_processes(instance)?, None, None)
         }
+        ClientAction::ResetCaptureVolume {} => game_volume(
+            app,
+            supervisor.stream_processes(instance)?,
+            None,
+            Some(crate::audio::VolumeChange {
+                percent: Some(100),
+                muted: Some(false),
+            }),
+        ),
         ClientAction::SetGameVolume { percent, muted } => {
             if percent.is_some_and(|percent| percent > 100)
                 || (percent.is_none() && muted.is_none())
@@ -1275,8 +1288,9 @@ fn run_client_action(
             }
             game_volume(
                 app,
-                supervisor.stream_process_id(instance)?,
+                supervisor.stream_processes(instance)?,
                 Some(crate::audio::VolumeChange { percent, muted }),
+                None,
             )
         }
         action @ (ClientAction::CloseGame { .. } | ClientAction::Terminate { .. }) => {
@@ -1299,21 +1313,34 @@ fn run_client_action(
     }
 }
 
+/// Reads or changes the game's volume and the remote service's capture volume.
+/// The capture session's volume applies only to the stream, so a lowered value silences the remote side alone.
 fn game_volume(
     app: &tauri::AppHandle,
-    process_id: u32,
-    change: Option<crate::audio::VolumeChange>,
+    (game_process_id, remote_process_id): (u32, u32),
+    game_change: Option<crate::audio::VolumeChange>,
+    capture_change: Option<crate::audio::VolumeChange>,
 ) -> Result<serde_json::Value, String> {
-    let volume = crate::audio::stream_volume(app, process_id, change.unwrap_or_default()).map_err(
-        |error| {
+    let control = |process_id, change: Option<crate::audio::VolumeChange>| {
+        crate::audio::stream_volume(app, process_id, change.unwrap_or_default()).map_err(|error| {
             if error == "invalid_volume" {
                 return error;
             }
             eprintln!("Failed to control remote game volume: {error}");
             "volume_unavailable".to_owned()
-        },
-    )?;
-    Ok(serde_json::json!({ "volume": volume }))
+        })
+    };
+    let volume = control(game_process_id, game_change)?;
+    let capture = control(remote_process_id, capture_change)?;
+    // The volume mixer lists the capture session under the executable's file name.
+    let capture_name = crate::windows::executable_path(remote_process_id)
+        .ok()
+        .and_then(|path| {
+            Path::new(&path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        });
+    Ok(serde_json::json!({ "volume": volume, "capture": capture, "captureName": capture_name }))
 }
 
 fn bundled_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf), String> {
@@ -2074,6 +2101,7 @@ mod tests {
             serde_json::from_value::<ClientAction>(request).map(|action| match action {
                 ClientAction::GameVolume {} => (None, None, true),
                 ClientAction::SetGameVolume { percent, muted } => (percent, muted, false),
+                ClientAction::ResetCaptureVolume {} => (Some(100), Some(false), true),
                 _ => panic!("unexpected action"),
             })
         };
@@ -2087,6 +2115,10 @@ mod tests {
             (Some(40), None, false)
         );
         assert!(parse(serde_json::json!({ "action": "set_game_volume", "percent": 256 })).is_err());
+        assert_eq!(
+            parse(serde_json::json!({ "action": "reset_capture_volume" })).unwrap(),
+            (Some(100), Some(false), true)
+        );
     }
 
     #[test]

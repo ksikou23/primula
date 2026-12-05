@@ -523,7 +523,9 @@ async fn client_request(state: AppState, headers: HeaderMap, action: ClientActio
     };
     if matches!(
         action,
-        ClientAction::GameVolume {} | ClientAction::SetGameVolume { .. }
+        ClientAction::GameVolume {}
+            | ClientAction::SetGameVolume { .. }
+            | ClientAction::ResetCaptureVolume {}
     ) {
         match state.upstream.device_viewing(&device.id) {
             Ok(true) => {}
@@ -735,6 +737,14 @@ async fn client_set_game_volume(
         },
     )
     .await
+}
+
+async fn client_reset_capture_volume(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(_request): Json<EmptyRequest>,
+) -> Response {
+    client_request(state, headers, ClientAction::ResetCaptureVolume {}).await
 }
 
 async fn signalling_socket(
@@ -1010,6 +1020,10 @@ impl AuthServer {
                 .route("/api/game/exit/terminate", post(client_terminate_game))
                 .route("/api/game/volume", post(client_game_volume))
                 .route("/api/game/volume/set", post(client_set_game_volume))
+                .route(
+                    "/api/game/volume/capture/reset",
+                    post(client_reset_capture_volume),
+                )
                 .route("/ws", get(signalling_socket))
                 .layer(DefaultBodyLimit::max(2048))
                 .layer(middleware::from_fn_with_state(state.clone(), guard))

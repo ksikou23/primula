@@ -3,15 +3,17 @@ import { RotateCcw, Volume2, VolumeX, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 export type HostVolume = { percent: number; muted: boolean };
+/** `volume` is the game's own volume; `capture` is the remote service's capture volume, which only affects the stream. */
+export type VolumeState = { volume: HostVolume | null; capture: HostVolume | null; captureName: string | null };
+/** A lowered capture volume and the executable name the PC's volume mixer shows it under. */
+export type CaptureNotice = { capture: HostVolume; name: string | null };
 type VolumeChange = { percent?: number; muted?: boolean };
 type RemoteRequest = (path: string, body: object) => Promise<unknown>;
 
 const SEND_INTERVAL_MS = 150;
 const knownErrors = new Set(["not_viewing", "game_not_running", "volume_unavailable", "unknown_outcome"]);
 
-export function parseHostVolume(value: unknown): HostVolume | null {
-  if (!value || typeof value !== "object" || !("volume" in value)) throw new Error("Invalid volume response");
-  const volume = value.volume;
+function parseHostVolume(volume: unknown): HostVolume | null {
   if (volume === null) return null;
   if (
     volume &&
@@ -26,10 +28,95 @@ export function parseHostVolume(value: unknown): HostVolume | null {
   throw new Error("Invalid volume response");
 }
 
+export function parseVolumeState(value: unknown): VolumeState {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("volume" in value) ||
+    !("capture" in value) ||
+    !("captureName" in value) ||
+    (value.captureName !== null && typeof value.captureName !== "string")
+  ) {
+    throw new Error("Invalid volume response");
+  }
+  return {
+    volume: parseHostVolume(value.volume),
+    capture: parseHostVolume(value.capture),
+    captureName: value.captureName,
+  };
+}
+
+export function captureNotice(state: VolumeState): CaptureNotice | null {
+  return captureVolumeChanged(state.capture) ? { capture: state.capture, name: state.captureName } : null;
+}
+
+export function captureVolumeChanged(capture: HostVolume | null): capture is HostVolume {
+  return capture !== null && (capture.muted || capture.percent < 100);
+}
+
+/** Offers to restore the stream capture volume after it was lowered or muted in the PC's volume mixer. */
+export function CaptureVolumeNotice({
+  notice: { capture, name },
+  request,
+  onReset,
+  onClose,
+}: {
+  notice: CaptureNotice;
+  request: RemoteRequest;
+  onReset: (state: VolumeState) => void;
+  onClose?: () => void;
+}) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function reset() {
+    setBusy(true);
+    setFailed(false);
+    try {
+      onReset(parseVolumeState(await request("/api/game/volume/capture/reset", {})));
+    } catch (reason) {
+      if (reason instanceof Error && reason.message === "unauthorized") return;
+      console.error("Failed to reset the stream capture volume:", reason);
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="remote-capture-notice" role="status">
+      <p className="remote-volume-note">
+        {t(capture.muted ? "remote.hostVolume.captureMuted" : "remote.hostVolume.captureLowered", {
+          percent: capture.percent,
+          name: name ?? "primula-remote",
+        })}
+      </p>
+      <div className="remote-volume-row remote-volume-actions">
+        <button type="button" className="remote-confirm-primary" disabled={busy} onClick={() => void reset()}>
+          <RotateCcw aria-hidden="true" />
+          <span>{t("remote.hostVolume.resetCapture")}</span>
+        </button>
+        {onClose && (
+          <button type="button" onClick={onClose}>
+            {t("remote.hostVolume.dismissCapture")}
+          </button>
+        )}
+      </div>
+      {failed && (
+        <p role="alert" className="remote-volume-note">
+          {t("remote.hostVolume.errors.default")}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** Controls the PC-side volume of the streamed game. Slider changes are sent at most every 150 ms. */
 export function HostVolumePanel({ request, onClose }: { request: RemoteRequest; onClose: () => void }) {
   const { t } = useTranslation();
   const [volume, setVolume] = useState<HostVolume | null | undefined>(undefined);
+  const [notice, setNotice] = useState<CaptureNotice | null>(null);
   const [draft, setDraft] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const queued = useRef<VolumeChange | null>(null);
@@ -50,8 +137,10 @@ export function HostVolumePanel({ request, onClose }: { request: RemoteRequest; 
   async function load() {
     setError(null);
     try {
-      const result = parseHostVolume(await requestRef.current("/api/game/volume", {}));
-      if (mounted.current) setVolume(result);
+      const result = parseVolumeState(await requestRef.current("/api/game/volume", {}));
+      if (!mounted.current) return;
+      setVolume(result.volume);
+      setNotice(captureNotice(result));
     } catch (reason) {
       if (mounted.current) fail(reason);
     }
@@ -65,7 +154,7 @@ export function HostVolumePanel({ request, onClose }: { request: RemoteRequest; 
     sending.current = true;
     lastSent.current = Date.now();
     try {
-      const result = parseHostVolume(
+      const result = parseVolumeState(
         await requestRef.current("/api/game/volume/set", {
           percent: change.percent ?? null,
           muted: change.muted ?? null,
@@ -73,8 +162,9 @@ export function HostVolumePanel({ request, onClose }: { request: RemoteRequest; 
       );
       if (!mounted.current) return;
       setError(null);
-      setVolume(result);
-      if (!queued.current) setDraft((current) => (current === result?.percent ? null : current));
+      setVolume(result.volume);
+      setNotice(captureNotice(result));
+      if (!queued.current) setDraft((current) => (current === result.volume?.percent ? null : current));
     } catch (reason) {
       if (!mounted.current) return;
       queued.current = null;
@@ -199,6 +289,16 @@ export function HostVolumePanel({ request, onClose }: { request: RemoteRequest; 
         <p role="alert" className="remote-volume-note">
           {t(`remote.hostVolume.errors.${error}`)}
         </p>
+      )}
+      {notice && (
+        <CaptureVolumeNotice
+          notice={notice}
+          request={request}
+          onReset={(state) => {
+            setVolume(state.volume);
+            setNotice(captureNotice(state));
+          }}
+        />
       )}
     </section>
   );

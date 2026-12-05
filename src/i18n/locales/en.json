@@ -37,6 +37,11 @@
       "refresh": "Reload",
       "close": "Close PC volume",
       "noAudio": "No game audio has been detected yet. Reload after the game plays sound.",
+      "captureTitle": "Stream capture volume",
+      "captureLowered": "The stream is quieter because {{name}} is set to {{percent}}% in the PC's volume mixer.",
+      "captureMuted": "The stream is silent because {{name}} is muted in the PC's volume mixer.",
+      "resetCapture": "Reset to 100%",
+      "dismissCapture": "Keep as is",
       "errors": {
         "not_viewing": "Only a device watching the stream can change this.",
         "game_not_running": "The streamed game has exited or the stream has stopped.",

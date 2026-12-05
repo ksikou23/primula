@@ -819,3 +819,10 @@ dialog::backdrop {
 .remote-volume-panel {
   margin: 0.5rem 0;
 }
+.remote-capture-notice {
+  display: grid;
+  gap: 0.5rem;
+}
+.remote-capture-overlay {
+  padding: 0.75rem;
+}

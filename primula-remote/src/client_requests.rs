@@ -45,6 +45,7 @@ pub(crate) enum ClientAction {
         percent: Option<u8>,
         muted: Option<bool>,
     },
+    ResetCaptureVolume {},
 }
 
 #[derive(Serialize)]

@@ -37,6 +37,11 @@
       "refresh": "再読み込み",
       "close": "PC音量を閉じる",
       "noAudio": "ゲームの音声をまだ検出できません。ゲームで音が鳴ってから再読み込みしてください。",
+      "captureTitle": "配信の取り込み音量",
+      "captureLowered": "PCの音量ミキサーで「{{name}}」の音量が{{percent}}%に下げられているため、配信の音が小さくなっています。",
+      "captureMuted": "PCの音量ミキサーで「{{name}}」がミュートされているため、配信の音が聞こえません。",
+      "resetCapture": "100%に戻す",
+      "dismissCapture": "このままにする",
       "errors": {
         "not_viewing": "配信を視聴中の端末からのみ操作できます。",
         "game_not_running": "配信中のゲームが終了しているか、配信が停止しています。",

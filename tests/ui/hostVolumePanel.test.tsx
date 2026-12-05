@@ -2,7 +2,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { HostVolumePanel, parseHostVolume } from "../../src/features/remote/HostVolumePanel";
+import {
+  CaptureVolumeNotice,
+  HostVolumePanel,
+  captureVolumeChanged,
+  parseVolumeState,
+} from "../../src/features/remote/HostVolumePanel";
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
@@ -41,21 +46,69 @@ function button(label: string) {
   )!;
 }
 
+const full = { percent: 100, muted: false };
+
 it("validates volume responses", () => {
-  expect(parseHostVolume({ volume: null })).toBeNull();
-  expect(parseHostVolume({ volume: { percent: 40, muted: true } })).toEqual({ percent: 40, muted: true });
-  expect(() => parseHostVolume({ volume: { percent: "40", muted: true } })).toThrow();
-  expect(() => parseHostVolume({})).toThrow();
+  expect(parseVolumeState({ volume: null, capture: null, captureName: null })).toEqual({
+    volume: null,
+    capture: null,
+    captureName: null,
+  });
+  expect(
+    parseVolumeState({ volume: { percent: 40, muted: true }, capture: full, captureName: "primula-remote.exe" }),
+  ).toEqual({
+    volume: { percent: 40, muted: true },
+    capture: full,
+    captureName: "primula-remote.exe",
+  });
+  expect(() => parseVolumeState({ volume: null, capture: null, captureName: 1 })).toThrow();
+  expect(() => parseVolumeState({ volume: { percent: "40", muted: true }, capture: null })).toThrow();
+  expect(() => parseVolumeState({ volume: null })).toThrow();
+});
+
+it("treats only a lowered or muted capture volume as changed", () => {
+  expect(captureVolumeChanged(null)).toBe(false);
+  expect(captureVolumeChanged(full)).toBe(false);
+  expect(captureVolumeChanged({ percent: 99, muted: false })).toBe(true);
+  expect(captureVolumeChanged({ percent: 100, muted: true })).toBe(true);
+});
+
+it("resets the capture volume from the notice", async () => {
+  const onReset = vi.fn();
+  const onClose = vi.fn();
+  const request = vi.fn(async () => ({ volume: null, capture: full, captureName: "primula-remote.exe" }));
+  await act(async () =>
+    root.render(
+      <CaptureVolumeNotice
+        notice={{ capture: { percent: 30, muted: true }, name: "primula-remote.exe" }}
+        request={request}
+        onReset={onReset}
+        onClose={onClose}
+      />,
+    ),
+  );
+  expect(container.textContent).toContain("remote.hostVolume.captureMuted");
+  await act(async () => button("remote.hostVolume.resetCapture").click());
+  expect(request).toHaveBeenCalledWith("/api/game/volume/capture/reset", {});
+  expect(onReset).toHaveBeenCalledWith({ volume: null, capture: full, captureName: "primula-remote.exe" });
+  await act(async () => button("remote.hostVolume.dismissCapture").click());
+  expect(onClose).toHaveBeenCalled();
 });
 
 it("loads the PC volume and throttles slider changes while dragging", async () => {
   const request = vi.fn(async (path: string, body: { percent?: number | null; muted?: boolean | null }) => {
-    if (path === "/api/game/volume") return { volume: { percent: 5, muted: true } };
-    return { volume: { percent: body.percent ?? 5, muted: body.muted ?? true } };
+    if (path === "/api/game/volume")
+      return { volume: { percent: 5, muted: true }, capture: full, captureName: "primula-remote.exe" };
+    return {
+      volume: { percent: body.percent ?? 5, muted: body.muted ?? true },
+      capture: full,
+      captureName: "primula-remote.exe",
+    };
   });
   await act(async () => root.render(<HostVolumePanel request={request} onClose={() => {}} />));
   expect(slider().value).toBe("5");
   expect(button("remote.hostVolume.unmute").getAttribute("aria-pressed")).toBe("true");
+  expect(container.textContent).not.toContain("remote.hostVolume.capture");
 
   await act(async () => {
     setSlider(20);
@@ -85,11 +138,12 @@ it("disables controls without audio and reports errors", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const request = vi
     .fn<(path: string, body: object) => Promise<unknown>>()
-    .mockResolvedValueOnce({ volume: null })
+    .mockResolvedValueOnce({ volume: null, capture: { percent: 40, muted: false }, captureName: null })
     .mockRejectedValueOnce(new Error("not_viewing"));
   await act(async () => root.render(<HostVolumePanel request={request} onClose={() => {}} />));
   expect(slider().disabled).toBe(true);
   expect(container.textContent).toContain("remote.hostVolume.noAudio");
+  expect(container.textContent).toContain("remote.hostVolume.captureLowered");
 
   await act(async () => button("remote.hostVolume.refresh").click());
   expect(container.querySelector('[role="alert"]')!.textContent).toBe("remote.hostVolume.errors.not_viewing");
@@ -97,7 +151,9 @@ it("disables controls without audio and reports errors", async () => {
 
 it("sends a pending change when the panel closes", async () => {
   const request = vi.fn(async (path: string) =>
-    path === "/api/game/volume" ? { volume: { percent: 50, muted: false } } : { volume: { percent: 70, muted: false } },
+    path === "/api/game/volume"
+      ? { volume: { percent: 50, muted: false }, capture: full, captureName: "primula-remote.exe" }
+      : { volume: { percent: 70, muted: false }, capture: full, captureName: "primula-remote.exe" },
   );
   await act(async () => root.render(<HostVolumePanel request={request} onClose={() => {}} />));
   await act(async () => vi.advanceTimersByTimeAsync(0));

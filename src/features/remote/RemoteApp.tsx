@@ -11,7 +11,13 @@ import {
   type RemoteInput,
 } from "./remoteConnection";
 import { RemoteInputController, type PointerInput, type Position } from "./remoteInput";
-import { HostVolumePanel } from "./HostVolumePanel";
+import {
+  CaptureVolumeNotice,
+  HostVolumePanel,
+  captureNotice as findCaptureNotice,
+  parseVolumeState,
+  type CaptureNotice,
+} from "./HostVolumePanel";
 import { RemoteGames } from "./RemoteGames";
 import {
   Activity,
@@ -245,6 +251,7 @@ export function RemoteApp() {
   const [gameExitTarget, setGameExitTarget] = useState<{ targetId: string; title: string | null } | null>(null);
   const [textInputOpen, setTextInputOpen] = useState(false);
   const [hostVolumeOpen, setHostVolumeOpen] = useState(false);
+  const [captureNotice, setCaptureNotice] = useState<CaptureNotice | null>(null);
   const [textInput, setTextInput] = useState("");
   const [keyboardFrame, setKeyboardFrame] = useState<{
     top: number;
@@ -588,6 +595,32 @@ export function RemoteApp() {
   useEffect(() => {
     if (!connected || screen !== "stream") setHostVolumeOpen(false);
   }, [connected, screen]);
+
+  const captureNoticeView = (notice: CaptureNotice) => (
+    <CaptureVolumeNotice
+      notice={notice}
+      request={remoteActionRequest}
+      onReset={(state) => setCaptureNotice(findCaptureNotice(state))}
+      onClose={() => setCaptureNotice(null)}
+    />
+  );
+
+  // A capture volume lowered in the PC's mixer is remembered by Windows and silences every later stream.
+  useEffect(() => {
+    setCaptureNotice(null);
+    if (!connected) return;
+    let cancelled = false;
+    remoteActionRequest("/api/game/volume", {})
+      .then((value) => {
+        if (!cancelled) setCaptureNotice(findCaptureNotice(parseVolumeState(value)));
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) console.error("Failed to check the stream capture volume:", reason);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [connected]);
 
   // Keeps the iOS software keyboard open while editing keys or Send are pressed.
   const keepTextFocus = (event: { preventDefault: () => void }) => event.preventDefault();
@@ -1656,7 +1689,10 @@ export function RemoteApp() {
                     </button>
                     <button
                       title={t("remote.hostVolume.title")}
-                      onClick={() => setHostVolumeOpen((open) => !open)}
+                      onClick={() => {
+                        setCaptureNotice(null);
+                        setHostVolumeOpen((open) => !open);
+                      }}
                       disabled={!connected}
                       aria-pressed={hostVolumeOpen}
                     >
@@ -1706,6 +1742,14 @@ export function RemoteApp() {
               {/* Shown right below the toolbar so it stays visible in landscape, where the video fills the screen. */}
               {hostVolumeOpen && (
                 <HostVolumePanel request={remoteActionRequest} onClose={() => setHostVolumeOpen(false)} />
+              )}
+              {captureNotice && !hostVolumeOpen && (
+                <section
+                  className="remote-text-panel remote-volume-panel"
+                  aria-label={t("remote.hostVolume.captureTitle")}
+                >
+                  {captureNoticeView(captureNotice)}
+                </section>
               )}
               {available && (
                 <details className="remote-stream-hints">
@@ -1785,6 +1829,10 @@ export function RemoteApp() {
               : undefined
           }
         >
+          {/* The toolbar is out of view while expanded or fullscreen, so repeat the notice over the video. */}
+          {(displayMode !== "normal" || keyboardFrame) && captureNotice && (
+            <div className="remote-display-error remote-capture-overlay">{captureNoticeView(captureNotice)}</div>
+          )}
           {(displayMode !== "normal" || keyboardFrame) &&
             (displayError || error || inputError || connectionError || playbackError || sessionError) && (
               <div className="remote-display-error">
