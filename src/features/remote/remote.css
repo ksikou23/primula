@@ -804,6 +804,12 @@ dialog::backdrop {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+/* Centers icons with their labels; inline buttons would align the icon to the text baseline. */
+.remote-volume-row > button:not(.remote-icon-button) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
 .remote-volume-actions {
   justify-content: flex-end;
 }
