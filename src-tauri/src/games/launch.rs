@@ -385,7 +385,27 @@ pub(crate) fn remote_game_window(
     game_id: &str,
 ) -> Result<(usize, u32), String> {
     let game = registered_game(app, game_id)?;
-    let (hwnd, pid) = game_window(app, &game)?.ok_or("window_not_found")?;
+    let (mut hwnd, mut pid) = game_window(app, &game)?.ok_or("window_not_found")?;
+    if unsafe { IsIconic(hwnd as HWND) } != 0 {
+        // Frameworks such as Delphi's VCL hide the main form while minimized, leaving only the
+        // application window to be found, so the window is looked up again once restored.
+        if unsafe { ShowWindowAsync(hwnd as HWND, SW_RESTORE) } == 0 {
+            return Err("window_not_found".to_owned());
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if let Some(window) = game_window(app, &game)?
+                && unsafe { IsIconic(window.0 as HWND) } == 0
+            {
+                (hwnd, pid) = window;
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("window_not_found".to_owned());
+            }
+        }
+    }
     Ok((capture_window(hwnd, pid)?, pid))
 }
 
