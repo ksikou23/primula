@@ -121,6 +121,8 @@
     "inputUnavailable": "Input is not available yet. Wait for the connection to finish.",
     "noControlHint": "This device does not have control, so it cannot operate the game. Press Take control to operate it from here.",
     "gameDialog": "Game dialog",
+    "gameMenu": "Game menu",
+    "closeMenu": "Close menu",
     "dialogLoading": "Loading game dialog",
     "dialogUnavailable": "The game dialog could not be displayed. Operate it on the PC or force the game to close.",
     "gameMinimized": "The game window is minimized",

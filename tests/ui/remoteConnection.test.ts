@@ -184,6 +184,27 @@ describe("remote WebRTC connection", () => {
     expect(channel.close).toHaveBeenCalledOnce();
   });
 
+  it("reports open game menus and closes them with a dedicated input", async () => {
+    const callbacks = events();
+    const connection = connectRemote(callbacks);
+    const channel = new FakeChannel();
+    FakeSocket.instances[0].receive({ type: "primulaSession", token: "secret", streamId: "1" });
+    await flush();
+    FakePeer.instances[0].ondatachannel?.({ channel });
+    channel.onmessage?.({ data: '{"type":"control","owned":true}' });
+    channel.onmessage?.({ data: '{"type":"dialog","view":4,"status":"image","image":"YQ==","menu":true}' });
+    expect(callbacks.onDialog).toHaveBeenCalledWith({ view: 4, status: "image", image: "YQ==", menu: true });
+    channel.onmessage?.({ data: '{"type":"dialog","view":5,"status":"game","image":null,"menu":false}' });
+    expect(callbacks.onDialog).toHaveBeenLastCalledWith({ view: 5, status: "game", image: null });
+    connection.sendInput({ action: "closemenu" }, 4);
+    expect(channel.send).toHaveBeenCalledWith('{"action":"closemenu","view":4}');
+    channel.onmessage?.({ data: '{"ok":true,"error":null,"action":"closemenu"}' });
+    expect(callbacks.onInputResult).toHaveBeenCalledWith({ ok: true, error: null, action: "closemenu" });
+    expect(callbacks.onError).not.toHaveBeenCalled();
+    channel.onmessage?.({ data: '{"type":"dialog","view":6,"status":"image","image":"YQ==","menu":"yes"}' });
+    expect(callbacks.onError).toHaveBeenCalledOnce();
+  });
+
   it("allows a viewer to request control and rejects input until control is granted", async () => {
     const callbacks = events();
     const connection = connectRemote(callbacks);

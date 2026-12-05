@@ -1,3 +1,4 @@
+use crate::dialog_capture::Source;
 use crate::input::{MAX_COMMAND_BYTES, WindowController};
 use crate::signalling_proxy::UpstreamRegistry;
 use gst::prelude::*;
@@ -17,7 +18,7 @@ const DIALOG_CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Game,
-    Dialog(usize),
+    Dialog(Source),
     Minimized,
     Unavailable,
 }
@@ -30,7 +31,7 @@ fn detect_target(game: usize, pid: u32) -> Result<Target, String> {
     }
     Ok(match crate::dialog_capture::find(game, pid)? {
         None => Target::Game,
-        Some(hwnd) => Target::Dialog(hwnd),
+        Some(source) => Target::Dialog(source),
     })
 }
 
@@ -77,6 +78,7 @@ fn notify_dialog(state: &State, only: Option<u64>) -> Result<(), String> {
     };
     let message = serde_json::json!({
         "type": "dialog", "view": state.view, "status": status, "image": state.image,
+        "menu": matches!(state.target, Target::Dialog(Source::Menu(_))),
     })
     .to_string();
     for (id, peer) in &state.peers {
@@ -515,15 +517,15 @@ impl DataInput {
                     .controller
                     .release()
                     .map_err(|error| error.to_string())?;
-                let hwnd = match target {
-                    Target::Game => Some(state.game),
-                    Target::Dialog(hwnd) => Some(hwnd),
+                let source = match target {
+                    Target::Game => Some(Source::Window(state.game)),
+                    Target::Dialog(source) => Some(source),
                     Target::Minimized | Target::Unavailable => None,
                 };
-                if let Some(hwnd) = hwnd {
+                if let Some(source) = source {
                     state
                         .controller
-                        .set_target(hwnd)
+                        .set_target(source)
                         .map_err(|error| error.to_string())?;
                 }
                 state.target = target;
@@ -544,7 +546,7 @@ impl DataInput {
                         if frame.game == state.game
                             && frame.pid == state.pid
                             && frame.view == state.view
-                            && state.target == Target::Dialog(frame.hwnd) =>
+                            && state.target == Target::Dialog(frame.source) =>
                     {
                         if state.image.as_deref() == Some(frame.image.as_str())
                             && !state.dialog_error
@@ -596,10 +598,13 @@ impl DataInput {
                     state.dialog_error = true;
                     notify_dialog(&state, None)?;
                 }
-            } else if let Target::Dialog(hwnd) = state.target
+            } else if let Target::Dialog(source) = state.target
                 && Instant::now() >= self.next_capture
             {
-                match self.worker.request(state.game, hwnd, state.pid, state.view) {
+                match self
+                    .worker
+                    .request(state.game, source, state.pid, state.view)
+                {
                     Ok(()) => {
                         self.capture_started = Some(Instant::now());
                         self.next_capture = Instant::now() + DIALOG_FRAME_INTERVAL;
@@ -661,22 +666,22 @@ mod tests {
         assert!(!input_view_is_current(
             0,
             1,
-            Target::Dialog(42),
-            Target::Dialog(42),
+            Target::Dialog(Source::Window(42)),
+            Target::Dialog(Source::Window(42)),
             true
         ));
         assert!(!input_view_is_current(
             1,
             1,
-            Target::Dialog(42),
+            Target::Dialog(Source::Window(42)),
             Target::Game,
             true
         ));
         assert!(!input_view_is_current(
             1,
             1,
-            Target::Dialog(42),
-            Target::Dialog(42),
+            Target::Dialog(Source::Window(42)),
+            Target::Dialog(Source::Window(42)),
             false
         ));
         assert!(!input_view_is_current(
@@ -689,8 +694,8 @@ mod tests {
         assert!(input_view_is_current(
             1,
             1,
-            Target::Dialog(42),
-            Target::Dialog(42),
+            Target::Dialog(Source::Window(42)),
+            Target::Dialog(Source::Window(42)),
             true
         ));
         assert!(!input_view_is_current(

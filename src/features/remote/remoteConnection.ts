@@ -3,7 +3,8 @@ export type RemoteInput =
   | { action: "scroll"; x: number; y: number; delta: number }
   | { action: "up" }
   | { action: "text"; text: string }
-  | { action: "key"; key: RemoteEditKey };
+  | { action: "key"; key: RemoteEditKey }
+  | { action: "closemenu" };
 
 export type RemoteEditKey = "backspace" | "delete" | "left" | "right" | "up" | "down";
 
@@ -11,6 +12,8 @@ export type RemoteDialog = {
   view: number;
   status: "game" | "pending" | "image" | "minimized" | "unavailable";
   image: string | null;
+  /** Whether the view shows the game's open popup menus instead of a dialog. */
+  menu?: boolean;
 };
 export type ReceivedMediaSample = { id: string; kind: "audio" | "video"; bytes: number; timestamp: number };
 export type ReceivedBitrates = { audio: number | null; video: number | null };
@@ -316,11 +319,17 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
             (result.status === "image"
               ? typeof image !== "string" || image.length > 60000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)
               : image !== null) ||
-            (typeof image !== "string" && image !== null)
+            (typeof image !== "string" && image !== null) ||
+            (result.menu !== undefined && typeof result.menu !== "boolean")
           ) {
             throw new Error("Invalid dialog state");
           }
-          events.onDialog({ view: result.view, status: result.status, image });
+          events.onDialog({
+            view: result.view,
+            status: result.status,
+            image,
+            ...(result.menu === true ? { menu: true } : {}),
+          });
           return;
         }
         if (
@@ -336,6 +345,7 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
             result.action !== "up" &&
             result.action !== "text" &&
             result.action !== "key" &&
+            result.action !== "closemenu" &&
             result.action !== "restore") ||
           (result.ok && result.action === undefined)
         ) {

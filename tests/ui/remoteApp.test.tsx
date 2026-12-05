@@ -2819,6 +2819,50 @@ it("blocks input until a dialog image is displayed and restores game coordinates
   }
 });
 
+it("shows a close button only while a game menu is displayed and controlled", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  const sendInput = vi.fn();
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput, close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.connect").click());
+    await act(async () => {
+      callbacks.onDialog({ view: 1, status: "image", image: "YQ==" });
+    });
+    expect(container.textContent).not.toContain("remote.closeMenu");
+    await act(async () => {
+      callbacks.onDialog({ view: 2, status: "image", image: "Yg==", menu: true });
+    });
+    expect(container.querySelector(".remote-dialog-overlay img")?.getAttribute("alt")).toBe("remote.gameMenu");
+    expect(container.textContent).not.toContain("remote.closeMenu");
+    await act(async () => {
+      callbacks.onInputState(true);
+    });
+    const image = container.querySelector<HTMLImageElement>(".remote-dialog-overlay img")!;
+    await act(async () => {
+      image.dispatchEvent(new Event("load"));
+    });
+    await act(async () => button(container, "remote.closeMenu").click());
+    expect(sendInput).toHaveBeenLastCalledWith({ action: "closemenu" }, 2);
+    await act(async () => {
+      callbacks.onDialog({ view: 3, status: "game", image: null });
+    });
+    expect(container.textContent).not.toContain("remote.closeMenu");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("shows a restore button only while the game window is minimized", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
   vi.stubGlobal("MediaStream", FakeMediaStream);

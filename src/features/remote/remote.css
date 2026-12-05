@@ -597,6 +597,17 @@ button svg {
   height: 100%;
   object-fit: contain;
 }
+.remote-menu-close {
+  pointer-events: auto;
+  position: absolute;
+  top: 0.5rem;
+  left: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  background: #3b4f9a;
+  border-color: #5b74d6;
+}
 .remote-stream-stats {
   position: absolute;
   top: 0.5rem;

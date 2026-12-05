@@ -1,4 +1,5 @@
 use crate::capture::validate_window;
+use crate::dialog_capture::Source;
 use serde::{Deserialize, Serialize};
 use std::{
     error::Error,
@@ -20,8 +21,8 @@ use windows_sys::Win32::{
             KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE,
             MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
             MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
-            VK_BACK, VK_DELETE, VK_DOWN, VK_LBUTTON, VK_LEFT, VK_MBUTTON, VK_RBUTTON, VK_RIGHT,
-            VK_UP, VK_XBUTTON1, VK_XBUTTON2,
+            VK_BACK, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LBUTTON, VK_LEFT, VK_MBUTTON, VK_RBUTTON,
+            VK_RIGHT, VK_UP, VK_XBUTTON1, VK_XBUTTON2,
         },
         WindowsAndMessaging::{
             GA_ROOT, GetAncestor, GetClientRect, GetClipCursor, GetCursorPos, GetForegroundWindow,
@@ -38,13 +39,35 @@ const MAX_TEXT_CHARS: usize = 200;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Command {
-    Click { x: f64, y: f64 },
-    Right { x: f64, y: f64 },
-    Down { x: f64, y: f64 },
-    Move { x: f64, y: f64 },
-    Scroll { x: f64, y: f64, delta: i32 },
-    Text { text: String },
-    Key { key: EditKey },
+    Click {
+        x: f64,
+        y: f64,
+    },
+    Right {
+        x: f64,
+        y: f64,
+    },
+    Down {
+        x: f64,
+        y: f64,
+    },
+    Move {
+        x: f64,
+        y: f64,
+    },
+    Scroll {
+        x: f64,
+        y: f64,
+        delta: i32,
+    },
+    Text {
+        text: String,
+    },
+    Key {
+        key: EditKey,
+    },
+    /// Closes the innermost open menu. Escape is not sent otherwise, since games bind it.
+    CloseMenu {},
     Up {},
 }
 
@@ -95,6 +118,10 @@ fn key_inputs(key: EditKey) -> [INPUT; 2] {
         EditKey::Up => (VK_UP, 0x48, KEYEVENTF_EXTENDEDKEY),
         EditKey::Down => (VK_DOWN, 0x50, KEYEVENTF_EXTENDEDKEY),
     };
+    virtual_key_inputs(vk, scan, extended)
+}
+
+fn virtual_key_inputs(vk: u16, scan: u16, extended: u32) -> [INPUT; 2] {
     [extended, extended | KEYEVENTF_KEYUP].map(|flags| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -295,20 +322,23 @@ trait MouseBackend {
     fn send(&self, flags: u32, data: u32) -> Result<(), Box<dyn Error>>;
     fn type_text(&self, text: &str) -> Result<(), Box<dyn Error>>;
     fn press_key(&self, key: EditKey) -> Result<(), Box<dyn Error>>;
+    fn close_menu(&self) -> Result<(), Box<dyn Error>>;
     fn target_available(&self) -> bool;
 }
 
 struct WindowBackend {
     game: usize,
-    hwnd: usize,
+    target: Source,
     pid: u32,
 }
 
 impl WindowBackend {
     fn validate_target(&self) -> Result<(), Box<dyn Error>> {
-        validate_window(self.hwnd, self.pid)?;
+        if let Source::Window(hwnd) = self.target {
+            validate_window(hwnd, self.pid)?;
+        }
         let current = crate::dialog_capture::find(self.game, self.pid)?;
-        if current.unwrap_or(self.game) != self.hwnd {
+        if current.unwrap_or(Source::Window(self.game)) != self.target {
             return Err("stale_view".into());
         }
         Ok(())
@@ -318,7 +348,11 @@ impl WindowBackend {
 impl MouseBackend for WindowBackend {
     fn prepare_target(&self) -> Result<(), Box<dyn Error>> {
         self.validate_target()?;
-        let hwnd = self.hwnd as HWND;
+        // Activating a window closes open menus, and their window keeps the keyboard focus.
+        let Source::Window(hwnd) = self.target else {
+            return Ok(());
+        };
+        let hwnd = hwnd as HWND;
         if unsafe { GetForegroundWindow() } == hwnd {
             return Ok(());
         }
@@ -356,16 +390,32 @@ impl MouseBackend for WindowBackend {
 
     fn move_to(&self, x: f64, y: f64) -> Result<(), Box<dyn Error>> {
         self.validate_target()?;
-        let hwnd = self.hwnd as HWND;
-        if unsafe { GetForegroundWindow() } != hwnd {
-            return Err("foreground_lost".into());
-        }
         let mut rect = RECT::default();
         let mut origin = POINT::default();
-        if unsafe { GetClientRect(hwnd, &mut rect) } == 0
-            || unsafe { ClientToScreen(hwnd, &mut origin) } == 0
-        {
-            return Err(io::Error::last_os_error().into());
+        match self.target {
+            Source::Window(hwnd) => {
+                let hwnd = hwnd as HWND;
+                if unsafe { GetForegroundWindow() } != hwnd {
+                    return Err("foreground_lost".into());
+                }
+                if unsafe { GetClientRect(hwnd, &mut rect) } == 0
+                    || unsafe { ClientToScreen(hwnd, &mut origin) } == 0
+                {
+                    return Err(io::Error::last_os_error().into());
+                }
+            }
+            Source::Menu(region) => {
+                rect = RECT {
+                    left: 0,
+                    top: 0,
+                    right: region.right - region.left,
+                    bottom: region.bottom - region.top,
+                };
+                origin = POINT {
+                    x: region.left,
+                    y: region.top,
+                };
+            }
         }
         let width = rect
             .right
@@ -386,7 +436,12 @@ impl MouseBackend for WindowBackend {
                 .ok_or("Invalid vertical position")?,
         };
         let hit = unsafe { WindowFromPoint(point) };
-        if unsafe { GetAncestor(hit, GA_ROOT) } != hwnd {
+        let reachable = match self.target {
+            Source::Window(hwnd) => (unsafe { GetAncestor(hit, GA_ROOT) }) == hwnd as HWND,
+            // Between submenus the area holds no menu, and a click there would close them.
+            Source::Menu(_) => crate::dialog_capture::menu_window(hit, self.pid),
+        };
+        if !reachable {
             return Err("The selected game window is covered at the input position".into());
         }
         let dx = desktop_coordinate(
@@ -424,8 +479,20 @@ impl MouseBackend for WindowBackend {
         self.send_keyboard(&key_inputs(key))
     }
 
+    fn close_menu(&self) -> Result<(), Box<dyn Error>> {
+        if !matches!(self.target, Source::Menu(_)) {
+            return Err("No game menu is open".into());
+        }
+        self.send_keyboard(&virtual_key_inputs(VK_ESCAPE, 0x01, 0))
+    }
+
     fn target_available(&self) -> bool {
-        (unsafe { GetForegroundWindow() }) == self.hwnd as HWND && self.validate_target().is_ok()
+        match self.target {
+            Source::Window(hwnd) => {
+                (unsafe { GetForegroundWindow() }) == hwnd as HWND && self.validate_target().is_ok()
+            }
+            Source::Menu(_) => self.validate_target().is_ok(),
+        }
     }
 }
 
@@ -498,6 +565,10 @@ impl<B: MouseBackend> Controller<B> {
                 self.prepare_keyboard()?;
                 self.backend.press_key(key)
             }
+            Command::CloseMenu {} => {
+                self.prepare_keyboard()?;
+                self.backend.close_menu()
+            }
             command => {
                 let (x, y) = match command {
                     Command::Click { x, y }
@@ -505,7 +576,10 @@ impl<B: MouseBackend> Controller<B> {
                     | Command::Down { x, y }
                     | Command::Move { x, y }
                     | Command::Scroll { x, y, .. } => (x, y),
-                    Command::Up {} | Command::Text { .. } | Command::Key { .. } => unreachable!(),
+                    Command::Up {}
+                    | Command::Text { .. }
+                    | Command::Key { .. }
+                    | Command::CloseMenu {} => unreachable!(),
                 };
                 if !valid_coordinate(x) || !valid_coordinate(y) {
                     return Err("Invalid coordinates or client area".into());
@@ -604,7 +678,7 @@ impl WindowController {
         Ok(Self(Controller {
             backend: WindowBackend {
                 game: hwnd,
-                hwnd,
+                target: Source::Window(hwnd),
                 pid,
             },
             left_pressed: false,
@@ -627,9 +701,9 @@ impl WindowController {
         self.0.release()
     }
 
-    pub(crate) fn set_target(&mut self, hwnd: usize) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn set_target(&mut self, target: Source) -> Result<(), Box<dyn Error>> {
         self.0.release()?;
-        self.0.backend.hwnd = hwnd;
+        self.0.backend.target = target;
         Ok(())
     }
 }
@@ -898,6 +972,7 @@ mod tests {
         event_times: Rc<RefCell<Vec<Instant>>>,
         texts: Rc<RefCell<Vec<String>>>,
         keys: Rc<RefCell<Vec<EditKey>>>,
+        menus_closed: Rc<Cell<usize>>,
     }
 
     impl MouseBackend for FakeBackend {
@@ -940,6 +1015,14 @@ mod tests {
                 return Err("target unavailable".into());
             }
             self.keys.borrow_mut().push(key);
+            Ok(())
+        }
+
+        fn close_menu(&self) -> Result<(), Box<dyn Error>> {
+            if !self.target_available() {
+                return Err("target unavailable".into());
+            }
+            self.menus_closed.set(self.menus_closed.get() + 1);
             Ok(())
         }
 
@@ -1230,6 +1313,34 @@ mod tests {
                 .is_err()
         );
         assert_eq!(*keys.borrow(), vec![EditKey::Backspace]);
+    }
+
+    #[test]
+    fn closes_menus_only_by_the_dedicated_command() {
+        let backend = FakeBackend::default();
+        let closed = backend.menus_closed.clone();
+        backend.can_focus.set(true);
+        let mut controller = Controller {
+            backend,
+            left_pressed: false,
+            right_pressed: false,
+        };
+        let message = r#"{"action":"closemenu"}"#;
+        handle_message(&mut controller, message.as_bytes())
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.get(), 1);
+        for message in [
+            r#"{"action":"closemenu","key":"escape"}"#,
+            r#"{"action":"key","key":"escape"}"#,
+        ] {
+            assert!(
+                handle_message(&mut controller, message.as_bytes())
+                    .unwrap()
+                    .is_err()
+            );
+        }
+        assert_eq!(closed.get(), 1);
     }
 
     #[test]

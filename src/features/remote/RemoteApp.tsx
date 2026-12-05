@@ -1903,23 +1903,31 @@ export function RemoteApp() {
                     )}
                   </div>
                 ) : dialog.status === "image" && dialog.image ? (
-                  <img
-                    ref={dialogImage}
-                    alt={t("remote.gameDialog")}
-                    src={`data:image/png;base64,${dialog.image}`}
-                    onLoad={() => {
-                      if (dialogState.current?.view === dialog.view && dialogState.current.image === dialog.image) {
-                        dialogView.current = dialog.view;
-                        setError((message) => (message === t("remote.dialogUnavailable") ? "" : message));
-                      }
-                    }}
-                    onError={() => {
-                      if (dialogState.current?.view === dialog.view && dialogState.current.image === dialog.image) {
-                        dialogView.current = null;
-                        setError(t("remote.dialogUnavailable"));
-                      }
-                    }}
-                  />
+                  <>
+                    <img
+                      ref={dialogImage}
+                      alt={t(dialog.menu ? "remote.gameMenu" : "remote.gameDialog")}
+                      src={`data:image/png;base64,${dialog.image}`}
+                      onLoad={() => {
+                        if (dialogState.current?.view === dialog.view && dialogState.current.image === dialog.image) {
+                          dialogView.current = dialog.view;
+                          setError((message) => (message === t("remote.dialogUnavailable") ? "" : message));
+                        }
+                      }}
+                      onError={() => {
+                        if (dialogState.current?.view === dialog.view && dialogState.current.image === dialog.image) {
+                          dialogView.current = null;
+                          setError(t("remote.dialogUnavailable"));
+                        }
+                      }}
+                    />
+                    {dialog.menu && inputReady && (
+                      <button className="remote-menu-close" onClick={() => sendInput.current({ action: "closemenu" })}>
+                        <X aria-hidden="true" />
+                        {t("remote.closeMenu")}
+                      </button>
+                    )}
+                  </>
                 ) : (
                   <p role="status">
                     {t(dialog.status === "pending" ? "remote.dialogLoading" : "remote.dialogUnavailable")}

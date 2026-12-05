@@ -12,15 +12,16 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, RECT},
     Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-        DeleteDC, DeleteObject, GdiFlush, SelectObject,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC,
+        CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC,
+        SRCCOPY, SelectObject,
     },
     Storage::Xps::{PW_CLIENTONLY, PrintWindow},
     UI::Input::KeyboardAndMouse::IsWindowEnabled,
     UI::WindowsAndMessaging::{
         EnumWindows, GW_OWNER, GWL_STYLE, GetClassNameW, GetClientRect, GetWindow,
-        GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_CAPTION,
-        WS_CHILD,
+        GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        WS_CAPTION, WS_CHILD,
     },
 };
 
@@ -28,6 +29,25 @@ const MAX_DIMENSION: i32 = 2048;
 const MAX_ENCODED_BYTES: usize = 60_000;
 // A hung PrintWindow must not start another capture worker.
 static CAPTURING: AtomicBool = AtomicBool::new(false);
+
+/// A screen area in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Region {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// What the remote view shows and operates instead of the game window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// A modal dialog window, or the game window itself.
+    Window(usize),
+    /// The game's open popup menus. Window capture leaves out these separate windows, which
+    /// engines use for their menu bars and context menus.
+    Menu(Region),
+}
 
 struct Search {
     game: HWND,
@@ -38,12 +58,70 @@ struct Search {
     matches: Vec<usize>,
 }
 
+fn has_class(hwnd: HWND, name: &str) -> bool {
+    let mut class = [0u16; 64];
+    let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+    length > 0 && String::from_utf16_lossy(&class[..length as usize]) == name
+}
+
+/// Whether the window is a popup menu of the process. Popup menus use the `#32768` class.
+pub(crate) fn menu_window(hwnd: HWND, pid: u32) -> bool {
+    let mut owner_pid = 0;
+    !hwnd.is_null()
+        && unsafe { GetWindowThreadProcessId(hwnd, &mut owner_pid) } != 0
+        && owner_pid == pid
+        && unsafe { IsWindowVisible(hwnd) } != 0
+        && has_class(hwnd, "#32768")
+}
+
+struct MenuSearch {
+    pid: u32,
+    region: Option<Region>,
+}
+
+unsafe extern "system" fn inspect_menu(hwnd: HWND, data: LPARAM) -> i32 {
+    let search = unsafe { &mut *(data as *mut MenuSearch) };
+    let mut rect = RECT::default();
+    if !menu_window(hwnd, search.pid)
+        || unsafe { GetWindowRect(hwnd, &mut rect) } == 0
+        || rect.right <= rect.left
+        || rect.bottom <= rect.top
+    {
+        return 1;
+    }
+    // A submenu opens beside its parent, so the menus are shown together as one area.
+    search.region = Some(match search.region {
+        None => Region {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        },
+        Some(region) => Region {
+            left: region.left.min(rect.left),
+            top: region.top.min(rect.top),
+            right: region.right.max(rect.right),
+            bottom: region.bottom.max(rect.bottom),
+        },
+    });
+    1
+}
+
+fn find_menu(pid: u32) -> Result<Option<Region>, String> {
+    let mut search = MenuSearch { pid, region: None };
+    if unsafe { EnumWindows(Some(inspect_menu), &mut search as *mut MenuSearch as LPARAM) } == 0 {
+        return Err(format!(
+            "Failed to enumerate menu windows: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(search.region)
+}
+
 /// Standard dialogs use the `#32770` class, while frameworks such as Delphi's VCL create
 /// modal forms with their own classes. A caption distinguishes those from tooltips and menus.
 fn dialog_like(hwnd: HWND) -> bool {
-    let mut class = [0u16; 64];
-    let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
-    if length > 0 && String::from_utf16_lossy(&class[..length as usize]) == "#32770" {
+    if has_class(hwnd, "#32770") {
         return true;
     }
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
@@ -83,8 +161,13 @@ unsafe extern "system" fn inspect(hwnd: HWND, data: LPARAM) -> i32 {
     1
 }
 
-pub(crate) fn find(game: usize, pid: u32) -> Result<Option<usize>, String> {
+/// Finds what the remote view should show instead of the game window. Open popup menus come
+/// first, since a menu opened from a dialog belongs in front of it.
+pub(crate) fn find(game: usize, pid: u32) -> Result<Option<Source>, String> {
     crate::capture::validate_window(game, pid).map_err(|error| error.to_string())?;
+    if let Some(region) = find_menu(pid)? {
+        return Ok(Some(Source::Menu(region)));
+    }
     if unsafe { IsWindowEnabled(game as HWND) } != 0 {
         return Ok(None);
     }
@@ -112,35 +195,35 @@ pub(crate) fn find(game: usize, pid: u32) -> Result<Option<usize>, String> {
     }
     match search.matches.as_slice() {
         [] => Err("The game has an unsupported or unavailable modal window".to_owned()),
-        [hwnd] => Ok(Some(*hwnd)),
+        [hwnd] => Ok(Some(Source::Window(*hwnd))),
         _ => Err("Multiple game dialogs are active".to_owned()),
     }
 }
 
 pub(crate) struct Frame {
     pub game: usize,
-    pub hwnd: usize,
+    pub source: Source,
     pub pid: u32,
     pub view: u64,
     pub image: String,
 }
 
 pub(crate) struct Worker {
-    request: mpsc::SyncSender<(usize, usize, u32, u64)>,
+    request: mpsc::SyncSender<(usize, Source, u32, u64)>,
     pub frames: mpsc::Receiver<(u64, Result<Frame, String>)>,
 }
 
 impl Worker {
     pub fn new() -> Self {
-        let (request, requests) = mpsc::sync_channel::<(usize, usize, u32, u64)>(1);
+        let (request, requests) = mpsc::sync_channel::<(usize, Source, u32, u64)>(1);
         let (results, frames) = mpsc::channel();
         thread::spawn(move || {
-            while let Ok((game, hwnd, pid, view)) = requests.recv() {
+            while let Ok((game, source, pid, view)) = requests.recv() {
                 let result = if CAPTURING
                     .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
                     .is_ok()
                 {
-                    let result = render(game, hwnd, pid, view);
+                    let result = render(game, source, pid, view);
                     CAPTURING.store(false, Ordering::Release);
                     result
                 } else {
@@ -154,26 +237,30 @@ impl Worker {
         Self { request, frames }
     }
 
-    pub fn request(&self, game: usize, hwnd: usize, pid: u32, view: u64) -> Result<(), String> {
+    pub fn request(&self, game: usize, source: Source, pid: u32, view: u64) -> Result<(), String> {
         self.request
-            .try_send((game, hwnd, pid, view))
+            .try_send((game, source, pid, view))
             .map_err(|error| format!("Failed to request dialog capture: {error}"))
     }
 }
 
-fn render(game: usize, hwnd: usize, pid: u32, view: u64) -> Result<Frame, String> {
-    if find(game, pid)? != Some(hwnd) {
+fn render(game: usize, source: Source, pid: u32, view: u64) -> Result<Frame, String> {
+    if find(game, pid)? != Some(source) {
         return Err("Dialog changed before capture".to_owned());
     }
-    let mut rect = RECT::default();
-    if unsafe { GetClientRect(hwnd as HWND, &mut rect) } == 0 {
-        return Err(format!(
-            "Failed to inspect dialog: {}",
-            io::Error::last_os_error()
-        ));
-    }
-    let width = rect.right - rect.left;
-    let height = rect.bottom - rect.top;
+    let (width, height) = match source {
+        Source::Window(hwnd) => {
+            let mut rect = RECT::default();
+            if unsafe { GetClientRect(hwnd as HWND, &mut rect) } == 0 {
+                return Err(format!(
+                    "Failed to inspect dialog: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+            (rect.right - rect.left, rect.bottom - rect.top)
+        }
+        Source::Menu(region) => (region.right - region.left, region.bottom - region.top),
+    };
     if width <= 0 || height <= 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
         return Err("Dialog dimensions are unsupported".to_owned());
     }
@@ -213,7 +300,32 @@ fn render(game: usize, hwnd: usize, pid: u32, view: u64) -> Result<Frame, String
         }
         return Err("Failed to select dialog bitmap".to_owned());
     }
-    let printed = unsafe { PrintWindow(hwnd as HWND, dc, PW_CLIENTONLY) } != 0;
+    let printed = match source {
+        Source::Window(hwnd) => (unsafe { PrintWindow(hwnd as HWND, dc, PW_CLIENTONLY) }) != 0,
+        // Menus are drawn by the system on top of other windows, so they are copied from the screen.
+        Source::Menu(region) => {
+            let screen = unsafe { GetDC(ptr::null_mut()) };
+            if screen.is_null() {
+                false
+            } else {
+                let copied = unsafe {
+                    BitBlt(
+                        dc,
+                        0,
+                        0,
+                        width,
+                        height,
+                        screen,
+                        region.left,
+                        region.top,
+                        SRCCOPY | CAPTUREBLT,
+                    )
+                } != 0;
+                unsafe { ReleaseDC(ptr::null_mut(), screen) };
+                copied
+            }
+        }
+    };
     let flushed = unsafe { GdiFlush() } != 0;
     let bgra = unsafe {
         std::slice::from_raw_parts(bits as *const u8, width as usize * height as usize * 4)
@@ -241,7 +353,7 @@ fn render(game: usize, hwnd: usize, pid: u32, view: u64) -> Result<Frame, String
     {
         return Err("Dialog capture contains no visible detail".to_owned());
     }
-    if find(game, pid)? != Some(hwnd) {
+    if find(game, pid)? != Some(source) {
         return Err("Dialog changed during capture".to_owned());
     }
     let mut png = Vec::new();
@@ -260,7 +372,7 @@ fn render(game: usize, hwnd: usize, pid: u32, view: u64) -> Result<Frame, String
     }
     Ok(Frame {
         game,
-        hwnd,
+        source,
         pid,
         view,
         image,
@@ -329,8 +441,11 @@ mod tests {
         assert!(find(game.0 as usize, pid).is_err());
         let dialog = window("#32770", "dialog", WS_POPUP, game.0);
         let _child = window("STATIC", "confirmation", WS_CHILD, dialog.0);
-        assert_eq!(find(game.0 as usize, pid).unwrap(), Some(dialog.0 as usize));
-        let frame = render(game.0 as usize, dialog.0 as usize, pid, 7).unwrap();
+        assert_eq!(
+            find(game.0 as usize, pid).unwrap(),
+            Some(Source::Window(dialog.0 as usize))
+        );
+        let frame = render(game.0 as usize, Source::Window(dialog.0 as usize), pid, 7).unwrap();
         assert_eq!(frame.view, 7);
         let png = STANDARD.decode(frame.image).unwrap();
         let decoder = png::Decoder::new(std::io::Cursor::new(png));
@@ -343,7 +458,10 @@ mod tests {
             EnableWindow(dialog.0, 0);
         }
         let nested = window("#32770", "nested", WS_POPUP, dialog.0);
-        assert_eq!(find(game.0 as usize, pid).unwrap(), Some(nested.0 as usize));
+        assert_eq!(
+            find(game.0 as usize, pid).unwrap(),
+            Some(Source::Window(nested.0 as usize))
+        );
         drop(nested);
         drop(dialog);
         unsafe {
@@ -367,6 +485,53 @@ mod tests {
         assert!(find(game.0 as usize, pid).is_err());
         drop(popup);
         let dialog = window("STATIC", "exit", WS_POPUP | WS_CAPTION, application.0);
-        assert_eq!(find(game.0 as usize, pid).unwrap(), Some(dialog.0 as usize));
+        assert_eq!(
+            find(game.0 as usize, pid).unwrap(),
+            Some(Source::Window(dialog.0 as usize))
+        );
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn open_popup_menus_come_first_and_are_captured_from_the_screen() {
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            AppendMenuW, CreatePopupMenu, DestroyMenu, MF_STRING, PostMessageW, TrackPopupMenu,
+            WM_CANCELMODE,
+        };
+        let pid = std::process::id();
+        let (opened, owner) = mpsc::channel();
+        let menu_thread = thread::spawn(move || {
+            let game = window("STATIC", "game", WS_POPUP, ptr::null_mut());
+            let menu = unsafe { CreatePopupMenu() };
+            for (id, label) in [(1, "Save"), (2, "Load"), (3, "Settings")] {
+                unsafe { AppendMenuW(menu, MF_STRING, id, wide(label).as_ptr()) };
+            }
+            opened.send(game.0 as usize).unwrap();
+            unsafe { TrackPopupMenu(menu, 0, 100, 100, 0, game.0, ptr::null()) };
+            unsafe { DestroyMenu(menu) };
+        });
+        let game = owner.recv().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let region = loop {
+            if let Some(Source::Menu(region)) = find(game, pid).unwrap() {
+                break region;
+            }
+            assert!(Instant::now() < deadline, "The popup menu did not open");
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert!(region.right > region.left && region.bottom > region.top);
+        let frame = render(game, Source::Menu(region), pid, 3).unwrap();
+        let png = STANDARD.decode(frame.image).unwrap();
+        let reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        assert_eq!(
+            (reader.info().width as i32, reader.info().height as i32),
+            (region.right - region.left, region.bottom - region.top)
+        );
+        unsafe { PostMessageW(game as HWND, WM_CANCELMODE, 0, 0) };
+        menu_thread.join().unwrap();
+        assert_eq!(find_menu(pid).unwrap(), None);
     }
 }
