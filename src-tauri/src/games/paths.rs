@@ -113,6 +113,27 @@ pub(super) fn normalize_path(path: &str) -> GameResult<String> {
         .to_owned())
 }
 
+/// Whether the path lies below the directory, compared as Windows compares paths. A drive or share
+/// root contains everything on it, so it is never treated as containing the path.
+pub(super) fn path_in_directory(path: &str, directory: &str) -> GameResult<bool> {
+    let mut directory = normalize_path(directory)?;
+    if Path::new(&directory).parent().is_none() {
+        return Ok(false);
+    }
+    if !directory.ends_with('\\') {
+        directory.push('\\');
+    }
+    let directory: Vec<u16> = directory.encode_utf16().collect();
+    let path: Vec<u16> = normalize_path(path)?.encode_utf16().collect();
+    if path.len() <= directory.len() {
+        return Ok(false);
+    }
+    let failed = AtomicBool::new(false);
+    let inside = compare_wide(&path[..directory.len()], &directory, &failed) == Ordering::Equal;
+    check_comparison(&failed)?;
+    Ok(inside)
+}
+
 pub(super) fn check_comparison(flag: &AtomicBool) -> GameResult<()> {
     if flag.load(AtomicOrdering::Relaxed) {
         return Err("Windows path comparison failed".into());
@@ -147,5 +168,21 @@ mod tests {
         let index = ExecutableIndex::new([r"C:\Games\game.exe", r"c:\games\GAME.exe"]).unwrap();
         assert_eq!(index.paths(r"C:\Games\game.exe").unwrap(), vec![0, 1]);
         assert!(ExecutableIndex::new(["relative.exe"]).is_err());
+    }
+
+    #[test]
+    fn path_in_directory_compares_windows_paths_below_the_directory() {
+        let inside = |path, directory| super::path_in_directory(path, directory).unwrap();
+        assert!(inside(
+            r"\\?\c:\games\Å\Binaries\Win64\game-Shipping.exe",
+            r"C:\Games\å"
+        ));
+        assert!(inside(r"C:\Games\game\sub.exe", r"C:\Games\game\"));
+        assert!(!inside(r"C:\Games\game2\sub.exe", r"C:\Games\game"));
+        assert!(!inside(r"C:\Games\game", r"C:\Games\game"));
+        assert!(!inside(r"C:\Games\..\Other\game.exe", r"C:\Games"));
+        assert!(!inside(r"C:\Program Files\browser.exe", r"C:\"));
+        assert!(!inside(r"\\server\share\game.exe", r"\\server\share"));
+        assert!(super::path_in_directory("relative.exe", r"C:\Games").is_err());
     }
 }

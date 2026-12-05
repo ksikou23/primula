@@ -142,7 +142,7 @@
     "gameTerminated": "The game was force exited.",
     "terminateGameNamed": "Force exit {{title}}",
     "terminateConfirmation": "Force exit \"{{title}}\"?",
-    "listTerminateHint": "Use this only when the game cannot be exited from the stream screen, such as when the stream was lost, the window cannot be found, or the game is frozen. All processes of the same executable are terminated. Otherwise, exit the game safely from the stream screen.",
+    "listTerminateHint": "Use this only when the game cannot be exited from the stream screen, such as when the stream was lost, the window cannot be found, or the game is frozen. All processes of the same executable are terminated, along with the processes they started from the game's folder. Otherwise, exit the game safely from the stream screen.",
     "terminatingGame": "Force exiting the game…",
     "gameAlreadyExited": "The game has already exited.",
     "gameExitError": "Could not exit the game. Check the PC.",

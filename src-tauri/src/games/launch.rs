@@ -197,6 +197,7 @@ pub(super) fn terminate_game(app: &tauri::AppHandle, game_id: &str) -> Result<()
         .map_err(|error| check_error(&error))?;
     let current = std::process::id();
     let mut targets = Vec::new();
+    let mut root_ids = Vec::new();
     let mut denied = false;
     for process in &processes {
         if process.id == current
@@ -213,6 +214,7 @@ pub(super) fn terminate_game(app: &tauri::AppHandle, game_id: &str) -> Result<()
                     .map_err(|error| check_error(&error))?
                 {
                     targets.push(target);
+                    root_ids.push(process.id);
                 }
             }
             Err(ExecutablePathError::ProcessUnavailable) => {}
@@ -229,6 +231,37 @@ pub(super) fn terminate_game(app: &tauri::AppHandle, game_id: &str) -> Result<()
                         "Failed to open process {} for termination: {error:?}",
                         process.id
                     );
+                    denied = true;
+                }
+            }
+        }
+    }
+    // Launchers such as Unreal Engine's run the game as another executable in the game's folder.
+    // Other processes the game started, such as a browser, are left running.
+    let directory = Path::new(&game.executable_path)
+        .parent()
+        .and_then(|directory| directory.to_str())
+        .ok_or_else(|| check_error(&"Registered executable path has no folder"))?;
+    let in_game_folder = |path: &str| {
+        super::paths::path_in_directory(path, directory).map_err(|error| check_error(&error))
+    };
+    for process_id in processes::launched_descendants(&root_ids, &processes, process_creation_time)
+    {
+        match TerminableProcess::open(process_id) {
+            Ok((target, path)) => {
+                if in_game_folder(&path)? {
+                    targets.push(target);
+                }
+            }
+            Err(ExecutablePathError::ProcessUnavailable) => {}
+            Err(error) => {
+                let matches = match executable_path(process_id) {
+                    Ok(path) => in_game_folder(&path)?,
+                    Err(ExecutablePathError::ProcessUnavailable) => false,
+                    Err(_) => true,
+                };
+                if matches {
+                    eprintln!("Failed to open process {process_id} for termination: {error:?}");
                     denied = true;
                 }
             }
