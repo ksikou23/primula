@@ -14,6 +14,7 @@ const CHANNEL_LABEL: &str = "primula-input";
 const RESERVATION_DURATION: Duration = Duration::from_secs(60);
 const DIALOG_FRAME_INTERVAL: Duration = Duration::from_millis(300);
 const DIALOG_CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
+const MENU_BAR_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
@@ -56,6 +57,7 @@ struct State {
     view: u64,
     image: Option<String>,
     dialog_error: bool,
+    menu_bar: Vec<crate::menu_bar::MenuBarItem>,
 }
 
 pub(crate) struct DataInput {
@@ -65,6 +67,7 @@ pub(crate) struct DataInput {
     capture_started: Option<Instant>,
     next_capture: Instant,
     last_image_broadcast: Option<Instant>,
+    next_menu_bar_check: Instant,
 }
 
 fn notify_dialog(state: &State, only: Option<u64>) -> Result<(), String> {
@@ -79,6 +82,7 @@ fn notify_dialog(state: &State, only: Option<u64>) -> Result<(), String> {
     let message = serde_json::json!({
         "type": "dialog", "view": state.view, "status": status, "image": state.image,
         "menu": matches!(state.target, Target::Dialog(Source::Menu(_))),
+        "menuBar": state.menu_bar,
     })
     .to_string();
     for (id, peer) in &state.peers {
@@ -182,6 +186,7 @@ impl DataInput {
             view: 0,
             image: None,
             dialog_error: false,
+            menu_bar: Vec::new(),
         }));
         let (error_tx, errors) = mpsc::channel::<String>();
         let added_state = Arc::clone(&state);
@@ -486,6 +491,7 @@ impl DataInput {
             capture_started: None,
             next_capture: Instant::now(),
             last_image_broadcast: None,
+            next_menu_bar_check: Instant::now(),
         }
     }
 
@@ -538,6 +544,15 @@ impl DataInput {
                 self.next_capture = Instant::now();
                 self.last_image_broadcast = None;
                 notify_dialog(&state, None)?;
+            }
+            // Games hide the menu bar in fullscreen, so its items are read again periodically.
+            if Instant::now() >= self.next_menu_bar_check {
+                self.next_menu_bar_check = Instant::now() + MENU_BAR_CHECK_INTERVAL;
+                let menu_bar = crate::menu_bar::items(state.game);
+                if menu_bar != state.menu_bar {
+                    state.menu_bar = menu_bar;
+                    notify_dialog(&state, None)?;
+                }
             }
             while let Ok((view, result)) = self.worker.frames.try_recv() {
                 self.capture_started = None;

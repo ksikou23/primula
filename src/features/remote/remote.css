@@ -597,6 +597,11 @@ button svg {
   height: 100%;
   object-fit: contain;
 }
+.remote-menu-bar-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
 .remote-menu-close {
   pointer-events: auto;
   position: absolute;

@@ -123,6 +123,12 @@
     "gameDialog": "ゲームの確認画面",
     "gameMenu": "ゲームのメニュー",
     "closeMenu": "メニューを閉じる",
+    "menuBar": {
+      "short": "メニュー",
+      "title": "ゲームのメニューバー",
+      "close": "メニューバーを閉じる",
+      "unnamed": "メニュー {{number}}"
+    },
     "dialogLoading": "ゲームの確認画面を読み込んでいます",
     "dialogUnavailable": "ゲームの確認画面を表示できません。PC側で操作するか、強制終了してください。",
     "gameMinimized": "ゲームのウィンドウが最小化されています",

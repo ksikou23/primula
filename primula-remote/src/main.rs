@@ -6,6 +6,8 @@ mod data_input;
 mod dialog_capture;
 #[cfg(windows)]
 mod input;
+#[cfg(windows)]
+mod menu_bar;
 mod pairing;
 mod signalling;
 mod signalling_proxy;

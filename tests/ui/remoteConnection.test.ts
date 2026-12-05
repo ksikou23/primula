@@ -184,6 +184,37 @@ describe("remote WebRTC connection", () => {
     expect(channel.close).toHaveBeenCalledOnce();
   });
 
+  it("reports the game's menu bar and opens its menus with a dedicated input", async () => {
+    const callbacks = events();
+    const connection = connectRemote(callbacks);
+    const channel = new FakeChannel();
+    FakeSocket.instances[0].receive({ type: "primulaSession", token: "secret", streamId: "1" });
+    await flush();
+    FakePeer.instances[0].ondatachannel?.({ channel });
+    channel.onmessage?.({ data: '{"type":"control","owned":true}' });
+    const menuBar = [
+      { label: "ファイル(F)", enabled: true },
+      { label: "", enabled: false },
+    ];
+    channel.onmessage?.({
+      data: JSON.stringify({ type: "dialog", view: 1, status: "game", image: null, menu: false, menuBar }),
+    });
+    expect(callbacks.onDialog).toHaveBeenLastCalledWith({ view: 1, status: "game", image: null, menuBar });
+    channel.onmessage?.({
+      data: '{"type":"dialog","view":1,"status":"game","image":null,"menu":false,"menuBar":[]}',
+    });
+    expect(callbacks.onDialog).toHaveBeenLastCalledWith({ view: 1, status: "game", image: null });
+    connection.sendInput({ action: "openmenu", index: 0 }, 1);
+    expect(channel.send).toHaveBeenCalledWith('{"action":"openmenu","index":0,"view":1}');
+    channel.onmessage?.({ data: '{"ok":true,"error":null,"action":"openmenu"}' });
+    expect(callbacks.onInputResult).toHaveBeenCalledWith({ ok: true, error: null, action: "openmenu" });
+    expect(callbacks.onError).not.toHaveBeenCalled();
+    channel.onmessage?.({
+      data: '{"type":"dialog","view":1,"status":"game","image":null,"menuBar":[{"label":1,"enabled":true}]}',
+    });
+    expect(callbacks.onError).toHaveBeenCalledOnce();
+  });
+
   it("reports open game menus and closes them with a dedicated input", async () => {
     const callbacks = events();
     const connection = connectRemote(callbacks);

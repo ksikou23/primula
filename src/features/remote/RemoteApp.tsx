@@ -31,6 +31,7 @@ import {
   Hand,
   Keyboard,
   Maximize2,
+  Menu,
   Play,
   Plug,
   Power,
@@ -252,6 +253,7 @@ export function RemoteApp() {
   const [gameExitTarget, setGameExitTarget] = useState<{ targetId: string; title: string | null } | null>(null);
   const [textInputOpen, setTextInputOpen] = useState(false);
   const [hostVolumeOpen, setHostVolumeOpen] = useState(false);
+  const [menuBarOpen, setMenuBarOpen] = useState(false);
   const [captureNotice, setCaptureNotice] = useState<VolumeNotice | null>(null);
   const [textInput, setTextInput] = useState("");
   const [keyboardFrame, setKeyboardFrame] = useState<{
@@ -264,6 +266,8 @@ export function RemoteApp() {
   const [gameExitNotice, setGameExitNotice] = useState("");
   const [stopBusy, setStopBusy] = useState(false);
   const [dialog, setDialog] = useState<RemoteDialog | null>(null);
+  // Menus open only from the game itself, not over a dialog or another menu.
+  const menuBar = dialog?.status === "game" && dialog.menuBar?.length ? dialog.menuBar : null;
   const display = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const dialogImage = useRef<HTMLImageElement>(null);
@@ -592,6 +596,10 @@ export function RemoteApp() {
   useEffect(() => {
     if (!inputReady || screen !== "stream") setTextInputOpen(false);
   }, [inputReady, screen]);
+
+  useEffect(() => {
+    if (!inputReady || screen !== "stream" || !menuBar) setMenuBarOpen(false);
+  }, [inputReady, screen, menuBar]);
 
   useEffect(() => {
     if (!connected || screen !== "stream") setHostVolumeOpen(false);
@@ -1723,6 +1731,16 @@ export function RemoteApp() {
                       <Keyboard aria-hidden="true" />
                       <span>{t("remote.textInput")}</span>
                     </button>
+                    {menuBar && (
+                      <button
+                        onClick={() => setMenuBarOpen((open) => !open)}
+                        disabled={!inputReady}
+                        aria-pressed={menuBarOpen}
+                      >
+                        <Menu aria-hidden="true" />
+                        <span>{t("remote.menuBar.short")}</span>
+                      </button>
+                    )}
                   </div>
                 )}
                 <div className="remote-stream-group">
@@ -1758,6 +1776,45 @@ export function RemoteApp() {
               {/* Shown right below the toolbar so it stays visible in landscape, where the video fills the screen. */}
               {hostVolumeOpen && (
                 <HostVolumePanel request={remoteActionRequest} onClose={() => setHostVolumeOpen(false)} />
+              )}
+              {menuBarOpen && menuBar && inputReady && (
+                <section
+                  className="remote-text-panel remote-volume-panel"
+                  aria-label={t("remote.menuBar.title")}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      event.stopPropagation();
+                      setMenuBarOpen(false);
+                    }
+                  }}
+                >
+                  <div className="remote-volume-header">
+                    <h2>{t("remote.menuBar.title")}</h2>
+                    <button
+                      type="button"
+                      className="remote-icon-button"
+                      aria-label={t("remote.menuBar.close")}
+                      title={t("remote.menuBar.close")}
+                      onClick={() => setMenuBarOpen(false)}
+                    >
+                      <X aria-hidden="true" />
+                    </button>
+                  </div>
+                  <div className="remote-menu-bar-items">
+                    {menuBar.map((item, index) => (
+                      <button
+                        key={index}
+                        type="button"
+                        disabled={!item.enabled}
+                        onClick={() => {
+                          if (sendInput.current({ action: "openmenu", index })) setMenuBarOpen(false);
+                        }}
+                      >
+                        {item.label || t("remote.menuBar.unnamed", { number: index + 1 })}
+                      </button>
+                    ))}
+                  </div>
+                </section>
               )}
               {captureNotice && !hostVolumeOpen && (
                 <section

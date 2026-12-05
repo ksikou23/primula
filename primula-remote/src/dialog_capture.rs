@@ -356,20 +356,7 @@ fn render(game: usize, source: Source, pid: u32, view: u64) -> Result<Frame, Str
     if find(game, pid)? != Some(source) {
         return Err("Dialog changed during capture".to_owned());
     }
-    let mut png = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut png, width as u32, height as u32);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
-        writer
-            .write_image_data(&rgb)
-            .map_err(|error| error.to_string())?;
-    }
-    let image = STANDARD.encode(png);
-    if image.len() > MAX_ENCODED_BYTES {
-        return Err("Dialog image is too large to send".to_owned());
-    }
+    let image = encode_within_limit(&rgb, width as usize, height as usize)?;
     Ok(Frame {
         game,
         source,
@@ -377,6 +364,75 @@ fn render(game: usize, source: Source, pid: u32, view: u64) -> Result<Frame, Str
         view,
         image,
     })
+}
+
+/// Shrinks an image by averaging the source pixels each target pixel covers, keeping its shape.
+fn downscale(
+    rgb: &[u8],
+    width: usize,
+    height: usize,
+    target_width: usize,
+    target_height: usize,
+) -> Vec<u8> {
+    let mut scaled = Vec::with_capacity(target_width * target_height * 3);
+    for target_y in 0..target_height {
+        let top = target_y * height / target_height;
+        let bottom = ((target_y + 1) * height / target_height).max(top + 1);
+        for target_x in 0..target_width {
+            let left = target_x * width / target_width;
+            let right = ((target_x + 1) * width / target_width).max(left + 1);
+            let mut sum = [0usize; 3];
+            for y in top..bottom {
+                for x in left..right {
+                    let pixel = &rgb[(y * width + x) * 3..][..3];
+                    for channel in 0..3 {
+                        sum[channel] += pixel[channel] as usize;
+                    }
+                }
+            }
+            let count = (bottom - top) * (right - left);
+            scaled.extend(sum.map(|value| ((value + count / 2) / count) as u8));
+        }
+    }
+    scaled
+}
+
+fn encode_png(rgb: &[u8], width: usize, height: usize) -> Result<String, String> {
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
+        writer
+            .write_image_data(rgb)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(STANDARD.encode(png))
+}
+
+/// Encodes the image, shrinking it until it fits in a message. Large dialogs and cascading
+/// menus would otherwise not be shown at all; input stays correct because the client sends
+/// positions relative to the image.
+fn encode_within_limit(rgb: &[u8], width: usize, height: usize) -> Result<String, String> {
+    const SCALES: [(usize, usize); 5] = [(1, 1), (3, 4), (2, 3), (1, 2), (1, 3)];
+    for (numerator, denominator) in SCALES {
+        let target_width = (width * numerator / denominator).max(1);
+        let target_height = (height * numerator / denominator).max(1);
+        let image = if numerator == denominator {
+            encode_png(rgb, width, height)?
+        } else {
+            encode_png(
+                &downscale(rgb, width, height, target_width, target_height),
+                target_width,
+                target_height,
+            )?
+        };
+        if image.len() <= MAX_ENCODED_BYTES {
+            return Ok(image);
+        }
+    }
+    Err("Dialog image is too large to send".to_owned())
 }
 
 #[cfg(test)]
@@ -533,5 +589,45 @@ mod tests {
         unsafe { PostMessageW(game as HWND, WM_CANCELMODE, 0, 0) };
         menu_thread.join().unwrap();
         assert_eq!(find_menu(pid).unwrap(), None);
+    }
+
+    #[test]
+    fn downscaling_averages_the_covered_pixels() {
+        let rgb = [
+            [0, 0, 0],
+            [100, 100, 100],
+            [10, 20, 30],
+            [10, 20, 30],
+            [200, 200, 200],
+            [100, 100, 100],
+            [10, 20, 30],
+            [10, 20, 30],
+        ]
+        .concat();
+        assert_eq!(downscale(&rgb, 4, 2, 2, 1), [100, 100, 100, 10, 20, 30]);
+        assert_eq!(downscale(&rgb, 4, 2, 4, 2), rgb);
+    }
+
+    #[test]
+    fn large_images_are_shrunk_to_fit_a_message() {
+        let small = vec![255; 40 * 30 * 3];
+        assert!(encode_within_limit(&small, 40, 30).unwrap().len() <= MAX_ENCODED_BYTES);
+        // Noise barely compresses, so only a smaller image fits.
+        let mut seed = 1u32;
+        let (width, height) = (180, 120);
+        let noise: Vec<u8> = (0..width * height * 3)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (seed >> 16) as u8
+            })
+            .collect();
+        assert!(encode_png(&noise, width, height).unwrap().len() > MAX_ENCODED_BYTES);
+        let image = encode_within_limit(&noise, width, height).unwrap();
+        assert!(image.len() <= MAX_ENCODED_BYTES);
+        let png = STANDARD.decode(image).unwrap();
+        let reader = png::Decoder::new(io::Cursor::new(png)).read_info().unwrap();
+        let info = reader.info();
+        assert!(info.width < width as u32);
+        assert_eq!(info.width * 2, info.height * 3);
     }
 }

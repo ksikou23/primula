@@ -68,6 +68,10 @@ enum Command {
     },
     /// Closes the innermost open menu. Escape is not sent otherwise, since games bind it.
     CloseMenu {},
+    /// Opens a menu from the game window's menu bar, which the stream does not show.
+    OpenMenu {
+        index: usize,
+    },
     Up {},
 }
 
@@ -323,6 +327,7 @@ trait MouseBackend {
     fn type_text(&self, text: &str) -> Result<(), Box<dyn Error>>;
     fn press_key(&self, key: EditKey) -> Result<(), Box<dyn Error>>;
     fn close_menu(&self) -> Result<(), Box<dyn Error>>;
+    fn open_menu(&self, index: usize) -> Result<(), Box<dyn Error>>;
     fn target_available(&self) -> bool;
 }
 
@@ -486,6 +491,39 @@ impl MouseBackend for WindowBackend {
         self.send_keyboard(&virtual_key_inputs(VK_ESCAPE, 0x01, 0))
     }
 
+    fn open_menu(&self, index: usize) -> Result<(), Box<dyn Error>> {
+        if self.target != Source::Window(self.game) {
+            return Err("menu_unavailable".into());
+        }
+        let hwnd = self.game as HWND;
+        if unsafe { GetForegroundWindow() } != hwnd {
+            return Err("foreground_lost".into());
+        }
+        let point = crate::menu_bar::item_center(self.game, index)?;
+        if unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) } != hwnd {
+            return Err("The game's menu bar is covered".into());
+        }
+        let dx = desktop_coordinate(
+            point.x,
+            unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) },
+            unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) },
+        )?;
+        let dy = desktop_coordinate(
+            point.y,
+            unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) },
+            unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) },
+        )?;
+        send_mouse(
+            MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE,
+            dx,
+            dy,
+            0,
+        )?;
+        send_mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)?;
+        thread::sleep(CLICK_HOLD_DURATION);
+        send_mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0)
+    }
+
     fn target_available(&self) -> bool {
         match self.target {
             Source::Window(hwnd) => {
@@ -569,6 +607,14 @@ impl<B: MouseBackend> Controller<B> {
                 self.prepare_keyboard()?;
                 self.backend.close_menu()
             }
+            Command::OpenMenu { index } => {
+                self.release_if_unavailable()?;
+                if self.left_pressed || self.right_pressed {
+                    return Err("Cannot open a menu while dragging".into());
+                }
+                self.backend.prepare_target()?;
+                self.backend.open_menu(index)
+            }
             command => {
                 let (x, y) = match command {
                     Command::Click { x, y }
@@ -579,7 +625,8 @@ impl<B: MouseBackend> Controller<B> {
                     Command::Up {}
                     | Command::Text { .. }
                     | Command::Key { .. }
-                    | Command::CloseMenu {} => unreachable!(),
+                    | Command::CloseMenu {}
+                    | Command::OpenMenu { .. } => unreachable!(),
                 };
                 if !valid_coordinate(x) || !valid_coordinate(y) {
                     return Err("Invalid coordinates or client area".into());
@@ -973,6 +1020,7 @@ mod tests {
         texts: Rc<RefCell<Vec<String>>>,
         keys: Rc<RefCell<Vec<EditKey>>>,
         menus_closed: Rc<Cell<usize>>,
+        menus_opened: Rc<RefCell<Vec<usize>>>,
     }
 
     impl MouseBackend for FakeBackend {
@@ -1023,6 +1071,14 @@ mod tests {
                 return Err("target unavailable".into());
             }
             self.menus_closed.set(self.menus_closed.get() + 1);
+            Ok(())
+        }
+
+        fn open_menu(&self, index: usize) -> Result<(), Box<dyn Error>> {
+            if !self.target_available() {
+                return Err("target unavailable".into());
+            }
+            self.menus_opened.borrow_mut().push(index);
             Ok(())
         }
 
@@ -1341,6 +1397,39 @@ mod tests {
             );
         }
         assert_eq!(closed.get(), 1);
+    }
+
+    #[test]
+    fn opens_menu_bar_items_after_focusing_but_not_while_dragging() {
+        let backend = FakeBackend::default();
+        let attempts = backend.focus_attempts.clone();
+        let opened = backend.menus_opened.clone();
+        backend.can_focus.set(true);
+        let mut controller = Controller {
+            backend,
+            left_pressed: false,
+            right_pressed: false,
+        };
+        let message = r#"{"action":"openmenu","index":2}"#;
+        handle_message(&mut controller, message.as_bytes())
+            .unwrap()
+            .unwrap();
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(*opened.borrow(), vec![2]);
+        for message in [
+            r#"{"action":"openmenu"}"#,
+            r#"{"action":"openmenu","index":-1}"#,
+            r#"{"action":"openmenu","index":1,"x":0.5}"#,
+        ] {
+            assert!(
+                handle_message(&mut controller, message.as_bytes())
+                    .unwrap()
+                    .is_err()
+            );
+        }
+        controller.handle(Command::Down { x: 0.5, y: 0.5 }).unwrap();
+        assert!(controller.handle(Command::OpenMenu { index: 0 }).is_err());
+        assert_eq!(*opened.borrow(), vec![2]);
     }
 
     #[test]

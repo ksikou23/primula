@@ -4,7 +4,8 @@ export type RemoteInput =
   | { action: "up" }
   | { action: "text"; text: string }
   | { action: "key"; key: RemoteEditKey }
-  | { action: "closemenu" };
+  | { action: "closemenu" }
+  | { action: "openmenu"; index: number };
 
 export type RemoteEditKey = "backspace" | "delete" | "left" | "right" | "up" | "down";
 
@@ -14,7 +15,25 @@ export type RemoteDialog = {
   image: string | null;
   /** Whether the view shows the game's open popup menus instead of a dialog. */
   menu?: boolean;
+  /** The game window's menu bar, which the stream does not show. */
+  menuBar?: RemoteMenuBarItem[];
 };
+export type RemoteMenuBarItem = { label: string; enabled: boolean };
+
+function isMenuBar(value: unknown): value is RemoteMenuBarItem[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= 32 &&
+    value.every(
+      (item) =>
+        isRecord(item) &&
+        Object.keys(item).length === 2 &&
+        typeof item.label === "string" &&
+        [...item.label].length <= 64 &&
+        typeof item.enabled === "boolean",
+    )
+  );
+}
 export type ReceivedMediaSample = { id: string; kind: "audio" | "video"; bytes: number; timestamp: number };
 export type ReceivedBitrates = { audio: number | null; video: number | null };
 export type ReceivedStats = { samples: ReceivedMediaSample[]; remoteAddress: string | null };
@@ -320,7 +339,8 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
               ? typeof image !== "string" || image.length > 60000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)
               : image !== null) ||
             (typeof image !== "string" && image !== null) ||
-            (result.menu !== undefined && typeof result.menu !== "boolean")
+            (result.menu !== undefined && typeof result.menu !== "boolean") ||
+            (result.menuBar !== undefined && !isMenuBar(result.menuBar))
           ) {
             throw new Error("Invalid dialog state");
           }
@@ -329,6 +349,7 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
             status: result.status,
             image,
             ...(result.menu === true ? { menu: true } : {}),
+            ...(isMenuBar(result.menuBar) && result.menuBar.length ? { menuBar: result.menuBar } : {}),
           });
           return;
         }
@@ -346,6 +367,7 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
             result.action !== "text" &&
             result.action !== "key" &&
             result.action !== "closemenu" &&
+            result.action !== "openmenu" &&
             result.action !== "restore") ||
           (result.ok && result.action === undefined)
         ) {

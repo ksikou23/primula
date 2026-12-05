@@ -2819,6 +2819,57 @@ it("blocks input until a dialog image is displayed and restores game coordinates
   }
 });
 
+it("lists the game's menu bar only over the game and opens the chosen menu", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  const sendInput = vi.fn();
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput, close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const menuBar = [
+    { label: "ファイル(F)", enabled: true },
+    { label: "編集(E)", enabled: false },
+    { label: "", enabled: true },
+  ];
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.connect").click());
+    await act(async () => {
+      callbacks.onInputState(true);
+    });
+    expect(container.textContent).not.toContain("remote.menuBar.short");
+    await act(async () => {
+      callbacks.onDialog({ view: 1, status: "game", image: null, menuBar });
+    });
+    await act(async () => button(container, "remote.menuBar.short").click());
+    const panel = container.querySelector<HTMLElement>('[aria-label="remote.menuBar.title"]')!;
+    const items = [...panel.querySelectorAll<HTMLButtonElement>(".remote-menu-bar-items button")];
+    expect(items.map((item) => [item.textContent, item.disabled])).toEqual([
+      ["ファイル(F)", false],
+      ["編集(E)", true],
+      ["remote.menuBar.unnamed", false],
+    ]);
+    await act(async () => items[2].click());
+    expect(sendInput).toHaveBeenLastCalledWith({ action: "openmenu", index: 2 }, 1);
+    expect(container.querySelector('[aria-label="remote.menuBar.title"]')).toBeNull();
+    await act(async () => button(container, "remote.menuBar.short").click());
+    await act(async () => {
+      callbacks.onDialog({ view: 2, status: "pending", image: null, menuBar });
+    });
+    expect(container.querySelector('[aria-label="remote.menuBar.title"]')).toBeNull();
+    expect(container.textContent).not.toContain("remote.menuBar.short");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("shows a close button only while a game menu is displayed and controlled", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
   vi.stubGlobal("MediaStream", FakeMediaStream);

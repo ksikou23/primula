@@ -123,6 +123,12 @@
     "gameDialog": "Game dialog",
     "gameMenu": "Game menu",
     "closeMenu": "Close menu",
+    "menuBar": {
+      "short": "Menu",
+      "title": "Game menu bar",
+      "close": "Close menu bar",
+      "unnamed": "Menu {{number}}"
+    },
     "dialogLoading": "Loading game dialog",
     "dialogUnavailable": "The game dialog could not be displayed. Operate it on the PC or force the game to close.",
     "gameMinimized": "The game window is minimized",
