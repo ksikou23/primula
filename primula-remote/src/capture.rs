@@ -68,13 +68,13 @@ pub(crate) fn validate_window_shown(hwnd: usize, pid: u32) -> Result<(), Box<dyn
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetWindowThreadProcessId, IsWindow, IsWindowVisible,
     };
-    let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
+    let window = hwnd as windows_sys::Win32::Foundation::HWND;
     let mut actual_pid = 0;
     // Both the handle and process ID are checked because Windows may reuse window handles.
     unsafe {
-        if IsWindow(hwnd) == 0
-            || IsWindowVisible(hwnd) == 0
-            || GetWindowThreadProcessId(hwnd, &mut actual_pid) == 0
+        if IsWindow(window) == 0
+            || (IsWindowVisible(window) == 0 && !window_minimized(hwnd))
+            || GetWindowThreadProcessId(window, &mut actual_pid) == 0
             || actual_pid != pid
         {
             return Err(
@@ -85,21 +85,60 @@ pub(crate) fn validate_window_shown(hwnd: usize, pid: u32) -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Returns the window that holds the minimized state. Frameworks such as Delphi's VCL minimize
+/// the hidden application window that owns the main form and hide the form instead.
+#[cfg(windows)]
+fn minimized_window(hwnd: usize) -> Option<windows_sys::Win32::Foundation::HWND> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GW_OWNER, GetWindow, IsIconic, IsWindowVisible,
+    };
+    let mut window = hwnd as windows_sys::Win32::Foundation::HWND;
+    for _ in 0..16 {
+        if window.is_null() {
+            return None;
+        }
+        // A hidden minimized window, such as one moved to the notification area, stays hidden.
+        if unsafe { IsIconic(window) } != 0 && unsafe { IsWindowVisible(window) } != 0 {
+            return Some(window);
+        }
+        window = unsafe { GetWindow(window, GW_OWNER) };
+    }
+    None
+}
+
 #[cfg(windows)]
 pub(crate) fn window_minimized(hwnd: usize) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
-    unsafe { IsIconic(hwnd as windows_sys::Win32::Foundation::HWND) != 0 }
+    minimized_window(hwnd).is_some()
 }
 
 #[cfg(windows)]
 pub(crate) fn restore_window(hwnd: usize, pid: u32) -> Result<(), Box<dyn Error>> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SC_RESTORE, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, ShowWindow, WM_SYSCOMMAND,
+    };
     validate_window_shown(hwnd, pid)?;
+    let Some(window) = minimized_window(hwnd) else {
+        return Ok(());
+    };
+    // A system command restores owned windows too, as the taskbar does. Delphi's application
+    // window shows its forms again only in response to this command.
+    let mut result = 0;
+    unsafe {
+        SendMessageTimeoutW(
+            window,
+            WM_SYSCOMMAND,
+            SC_RESTORE as usize,
+            0,
+            SMTO_ABORTIFHUNG,
+            2000,
+            &mut result,
+        )
+    };
+    if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(window) } != 0 {
+        unsafe { ShowWindow(window, SW_RESTORE) };
+    }
     if window_minimized(hwnd) {
-        unsafe { ShowWindow(hwnd as windows_sys::Win32::Foundation::HWND, SW_RESTORE) };
-        if window_minimized(hwnd) {
-            return Err("restore_failed".into());
-        }
+        return Err("restore_failed".into());
     }
     Ok(())
 }
@@ -369,6 +408,62 @@ mod tests {
             .unwrap(),
         );
         assert!(!app_window(owner));
+        unsafe {
+            DestroyWindow(owned);
+            DestroyWindow(owner);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hidden_window_with_a_minimized_owner_is_treated_as_minimized() {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, IsIconic, SW_HIDE, SW_SHOWMINNOACTIVE, ShowWindow,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+        let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
+        let create = |owner: HWND| unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                0,
+                0,
+                320,
+                240,
+                owner,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        let owner = create(std::ptr::null_mut());
+        let owned = create(owner);
+        assert!(!owner.is_null() && !owned.is_null());
+        let pid = std::process::id();
+
+        // Delphi's VCL minimizes the owning application window and hides the main form.
+        unsafe {
+            ShowWindow(owner, SW_SHOWMINNOACTIVE);
+            ShowWindow(owned, SW_HIDE);
+        }
+        assert!(validate_window_shown(owned as usize, pid).is_ok());
+        assert!(window_minimized(owned as usize));
+        assert!(validate_window(owned as usize, pid).is_err());
+
+        restore_window(owned as usize, pid).unwrap();
+        assert_eq!(unsafe { IsIconic(owner) }, 0);
+        assert!(!window_minimized(owned as usize));
+
+        // A minimized owner moved to the notification area leaves nothing to restore.
+        unsafe {
+            ShowWindow(owner, SW_SHOWMINNOACTIVE);
+            ShowWindow(owned, SW_HIDE);
+            ShowWindow(owner, SW_HIDE);
+        }
+        assert!(validate_window_shown(owned as usize, pid).is_err());
         unsafe {
             DestroyWindow(owned);
             DestroyWindow(owner);
