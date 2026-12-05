@@ -7,6 +7,7 @@ import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { useSettingsSnapshot } from "@/settings";
 import { refreshRunningGames, useRunningGamesSnapshot, type RunningGame } from "../games/runningGames";
 import { GameThumbnail } from "../games/GameThumbnail";
+import { RunningGameAudio } from "./RunningGameAudio";
 import type { InitialGameDetails } from "../games/GameDetailFeature";
 import { formatPlaytime, type PlaytimeStatus } from "../playtime/playtime";
 
@@ -246,16 +247,19 @@ export function RunningGames({
                           <p className="mt-1 text-sm text-muted-foreground">{t("playtime.loading")}</p>
                         ))}
                     </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={focusing.has(game.gameId)}
-                      onClick={() => void showGame(game)}
-                      aria-label={t("home.showGame", { title: game.title ?? t("games.unknownTitle") })}
-                    >
-                      {t("home.showGameLabel")}
-                    </Button>
+                    <div className="flex max-w-full flex-col items-end gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={focusing.has(game.gameId)}
+                        onClick={() => void showGame(game)}
+                        aria-label={t("home.showGame", { title: game.title ?? t("games.unknownTitle") })}
+                      >
+                        {t("home.showGameLabel")}
+                      </Button>
+                      <RunningGameAudio gameId={game.gameId} title={game.title ?? t("games.unknownTitle")} />
+                    </div>
                   </li>
                 );
               })}

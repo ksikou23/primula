@@ -3564,6 +3564,95 @@ pub(crate) async fn show_running_game(
     }
 }
 
+#[cfg(target_os = "windows")]
+async fn running_game_audio(
+    app: tauri::AppHandle,
+    game_id: String,
+    change: crate::audio::GameAudioChange,
+) -> Result<crate::audio::GameAudio, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let process_ids = launch::game_process_ids(&app, &game_id)?;
+        crate::audio::game_audio(&app, process_ids, change).map_err(|error| match error.as_str() {
+            "invalid_volume" | "output_isolated" | "output_reset_failed" => error,
+            _ => {
+                eprintln!("Failed to control running game audio: {error}");
+                "audio_unavailable".to_owned()
+            }
+        })
+    })
+    .await
+    .map_err(|error| {
+        eprintln!("Running game audio task failed: {error}");
+        "audio_unavailable".to_owned()
+    })?
+}
+
+/// Reads the volume, mute, and non-default outputs of a running game.
+#[tauri::command]
+pub(crate) async fn get_running_game_audio(
+    app: tauri::AppHandle,
+    game_id: String,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "windows")]
+    {
+        running_game_audio(app, game_id, crate::audio::GameAudioChange::Read)
+            .await
+            .and_then(|audio| serde_json::to_value(audio).map_err(|error| error.to_string()))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, game_id);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+/// Changes the volume or mute of a running game; writes count as user changes for background muting.
+#[tauri::command]
+pub(crate) async fn set_running_game_volume(
+    app: tauri::AppHandle,
+    game_id: String,
+    percent: Option<u8>,
+    muted: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "windows")]
+    {
+        if percent.is_some_and(|percent| percent > 100) || (percent.is_none() && muted.is_none()) {
+            return Err("invalid_volume".to_owned());
+        }
+        running_game_audio(
+            app,
+            game_id,
+            crate::audio::GameAudioChange::Volume(crate::audio::VolumeChange { percent, muted }),
+        )
+        .await
+        .and_then(|audio| serde_json::to_value(audio).map_err(|error| error.to_string()))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, game_id, percent, muted);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+/// Sends a running game's audio back to the default output device.
+#[tauri::command]
+pub(crate) async fn reset_running_game_output(
+    app: tauri::AppHandle,
+    game_id: String,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "windows")]
+    {
+        running_game_audio(app, game_id, crate::audio::GameAudioChange::ResetOutput)
+            .await
+            .and_then(|audio| serde_json::to_value(audio).map_err(|error| error.to_string()))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, game_id);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn get_game_total_playtime(
     app: tauri::AppHandle,

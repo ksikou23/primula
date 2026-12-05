@@ -271,6 +271,40 @@ pub(super) fn terminate_game(app: &tauri::AppHandle, game_id: &str) -> Result<()
     }
 }
 
+/// Finds the running processes of a registered game by executable path.
+pub(super) fn game_process_ids(app: &tauri::AppHandle, game_id: &str) -> Result<Vec<u32>, String> {
+    let game = registered_game(app, game_id)?;
+    let check_error = |error: &dyn std::fmt::Display| {
+        eprintln!("Failed to find game processes: {error}");
+        "running_check_error".to_owned()
+    };
+    let processes = processes::list_processes().map_err(|error| check_error(&error))?;
+    let index = ExecutableIndex::new([game.executable_path.as_str()])
+        .map_err(|error| check_error(&error))?;
+    let current = std::process::id();
+    let mut process_ids = Vec::new();
+    for process in &processes {
+        if process.id == current
+            || index
+                .names(&process.name)
+                .map_err(|error| check_error(&error))?
+                .is_empty()
+        {
+            continue;
+        }
+        if let Ok(path) = executable_path(process.id)
+            && super::same_executable(&path, &game.executable_path)
+                .map_err(|error| check_error(&error))?
+        {
+            process_ids.push(process.id);
+        }
+    }
+    if process_ids.is_empty() {
+        return Err("game_not_running".to_owned());
+    }
+    Ok(process_ids)
+}
+
 fn registered_game(app: &tauri::AppHandle, game_id: &str) -> Result<Game, String> {
     storage::list(app)
         .map_err(|error| {

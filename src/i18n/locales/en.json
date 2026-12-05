@@ -573,7 +573,24 @@
     "loadError": "Failed to retrieve the window list.",
     "loadHiddenExecutablesError": "Failed to load hidden executable settings.",
     "saveHiddenExecutablesError": "Failed to save hidden executable settings.",
-    "unsupportedPlatform": "Window listing is only available on Windows."
+    "unsupportedPlatform": "Window listing is only available on Windows.",
+    "audio": {
+      "volume": "Volume of {{title}}",
+      "mute": "Mute {{title}}",
+      "unmute": "Unmute {{title}}",
+      "noAudio": "No game audio detected yet. Controls become available once the game plays sound.",
+      "output": "Output: {{devices}} (not the default device)",
+      "unknownDevice": "Disconnected device",
+      "resetOutput": "Use default device",
+      "isolated": "During remote streaming, the output is switched by the Silence on PC setting.",
+      "errors": {
+        "audio_unavailable": "Could not control the game audio.",
+        "output_isolated": "The output cannot be reset during remote streaming because the Silence on PC setting switched it.",
+        "output_reset_failed": "Could not switch the output back to the default device.",
+        "invalid_volume": "The volume value is invalid.",
+        "default": "Could not control the game audio."
+      }
+    }
   },
   "games": {
     "sandboxieDisabled": "Sandboxie is disabled globally. Enable it in game launch settings before launching this game.",

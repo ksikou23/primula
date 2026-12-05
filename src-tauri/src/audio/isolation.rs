@@ -240,6 +240,11 @@ impl<B: Backend> OutputIsolation<B> {
         }
     }
 
+    /// The game process currently routed to the muted dedicated output, if any.
+    pub(super) fn active_process(&self) -> Option<u32> {
+        self.active.as_ref().map(|active| active.target.process_id)
+    }
+
     /// Reports whether the game of `process_id` is kept off the PC.
     pub(super) fn status(&self, process_id: u32) -> IsolationStatus {
         if let Some(active) = &self.active

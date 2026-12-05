@@ -26,10 +26,12 @@ use crate::windows::{
     ExecutablePathError, enumerate_windows, executable_path, foreground_process_id, processes,
 };
 
+mod game_audio;
 mod isolation;
 mod output_policy;
 mod stream_volume;
 
+pub(crate) use game_audio::{GameAudio, GameAudioChange};
 pub(crate) use isolation::IsolationError;
 pub(crate) use output_policy::OutputDevice;
 pub(crate) use stream_volume::{StreamVolume, VolumeChange};
@@ -58,6 +60,11 @@ enum AudioCommand {
         reply: mpsc::Sender<Result<Option<StreamVolume>, String>>,
     },
     OutputDevices(mpsc::Sender<Result<Vec<OutputDevice>, String>>),
+    GameAudio {
+        process_ids: Vec<u32>,
+        change: GameAudioChange,
+        reply: mpsc::Sender<Result<GameAudio, String>>,
+    },
     StreamIsolation {
         process_id: u32,
         enabled: Option<bool>,
@@ -172,6 +179,26 @@ pub(crate) fn stream_isolation(
         .map_err(|error| error.to_string())
 }
 
+/// Reads or changes the volume, mute, and output routing of a running game's processes.
+pub(crate) fn game_audio(
+    app: &tauri::AppHandle,
+    process_ids: Vec<u32>,
+    change: GameAudioChange,
+) -> Result<GameAudio, String> {
+    let (reply, result) = mpsc::channel();
+    app.state::<AudioMonitor>()
+        .sender
+        .send(AudioCommand::GameAudio {
+            process_ids,
+            change,
+            reply,
+        })
+        .map_err(|error| error.to_string())?;
+    result
+        .recv_timeout(STREAM_VOLUME_TIMEOUT)
+        .map_err(|error| error.to_string())?
+}
+
 /// Lists active output devices for choosing the streamed game's dedicated output.
 #[tauri::command]
 pub(crate) async fn list_output_devices(
@@ -242,6 +269,7 @@ fn run_worker(
         }
     };
     let mut isolation = StreamIsolation::new(app.clone());
+    let mut game_audio = game_audio::GameAudioControl::default();
     let mut engine = AudioEngine::new(app);
     engine.recover();
     if let Err(error) = ready.send(Ok(())) {
@@ -292,6 +320,21 @@ fn run_worker(
                 let state = isolation.control(process_id, enabled, !shutdown_prepared);
                 if let Err(error) = reply.send(state) {
                     eprintln!("Failed to report stream isolation state: {error:?}");
+                }
+            }
+            Ok(AudioCommand::GameAudio {
+                process_ids,
+                change,
+                reply,
+            }) => {
+                let result = game_audio.control(
+                    &process_ids,
+                    change,
+                    isolation.isolation.active_process(),
+                    &mut isolation.errors,
+                );
+                if let Err(error) = reply.send(result) {
+                    eprintln!("Failed to report game audio result: {error:?}");
                 }
             }
             Ok(AudioCommand::OutputDevices(reply)) => {

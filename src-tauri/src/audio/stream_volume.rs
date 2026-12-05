@@ -1,4 +1,4 @@
-//! Volume control for the remotely streamed game.
+//! Volume control for a game's process tree, used for the remotely streamed game and running games.
 //!
 //! Writes carry no Primula event context, so background muting treats them as user changes.
 
@@ -99,12 +99,19 @@ fn summarize(states: impl IntoIterator<Item = (f32, bool)>) -> Option<StreamVolu
 /// Applies the change to every audio session of the process tree and returns the resulting state.
 /// Returns `None` when the game has no audio session yet.
 pub(super) fn control(root: u32, change: VolumeChange) -> Result<Option<StreamVolume>, String> {
+    let processes = list_processes().map_err(|error| error.to_string())?;
+    control_processes(&process_tree(root, &processes), change)
+}
+
+/// Applies the change to every audio session of the given processes and returns the resulting state.
+pub(super) fn control_processes(
+    processes: &HashSet<u32>,
+    change: VolumeChange,
+) -> Result<Option<StreamVolume>, String> {
     if change.percent.is_some_and(|percent| percent > 100) {
         return Err("invalid_volume".to_owned());
     }
-    let processes = list_processes().map_err(|error| error.to_string())?;
-    let tree = process_tree(root, &processes);
-    let sessions = sessions(&tree).map_err(|error| error.to_string())?;
+    let sessions = sessions(processes).map_err(|error| error.to_string())?;
     let mut first_error = None;
     for volume in &sessions {
         let result = unsafe {

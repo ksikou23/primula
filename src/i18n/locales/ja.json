@@ -579,7 +579,24 @@
     "loadError": "ウィンドウ一覧の取得に失敗しました。",
     "loadHiddenExecutablesError": "非表示にするexeの設定を読み込めませんでした。",
     "saveHiddenExecutablesError": "非表示にするexeの設定を保存できませんでした。",
-    "unsupportedPlatform": "ウィンドウ一覧の取得はWindowsでのみ利用できます。"
+    "unsupportedPlatform": "ウィンドウ一覧の取得はWindowsでのみ利用できます。",
+    "audio": {
+      "volume": "{{title}}の音量",
+      "mute": "{{title}}をミュート",
+      "unmute": "{{title}}のミュートを解除",
+      "noAudio": "ゲームの音声をまだ検出できません。音が鳴ると操作できるようになります。",
+      "output": "出力先: {{devices}}（既定のデバイス以外）",
+      "unknownDevice": "接続されていないデバイス",
+      "resetOutput": "既定のデバイスに戻す",
+      "isolated": "リモート配信中は「PCで鳴らさない」設定で出力先を切り替えています。",
+      "errors": {
+        "audio_unavailable": "ゲームの音声を操作できませんでした。",
+        "output_isolated": "リモート配信中は「PCで鳴らさない」設定で出力先を切り替えているため、戻せません。",
+        "output_reset_failed": "出力先を既定のデバイスに戻せませんでした。",
+        "invalid_volume": "音量の値が正しくありません。",
+        "default": "ゲームの音声を操作できませんでした。"
+      }
+    }
   },
   "games": {
     "sandboxieDisabled": "全体設定で Sandboxie が無効です。このゲームを起動するには、ゲーム起動設定で Sandboxie を有効にしてください。",
