@@ -141,6 +141,7 @@ impl Default for UiSettings {
 pub(crate) struct BackgroundMuteSettings {
     enabled: bool,
     delay_seconds: u8,
+    skip_streaming_games: bool,
 }
 
 impl Default for BackgroundMuteSettings {
@@ -148,6 +149,7 @@ impl Default for BackgroundMuteSettings {
         Self {
             enabled: false,
             delay_seconds: 5,
+            skip_streaming_games: true,
         }
     }
 }
@@ -159,6 +161,10 @@ impl BackgroundMuteSettings {
 
     pub(crate) fn delay_seconds(self) -> u8 {
         self.delay_seconds
+    }
+
+    pub(crate) fn skip_streaming_games(self) -> bool {
+        self.skip_streaming_games
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -863,6 +869,7 @@ mod tests {
                 BackgroundMuteSettings {
                     enabled: false,
                     delay_seconds,
+                    skip_streaming_games: true,
                 }
                 .validate()
                 .is_ok()
@@ -872,6 +879,7 @@ mod tests {
             BackgroundMuteSettings {
                 enabled: true,
                 delay_seconds: 61,
+                skip_streaming_games: true,
             }
             .validate(),
             Err("invalid_delay_seconds".to_owned())
@@ -890,6 +898,7 @@ mod tests {
         let loaded: AppSettings = serde_json::from_value(settings_without_background_mute).unwrap();
         assert!(!loaded.background_mute.enabled);
         assert_eq!(loaded.background_mute.delay_seconds, 5);
+        assert!(loaded.background_mute.skip_streaming_games);
 
         let mut settings_with_partial_background_mute = defaults;
         settings_with_partial_background_mute["backgroundMute"] =
@@ -899,6 +908,7 @@ mod tests {
             serde_json::from_value(settings_with_partial_background_mute).unwrap();
         assert!(loaded.background_mute.enabled);
         assert_eq!(loaded.background_mute.delay_seconds, 5);
+        assert!(loaded.background_mute.skip_streaming_games);
     }
 
     #[test]

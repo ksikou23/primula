@@ -32,6 +32,7 @@ type UiSettings = {
 export type BackgroundMuteSettings = {
   enabled: boolean;
   delaySeconds: number;
+  skipStreamingGames: boolean;
 };
 
 export type SandboxieSettings = {

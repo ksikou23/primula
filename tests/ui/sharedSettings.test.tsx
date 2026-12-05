@@ -29,7 +29,8 @@ it("shows startup settings immediately and retains successful changes across rem
     if (command === "get_tray_enabled") return true;
     if (command === "get_windows_startup_status") return { available: true, enabled: false };
     if (command === "get_playtime_settings") return { activeOnly: true, displayDays: false, displayFormat: "colon" };
-    if (command === "get_background_mute_settings") return { enabled: true, delaySeconds: 12 };
+    if (command === "get_background_mute_settings")
+      return { enabled: true, delaySeconds: 12, skipStreamingGames: true };
     if (command === "get_sandboxie_settings") return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
     if (command === "set_playtime_settings") {
       await gate;
@@ -60,6 +61,7 @@ it("shows startup settings immediately and retains successful changes across rem
       "true",
       "false",
       "true",
+      "true",
     ]);
     expect(container.querySelector<HTMLSelectElement>("#playtime-displayFormat")!.value).toBe("colon");
     expect(container.querySelector<HTMLInputElement>('input[type="number"]')!.value).toBe("12");
@@ -75,12 +77,18 @@ it("shows startup settings immediately and retains successful changes across rem
       switches()[0].click();
       switches()[4].click();
     });
+    await act(async () => {
+      switches()[5].click();
+    });
     expect(mocks.invoke).toHaveBeenCalledWith("set_tray_enabled", { enabled: false });
     expect(mocks.invoke).toHaveBeenCalledWith("set_playtime_settings", {
       settings: { activeOnly: false, displayDays: false, displayFormat: "colon" },
     });
     expect(mocks.invoke).toHaveBeenCalledWith("set_background_mute_settings", {
-      settings: { enabled: false, delaySeconds: 12 },
+      settings: { enabled: false, delaySeconds: 12, skipStreamingGames: true },
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("set_background_mute_settings", {
+      settings: { enabled: false, delaySeconds: 12, skipStreamingGames: false },
     });
     await act(async () => render("second"));
     expect(switches().map((button) => button.getAttribute("aria-checked"))).toEqual([
@@ -89,8 +97,9 @@ it("shows startup settings immediately and retains successful changes across rem
       "false",
       "false",
       "false",
+      "false",
     ]);
-    expect(mocks.invoke).toHaveBeenCalledTimes(9);
+    expect(mocks.invoke).toHaveBeenCalledTimes(10);
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -146,7 +155,8 @@ it("keeps failed settings saves unchanged and reloads the actual tray state", as
     }
     if (command === "get_windows_startup_status") return { available: true, enabled: false };
     if (command === "get_playtime_settings") return { activeOnly: true, displayDays: false, displayFormat: "colon" };
-    if (command === "get_background_mute_settings") return { enabled: true, delaySeconds: 12 };
+    if (command === "get_background_mute_settings")
+      return { enabled: true, delaySeconds: 12, skipStreamingGames: true };
     if (command === "get_sandboxie_settings") return { enabled: false, installDir: null, defaultBox: "DefaultBox" };
     if (
       command === "set_tray_enabled" ||
@@ -184,6 +194,7 @@ it("keeps failed settings saves unchanged and reloads the actual tray state", as
       "false",
       "true",
       "false",
+      "true",
       "true",
     ]);
     expect(trayReads).toBe(2);

@@ -808,8 +808,12 @@ impl StreamManager {
         Ok(())
     }
 
+    pub(crate) fn active(&self) -> bool {
+        self.stream.is_some()
+    }
+
     pub(crate) fn status(&self) -> serde_json::Value {
-        serde_json::json!({ "active": self.stream.is_some(), "error": self.error })
+        serde_json::json!({ "active": self.active(), "error": self.error })
     }
 }
 

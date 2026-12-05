@@ -20,6 +20,7 @@ use windows::core::{BOOL, GUID, Interface, PWSTR, implement};
 use crate::audio_notices::AudioNotices;
 use crate::games::audio_restore_storage::{AudioRestoreJournal, AudioRestoreRecord};
 use crate::games::{self, BackgroundMuteGame, ExecutableIndex};
+use crate::remote_process::RemoteSupervisor;
 use crate::settings::SettingsState;
 use crate::windows::{
     ExecutablePathError, enumerate_windows, executable_path, foreground_process_id, processes,
@@ -1008,15 +1009,18 @@ struct GameFocus {
     unfocused_since: Option<Instant>,
 }
 
+/// A streamed game counts as focused, so its delay restarts when the stream ends.
 fn update_game_focus(
     game_focus: &mut HashMap<String, GameFocus>,
     visible_games: &HashSet<String>,
     focused_game: Option<&str>,
+    streamed_game: Option<&str>,
     now: Instant,
 ) {
     game_focus.retain(|game_id, _| visible_games.contains(game_id));
     for game_id in visible_games {
-        let focused = focused_game == Some(game_id.as_str());
+        let focused =
+            focused_game == Some(game_id.as_str()) || streamed_game == Some(game_id.as_str());
         game_focus
             .entry(game_id.clone())
             .and_modify(|state| {
@@ -1045,6 +1049,7 @@ struct SessionsUpdateContext<'a> {
     uncertain_games: &'a HashSet<String>,
     available_sessions: &'a HashSet<String>,
     focused_game: Option<&'a str>,
+    streamed_game: Option<&'a str>,
     foreground_known: bool,
     game_focus: &'a HashMap<String, GameFocus>,
 }
@@ -1191,11 +1196,17 @@ fn update_sessions(
             .as_deref()
             .and_then(|game_id| context.game_focus.get(game_id))
             .and_then(|focus| focus.unfocused_since);
+        let streamed =
+            context.streamed_game.is_some() && session.game_id.as_deref() == context.streamed_game;
         session.update(
             SessionUpdateContext {
                 now: context.now,
                 config,
-                focused_game: context.focused_game,
+                focused_game: if streamed {
+                    context.streamed_game
+                } else {
+                    context.focused_game
+                },
                 foreground_known: context.foreground_known,
                 game_window_present,
                 unfocused_since,
@@ -1242,6 +1253,7 @@ struct AudioEngine {
     game_focus: HashMap<String, GameFocus>,
     foreground_process_cache: Option<ForegroundProcessCache>,
     configs: Option<Arc<AudioGames>>,
+    skip_streaming_games: bool,
     visible_games: Option<HashSet<String>>,
     uncertain_games: HashSet<String>,
     available_sessions: HashSet<String>,
@@ -1266,6 +1278,7 @@ impl AudioEngine {
             game_focus: HashMap::new(),
             foreground_process_cache: None,
             configs: None,
+            skip_streaming_games: false,
             visible_games: None,
             uncertain_games: HashSet::new(),
             available_sessions: HashSet::new(),
@@ -1483,6 +1496,7 @@ impl AudioEngine {
                 .get()
                 .map_err(|error| error.to_string())?;
             let mute = settings.background_mute;
+            self.skip_streaming_games = mute.skip_streaming_games();
             games::background_mute_games(&self.app, mute.enabled(), mute.delay_seconds())
         })();
         let result = result.and_then(|configs| {
@@ -1693,12 +1707,20 @@ impl AudioEngine {
         };
         let foreground_known = config_available && foreground.is_some();
         let information_available = foreground_known && self.visible_games.is_some();
+        let streamed_game = if self.skip_streaming_games {
+            self.app
+                .try_state::<RemoteSupervisor>()
+                .and_then(|supervisor| supervisor.streaming_game())
+        } else {
+            None
+        };
         if let (true, Some(visible_games)) = (foreground_known, self.visible_games.as_ref()) {
             // Visible game IDs were resolved against the current configuration.
             update_game_focus(
                 &mut self.game_focus,
                 visible_games,
                 foreground.as_ref().and_then(Option::as_deref),
+                streamed_game.as_deref(),
                 now,
             );
         } else {
@@ -1745,6 +1767,7 @@ impl AudioEngine {
                 uncertain_games: &self.uncertain_games,
                 available_sessions: &self.available_sessions,
                 focused_game: foreground.as_ref().and_then(Option::as_deref),
+                streamed_game: streamed_game.as_deref(),
                 foreground_known,
                 game_focus: &self.game_focus,
             },
@@ -2794,6 +2817,7 @@ mod tests {
                         focused_game: None,
                         foreground_known: true,
                         game_focus: &game_focus,
+                        streamed_game: None,
                     },
                     &mut journal,
                     &mut errors,
@@ -2819,6 +2843,7 @@ mod tests {
                         focused_game: Some("game"),
                         foreground_known: true,
                         game_focus: &game_focus,
+                        streamed_game: None,
                     },
                     &mut journal,
                     &mut errors,
@@ -2965,6 +2990,7 @@ mod tests {
                         focused_game: None,
                         foreground_known: unavailable != 2,
                         game_focus: &focus,
+                        streamed_game: None,
                     },
                     &mut journal,
                     &mut errors,
@@ -2987,6 +3013,7 @@ mod tests {
                         focused_game: Some("game"),
                         foreground_known: true,
                         game_focus: &focus,
+                        streamed_game: None,
                     },
                     &mut journal,
                     &mut errors,
@@ -3714,6 +3741,7 @@ mod tests {
                     focused_game: None,
                     foreground_known: true,
                     game_focus: &game_focus,
+                    streamed_game: None,
                 },
                 &mut journal,
                 &mut errors,
@@ -3751,6 +3779,7 @@ mod tests {
                     focused_game: Some("game"),
                     foreground_known: true,
                     game_focus: &game_focus,
+                    streamed_game: None,
                 },
                 &mut journal,
                 &mut errors,
@@ -3816,6 +3845,7 @@ mod tests {
                     focused_game: Some("game"),
                     foreground_known: true,
                     game_focus: &game_focus,
+                    streamed_game: None,
                 },
                 &mut journal,
                 &mut errors,
@@ -4061,24 +4091,104 @@ mod tests {
         let visible = HashSet::from(["first".to_owned(), "second".to_owned()]);
         let mut focus = HashMap::new();
 
-        update_game_focus(&mut focus, &visible, Some("first"), now);
+        update_game_focus(&mut focus, &visible, Some("first"), None, now);
         assert!(focus["first"].focused);
         assert_eq!(focus["first"].unfocused_since, None);
         assert_eq!(focus["second"].unfocused_since, Some(now));
 
         let later = now + Duration::from_secs(2);
-        update_game_focus(&mut focus, &visible, Some("first"), later);
+        update_game_focus(&mut focus, &visible, Some("first"), None, later);
         assert_eq!(focus["second"].unfocused_since, Some(now));
 
-        update_game_focus(&mut focus, &visible, Some("second"), later);
+        update_game_focus(&mut focus, &visible, Some("second"), None, later);
         assert_eq!(focus["first"].unfocused_since, Some(later));
         assert!(focus["second"].focused);
         assert_eq!(focus["second"].unfocused_since, None);
 
         let last = later + Duration::from_secs(1);
-        update_game_focus(&mut focus, &visible, None, last);
+        update_game_focus(&mut focus, &visible, None, None, last);
         assert_eq!(focus["first"].unfocused_since, Some(later));
         assert_eq!(focus["second"].unfocused_since, Some(last));
+    }
+
+    #[test]
+    fn streamed_game_counts_as_focused_and_restarts_its_delay_when_streaming_ends() {
+        let now = Instant::now();
+        let visible = HashSet::from(["streamed".to_owned(), "other".to_owned()]);
+        let mut focus = HashMap::new();
+
+        update_game_focus(&mut focus, &visible, Some("other"), None, now);
+        assert_eq!(focus["streamed"].unfocused_since, Some(now));
+
+        let streaming = now + Duration::from_secs(10);
+        update_game_focus(
+            &mut focus,
+            &visible,
+            Some("other"),
+            Some("streamed"),
+            streaming,
+        );
+        assert!(focus["streamed"].focused);
+        assert_eq!(focus["streamed"].unfocused_since, None);
+        assert!(focus["other"].focused);
+
+        let ended = streaming + Duration::from_secs(10);
+        update_game_focus(&mut focus, &visible, Some("other"), None, ended);
+        assert_eq!(focus["streamed"].unfocused_since, Some(ended));
+    }
+
+    #[test]
+    fn streamed_game_is_restored_and_not_muted_in_the_background() {
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        let (session, state) = resumed_session(true, &mut journal);
+        let mut sessions = HashMap::from([(session.key.identifier.clone(), session)]);
+        let configs = [BackgroundMuteGame {
+            game_id: "game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: true,
+            delay_seconds: 0,
+        }];
+        let visible_games = HashSet::from(["game".to_owned()]);
+        let available_sessions = HashSet::from(["endpoint::session".to_owned()]);
+        let now = Instant::now();
+        let mut game_focus = HashMap::new();
+        let mut errors = ErrorLog::default();
+        let mut update = |time: Instant, streamed_game: Option<&str>| {
+            update_game_focus(&mut game_focus, &visible_games, None, streamed_game, time);
+            update_sessions(
+                &mut sessions,
+                SessionsUpdateContext {
+                    now: time,
+                    configs: Some(&configs),
+                    visible_games: Some(&visible_games),
+                    uncertain_games: &HashSet::new(),
+                    available_sessions: &available_sessions,
+                    focused_game: None,
+                    foreground_known: true,
+                    game_focus: &game_focus,
+                    streamed_game,
+                },
+                &mut journal,
+                &mut errors,
+            );
+        };
+
+        for time in [now, now + FADE_DURATION, now + FADE_DURATION * 3] {
+            update(time, Some("game"));
+        }
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.8,
+            muted: false,
+        }));
+
+        let ended = now + FADE_DURATION * 4;
+        for time in [ended, ended + FADE_DURATION] {
+            update(time, None);
+        }
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.0,
+            muted: true,
+        }));
     }
 
     #[test]
@@ -4086,16 +4196,16 @@ mod tests {
         let now = Instant::now();
         let mut focus = HashMap::new();
         let mut visible = HashSet::from(["first".to_owned(), "second".to_owned()]);
-        update_game_focus(&mut focus, &visible, None, now);
+        update_game_focus(&mut focus, &visible, None, None, now);
 
         visible.remove("first");
         let later = now + Duration::from_secs(1);
-        update_game_focus(&mut focus, &visible, None, later);
+        update_game_focus(&mut focus, &visible, None, None, later);
         assert!(!focus.contains_key("first"));
         assert_eq!(focus["second"].unfocused_since, Some(now));
 
         visible.insert("first".to_owned());
-        update_game_focus(&mut focus, &visible, None, later);
+        update_game_focus(&mut focus, &visible, None, None, later);
         assert_eq!(focus["first"].unfocused_since, Some(later));
     }
 
@@ -4281,6 +4391,7 @@ mod tests {
                     focused_game: foreground.as_ref().ok().and_then(Option::as_deref),
                     foreground_known: foreground.is_ok(),
                     game_focus: &focus,
+                    streamed_game: None,
                 },
                 &mut journal,
                 &mut errors,
@@ -4536,6 +4647,7 @@ mod tests {
                     focused_game: Some("other"),
                     foreground_known: true,
                     game_focus: &HashMap::new(),
+                    streamed_game: None,
                 },
                 &mut journal,
                 &mut errors,
@@ -4563,6 +4675,7 @@ mod tests {
                     focused_game: Some("game"),
                     foreground_known: true,
                     game_focus: &HashMap::new(),
+                    streamed_game: None,
                 },
                 &mut journal,
                 &mut errors,

@@ -8,6 +8,7 @@ export function BackgroundMuteSettings() {
   const { t } = useTranslation();
   const enabledId = useId();
   const delayId = useId();
+  const skipStreamingId = useId();
   const [error, setError] = useState<"delay" | null>(null);
   const { backgroundMute: settings, saving: pending } = useSettingsSnapshot();
   const saving = Boolean(pending.backgroundMute);
@@ -69,6 +70,25 @@ export function BackgroundMuteSettings() {
           </div>
         </div>
         <p className="text-sm text-muted-foreground">{t("settings.launch.backgroundMute.delayDescription")}</p>
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <div className="space-y-1">
+          <label htmlFor={skipStreamingId} className="text-sm">
+            {t("settings.launch.backgroundMute.skipStreamingGames")}
+          </label>
+          <p className="text-sm text-muted-foreground">
+            {t("settings.launch.backgroundMute.skipStreamingGamesDescription")}
+          </p>
+        </div>
+        <Switch.Root
+          id={skipStreamingId}
+          checked={settings.skipStreamingGames}
+          disabled={saving}
+          onCheckedChange={(skipStreamingGames) => void changeSettings({ ...settings, skipStreamingGames })}
+          className="inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-input p-0.5 outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-primary disabled:opacity-50"
+        >
+          <Switch.Thumb className="size-4 rounded-full bg-white shadow-sm transition-transform data-checked:translate-x-4" />
+        </Switch.Root>
       </div>
       {error === "delay" && (
         <p role="alert" className="text-sm text-destructive">

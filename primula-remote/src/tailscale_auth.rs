@@ -892,6 +892,13 @@ fn read_parent(
     let _ = events.send(result);
 }
 
+fn emit_stream_ended() -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, &serde_json::json!({ "event": "stream_ended" }))?;
+    output.write_all(b"\n")?;
+    output.flush()
+}
+
 pub(crate) struct AuthServer {
     runtime: Option<Runtime>,
     events: mpsc::Receiver<Result<(), String>>,
@@ -1077,6 +1084,7 @@ fn serve_inner(
     let mut streams = crate::webrtc::StreamManager::new(Arc::clone(&server.upstream));
     while !server.check()? {
         while let Ok(request) = commands_rx.try_recv() {
+            let was_active = streams.active();
             let result = match request.command {
                 ParentCommand::StartStream {
                     hwnd,
@@ -1109,11 +1117,20 @@ fn serve_inner(
                 }
                 _ => Err("Invalid stream command".to_owned()),
             };
+            // Report the end before the reply so the parent never sees a stale active stream.
+            if was_active && !streams.active() {
+                emit_stream_ended()?;
+            }
             if request.reply.send(result).is_err() {
                 return Err("Parent command response receiver stopped".into());
             }
         }
-        streams.check()?;
+        let was_active = streams.active();
+        let checked = streams.check();
+        if was_active && !streams.active() {
+            emit_stream_ended()?;
+        }
+        checked?;
         thread::sleep(Duration::from_millis(20));
     }
     Ok(())

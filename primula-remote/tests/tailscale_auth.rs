@@ -42,6 +42,7 @@ struct TestServer {
     input: Option<ChildStdin>,
     output: BufReader<std::process::ChildStdout>,
     port: u16,
+    stream_ends: usize,
 }
 
 impl TestServer {
@@ -75,6 +76,7 @@ impl TestServer {
             input: Some(input),
             output,
             port,
+            stream_ends: 0,
         }
     }
 
@@ -82,9 +84,16 @@ impl TestServer {
         let input = self.input.as_mut().unwrap();
         writeln!(input, "{command}").unwrap();
         input.flush().unwrap();
-        let mut line = String::new();
-        assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
-        serde_json::from_str(&line).unwrap()
+        loop {
+            let mut line = String::new();
+            assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
+            let value: Value = serde_json::from_str(&line).unwrap();
+            if value == json!({ "event": "stream_ended" }) {
+                self.stream_ends += 1;
+                continue;
+            }
+            return value;
+        }
     }
 
     fn stop(mut self, secrets: &[&str]) {
@@ -866,8 +875,10 @@ fn another_viewer_requires_confirmation_and_receives_switch_notice() {
         let pending = server.parent(json!({ "action": "stop_stream_for_switch", "device_id": device_b }));
         assert_eq!(pending["data"]["status"], "confirmation_required");
         let confirmation = pending["data"]["confirmation"].as_str().unwrap();
+        assert_eq!(server.stream_ends, 0);
         let switched = server.parent(json!({ "action": "stop_stream_for_switch", "device_id": device_b, "confirmation": confirmation }));
         assert_eq!(switched["data"]["status"], "stopped");
+        assert_eq!(server.stream_ends, 1);
         let notice = tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(Ok(message)) = viewer.next().await {
                 if message.is_text() {
@@ -946,6 +957,7 @@ fn managed_stream_restarts_without_restarting_authenticated_server() {
                 server.parent(json!({ "action": "stop_stream" }))["ok"],
                 true
             );
+            assert_eq!(server.stream_ends, iteration + 1);
             tokio::time::timeout(Duration::from_secs(5), async {
                 while let Some(Ok(message)) = socket.next().await {
                     if message.is_close() {

@@ -295,11 +295,22 @@ fn try_focus_stream_window(hwnd: usize, pid: u32, focus: FocusWindow) -> bool {
 }
 
 impl RemoteProcess {
+    #[cfg(test)]
     fn start(
-        mut command: Command,
+        command: Command,
         timeout: Duration,
         stop_timeout: Duration,
     ) -> Result<(Self, u16), String> {
+        Self::start_with_streaming(command, timeout, stop_timeout, Arc::default())
+    }
+
+    fn start_with_streaming(
+        mut command: Command,
+        timeout: Duration,
+        stop_timeout: Duration,
+        streaming: Arc<StreamingGame>,
+    ) -> Result<(Self, u16), String> {
+        let instance = uuid::Uuid::new_v4();
         let mut child = command
             .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
@@ -336,6 +347,14 @@ impl RemoteProcess {
                         let value: serde_json::Value = serde_json::from_slice(&line)
                             .map_err(|error| format!("Invalid remote response: {error}"))?;
                         if value.get("event").and_then(serde_json::Value::as_str)
+                            == Some("stream_ended")
+                        {
+                            if value.as_object().is_none_or(|object| object.len() != 1) {
+                                return Err("Invalid stream end event".to_owned());
+                            }
+                            streaming.end(instance);
+                            Ok(None)
+                        } else if value.get("event").and_then(serde_json::Value::as_str)
                             == Some("client_request")
                         {
                             let event: ClientEvent = serde_json::from_value(value)
@@ -360,6 +379,7 @@ impl RemoteProcess {
                         break;
                     }
                 }
+                streaming.end(instance);
             })
         {
             drop(stdin);
@@ -406,7 +426,7 @@ impl RemoteProcess {
             timeout,
             stop_timeout,
             session: None,
-            instance: uuid::Uuid::new_v4(),
+            instance,
             client_requests: Some(client_requests),
         };
         let ready: Ready = match process.read_response() {
@@ -544,8 +564,58 @@ impl Drop for RemoteProcess {
 }
 
 #[derive(Default)]
+struct StreamingState {
+    game: Option<(uuid::Uuid, String)>,
+    ends: u64,
+}
+
+/// Tracks the streamed game without locking the remote process, so frequent readers never wait on IPC.
+#[derive(Default)]
+pub(crate) struct StreamingGame(Mutex<StreamingState>);
+
+impl StreamingGame {
+    fn lock(&self) -> std::sync::MutexGuard<'_, StreamingState> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn ends(&self) -> u64 {
+        self.lock().ends
+    }
+
+    /// Records a started stream unless it already ended after `ends_before` was read.
+    fn start(&self, instance: uuid::Uuid, game_id: &str, ends_before: u64) {
+        let mut state = self.lock();
+        if state.ends == ends_before {
+            state.game = Some((instance, game_id.to_owned()));
+        }
+    }
+
+    fn end(&self, instance: uuid::Uuid) {
+        let mut state = self.lock();
+        state.ends = state.ends.wrapping_add(1);
+        if state
+            .game
+            .as_ref()
+            .is_some_and(|(current, _)| *current == instance)
+        {
+            state.game = None;
+        }
+    }
+
+    pub(crate) fn game_id(&self) -> Option<String> {
+        self.lock()
+            .game
+            .as_ref()
+            .map(|(_, game_id)| game_id.clone())
+    }
+}
+
+#[derive(Default)]
 pub struct RemoteSupervisor {
     process: Mutex<Option<RemoteProcess>>,
+    streaming: Arc<StreamingGame>,
     lifecycle: Mutex<()>,
     startup: Mutex<StartupStatus>,
 }
@@ -666,7 +736,13 @@ impl RemoteSupervisor {
                 Err(error) => return Err(format!("Failed to check remote process: {error}")),
             }
         }
-        let (mut child, port) = RemoteProcess::start(command, timeout, stop_timeout)?;
+        let ends_before = self.streaming.ends();
+        let (mut child, port) = RemoteProcess::start_with_streaming(
+            command,
+            timeout,
+            stop_timeout,
+            Arc::clone(&self.streaming),
+        )?;
         let mut focus_failed = false;
         if let Some((hwnd, pid, focus)) = initial_stream {
             focus_failed = try_focus_stream_window(hwnd, pid, focus);
@@ -690,6 +766,11 @@ impl RemoteSupervisor {
         });
         if let Some(app) = app {
             Self::attach_client_handler(app, &mut child)?;
+        }
+        if initial_stream.is_some()
+            && let Some(game_id) = session.and_then(|(game_id, _)| game_id)
+        {
+            self.streaming.start(child.instance, game_id, ends_before);
         }
         *process = Some(child);
         Ok(port)
@@ -829,6 +910,7 @@ impl RemoteSupervisor {
         session.stream_error = status.error;
         session.termination_target = None;
         let focus_failed = try_focus_stream_window(hwnd, pid, focus);
+        let ends_before = self.streaming.ends();
         let _: Empty = Self::request_locked(&mut process, command)?;
         let termination_target = capture_termination_target(
             hwnd,
@@ -847,6 +929,11 @@ impl RemoteSupervisor {
         session.stream_error = None;
         session.focus_failed = focus_failed;
         session.termination_target = termination_target;
+        let instance = process
+            .as_ref()
+            .ok_or("Remote process is not running")?
+            .instance;
+        self.streaming.start(instance, game_id, ends_before);
         Ok(())
     }
 
@@ -1446,6 +1533,10 @@ pub(crate) async fn revoke_remote_device(app: tauri::AppHandle, id: String) -> R
 }
 
 impl RemoteSupervisor {
+    pub(crate) fn streaming_game(&self) -> Option<String> {
+        self.streaming.game_id()
+    }
+
     pub fn begin_pairing(&self) -> Result<PairingPin, String> {
         self.request(serde_json::json!({ "action": "begin" }))
     }
@@ -1907,6 +1998,88 @@ mod tests {
         assert_eq!(session.game_id.as_deref(), Some("game-2"));
         assert!(!session.focus_failed);
         supervisor.stop().unwrap();
+    }
+
+    #[test]
+    fn streaming_game_follows_stream_end_events() {
+        let command = powershell(
+            r#"
+            [Console]::WriteLine('{"event":"ready","port":1234}')
+            $active = $false
+            while ($null -ne ($line = [Console]::ReadLine())) {
+                $request = $line | ConvertFrom-Json
+                switch ($request.action) {
+                    "stream_status" {
+                        if ($active) {
+                            $active = $false
+                            [Console]::WriteLine('{"event":"stream_ended"}')
+                        }
+                        [Console]::WriteLine('{"ok":true,"data":{"active":false,"error":null}}')
+                    }
+                    "start_stream" { $active = $true; [Console]::WriteLine('{"ok":true,"data":{}}') }
+                    "stop_stream" {
+                        $active = $false
+                        [Console]::WriteLine('{"event":"stream_ended"}')
+                        [Console]::WriteLine('{"ok":true,"data":{}}')
+                    }
+                }
+            }
+        "#,
+        );
+        let supervisor = RemoteSupervisor::default();
+        let timeout = Duration::from_secs(5);
+        supervisor
+            .start_command_with_session(
+                command,
+                timeout,
+                timeout,
+                Some((None, "https://example.ts.net")),
+            )
+            .unwrap();
+        assert_eq!(supervisor.streaming_game(), None);
+
+        supervisor
+            .start_stream_window(1, 2, "game-1", |_, _| Ok(()))
+            .unwrap();
+        assert_eq!(supervisor.streaming_game().as_deref(), Some("game-1"));
+        supervisor.stop_stream().unwrap();
+        assert_eq!(supervisor.streaming_game(), None);
+
+        supervisor
+            .start_stream_window(1, 2, "game-2", |_, _| Ok(()))
+            .unwrap();
+        assert_eq!(supervisor.streaming_game().as_deref(), Some("game-2"));
+        // The remote side ended the stream on its own, e.g. because the window closed.
+        assert_eq!(supervisor.status().unwrap().unwrap().game_id, None);
+        assert_eq!(supervisor.streaming_game(), None);
+
+        supervisor
+            .start_stream_window(1, 2, "game-3", |_, _| Ok(()))
+            .unwrap();
+        supervisor.stop().unwrap();
+        let deadline = Instant::now() + timeout;
+        while supervisor.streaming_game().is_some() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(supervisor.streaming_game(), None);
+    }
+
+    #[test]
+    fn streaming_game_ignores_stale_starts_and_other_instances() {
+        let streaming = StreamingGame::default();
+        let first = uuid::Uuid::new_v4();
+        let second = uuid::Uuid::new_v4();
+
+        let ends = streaming.ends();
+        streaming.end(first);
+        streaming.start(first, "ended-before-recorded", ends);
+        assert_eq!(streaming.game_id(), None);
+
+        streaming.start(second, "game", streaming.ends());
+        streaming.end(first);
+        assert_eq!(streaming.game_id().as_deref(), Some("game"));
+        streaming.end(second);
+        assert_eq!(streaming.game_id(), None);
     }
 
     #[test]
