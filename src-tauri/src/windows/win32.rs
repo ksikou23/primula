@@ -42,13 +42,6 @@ pub(crate) fn foreground_process_id() -> Result<Option<u32>, String> {
     Ok(Some(process_id))
 }
 
-pub(crate) fn foreground_executable() -> Result<Option<String>, String> {
-    foreground_process_id()?
-        .map(executable_path)
-        .transpose()
-        .map_err(|error| format!("Failed to inspect foreground process: {error:?}"))
-}
-
 unsafe extern "system" fn collect_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if unsafe { IsWindowVisible(hwnd) } == 0 || !has_area(hwnd) {
         return 1;

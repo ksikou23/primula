@@ -205,14 +205,40 @@ fn clock() -> Result<Clock, String> {
     Err("unsupported_platform".to_owned())
 }
 
+struct ForegroundProcess {
+    id: u32,
+    path: String,
+    created_at: Option<u64>,
+}
+
 #[cfg(target_os = "windows")]
-fn foreground_executable() -> Result<Option<String>, String> {
-    crate::windows::foreground_executable()
+fn foreground_process() -> Result<Option<ForegroundProcess>, String> {
+    let Some(id) = crate::windows::foreground_process_id()? else {
+        return Ok(None);
+    };
+    let path = crate::windows::executable_path(id)
+        .map_err(|error| format!("Failed to inspect foreground process: {error:?}"))?;
+    Ok(Some(ForegroundProcess {
+        id,
+        path,
+        created_at: crate::windows::process_creation_time(id),
+    }))
 }
 
 #[cfg(not(target_os = "windows"))]
-fn foreground_executable() -> Result<Option<String>, String> {
+fn foreground_process() -> Result<Option<ForegroundProcess>, String> {
     Err("unsupported_platform".to_owned())
+}
+
+/// Whether the foreground process belongs to the game, including a process its launcher started.
+fn foreground_belongs_to(
+    foreground: &ForegroundProcess,
+    game_id: &str,
+    executable_path: &str,
+    launched: &games::LaunchedProcesses,
+) -> Result<bool, String> {
+    Ok(games::same_executable(&foreground.path, executable_path)?
+        || launched.game_id(foreground.id, || foreground.created_at) == Some(game_id))
 }
 
 #[derive(Default)]
@@ -311,6 +337,28 @@ mod tests {
         assert!(active_only(&settings, PlaytimeMode::Inherit));
         assert!(!active_only(&settings, PlaytimeMode::Running));
         assert!(active_only(&settings, PlaytimeMode::Active));
+    }
+
+    #[test]
+    fn foreground_process_started_by_the_games_launcher_is_active() {
+        let launched = games::LaunchedProcesses::new([(20, "game", 200)]);
+        let foreground = |id, path: &str, created_at| ForegroundProcess {
+            id,
+            path: path.to_owned(),
+            created_at,
+        };
+        let belongs = |process: &ForegroundProcess, game_id| {
+            foreground_belongs_to(process, game_id, r"C:\Games\launcher.exe", &launched).unwrap()
+        };
+        assert!(belongs(
+            &foreground(10, r"c:\games\LAUNCHER.exe", None),
+            "game"
+        ));
+        let shipping = r"C:\Games\Binaries\game-Shipping.exe";
+        assert!(belongs(&foreground(20, shipping, Some(200)), "game"));
+        assert!(!belongs(&foreground(20, shipping, Some(201)), "game"));
+        assert!(!belongs(&foreground(20, shipping, Some(200)), "other"));
+        assert!(!belongs(&foreground(30, shipping, Some(200)), "game"));
     }
 
     #[test]
@@ -817,7 +865,7 @@ impl Tracker {
                         .any(|running| running.game_id == game.game_id)
             });
             let foreground = if active_needed {
-                foreground_executable()
+                foreground_process()
             } else {
                 Ok(None)
             };
@@ -870,8 +918,12 @@ impl Tracker {
             } else {
                 if active_only(&settings, game.mode) {
                     match &foreground {
-                        Ok(Some(path)) => match games::same_executable(path, &game.executable_path)
-                        {
+                        Ok(Some(foreground)) => match foreground_belongs_to(
+                            foreground,
+                            &game.game_id,
+                            &game.executable_path,
+                            &running.launched_processes,
+                        ) {
                             Ok(active) => Some(active),
                             Err(error) => {
                                 eprintln!("Failed to compare foreground executable: {error}");

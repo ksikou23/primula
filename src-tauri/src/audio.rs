@@ -19,11 +19,13 @@ use windows::core::{BOOL, GUID, Interface, PWSTR, implement};
 
 use crate::audio_notices::AudioNotices;
 use crate::games::audio_restore_storage::{AudioRestoreJournal, AudioRestoreRecord};
-use crate::games::{self, BackgroundMuteGame, ExecutableIndex};
+use crate::games::{self, BackgroundMuteGame, ExecutableIndex, LaunchedProcesses};
 use crate::remote_process::RemoteSupervisor;
+use crate::running_games::{RunningGamesMonitor, RunningGamesState};
 use crate::settings::{RemoteAudioSettings, SettingsState};
 use crate::windows::{
-    ExecutablePathError, enumerate_windows, executable_path, foreground_process_id, processes,
+    ExecutablePathError, enumerate_windows, executable_path, foreground_process_id,
+    process_creation_time, processes,
 };
 
 mod game_audio;
@@ -1521,6 +1523,15 @@ impl AudioGames {
     fn find_names(&self, name: &str) -> Result<Vec<usize>, String> {
         self.index.names(name).map_err(|error| error.to_string())
     }
+
+    /// Returns the configured game whose launcher started the process, whose executable differs
+    /// from the registered one.
+    fn launched_game(&self, launched: &LaunchedProcesses, process_id: u32) -> Option<String> {
+        launched
+            .game_id(process_id, || process_creation_time(process_id))
+            .filter(|game_id| self.games.iter().any(|game| game.game_id == *game_id))
+            .map(str::to_owned)
+    }
 }
 
 struct AudioEngine {
@@ -1536,6 +1547,7 @@ struct AudioEngine {
     keep_sandboxed_volume: bool,
     visible_games: Option<HashSet<String>>,
     uncertain_games: HashSet<String>,
+    launched_processes: LaunchedProcesses,
     available_sessions: HashSet<String>,
     pending_reviews: HashMap<String, PendingReview>,
     pending_record_deletions: HashMap<String, AudioRestoreRecord>,
@@ -1572,6 +1584,7 @@ impl AudioEngine {
             keep_sandboxed_volume: false,
             visible_games: None,
             uncertain_games: HashSet::new(),
+            launched_processes: LaunchedProcesses::default(),
             available_sessions: HashSet::new(),
             pending_reviews: HashMap::new(),
             pending_record_deletions: HashMap::new(),
@@ -1858,7 +1871,11 @@ impl AudioEngine {
             self.startup_recovery_complete = true;
             return;
         }
-        let enumeration = match enumerate_sessions(&AudioGames::default(), &mut self.errors) {
+        let enumeration = match enumerate_sessions(
+            &AudioGames::default(),
+            &LaunchedProcesses::default(),
+            &mut self.errors,
+        ) {
             Ok(sessions) => sessions,
             Err(error) => {
                 self.errors.log("enumerate-audio-recovery", error);
@@ -1948,7 +1965,8 @@ impl AudioEngine {
         let mut session_enumeration = None;
         if now >= self.next_session_refresh {
             self.next_session_refresh = now + SESSION_REFRESH_INTERVAL;
-            match enumerate_sessions(&configs, &mut self.errors) {
+            self.launched_processes = self.read_launched_processes();
+            match enumerate_sessions(&configs, &self.launched_processes, &mut self.errors) {
                 Ok(mut enumeration) => {
                     self.available_sessions = enumeration
                         .snapshots
@@ -1969,8 +1987,9 @@ impl AudioEngine {
                 }
             }
             self.visible_games = if config_available {
-                match enumerate_windows().and_then(|windows| list_game_windows(&configs, &windows))
-                {
+                match enumerate_windows().and_then(|windows| {
+                    list_game_windows(&configs, &self.launched_processes, &windows)
+                }) {
                     Ok(visibility) => {
                         self.uncertain_games = visibility.uncertain;
                         if !self.uncertain_games.is_empty() {
@@ -1994,7 +2013,12 @@ impl AudioEngine {
         }
 
         let foreground = if config_available {
-            match foreground_game(&configs, &mut self.foreground_process_cache, now) {
+            match foreground_game(
+                &configs,
+                &self.launched_processes,
+                &mut self.foreground_process_cache,
+                now,
+            ) {
                 Ok(game_id) => Some(game_id),
                 Err(error) => {
                     self.errors.log("identify-foreground-game", error);
@@ -2154,6 +2178,18 @@ impl AudioEngine {
         }
         self.sandbox_volumes
             .observe(observed, self.keep_sandboxed_volume, &mut self.errors);
+    }
+
+    /// Reads the processes that running games' launchers started from the latest running scan.
+    fn read_launched_processes(&self) -> LaunchedProcesses {
+        match self
+            .app
+            .try_state::<RunningGamesMonitor>()
+            .map(|monitor| monitor.snapshot())
+        {
+            Some(Ok(RunningGamesState::Loaded { result, .. })) => result.launched_processes,
+            _ => LaunchedProcesses::default(),
+        }
     }
 
     fn sync_session(&mut self, mut snapshot: SessionSnapshot) {
@@ -2478,6 +2514,7 @@ fn remove_missing_sessions(
 
 fn enumerate_sessions(
     configs: &AudioGames,
+    launched: &LaunchedProcesses,
     errors: &mut ErrorLog,
 ) -> windows::core::Result<SessionEnumeration> {
     let enumerator: IMMDeviceEnumerator =
@@ -2493,7 +2530,9 @@ fn enumerate_sessions(
                 continue;
             }
         };
-        if let Err(error) = enumerate_device_sessions(&device, configs, errors, &mut result) {
+        if let Err(error) =
+            enumerate_device_sessions(&device, configs, launched, errors, &mut result)
+        {
             errors.log(format!("enumerate-audio-endpoint-{index}"), error);
         }
     }
@@ -2503,6 +2542,7 @@ fn enumerate_sessions(
 fn enumerate_device_sessions(
     device: &IMMDevice,
     configs: &AudioGames,
+    launched: &LaunchedProcesses,
     errors: &mut ErrorLog,
     result: &mut SessionEnumeration,
 ) -> windows::core::Result<()> {
@@ -2596,7 +2636,8 @@ fn enumerate_device_sessions(
             },
         };
         let game_id = match configs.find_game(&executable_path) {
-            Ok(game_id) => game_id,
+            Ok(Some(game_id)) => Some(game_id),
+            Ok(None) => configs.launched_game(launched, process_id),
             Err(error) => {
                 errors.log(format!("match-audio-game-{process_id}"), error);
                 continue;
@@ -2649,6 +2690,7 @@ struct GameWindowVisibility {
 
 fn list_game_windows(
     configs: &AudioGames,
+    launched: &LaunchedProcesses,
     windows: &[crate::windows::WindowInfo],
 ) -> Result<GameWindowVisibility, String> {
     let needs_processes = !configs.games.is_empty()
@@ -2664,7 +2706,26 @@ fn list_game_windows(
     } else {
         Vec::new()
     };
-    game_window_visibility(configs, windows, &processes, executable_path)
+    let mut visibility = game_window_visibility(configs, windows, &processes, executable_path)?;
+    add_launched_windows(&mut visibility, windows, |process_id| {
+        configs.launched_game(launched, process_id)
+    });
+    Ok(visibility)
+}
+
+/// Counts the windows of processes that games' launchers started, whose executables differ from
+/// the registered ones.
+fn add_launched_windows(
+    visibility: &mut GameWindowVisibility,
+    windows: &[crate::windows::WindowInfo],
+    mut launched_game: impl FnMut(u32) -> Option<String>,
+) {
+    for window in windows {
+        if let Some(game_id) = launched_game(window.process_id) {
+            visibility.uncertain.remove(&game_id);
+            visibility.visible.insert(game_id);
+        }
+    }
 }
 
 fn game_window_visibility(
@@ -2722,6 +2783,7 @@ fn game_window_visibility(
 
 fn foreground_game(
     configs: &AudioGames,
+    launched: &LaunchedProcesses,
     cache: &mut Option<ForegroundProcessCache>,
     now: Instant,
 ) -> Result<Option<String>, String> {
@@ -2745,11 +2807,12 @@ fn foreground_game(
     {
         *cache = None;
     }
-    identify_foreground_game(configs, path, || {
+    let game_id = identify_foreground_game(configs, path, || {
         cached_foreground_process_name(cache, process_id, now, || {
             processes::list_processes().map_err(|error| error.to_string())
         })
-    })
+    })?;
+    Ok(game_id.or_else(|| configs.launched_game(launched, process_id)))
 }
 
 fn cached_foreground_process_name(
@@ -2874,12 +2937,12 @@ fn should_suspend_after_external_change(
 mod tests {
     use super::{
         AudioGames, AudioState, AudioWriteGuard, ErrorLog, FADE_DURATION, GameFocus,
-        ManagedSession, PRIMULA_AUDIO_EVENT_CONTEXT, PendingReview, Phase, RecoveryDecision,
-        SessionKey, SessionSnapshot, SessionUpdateContext, SessionsUpdateContext,
-        cached_foreground_process_name, delay_elapsed, external_change_detected, fade_value,
-        game_window_visibility, identify_foreground_game, recovery_decision,
-        remove_missing_sessions, should_fade_out, should_suspend_after_external_change,
-        update_game_focus, update_sessions,
+        GameWindowVisibility, LaunchedProcesses, ManagedSession, PRIMULA_AUDIO_EVENT_CONTEXT,
+        PendingReview, Phase, RecoveryDecision, SessionKey, SessionSnapshot, SessionUpdateContext,
+        SessionsUpdateContext, add_launched_windows, cached_foreground_process_name, delay_elapsed,
+        external_change_detected, fade_value, game_window_visibility, identify_foreground_game,
+        process_creation_time, recovery_decision, remove_missing_sessions, should_fade_out,
+        should_suspend_after_external_change, update_game_focus, update_sessions,
     };
     use crate::audio_notices::AudioNotices;
     use crate::games::BackgroundMuteGame;
@@ -4815,6 +4878,47 @@ mod tests {
             panic!("Known paths should not require process lookup")
         })
         .unwrap();
+        assert_eq!(visibility.visible, HashSet::from(["game".to_owned()]));
+        assert!(visibility.uncertain.is_empty());
+    }
+
+    #[test]
+    fn processes_started_by_a_configured_games_launcher_belong_to_it() {
+        let configs = [BackgroundMuteGame {
+            game_id: "game".to_owned(),
+            executable_path: r"C:\Games\launcher.exe".to_owned(),
+            enabled: true,
+            delay_seconds: 5,
+        }];
+        let lookup = AudioGames::new(configs.to_vec()).unwrap();
+        let current = std::process::id();
+        let created = process_creation_time(current).unwrap();
+        let launched = LaunchedProcesses::new([(current, "game", created)]);
+        assert_eq!(
+            lookup.launched_game(&launched, current),
+            Some("game".to_owned())
+        );
+        let reused = LaunchedProcesses::new([(current, "game", created + 1)]);
+        assert_eq!(lookup.launched_game(&reused, current), None);
+        let unconfigured = LaunchedProcesses::new([(current, "other", created)]);
+        assert_eq!(lookup.launched_game(&unconfigured, current), None);
+
+        let window = |process_id: u32| WindowInfo {
+            title: "Game".to_owned(),
+            exe_name: Some("game-Shipping.exe".to_owned()),
+            exe_path: Some(r"C:\Games\Binaries\game-Shipping.exe".to_owned()),
+            exe_path_error: None,
+            last_active: None,
+            process_id,
+            window_id: process_id as usize,
+        };
+        let mut visibility = GameWindowVisibility {
+            visible: HashSet::new(),
+            uncertain: HashSet::from(["game".to_owned()]),
+        };
+        add_launched_windows(&mut visibility, &[window(1), window(2)], |process_id| {
+            (process_id == 2).then(|| "game".to_owned())
+        });
         assert_eq!(visibility.visible, HashSet::from(["game".to_owned()]));
         assert!(visibility.uncertain.is_empty());
     }

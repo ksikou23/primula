@@ -290,7 +290,7 @@ pub(crate) fn remote_game_title(
     Ok(game.title.map(|title| title.chars().take(256).collect()))
 }
 
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RunningGames {
     pub(crate) games: Vec<Game>,
@@ -299,6 +299,51 @@ pub(crate) struct RunningGames {
     #[serde(skip)]
     pub(crate) titles_changed: bool,
     pub(crate) uncertain_game_ids: Vec<String>,
+    #[serde(skip)]
+    pub(crate) launched_processes: LaunchedProcesses,
+}
+
+/// Processes that running games started from their folders, such as the game executable behind
+/// an Unreal Engine launcher, so that a game registered by its launcher is still recognized.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct LaunchedProcesses(std::collections::HashMap<u32, LaunchedProcess>);
+
+#[derive(Clone, Debug, PartialEq)]
+struct LaunchedProcess {
+    game_id: String,
+    created_at: u64,
+}
+
+impl LaunchedProcesses {
+    /// Returns the game that started the process. The process's creation time must match the one
+    /// recorded, since its ID may have been reused after the processes were listed.
+    pub(crate) fn game_id(
+        &self,
+        process_id: u32,
+        created_at: impl FnOnce() -> Option<u64>,
+    ) -> Option<&str> {
+        self.0
+            .get(&process_id)
+            .filter(|process| created_at() == Some(process.created_at))
+            .map(|process| process.game_id.as_str())
+    }
+
+    pub(crate) fn new<'a>(entries: impl IntoIterator<Item = (u32, &'a str, u64)>) -> Self {
+        Self(
+            entries
+                .into_iter()
+                .map(|(process_id, game_id, created_at)| {
+                    (
+                        process_id,
+                        LaunchedProcess {
+                            game_id: game_id.to_owned(),
+                            created_at,
+                        },
+                    )
+                })
+                .collect(),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -313,6 +358,7 @@ mod running_games_serialization_tests {
             title_update_failed: false,
             titles_changed: false,
             uncertain_game_ids: vec!["game-a".to_owned()],
+            launched_processes: Default::default(),
         };
         let serialized = serde_json::to_value(snapshot).unwrap();
         assert_eq!(
@@ -358,6 +404,7 @@ mod remote_tests {
                 title_update_failed: false,
                 titles_changed: false,
                 uncertain_game_ids: uncertain,
+                launched_processes: Default::default(),
             },
             foreground_tracking_failed: false,
         }
