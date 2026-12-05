@@ -23,7 +23,7 @@ use windows_sys::core::BOOL;
 use super::{ExecutableIndex, Game, launcher_storage, running, storage};
 use crate::windows::{
     ExecutablePathError, TerminableProcess, WindowInfo, enumerate_windows, executable_path,
-    processes,
+    process_creation_time, processes,
 };
 
 static LAUNCHING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -281,28 +281,30 @@ pub(super) fn game_process_ids(app: &tauri::AppHandle, game_id: &str) -> Result<
         "running_check_error".to_owned()
     };
     let processes = processes::list_processes().map_err(|error| check_error(&error))?;
-    let index = ExecutableIndex::new([game.executable_path.as_str()])
-        .map_err(|error| check_error(&error))?;
+    let process_ids =
+        matching_process_ids(&game, &processes).map_err(|error| check_error(&error))?;
+    if process_ids.is_empty() {
+        return Err("game_not_running".to_owned());
+    }
+    Ok(process_ids)
+}
+
+fn matching_process_ids(
+    game: &Game,
+    processes: &[processes::ProcessInfo],
+) -> super::GameResult<Vec<u32>> {
+    let index = ExecutableIndex::new([game.executable_path.as_str()])?;
     let current = std::process::id();
     let mut process_ids = Vec::new();
-    for process in &processes {
-        if process.id == current
-            || index
-                .names(&process.name)
-                .map_err(|error| check_error(&error))?
-                .is_empty()
-        {
+    for process in processes {
+        if process.id == current || index.names(&process.name)?.is_empty() {
             continue;
         }
         if let Ok(path) = executable_path(process.id)
-            && super::same_executable(&path, &game.executable_path)
-                .map_err(|error| check_error(&error))?
+            && super::same_executable(&path, &game.executable_path)?
         {
             process_ids.push(process.id);
         }
-    }
-    if process_ids.is_empty() {
-        return Err("game_not_running".to_owned());
     }
     Ok(process_ids)
 }
@@ -542,7 +544,21 @@ fn game_window(app: &tauri::AppHandle, game: &Game) -> Result<Option<(usize, u32
             eprintln!("Failed to rank game windows: {error}");
             "focus_error".to_owned()
         })?;
-    let candidates = matching_game_windows(windows, &game.executable_path)?;
+    let candidates = matching_game_windows(windows, &game.executable_path, || {
+        let processes = processes::list_processes().map_err(|error| {
+            eprintln!("Failed to inspect game processes: {error}");
+            "focus_error".to_owned()
+        })?;
+        let roots = matching_process_ids(game, &processes).map_err(|error| {
+            eprintln!("Failed to find game processes: {error}");
+            "focus_error".to_owned()
+        })?;
+        Ok(processes::launched_descendants(
+            &roots,
+            &processes,
+            process_creation_time,
+        ))
+    })?;
     let mut z_order = Vec::new();
     let mut hwnd = unsafe { GetTopWindow(std::ptr::null_mut()) };
     while !hwnd.is_null() {
@@ -552,20 +568,35 @@ fn game_window(app: &tauri::AppHandle, game: &Game) -> Result<Option<(usize, u32
     Ok(select_window(&candidates, &z_order).map(|window| (window.window_id, window.process_id)))
 }
 
+/// Without a window of the registered executable, falls back to the windows of processes it
+/// launched, since launchers such as Unreal Engine's run the game as a separate executable.
 fn matching_game_windows(
     windows: Vec<WindowInfo>,
     executable_path: &str,
+    launched_processes: impl FnOnce() -> Result<HashSet<u32>, String>,
 ) -> Result<Vec<WindowInfo>, String> {
     let mut candidates = Vec::new();
+    let mut others = Vec::new();
     for window in windows {
-        if let Some(path) = &window.exe_path {
-            if super::same_executable(path, executable_path).map_err(|error| {
+        let matched = match &window.exe_path {
+            Some(path) => super::same_executable(path, executable_path).map_err(|error| {
                 eprintln!("Failed to compare game window executable: {error}");
                 "focus_error".to_owned()
-            })? {
-                candidates.push(window);
-            }
+            })?,
+            None => false,
+        };
+        if matched {
+            candidates.push(window);
+        } else {
+            others.push(window);
         }
+    }
+    if candidates.is_empty() && !others.is_empty() {
+        let launched = launched_processes()?;
+        candidates = others
+            .into_iter()
+            .filter(|window| launched.contains(&window.process_id))
+            .collect();
     }
     Ok(candidates)
 }
@@ -827,6 +858,7 @@ mod tests {
         let matches = matching_game_windows(
             vec![unrelated, older, recent, unknown],
             r"C:\Games\game.exe",
+            || panic!("launched processes are not needed when the executable matches"),
         )
         .unwrap();
         let selected = select_window(&matches, &[1, 2, 3, 4]).unwrap();
@@ -837,12 +869,41 @@ mod tests {
     fn rejects_missing_or_invalid_game_window_matches() {
         let mut other = window(1, None);
         other.exe_path = Some(r"C:\Other\game.exe".to_owned());
-        let matches = matching_game_windows(vec![other], r"C:\Games\game.exe").unwrap();
+        let matches =
+            matching_game_windows(vec![other], r"C:\Games\game.exe", || Ok(HashSet::new()))
+                .unwrap();
         assert!(select_window(&matches, &[1]).is_none());
         let mut invalid = window(2, None);
         invalid.exe_path = Some("relative.exe".to_owned());
         assert!(matches!(
-            matching_game_windows(vec![invalid], r"C:\Games\game.exe"),
+            matching_game_windows(vec![invalid], r"C:\Games\game.exe", || Ok(HashSet::new())),
+            Err(error) if error == "focus_error"
+        ));
+    }
+
+    #[test]
+    fn falls_back_to_windows_of_launched_processes() {
+        let mut unrelated = window(1, Some(99));
+        unrelated.exe_path = Some(r"C:\Other\game.exe".to_owned());
+        unrelated.process_id = 10;
+        let mut launched = window(2, Some(3));
+        launched.exe_path = Some(r"C:\Games\Binaries\game-Shipping.exe".to_owned());
+        launched.process_id = 20;
+        let mut unknown = window(3, Some(7));
+        unknown.process_id = 30;
+        let matches = matching_game_windows(
+            vec![unrelated, launched, unknown],
+            r"C:\Games\game.exe",
+            || Ok(HashSet::from([20, 30])),
+        )
+        .unwrap();
+        let selected = select_window(&matches, &[1, 2, 3]).unwrap();
+        assert_eq!((selected.window_id, selected.process_id), (3, 30));
+        assert_eq!(matches.len(), 2);
+        assert!(matches!(
+            matching_game_windows(vec![window(4, None)], r"C:\Games\game.exe", || Err(
+                "focus_error".to_owned()
+            )),
             Err(error) if error == "focus_error"
         ));
     }

@@ -14,6 +14,8 @@ pub(crate) use win32::foreground_executable;
 pub(crate) use win32::foreground_process_id;
 #[cfg(target_os = "windows")]
 pub(crate) use win32::list_windows as enumerate_windows;
+#[cfg(target_os = "windows")]
+pub(crate) use win32::process_creation_time;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
