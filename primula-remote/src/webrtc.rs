@@ -351,6 +351,7 @@ struct Stream {
     #[cfg(windows)]
     data_input: Option<crate::data_input::DataInput>,
     pipeline: RunningPipeline,
+    eligibility: Option<capture::CaptureEligibility>,
     signalling: Signalling,
     #[cfg(windows)]
     controller: Option<crate::input::WindowController>,
@@ -393,6 +394,8 @@ impl Stream {
         gst::log::set_threshold_for_name("webrtc-signaller", gst::DebugLevel::Warning);
         configure_video_encoders()?;
         let signalling = Signalling::start(port)?;
+        // Declared before the pipeline so a startup failure restores the style after capture stops.
+        let eligibility = capture::CaptureEligibility::acquire(source)?;
         let (video, audio) = capture::sources(source);
         let description = format!(
             "webrtcsink name=s stun-server=\"\" video-caps=\"video/x-h264\" max-bitrate=65536000 \
@@ -500,6 +503,7 @@ impl Stream {
             #[cfg(windows)]
             data_input,
             pipeline,
+            eligibility: Some(eligibility),
             signalling,
             #[cfg(windows)]
             controller,
@@ -644,6 +648,7 @@ impl Stream {
         if let Err(error) = self.pipeline.0.set_state(gst::State::Null) {
             errors.push(format!("Failed to stop WebRTC pipeline: {error}"));
         }
+        self.eligibility = None;
         self.signalling.stop();
         if errors.is_empty() {
             Ok(())

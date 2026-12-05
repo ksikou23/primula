@@ -91,6 +91,68 @@ pub(crate) fn validate_window(_hwnd: usize, _pid: u32) -> Result<(), Box<dyn Err
     Err("Window capture is only supported on Windows".into())
 }
 
+/// Windows Graphics Capture rejects owned windows without `WS_EX_APPWINDOW` and stops delivering
+/// frames once the style is removed. Some frameworks such as Delphi's VCL own the main form by a
+/// hidden application window, so the style is added while capturing and removed when dropped.
+#[cfg(windows)]
+pub(crate) struct CaptureEligibility(Option<(usize, u32)>);
+
+#[cfg(windows)]
+impl CaptureEligibility {
+    pub(crate) fn acquire(source: CaptureSource) -> Result<Self, Box<dyn Error>> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_APPWINDOW,
+        };
+        let CaptureSource::Window { hwnd, pid } = source else {
+            return Ok(Self(None));
+        };
+        validate_window(hwnd, pid)?;
+        let window = hwnd as windows_sys::Win32::Foundation::HWND;
+        let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+        if unsafe { GetWindow(window, GW_OWNER) }.is_null() || style & WS_EX_APPWINDOW as isize != 0
+        {
+            return Ok(Self(None));
+        }
+        unsafe { SetWindowLongPtrW(window, GWL_EXSTYLE, style | WS_EX_APPWINDOW as isize) };
+        if unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } & WS_EX_APPWINDOW as isize == 0 {
+            return Err(format!(
+                "Failed to make the owned window capturable: {}",
+                std::io::Error::last_os_error()
+            )
+            .into());
+        }
+        Ok(Self(Some((hwnd, pid))))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for CaptureEligibility {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_APPWINDOW,
+        };
+        let Some((hwnd, pid)) = self.0.take() else {
+            return;
+        };
+        if window_closed(hwnd, pid) {
+            return;
+        }
+        let window = hwnd as windows_sys::Win32::Foundation::HWND;
+        let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+        unsafe { SetWindowLongPtrW(window, GWL_EXSTYLE, style & !(WS_EX_APPWINDOW as isize)) };
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) struct CaptureEligibility;
+
+#[cfg(not(windows))]
+impl CaptureEligibility {
+    pub(crate) fn acquire(_source: CaptureSource) -> Result<Self, Box<dyn Error>> {
+        Ok(Self)
+    }
+}
+
 struct PlayingPipeline(gst::Pipeline);
 
 impl Drop for PlayingPipeline {
@@ -106,6 +168,8 @@ pub fn check(source: CaptureSource) -> Result<CaptureResult, Box<dyn Error>> {
         validate_window(hwnd, pid)?;
     }
     gst::init()?;
+    // Declared before the pipeline so the style is restored only after capture stops.
+    let _eligibility = CaptureEligibility::acquire(source)?;
     let pipeline = gst::parse::launch(&pipeline_description(source))?
         .downcast::<gst::Pipeline>()
         .map_err(|_| "Capture pipeline could not be created")?;
@@ -219,5 +283,63 @@ mod tests {
     #[test]
     fn rejects_invalid_window() {
         assert!(check(CaptureSource::Window { hwnd: 0, pid: 0 }).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn owned_windows_are_capturable_only_while_eligibility_is_held() {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GetWindowLongPtrW, WS_EX_APPWINDOW,
+            WS_POPUP, WS_VISIBLE,
+        };
+        let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
+        let create = |owner: HWND| unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_POPUP | WS_VISIBLE,
+                -30000,
+                -30000,
+                300,
+                120,
+                owner,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        let owner = create(std::ptr::null_mut());
+        let owned = create(owner);
+        assert!(!owner.is_null() && !owned.is_null());
+        let app_window = |hwnd: HWND| {
+            let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+            style & WS_EX_APPWINDOW as isize != 0
+        };
+        let pid = std::process::id();
+
+        let eligibility = CaptureEligibility::acquire(CaptureSource::Window {
+            hwnd: owned as usize,
+            pid,
+        })
+        .unwrap();
+        assert!(app_window(owned));
+        drop(eligibility);
+        assert!(!app_window(owned));
+
+        drop(
+            CaptureEligibility::acquire(CaptureSource::Window {
+                hwnd: owner as usize,
+                pid,
+            })
+            .unwrap(),
+        );
+        assert!(!app_window(owner));
+        unsafe {
+            DestroyWindow(owned);
+            DestroyWindow(owner);
+        }
     }
 }
