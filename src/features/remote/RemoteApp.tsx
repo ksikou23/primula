@@ -21,6 +21,7 @@ import {
 import { RemoteGames } from "./RemoteGames";
 import {
   Activity,
+  AppWindow,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -881,6 +882,28 @@ export function RemoteApp() {
     }
   }
 
+  function takeControl() {
+    try {
+      if (!connection.current) throw new Error("Input channel is not available");
+      setError("");
+      connection.current.takeControl();
+    } catch (reason) {
+      console.error("Failed to request remote control:", reason);
+      setError(t("remote.inputError"));
+    }
+  }
+
+  function restoreWindow() {
+    try {
+      if (!connection.current) throw new Error("Input channel is not available");
+      setInputError("");
+      connection.current.restoreWindow();
+    } catch (reason) {
+      console.error("Failed to request window restore:", reason);
+      setInputError(t("remote.restoreWindowError"));
+    }
+  }
+
   async function stopStream() {
     if (stopPending.current) return;
     stopPending.current = true;
@@ -1179,6 +1202,10 @@ export function RemoteApp() {
               return;
             }
             if (result.error === "stale_view") return;
+            if (result.error === "restore_failed") {
+              setInputError(t("remote.restoreWindowError"));
+              return;
+            }
             const focusErrors = [
               "foreground_request_denied",
               "foreground_activation_timeout",
@@ -1619,19 +1646,7 @@ export function RemoteApp() {
                   </p>
                 )}
                 {available && controlChannel && !inputReady && (
-                  <button
-                    className="remote-stream-primary"
-                    onClick={() => {
-                      try {
-                        if (!connection.current) throw new Error("Input channel is not available");
-                        setError("");
-                        connection.current.takeControl();
-                      } catch (reason) {
-                        console.error("Failed to request remote control:", reason);
-                        setError(t("remote.inputError"));
-                      }
-                    }}
-                  >
+                  <button className="remote-stream-primary" onClick={takeControl}>
                     <Hand aria-hidden="true" />
                     {t("remote.takeControl")}
                   </button>
@@ -1867,7 +1882,27 @@ export function RemoteApp() {
             />
             {dialog && dialog.status !== "game" && (
               <div className="remote-dialog-overlay">
-                {dialog.status === "image" && dialog.image ? (
+                {dialog.status === "minimized" ? (
+                  <div className="remote-minimized">
+                    <p role="status">{t("remote.gameMinimized")}</p>
+                    {inputReady ? (
+                      <button onClick={restoreWindow}>
+                        <AppWindow aria-hidden="true" />
+                        {t("remote.restoreWindow")}
+                      </button>
+                    ) : (
+                      controlChannel && (
+                        <>
+                          <p>{t("remote.restoreWindowNeedsControl")}</p>
+                          <button onClick={takeControl}>
+                            <Hand aria-hidden="true" />
+                            {t("remote.takeControl")}
+                          </button>
+                        </>
+                      )
+                    )}
+                  </div>
+                ) : dialog.status === "image" && dialog.image ? (
                   <img
                     ref={dialogImage}
                     alt={t("remote.gameDialog")}

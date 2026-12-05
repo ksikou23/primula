@@ -18,7 +18,20 @@ const DIALOG_CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
 enum Target {
     Game,
     Dialog(usize),
+    Minimized,
     Unavailable,
+}
+
+fn detect_target(game: usize, pid: u32) -> Result<Target, String> {
+    if crate::capture::validate_window_shown(game, pid).is_ok()
+        && crate::capture::window_minimized(game)
+    {
+        return Ok(Target::Minimized);
+    }
+    Ok(match crate::dialog_capture::find(game, pid)? {
+        None => Target::Game,
+        Some(hwnd) => Target::Dialog(hwnd),
+    })
 }
 
 struct Peer {
@@ -56,6 +69,7 @@ pub(crate) struct DataInput {
 fn notify_dialog(state: &State, only: Option<u64>) -> Result<(), String> {
     let status = match state.target {
         Target::Game => "game",
+        Target::Minimized => "minimized",
         Target::Unavailable => "unavailable",
         Target::Dialog(_) if state.dialog_error => "unavailable",
         Target::Dialog(_) if state.image.is_some() => "image",
@@ -97,7 +111,7 @@ fn input_view_is_current(
 ) -> bool {
     view == current_view
         && displayed == detected
-        && displayed != Target::Unavailable
+        && !matches!(displayed, Target::Unavailable | Target::Minimized)
         && (!matches!(displayed, Target::Dialog(_)) || image_ready)
 }
 
@@ -349,17 +363,32 @@ impl DataInput {
                                 .to_string(),
                         ));
                     }
+                    if action == Some("restore") {
+                        let value = parsed.as_ref().map_err(|error| error.to_string())?;
+                        if value.as_object().is_none_or(|object| object.len() != 1) {
+                            return Err("Invalid restore request".to_owned());
+                        }
+                        let result = crate::capture::restore_window(state.game, state.pid);
+                        if let Err(error) = &result {
+                            eprintln!("Failed to restore the game window: {error}");
+                        }
+                        return Ok(Some(
+                            serde_json::json!({
+                                "ok": result.is_ok(),
+                                "error": result.is_err().then_some("restore_failed"),
+                                "action": action,
+                            })
+                            .to_string(),
+                        ));
+                    }
                     let mut value = parsed.as_ref().map_err(|error| error.to_string())?.clone();
                     let object = value.as_object_mut().ok_or("Invalid input message")?;
                     let view = object
                         .remove("view")
                         .and_then(|value| value.as_u64())
                         .ok_or("Missing input view")?;
-                    let current_target = match crate::dialog_capture::find(state.game, state.pid) {
-                        Ok(None) => Target::Game,
-                        Ok(Some(hwnd)) => Target::Dialog(hwnd),
-                        Err(_) => Target::Unavailable,
-                    };
+                    let current_target =
+                        detect_target(state.game, state.pid).unwrap_or(Target::Unavailable);
                     if !input_view_is_current(
                         view,
                         state.view,
@@ -472,9 +501,8 @@ impl DataInput {
                 .controller
                 .release_if_unavailable()
                 .map_err(|error| error.to_string())?;
-            let target = match crate::dialog_capture::find(state.game, state.pid) {
-                Ok(None) => Target::Game,
-                Ok(Some(hwnd)) => Target::Dialog(hwnd),
+            let target = match detect_target(state.game, state.pid) {
+                Ok(target) => target,
                 Err(error) => {
                     if state.target != Target::Unavailable {
                         eprintln!("Dialog detection unavailable: {error}")
@@ -490,7 +518,7 @@ impl DataInput {
                 let hwnd = match target {
                     Target::Game => Some(state.game),
                     Target::Dialog(hwnd) => Some(hwnd),
-                    Target::Unavailable => None,
+                    Target::Minimized | Target::Unavailable => None,
                 };
                 if let Some(hwnd) = hwnd {
                     state
@@ -663,6 +691,13 @@ mod tests {
             1,
             Target::Dialog(42),
             Target::Dialog(42),
+            true
+        ));
+        assert!(!input_view_is_current(
+            1,
+            1,
+            Target::Minimized,
+            Target::Minimized,
             true
         ));
     }

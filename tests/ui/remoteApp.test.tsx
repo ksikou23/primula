@@ -2819,6 +2819,52 @@ it("blocks input until a dialog image is displayed and restores game coordinates
   }
 });
 
+it("shows a restore button only while the game window is minimized", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  const sendInput = vi.fn();
+  const restoreWindow = vi.fn();
+  const takeControl = vi.fn();
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput, restoreWindow, takeControl, close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const overlay = () => container.querySelector<HTMLElement>(".remote-minimized");
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.connect").click());
+    await act(async () => {
+      callbacks.onControlChannel(true);
+      callbacks.onDialog({ view: 1, status: "minimized", image: null });
+    });
+    expect(overlay()?.textContent).toContain("remote.gameMinimized");
+    expect(overlay()?.textContent).toContain("remote.restoreWindowNeedsControl");
+    await act(async () => button(overlay()!, "remote.takeControl").click());
+    expect(takeControl).toHaveBeenCalledOnce();
+    await act(async () => {
+      callbacks.onInputState(true);
+    });
+    await act(async () => button(overlay()!, "remote.restoreWindow").click());
+    expect(restoreWindow).toHaveBeenCalledOnce();
+    await act(async () => {
+      callbacks.onInputResult({ ok: false, error: "restore_failed", action: "restore" });
+    });
+    expect(container.textContent).toContain("remote.restoreWindowError");
+    await act(async () => {
+      callbacks.onDialog({ view: 2, status: "game", image: null });
+    });
+    expect(overlay()).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("expands the existing video and restores controls on three-finger input", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
   vi.stubGlobal("MediaStream", FakeMediaStream);

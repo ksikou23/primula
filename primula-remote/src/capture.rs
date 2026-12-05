@@ -92,6 +92,19 @@ pub(crate) fn window_minimized(hwnd: usize) -> bool {
 }
 
 #[cfg(windows)]
+pub(crate) fn restore_window(hwnd: usize, pid: u32) -> Result<(), Box<dyn Error>> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindow};
+    validate_window_shown(hwnd, pid)?;
+    if window_minimized(hwnd) {
+        unsafe { ShowWindow(hwnd as windows_sys::Win32::Foundation::HWND, SW_RESTORE) };
+        if window_minimized(hwnd) {
+            return Err("restore_failed".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 pub(crate) fn validate_window(hwnd: usize, pid: u32) -> Result<(), Box<dyn Error>> {
     validate_window_shown(hwnd, pid)?;
     if window_minimized(hwnd) {

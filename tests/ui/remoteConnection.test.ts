@@ -204,6 +204,25 @@ describe("remote WebRTC connection", () => {
     connection.close();
   });
 
+  it("reports a minimized window and requests a restore only with control", async () => {
+    const callbacks = events();
+    const connection = connectRemote(callbacks);
+    const channel = new FakeChannel();
+    FakeSocket.instances[0].receive({ type: "primulaSession", token: "secret", streamId: "1" });
+    await flush();
+    FakePeer.instances[0].ondatachannel?.({ channel });
+    channel.onmessage?.({ data: '{"type":"dialog","view":3,"status":"minimized","image":null}' });
+    expect(callbacks.onDialog).toHaveBeenCalledWith({ view: 3, status: "minimized", image: null });
+    expect(() => connection.restoreWindow()).toThrow();
+    channel.onmessage?.({ data: '{"type":"control","owned":true}' });
+    connection.restoreWindow();
+    expect(channel.send).toHaveBeenCalledWith('{"action":"restore"}');
+    channel.onmessage?.({ data: '{"ok":false,"error":"restore_failed","action":"restore"}' });
+    expect(callbacks.onInputResult).toHaveBeenCalledWith({ ok: false, error: "restore_failed", action: "restore" });
+    expect(callbacks.onError).not.toHaveBeenCalled();
+    connection.close();
+  });
+
   it("reports the action associated with each successful input", async () => {
     const callbacks = events();
     const connection = connectRemote(callbacks);

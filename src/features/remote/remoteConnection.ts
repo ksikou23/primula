@@ -7,7 +7,11 @@ export type RemoteInput =
 
 export type RemoteEditKey = "backspace" | "delete" | "left" | "right" | "up" | "down";
 
-export type RemoteDialog = { view: number; status: "game" | "pending" | "image" | "unavailable"; image: string | null };
+export type RemoteDialog = {
+  view: number;
+  status: "game" | "pending" | "image" | "minimized" | "unavailable";
+  image: string | null;
+};
 export type ReceivedMediaSample = { id: string; kind: "audio" | "video"; bytes: number; timestamp: number };
 export type ReceivedBitrates = { audio: number | null; video: number | null };
 export type ReceivedStats = { samples: ReceivedMediaSample[]; remoteAddress: string | null };
@@ -17,7 +21,7 @@ export interface RemoteConnectionEvents {
   onConnectionState: (state: RTCPeerConnectionState) => void;
   onInputState: (available: boolean) => void;
   onControlChannel: (available: boolean) => void;
-  onInputResult: (result: { ok: boolean; error: string | null; action?: RemoteInput["action"] }) => void;
+  onInputResult: (result: { ok: boolean; error: string | null; action?: RemoteInput["action"] | "restore" }) => void;
   onDialog: (dialog: RemoteDialog) => void;
   onStreamIdentity: (id: string) => void;
   onStreamSwitched: () => void;
@@ -27,6 +31,7 @@ export interface RemoteConnectionEvents {
 export interface RemoteConnection {
   sendInput: (input: RemoteInput, view?: number) => void;
   takeControl: () => void;
+  restoreWindow: () => void;
   getReceivedStats: () => Promise<ReceivedStats>;
   close: () => void;
 }
@@ -306,6 +311,7 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
             (result.status !== "game" &&
               result.status !== "pending" &&
               result.status !== "image" &&
+              result.status !== "minimized" &&
               result.status !== "unavailable") ||
             (result.status === "image"
               ? typeof image !== "string" || image.length > 60000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)
@@ -329,7 +335,8 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
             result.action !== "scroll" &&
             result.action !== "up" &&
             result.action !== "text" &&
-            result.action !== "key") ||
+            result.action !== "key" &&
+            result.action !== "restore") ||
           (result.ok && result.action === undefined)
         ) {
           throw new Error("Invalid input response");
@@ -362,6 +369,13 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
       }
       if (channel.bufferedAmount >= MAX_INPUT_BUFFERED_BYTES) throw new Error("Input channel is congested");
       channel.send(JSON.stringify({ action: "take_control" }));
+    },
+    restoreWindow() {
+      if (closed || !channel || channel.readyState !== "open" || !inputOwned) {
+        throw new Error("Input channel is not available");
+      }
+      if (channel.bufferedAmount >= MAX_INPUT_BUFFERED_BYTES) throw new Error("Input channel is congested");
+      channel.send(JSON.stringify({ action: "restore" }));
     },
     async getReceivedStats() {
       const report = await peer.getStats();
