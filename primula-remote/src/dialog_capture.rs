@@ -18,8 +18,9 @@ use windows_sys::Win32::{
     Storage::Xps::{PW_CLIENTONLY, PrintWindow},
     UI::Input::KeyboardAndMouse::IsWindowEnabled,
     UI::WindowsAndMessaging::{
-        EnumWindows, GW_OWNER, GetClassNameW, GetClientRect, GetWindow, GetWindowThreadProcessId,
-        IsIconic, IsWindowVisible,
+        EnumWindows, GW_OWNER, GWL_STYLE, GetClassNameW, GetClientRect, GetWindow,
+        GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_CAPTION,
+        WS_CHILD,
     },
 };
 
@@ -30,24 +31,36 @@ static CAPTURING: AtomicBool = AtomicBool::new(false);
 
 struct Search {
     game: HWND,
+    /// The game and the windows that own it. Delphi's VCL makes modal forms siblings of the
+    /// main form, owned by the hidden application window.
+    owners: Vec<HWND>,
     pid: u32,
     matches: Vec<usize>,
+}
+
+/// Standard dialogs use the `#32770` class, while frameworks such as Delphi's VCL create
+/// modal forms with their own classes. A caption distinguishes those from tooltips and menus.
+fn dialog_like(hwnd: HWND) -> bool {
+    let mut class = [0u16; 64];
+    let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+    if length > 0 && String::from_utf16_lossy(&class[..length as usize]) == "#32770" {
+        return true;
+    }
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+    style & WS_CAPTION == WS_CAPTION && style & WS_CHILD == 0
 }
 
 unsafe extern "system" fn inspect(hwnd: HWND, data: LPARAM) -> i32 {
     let search = unsafe { &mut *(data as *mut Search) };
     let mut pid = 0;
-    if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0
+    if hwnd == search.game
+        || unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0
         || pid != search.pid
         || unsafe { IsWindowVisible(hwnd) } == 0
         || unsafe { IsIconic(hwnd) } != 0
         || unsafe { IsWindowEnabled(hwnd) } == 0
+        || !dialog_like(hwnd)
     {
-        return 1;
-    }
-    let mut class = [0u16; 64];
-    let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
-    if length <= 0 || String::from_utf16_lossy(&class[..length as usize]) != "#32770" {
         return 1;
     }
     let mut owner = unsafe { GetWindow(hwnd, GW_OWNER) };
@@ -55,7 +68,7 @@ unsafe extern "system" fn inspect(hwnd: HWND, data: LPARAM) -> i32 {
         if owner.is_null() {
             break;
         }
-        if owner == search.game {
+        if search.owners.contains(&owner) {
             search.matches.push(hwnd as usize);
             break;
         }
@@ -75,8 +88,19 @@ pub(crate) fn find(game: usize, pid: u32) -> Result<Option<usize>, String> {
     if unsafe { IsWindowEnabled(game as HWND) } != 0 {
         return Ok(None);
     }
+    let mut owners = vec![game as HWND];
+    let mut owner = unsafe { GetWindow(game as HWND, GW_OWNER) };
+    while !owner.is_null() && owners.len() < 16 {
+        let mut owner_pid = 0;
+        if unsafe { GetWindowThreadProcessId(owner, &mut owner_pid) } == 0 || owner_pid != pid {
+            break;
+        }
+        owners.push(owner);
+        owner = unsafe { GetWindow(owner, GW_OWNER) };
+    }
     let mut search = Search {
         game: game as HWND,
+        owners,
         pid,
         matches: Vec::new(),
     };
@@ -326,5 +350,23 @@ mod tests {
             EnableWindow(game.0, 1);
         }
         assert_eq!(find(game.0 as usize, pid).unwrap(), None);
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn sibling_form_owned_by_the_application_window_is_a_dialog() {
+        // Delphi's VCL owns the main form and its modal forms by a hidden application window.
+        let application = window("STATIC", "application", WS_POPUP, ptr::null_mut());
+        let game = window("STATIC", "game", WS_POPUP, application.0);
+        let pid = std::process::id();
+        unsafe {
+            EnableWindow(game.0, 0);
+            EnableWindow(application.0, 0);
+        }
+        let popup = window("STATIC", "popup", WS_POPUP, application.0);
+        assert!(find(game.0 as usize, pid).is_err());
+        drop(popup);
+        let dialog = window("STATIC", "exit", WS_POPUP | WS_CAPTION, application.0);
+        assert_eq!(find(game.0 as usize, pid).unwrap(), Some(dialog.0 as usize));
     }
 }
