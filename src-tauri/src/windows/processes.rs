@@ -10,6 +10,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 
 pub(crate) struct ProcessInfo {
     pub(crate) id: u32,
+    pub(crate) parent_id: u32,
     pub(crate) name: String,
 }
 
@@ -41,6 +42,7 @@ pub(crate) fn list_processes() -> io::Result<Vec<ProcessInfo>> {
             .unwrap_or(entry.szExeFile.len());
         processes.push(ProcessInfo {
             id: entry.th32ProcessID,
+            parent_id: entry.th32ParentProcessID,
             name: String::from_utf16_lossy(&entry.szExeFile[..length]),
         });
         result = unsafe { Process32NextW(snapshot.0, &mut entry) };

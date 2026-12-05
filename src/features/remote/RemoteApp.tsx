@@ -11,6 +11,7 @@ import {
   type RemoteInput,
 } from "./remoteConnection";
 import { RemoteInputController, type PointerInput, type Position } from "./remoteInput";
+import { HostVolumePanel } from "./HostVolumePanel";
 import { RemoteGames } from "./RemoteGames";
 import {
   Activity,
@@ -30,6 +31,7 @@ import {
   RefreshCw,
   RotateCw,
   Settings,
+  SlidersHorizontal,
   Square,
   Unplug,
   Volume2,
@@ -169,9 +171,7 @@ async function streamAvailable(response: Response): Promise<boolean> {
   return result.streamAvailable;
 }
 
-async function sessionStatus(
-  response: Response,
-): Promise<{
+async function sessionStatus(response: Response): Promise<{
   available: boolean;
   endReason: "window_closed" | "stopped" | "switched" | "failed" | null;
   switchedStreamIds: string[];
@@ -244,6 +244,7 @@ export function RemoteApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gameExitTarget, setGameExitTarget] = useState<{ targetId: string; title: string | null } | null>(null);
   const [textInputOpen, setTextInputOpen] = useState(false);
+  const [hostVolumeOpen, setHostVolumeOpen] = useState(false);
   const [textInput, setTextInput] = useState("");
   const [keyboardFrame, setKeyboardFrame] = useState<{
     top: number;
@@ -583,6 +584,10 @@ export function RemoteApp() {
   useEffect(() => {
     if (!inputReady || screen !== "stream") setTextInputOpen(false);
   }, [inputReady, screen]);
+
+  useEffect(() => {
+    if (!connected || screen !== "stream") setHostVolumeOpen(false);
+  }, [connected, screen]);
 
   // Keeps the iOS software keyboard open while editing keys or Send are pressed.
   const keepTextFocus = (event: { preventDefault: () => void }) => event.preventDefault();
@@ -1650,6 +1655,15 @@ export function RemoteApp() {
                       <span aria-hidden="true">{t("remote.mute")}</span>
                     </button>
                     <button
+                      title={t("remote.hostVolume.title")}
+                      onClick={() => setHostVolumeOpen((open) => !open)}
+                      disabled={!connected}
+                      aria-pressed={hostVolumeOpen}
+                    >
+                      <SlidersHorizontal aria-hidden="true" />
+                      <span>{t("remote.hostVolume.short")}</span>
+                    </button>
+                    <button
                       onClick={() => setTextInputOpen((open) => !open)}
                       disabled={!inputReady}
                       aria-pressed={textInputOpen}
@@ -1689,6 +1703,10 @@ export function RemoteApp() {
                   </button>
                 </div>
               </div>
+              {/* Shown right below the toolbar so it stays visible in landscape, where the video fills the screen. */}
+              {hostVolumeOpen && (
+                <HostVolumePanel request={remoteActionRequest} onClose={() => setHostVolumeOpen(false)} />
+              )}
               {available && (
                 <details className="remote-stream-hints">
                   <summary>{t("remote.controlsHelp")}</summary>

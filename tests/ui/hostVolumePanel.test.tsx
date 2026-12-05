@@ -1,0 +1,114 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { HostVolumePanel, parseHostVolume } from "../../src/features/remote/HostVolumePanel";
+
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+function slider() {
+  return container.querySelector<HTMLInputElement>('input[type="range"]')!;
+}
+
+function setSlider(value: number) {
+  const input = slider();
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  setter.call(input, String(value));
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function button(label: string) {
+  return Array.from(container.querySelectorAll("button")).find(
+    (element) => element.getAttribute("aria-label") === label || element.textContent === label,
+  )!;
+}
+
+it("validates volume responses", () => {
+  expect(parseHostVolume({ volume: null })).toBeNull();
+  expect(parseHostVolume({ volume: { percent: 40, muted: true } })).toEqual({ percent: 40, muted: true });
+  expect(() => parseHostVolume({ volume: { percent: "40", muted: true } })).toThrow();
+  expect(() => parseHostVolume({})).toThrow();
+});
+
+it("loads the PC volume and throttles slider changes while dragging", async () => {
+  const request = vi.fn(async (path: string, body: { percent?: number | null; muted?: boolean | null }) => {
+    if (path === "/api/game/volume") return { volume: { percent: 5, muted: true } };
+    return { volume: { percent: body.percent ?? 5, muted: body.muted ?? true } };
+  });
+  await act(async () => root.render(<HostVolumePanel request={request} onClose={() => {}} />));
+  expect(slider().value).toBe("5");
+  expect(button("remote.hostVolume.unmute").getAttribute("aria-pressed")).toBe("true");
+
+  await act(async () => {
+    setSlider(20);
+    setSlider(30);
+    setSlider(40);
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(request).toHaveBeenLastCalledWith("/api/game/volume/set", { percent: 40, muted: null });
+  await act(async () => {
+    setSlider(50);
+    setSlider(60);
+  });
+  expect(request).toHaveBeenCalledTimes(2);
+  await act(async () => vi.advanceTimersByTimeAsync(150));
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenLastCalledWith("/api/game/volume/set", { percent: 60, muted: null });
+  expect(slider().value).toBe("60");
+
+  await act(async () => button("remote.hostVolume.reset").click());
+  await act(async () => vi.advanceTimersByTimeAsync(150));
+  expect(request).toHaveBeenLastCalledWith("/api/game/volume/set", { percent: 100, muted: false });
+  expect(slider().value).toBe("100");
+  expect(button("remote.hostVolume.mute").getAttribute("aria-pressed")).toBe("false");
+});
+
+it("disables controls without audio and reports errors", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const request = vi
+    .fn<(path: string, body: object) => Promise<unknown>>()
+    .mockResolvedValueOnce({ volume: null })
+    .mockRejectedValueOnce(new Error("not_viewing"));
+  await act(async () => root.render(<HostVolumePanel request={request} onClose={() => {}} />));
+  expect(slider().disabled).toBe(true);
+  expect(container.textContent).toContain("remote.hostVolume.noAudio");
+
+  await act(async () => button("remote.hostVolume.refresh").click());
+  expect(container.querySelector('[role="alert"]')!.textContent).toBe("remote.hostVolume.errors.not_viewing");
+});
+
+it("sends a pending change when the panel closes", async () => {
+  const request = vi.fn(async (path: string) =>
+    path === "/api/game/volume" ? { volume: { percent: 50, muted: false } } : { volume: { percent: 70, muted: false } },
+  );
+  await act(async () => root.render(<HostVolumePanel request={request} onClose={() => {}} />));
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  await act(async () => {
+    setSlider(60);
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  await act(async () => {
+    setSlider(70);
+  });
+  await act(async () => root.unmount());
+  expect(request).toHaveBeenLastCalledWith("/api/game/volume/set", { percent: 70, muted: null });
+  root = createRoot(container);
+});

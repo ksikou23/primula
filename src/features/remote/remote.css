@@ -779,3 +779,43 @@ dialog::backdrop {
   color: #ffb4a9;
   overflow-wrap: anywhere;
 }
+.remote-volume-header,
+.remote-volume-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.remote-volume-header h2 {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: 1rem;
+}
+/* The shared input padding offsets the thumb from the track ends in iOS Safari. */
+.remote-volume-row input[type="range"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: #aebeff;
+}
+.remote-volume-value {
+  flex: none;
+  min-width: 3.5rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.remote-volume-actions {
+  justify-content: flex-end;
+}
+.remote-volume-note {
+  margin: 0;
+  font-size: 0.875rem;
+  color: #c3c9d4;
+}
+.remote-volume-panel .remote-stream-active {
+  background: #5a2f36;
+  border-color: #9b4c58;
+}
+.remote-volume-panel {
+  margin: 0.5rem 0;
+}

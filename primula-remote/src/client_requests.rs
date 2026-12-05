@@ -40,6 +40,11 @@ pub(crate) enum ClientAction {
     CloseGame {
         target_id: String,
     },
+    GameVolume {},
+    SetGameVolume {
+        percent: Option<u8>,
+        muted: Option<bool>,
+    },
 }
 
 #[derive(Serialize)]

@@ -210,6 +210,16 @@ impl UpstreamRegistry {
         Ok(Some(viewer.device_id.clone()))
     }
 
+    /// Whether the device is watching the current stream.
+    pub(crate) fn device_viewing(&self, device_id: &str) -> Result<bool, String> {
+        let state = self.state.lock().map_err(|_| "Upstream lock poisoned")?;
+        Ok(state.current.is_some()
+            && state
+                .viewers
+                .values()
+                .any(|viewer| viewer.device_id == device_id))
+    }
+
     pub(crate) fn viewer_active(&self, token: &str) -> Result<bool, String> {
         let state = self.state.lock().map_err(|_| "Upstream lock poisoned")?;
         Ok(state.viewers.contains_key(token))
@@ -469,6 +479,28 @@ pub(crate) async fn relay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_devices_watching_the_current_stream_are_viewing() {
+        let registry = Arc::new(UpstreamRegistry::default());
+        assert!(!registry.device_viewing("device-a").unwrap());
+        registry
+            .replace(Some(Upstream {
+                port: 1,
+                token: "upstream".into(),
+            }))
+            .unwrap();
+        assert!(!registry.device_viewing("device-a").unwrap());
+        let subscription = registry.subscribe_viewer("device-a").unwrap().unwrap();
+        assert!(registry.device_viewing("device-a").unwrap());
+        assert!(!registry.device_viewing("device-b").unwrap());
+        drop(subscription);
+        assert!(!registry.device_viewing("device-a").unwrap());
+
+        let _subscription = registry.subscribe_viewer("device-a").unwrap().unwrap();
+        registry.replace(None).unwrap();
+        assert!(!registry.device_viewing("device-a").unwrap());
+    }
 
     #[test]
     fn viewer_tokens_are_single_use_and_expire_with_the_socket() {

@@ -26,6 +26,25 @@
     "retryPlayback": "Retry playback",
     "mute": "Mute",
     "unmute": "Unmute",
+    "hostVolume": {
+      "title": "Game volume on the PC",
+      "short": "PC volume",
+      "description": "Changes this game's volume in the Windows volume mixer on the PC. The stream volume changes too.",
+      "volume": "Game volume on the PC",
+      "mute": "Mute on the PC",
+      "unmute": "Unmute on the PC",
+      "reset": "Reset to 100%",
+      "refresh": "Reload",
+      "close": "Close PC volume",
+      "noAudio": "No game audio has been detected yet. Reload after the game plays sound.",
+      "errors": {
+        "not_viewing": "Only a device watching the stream can change this.",
+        "game_not_running": "The streamed game has exited or the stream has stopped.",
+        "volume_unavailable": "Could not change the PC volume. Check the logs on the PC.",
+        "unknown_outcome": "Communication failed. Reload to check the current state.",
+        "default": "Could not change the PC volume."
+      }
+    },
     "playError": "Playback failed. Try playback again.",
     "audioBlocked": "Could not enable audio. Press the Mute button to turn audio on.",
     "audioPrompt": "Enable audio?",

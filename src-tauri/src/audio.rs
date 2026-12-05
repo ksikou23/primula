@@ -26,6 +26,11 @@ use crate::windows::{
     ExecutablePathError, enumerate_windows, executable_path, foreground_process_id, processes,
 };
 
+mod stream_volume;
+
+pub(crate) use stream_volume::{StreamVolume, VolumeChange};
+
+const STREAM_VOLUME_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
 const SESSION_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 const CONFIG_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
@@ -42,6 +47,11 @@ enum AudioCommand {
         identifier: String,
         executable_path: String,
         reply: mpsc::Sender<Result<(), String>>,
+    },
+    StreamVolume {
+        process_id: u32,
+        change: VolumeChange,
+        reply: mpsc::Sender<Result<Option<StreamVolume>, String>>,
     },
 }
 
@@ -109,6 +119,27 @@ pub(crate) fn finish(app: &tauri::AppHandle) -> Result<(), String> {
             .map_err(|error| format!("Background audio monitor panicked: {error:?}"))?;
     }
     send_result.map_err(|error| error.to_string())
+}
+
+/// Reads or changes the volume of a streamed game's process tree on the audio worker,
+/// so the write never races background muting.
+pub(crate) fn stream_volume(
+    app: &tauri::AppHandle,
+    process_id: u32,
+    change: VolumeChange,
+) -> Result<Option<StreamVolume>, String> {
+    let (reply, result) = mpsc::channel();
+    app.state::<AudioMonitor>()
+        .sender
+        .send(AudioCommand::StreamVolume {
+            process_id,
+            change,
+            reply,
+        })
+        .map_err(|error| error.to_string())?;
+    result
+        .recv_timeout(STREAM_VOLUME_TIMEOUT)
+        .map_err(|error| error.to_string())?
 }
 
 pub(crate) fn acknowledge_review(
@@ -188,6 +219,15 @@ fn run_worker(
                 let result = engine.acknowledge_review(&identifier, &executable_path);
                 if let Err(error) = reply.send(result) {
                     eprintln!("Failed to report audio review result: {error}");
+                }
+            }
+            Ok(AudioCommand::StreamVolume {
+                process_id,
+                change,
+                reply,
+            }) => {
+                if let Err(error) = reply.send(stream_volume::control(process_id, change)) {
+                    eprintln!("Failed to report stream volume result: {error:?}");
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) if !shutdown_prepared => engine.tick(),
@@ -4313,6 +4353,7 @@ mod tests {
         let processes = || {
             Ok(vec![ProcessInfo {
                 id: 1,
+                parent_id: 0,
                 name: "unrelated.exe".into(),
             }])
         };
@@ -4492,10 +4533,12 @@ mod tests {
         let processes = [
             ProcessInfo {
                 id: 1,
+                parent_id: 0,
                 name: "GAME.EXE".into(),
             },
             ProcessInfo {
                 id: 3,
+                parent_id: 0,
                 name: "unrelated.exe".into(),
             },
         ];
@@ -4579,6 +4622,7 @@ mod tests {
         ];
         let processes = [ProcessInfo {
             id: 1,
+            parent_id: 0,
             name: "game.exe".into(),
         }];
         let lookup = AudioGames::new(configs.to_vec()).unwrap();

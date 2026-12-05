@@ -129,6 +129,11 @@ enum ClientAction {
     CloseGame {
         target_id: String,
     },
+    GameVolume {},
+    SetGameVolume {
+        percent: Option<u8>,
+        muted: Option<bool>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -280,6 +285,8 @@ pub(crate) struct RemoteSession {
     focus_failed: bool,
     #[serde(skip)]
     termination_target: Option<Arc<TerminationTarget>>,
+    #[serde(skip)]
+    stream_process_id: Option<u32>,
 }
 
 type FocusWindow = fn(usize, u32) -> Result<(), String>;
@@ -763,6 +770,7 @@ impl RemoteSupervisor {
             focus_failed,
             termination_target: initial_stream
                 .and_then(|(hwnd, pid, _)| capture_termination_target(hwnd, pid, child.child.id())),
+            stream_process_id: initial_stream.map(|(_, pid, _)| pid),
         });
         if let Some(app) = app {
             Self::attach_client_handler(app, &mut child)?;
@@ -824,6 +832,7 @@ impl RemoteSupervisor {
             session.game_id = None;
             session.focus_failed = false;
             session.termination_target = None;
+            session.stream_process_id = None;
         }
         session.stream_error = status.error;
         Ok(Some(session.clone()))
@@ -909,6 +918,7 @@ impl RemoteSupervisor {
         session.game_id = None;
         session.stream_error = status.error;
         session.termination_target = None;
+        session.stream_process_id = None;
         let focus_failed = try_focus_stream_window(hwnd, pid, focus);
         let ends_before = self.streaming.ends();
         let _: Empty = Self::request_locked(&mut process, command)?;
@@ -929,6 +939,7 @@ impl RemoteSupervisor {
         session.stream_error = None;
         session.focus_failed = focus_failed;
         session.termination_target = termination_target;
+        session.stream_process_id = Some(pid);
         let instance = process
             .as_ref()
             .ok_or("Remote process is not running")?
@@ -1022,6 +1033,7 @@ impl RemoteSupervisor {
         session.stream_error = if status.active { None } else { status.error };
         session.focus_failed = false;
         session.termination_target = None;
+        session.stream_process_id = None;
         Ok(serde_json::json!({ "status": if status.active { "stopped" } else { "inactive" } }))
     }
 
@@ -1044,11 +1056,34 @@ impl RemoteSupervisor {
         session.stream_error = None;
         session.focus_failed = false;
         session.termination_target = None;
+        session.stream_process_id = None;
         Ok(())
     }
 
     fn stop_stream(&self) -> Result<(), String> {
         self.stop_stream_for(None)
+    }
+
+    fn stream_process_id(&self, instance: uuid::Uuid) -> Result<u32, String> {
+        let mut process = self.process.lock().map_err(|error| error.to_string())?;
+        if process
+            .as_ref()
+            .is_none_or(|child| child.instance != instance)
+        {
+            return Err("Remote service was restarted".to_owned());
+        }
+        let status: StreamStatus = Self::request_locked(
+            &mut process,
+            serde_json::json!({ "action": "stream_status" }),
+        )?;
+        if !status.active {
+            return Err("game_not_running".to_owned());
+        }
+        process
+            .as_ref()
+            .and_then(|child| child.session.as_ref())
+            .and_then(|session| session.stream_process_id)
+            .ok_or_else(|| "game_not_running".to_owned())
     }
 
     fn with_game_exit_target<T>(
@@ -1139,7 +1174,8 @@ impl RemoteSupervisor {
                                 "not_found" | "launch_in_progress" | "running_check_error" |
                                 "focus_error" | "window_not_found" | "stream_start_failed" | "sandboxie_disabled" | "sandboxie_launch_error" |
                                 "database_error" | "game_not_running" | "game_exit_unavailable" |
-                                "game_target_changed" | "game_window_changed" | "game_terminate_timeout" | "game_terminate_denied" => error.as_str(),
+                                "game_target_changed" | "game_window_changed" | "game_terminate_timeout" | "game_terminate_denied" |
+                                "invalid_volume" | "volume_unavailable" => error.as_str(),
                                 "A stream is already running" => "stream_already_active",
                                 _ => "remote_error",
                             };
@@ -1228,6 +1264,21 @@ fn run_client_action(
             let title = crate::games::remote_game_title(app, &game_id)?;
             Ok(serde_json::json!({ "targetId": target_id.to_string(), "title": title }))
         }
+        ClientAction::GameVolume {} => {
+            game_volume(app, supervisor.stream_process_id(instance)?, None)
+        }
+        ClientAction::SetGameVolume { percent, muted } => {
+            if percent.is_some_and(|percent| percent > 100)
+                || (percent.is_none() && muted.is_none())
+            {
+                return Err("invalid_volume".to_owned());
+            }
+            game_volume(
+                app,
+                supervisor.stream_process_id(instance)?,
+                Some(crate::audio::VolumeChange { percent, muted }),
+            )
+        }
         action @ (ClientAction::CloseGame { .. } | ClientAction::Terminate { .. }) => {
             let (target_id, force) = match action {
                 ClientAction::CloseGame { target_id } => (target_id, false),
@@ -1246,6 +1297,23 @@ fn run_client_action(
             Ok(serde_json::json!({}))
         }
     }
+}
+
+fn game_volume(
+    app: &tauri::AppHandle,
+    process_id: u32,
+    change: Option<crate::audio::VolumeChange>,
+) -> Result<serde_json::Value, String> {
+    let volume = crate::audio::stream_volume(app, process_id, change.unwrap_or_default()).map_err(
+        |error| {
+            if error == "invalid_volume" {
+                return error;
+            }
+            eprintln!("Failed to control remote game volume: {error}");
+            "volume_unavailable".to_owned()
+        },
+    )?;
+    Ok(serde_json::json!({ "volume": volume }))
 }
 
 fn bundled_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf), String> {
@@ -1998,6 +2066,27 @@ mod tests {
         assert_eq!(session.game_id.as_deref(), Some("game-2"));
         assert!(!session.focus_failed);
         supervisor.stop().unwrap();
+    }
+
+    #[test]
+    fn parses_game_volume_requests_from_the_remote_service() {
+        let parse = |request: serde_json::Value| {
+            serde_json::from_value::<ClientAction>(request).map(|action| match action {
+                ClientAction::GameVolume {} => (None, None, true),
+                ClientAction::SetGameVolume { percent, muted } => (percent, muted, false),
+                _ => panic!("unexpected action"),
+            })
+        };
+        assert_eq!(
+            parse(serde_json::json!({ "action": "game_volume" })).unwrap(),
+            (None, None, true)
+        );
+        assert_eq!(
+            parse(serde_json::json!({ "action": "set_game_volume", "percent": 40, "muted": null }))
+                .unwrap(),
+            (Some(40), None, false)
+        );
+        assert!(parse(serde_json::json!({ "action": "set_game_volume", "percent": 256 })).is_err());
     }
 
     #[test]

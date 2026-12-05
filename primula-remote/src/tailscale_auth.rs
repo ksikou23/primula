@@ -408,6 +408,13 @@ struct ExitGameRequest {
     target_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GameVolumeRequest {
+    percent: Option<u8>,
+    muted: Option<bool>,
+}
+
 fn server_error(error: impl std::fmt::Display) -> Response {
     eprintln!("Remote authentication error: {error}");
     (
@@ -514,6 +521,22 @@ async fn client_request(state: AppState, headers: HeaderMap, action: ClientActio
         },
         Err(error) => return server_error(error),
     };
+    if matches!(
+        action,
+        ClientAction::GameVolume {} | ClientAction::SetGameVolume { .. }
+    ) {
+        match state.upstream.device_viewing(&device.id) {
+            Ok(true) => {}
+            Ok(false) => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({ "error": "not_viewing" })),
+                )
+                    .into_response();
+            }
+            Err(error) => return server_error(error),
+        }
+    }
     let (_guard, response) = match state.client_requests.submit(device.id, action) {
         Ok(request) => request,
         Err(error) => {
@@ -685,6 +708,30 @@ async fn client_terminate_game(
         headers,
         ClientAction::Terminate {
             target_id: request.target_id,
+        },
+    )
+    .await
+}
+
+async fn client_game_volume(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(_request): Json<EmptyRequest>,
+) -> Response {
+    client_request(state, headers, ClientAction::GameVolume {}).await
+}
+
+async fn client_set_game_volume(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<GameVolumeRequest>,
+) -> Response {
+    client_request(
+        state,
+        headers,
+        ClientAction::SetGameVolume {
+            percent: request.percent,
+            muted: request.muted,
         },
     )
     .await
@@ -961,6 +1008,8 @@ impl AuthServer {
                 .route("/api/game/exit/prepare", post(client_prepare_game_exit))
                 .route("/api/game/exit/close", post(client_close_game))
                 .route("/api/game/exit/terminate", post(client_terminate_game))
+                .route("/api/game/volume", post(client_game_volume))
+                .route("/api/game/volume/set", post(client_set_game_volume))
                 .route("/ws", get(signalling_socket))
                 .layer(DefaultBodyLimit::max(2048))
                 .layer(middleware::from_fn_with_state(state.clone(), guard))

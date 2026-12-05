@@ -1799,10 +1799,12 @@ CREATE TABLE game_erogamescape_links (
             let processes = [
                 processes::ProcessInfo {
                     id: 1,
+                    parent_id: 0,
                     name: "game.exe".into(),
                 },
                 processes::ProcessInfo {
                     id: 2,
+                    parent_id: 0,
                     name: "unrelated.exe".into(),
                 },
             ];
@@ -1912,14 +1914,17 @@ CREATE TABLE game_erogamescape_links (
             let processes = [
                 processes::ProcessInfo {
                     id: 1,
+                    parent_id: 0,
                     name: "game.exe".into(),
                 },
                 processes::ProcessInfo {
                     id: 2,
+                    parent_id: 0,
                     name: "other.exe".into(),
                 },
                 processes::ProcessInfo {
                     id: 3,
+                    parent_id: 0,
                     name: "GAME.exe".into(),
                 },
             ];
@@ -1965,18 +1970,22 @@ CREATE TABLE game_erogamescape_links (
             let processes = [
                 processes::ProcessInfo {
                     id: 1,
+                    parent_id: 0,
                     name: "GAME.exe".into(),
                 },
                 processes::ProcessInfo {
                     id: 2,
+                    parent_id: 0,
                     name: "game.exe".into(),
                 },
                 processes::ProcessInfo {
                     id: 3,
+                    parent_id: 0,
                     name: "unrelated.exe".into(),
                 },
                 processes::ProcessInfo {
                     id: 4,
+                    parent_id: 0,
                     name: "game.exe".into(),
                 },
             ];
@@ -2017,10 +2026,12 @@ CREATE TABLE game_erogamescape_links (
             let processes = [
                 processes::ProcessInfo {
                     id: 1,
+                    parent_id: 0,
                     name: "host.exe".into(),
                 },
                 processes::ProcessInfo {
                     id: 2,
+                    parent_id: 0,
                     name: "game.exe".into(),
                 },
             ];
@@ -2043,6 +2054,7 @@ CREATE TABLE game_erogamescape_links (
             insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
             let processes = [processes::ProcessInfo {
                 id: 1,
+                parent_id: 0,
                 name: "game.exe".into(),
             }];
             let result = find_running_games(read_games(&db).unwrap(), &processes, |_| {
@@ -2060,14 +2072,17 @@ CREATE TABLE game_erogamescape_links (
             let processes = [
                 processes::ProcessInfo {
                     id: 1,
+                    parent_id: 0,
                     name: "game.exe".into(),
                 },
                 processes::ProcessInfo {
                     id: 2,
+                    parent_id: 0,
                     name: "game.exe".into(),
                 },
                 processes::ProcessInfo {
                     id: 3,
+                    parent_id: 0,
                     name: "game.exe".into(),
                 },
             ];
@@ -2852,6 +2867,7 @@ CREATE TABLE game_erogamescape_links (
                 games,
                 &[processes::ProcessInfo {
                     id: 1,
+                    parent_id: 0,
                     name: "one.exe".into(),
                 }],
                 |_| Ok(r"C:\Games\one.exe".into()),
