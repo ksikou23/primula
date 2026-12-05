@@ -2156,8 +2156,9 @@ struct ErrorLog {
 impl ErrorLog {
     fn log(&mut self, key: impl Into<String>, error: impl std::fmt::Display) {
         let key = key.into();
-        if self.reported.insert(key) {
-            eprintln!("Background audio control error: {error}");
+        if !self.reported.contains(&key) {
+            eprintln!("Background audio control error ({key}): {error}");
+            self.reported.insert(key);
         }
     }
 }
