@@ -250,7 +250,7 @@
     "unsupported": "This feature is only available on Windows.",
     "audioIsolation": {
       "title": "Keep streamed game audio off this PC",
-      "description": "Switches the streamed game's output to the dedicated output device chosen below and mutes that device. The remote device still receives the game audio. The output and mute are restored when the stream ends. This uses an undocumented Windows feature and may stop working after a Windows update.",
+      "description": "Switches the streamed game's output to the dedicated output device chosen below and mutes that device. The remote device still receives the game audio. The output and mute are restored when the stream ends. Audio still plays on the PC for a few seconds after the game starts, until the stream begins. This uses an undocumented Windows feature and may stop working after a Windows update.",
       "device": "Dedicated output device",
       "deviceDescription": "Choose an output device you do not normally use, such as monitor speakers. The default device cannot be chosen. All audio on this device is muted while streaming.",
       "virtualDeviceHint": "If no output device is free, consider installing a free virtual audio device such as VB-CABLE. Installing one may change the default output device, so restore the default device in the Windows sound settings before choosing it here.",
