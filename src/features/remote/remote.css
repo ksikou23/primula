@@ -272,6 +272,9 @@ button svg {
   cursor: default;
   opacity: 0.5;
 }
+.remote-settings-reset {
+  margin-top: 2rem;
+}
 .remote-settings-note {
   margin: 0.5rem 0 0;
   color: #c0c6d2;

@@ -457,6 +457,58 @@ it("opens remote settings over the stream and keeps input settings on this devic
   }
 });
 
+it("resets every remote setting to its default after confirmation", async () => {
+  const saved = {
+    blackBarClick: false,
+    mouseHover: false,
+    reverseWheel: true,
+    reverseSwipe: true,
+    autoDisplay: "expanded",
+    threeFingerDisplay: "expanded",
+    middleHoldDisplay: "expanded",
+  };
+  localStorage.setItem("primula.remote.settings", JSON.stringify(saved));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(false)),
+  );
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const stored = () => JSON.parse(localStorage.getItem("primula.remote.settings")!);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.settings").click());
+    const reset = button(container, "remote.resetSettings");
+    expect(reset.disabled).toBe(false);
+    await act(async () => reset.click());
+    expect(container.querySelector("dialog")?.textContent).toContain("remote.resetSettingsConfirmation");
+    await act(async () => button(container, "remote.cancelResetSettings").click());
+    expect(container.querySelector("dialog")).toBeNull();
+    expect(stored()).toEqual(saved);
+    await act(async () => reset.click());
+    await act(async () => button(container, "remote.resetSettingsAction").click());
+    expect(container.querySelector("dialog")).toBeNull();
+    expect(stored()).toEqual({
+      blackBarClick: true,
+      mouseHover: true,
+      reverseWheel: false,
+      reverseSwipe: false,
+      autoDisplay: "none",
+      threeFingerDisplay: "none",
+      middleHoldDisplay: "none",
+    });
+    expect(container.querySelector<HTMLInputElement>('input[name="remote-three-finger-display"]:checked')?.value).toBe(
+      "none",
+    );
+    expect(reset.disabled).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it.each([
   ["expanded", false, false],
   ["fullscreen", true, false],

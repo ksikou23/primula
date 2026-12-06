@@ -269,6 +269,7 @@ export function RemoteApp() {
   });
   const { autoDisplay, threeFingerDisplay, middleHoldDisplay } = displaySettings;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [resetSettingsOpen, setResetSettingsOpen] = useState(false);
   const [gameExitTarget, setGameExitTarget] = useState<{ targetId: string; title: string | null } | null>(null);
   const [textInputOpen, setTextInputOpen] = useState(false);
   const [hostVolumeOpen, setHostVolumeOpen] = useState(false);
@@ -294,6 +295,7 @@ export function RemoteApp() {
   const dialogState = useRef<RemoteDialog | null>(null);
   const audioDialog = useRef<HTMLDialogElement>(null);
   const gameExitDialog = useRef<HTMLDialogElement>(null);
+  const resetSettingsDialog = useRef<HTMLDialogElement>(null);
   const textInputField = useRef<HTMLInputElement>(null);
   const gameExitPending = useRef(false);
   const stopPending = useRef(false);
@@ -565,6 +567,18 @@ export function RemoteApp() {
       else dialog.removeAttribute("open");
     };
   }, [audioPrompt]);
+
+  useLayoutEffect(() => {
+    const dialog = resetSettingsDialog.current;
+    if (!resetSettingsOpen || !dialog) return;
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+    dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    return () => {
+      if (typeof dialog.close === "function") dialog.close();
+      else dialog.removeAttribute("open");
+    };
+  }, [resetSettingsOpen]);
 
   useLayoutEffect(() => {
     const dialog = gameExitDialog.current;
@@ -1597,6 +1611,28 @@ export function RemoteApp() {
     else expandDisplay();
   });
 
+  const settingsAreDefault =
+    blackBarClick === DEFAULT_SETTINGS.blackBarClick &&
+    mouseHover === DEFAULT_SETTINGS.mouseHover &&
+    reverseWheel === DEFAULT_SETTINGS.reverseWheel &&
+    reverseSwipe === DEFAULT_SETTINGS.reverseSwipe &&
+    DISPLAY_SETTINGS.every((key) => displaySettings[key] === DEFAULT_SETTINGS[key]);
+
+  function resetSettings() {
+    // Changing where clicks land must not leave a press that began under the old settings.
+    controls.current?.cancel();
+    setBlackBarClick(DEFAULT_SETTINGS.blackBarClick);
+    setMouseHover(DEFAULT_SETTINGS.mouseHover);
+    setReverseWheel(DEFAULT_SETTINGS.reverseWheel);
+    setReverseSwipe(DEFAULT_SETTINGS.reverseSwipe);
+    setDisplaySettings({
+      autoDisplay: DEFAULT_SETTINGS.autoDisplay,
+      threeFingerDisplay: DEFAULT_SETTINGS.threeFingerDisplay,
+      middleHoldDisplay: DEFAULT_SETTINGS.middleHoldDisplay,
+    });
+    setResetSettingsOpen(false);
+  }
+
   return (
     <main>
       <div inert={displayMode !== "normal" ? true : undefined}>
@@ -1765,6 +1801,37 @@ export function RemoteApp() {
                 ))}
               </div>
               {!canFullscreen && <p className="remote-settings-note">{t("remote.fullscreenNotSupported")}</p>}
+              <button
+                type="button"
+                className="remote-settings-reset"
+                disabled={settingsAreDefault}
+                onClick={() => setResetSettingsOpen(true)}
+              >
+                {t("remote.resetSettings")}
+              </button>
+              {resetSettingsOpen && (
+                <dialog
+                  ref={resetSettingsDialog}
+                  className="remote-confirm"
+                  aria-labelledby="remote-reset-settings-title"
+                  aria-describedby="remote-reset-settings-description"
+                  onCancel={(event) => {
+                    event.preventDefault();
+                    setResetSettingsOpen(false);
+                  }}
+                >
+                  <h2 id="remote-reset-settings-title">{t("remote.resetSettingsConfirmation")}</h2>
+                  <p id="remote-reset-settings-description">{t("remote.resetSettingsHint")}</p>
+                  <div className="controls">
+                    <button data-autofocus onClick={() => setResetSettingsOpen(false)}>
+                      {t("remote.cancelResetSettings")}
+                    </button>
+                    <button className="remote-confirm-danger" onClick={resetSettings}>
+                      {t("remote.resetSettingsAction")}
+                    </button>
+                  </div>
+                </dialog>
+              )}
             </section>
             <div hidden={settingsOpen || screen !== "library"}>
               <RemoteGames
