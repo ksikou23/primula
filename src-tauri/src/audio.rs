@@ -28,6 +28,7 @@ use crate::windows::{
     process_creation_time, processes,
 };
 
+mod change_watch;
 mod game_audio;
 mod isolation;
 mod output_policy;
@@ -43,7 +44,12 @@ pub(crate) use stream_volume::{StreamVolume, VolumeChange};
 const STREAM_VOLUME_TIMEOUT: Duration = Duration::from_secs(5);
 /// The step of a fade, and of keeping a remote stream's dedicated output muted.
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
+/// The shortest time between two listings of the audio sessions and windows.
 const SESSION_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
+/// How often the audio sessions and windows are listed without a change being reported, which
+/// also picks up volume changes of sessions that are not watched and processes started by
+/// launchers.
+const SESSION_FALLBACK_INTERVAL: Duration = Duration::from_secs(1);
 /// The step while nothing fades; a change of the foreground window wakes the monitor at once.
 const IDLE_POLL_INTERVAL: Duration = SESSION_REFRESH_INTERVAL;
 const CONFIG_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
@@ -131,6 +137,9 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             // Fails only after the monitor stopped, when there is nothing to update.
             let _ = sender.send(AudioCommand::ForegroundChanged);
         });
+    }
+    if let Some(foreground) = app.try_state::<crate::foreground::ForegroundMonitor>() {
+        foreground.set_window_listener(change_watch::windows_changed);
     }
     app.manage(monitor);
     Ok(())
@@ -694,6 +703,8 @@ impl IAudioSessionEvents_Impl for SessionEvents_Impl {
         let is_primula =
             !eventcontext.is_null() && unsafe { *eventcontext == PRIMULA_AUDIO_EVENT_CONTEXT };
         if !is_primula {
+            // Also lets the volume the user chose for a sandboxed game be recorded promptly.
+            change_watch::sessions_changed();
             self.external_change.store(true, Ordering::Release);
             if self.writing.load(Ordering::Acquire) {
                 self.collision.store(true, Ordering::Release);
@@ -722,8 +733,11 @@ impl IAudioSessionEvents_Impl for SessionEvents_Impl {
 
     fn OnStateChanged(
         &self,
-        _newstate: windows::Win32::Media::Audio::AudioSessionState,
+        newstate: windows::Win32::Media::Audio::AudioSessionState,
     ) -> windows::core::Result<()> {
+        if newstate == AudioSessionStateExpired {
+            change_watch::sessions_changed();
+        }
         Ok(())
     }
 
@@ -732,6 +746,7 @@ impl IAudioSessionEvents_Impl for SessionEvents_Impl {
         _disconnectreason: windows::Win32::Media::Audio::AudioSessionDisconnectReason,
     ) -> windows::core::Result<()> {
         self.disconnected.store(true, Ordering::Release);
+        change_watch::sessions_changed();
         Ok(())
     }
 }
@@ -1744,6 +1759,8 @@ struct AudioEngine {
     information_failure_reported: bool,
     next_startup_retry: Instant,
     next_session_refresh: Instant,
+    next_session_fallback: Instant,
+    session_watch: change_watch::SessionWatch,
     next_config_refresh: Instant,
     next_cleanup_retry: Instant,
     /// The games' settings must be read again before they are used.
@@ -1788,6 +1805,8 @@ impl AudioEngine {
             information_failure_reported: false,
             next_startup_retry: Instant::now(),
             next_session_refresh: Instant::now(),
+            next_session_fallback: Instant::now(),
+            session_watch: change_watch::SessionWatch::default(),
             next_config_refresh: Instant::now(),
             next_cleanup_retry: Instant::now(),
             games_stale: true,
@@ -2101,6 +2120,8 @@ impl AudioEngine {
                     .is_some_and(|existing| Arc::ptr_eq(existing, &configs))
                 {
                     self.next_session_refresh = now;
+                    change_watch::sessions_changed();
+                    change_watch::windows_changed();
                     self.visible_games = None;
                     self.uncertain_games.clear();
                 }
@@ -2239,9 +2260,27 @@ impl AudioEngine {
         let config_available = self.configs.is_some();
         let configs = self.configs.clone().unwrap_or_default();
         let mut session_enumeration = None;
+        self.session_watch.update(&mut self.errors);
+        let (mut sessions_due, mut windows_due) = (false, false);
         if now >= self.next_session_refresh {
+            let fallback = now >= self.next_session_fallback;
+            // Without notifications, everything is listed at the shortest interval as before.
+            let windows_unwatched = self
+                .app
+                .try_state::<crate::foreground::ForegroundMonitor>()
+                .is_none_or(|monitor| !monitor.watches_windows());
+            sessions_due =
+                change_watch::take_sessions_changed() | fallback | !self.session_watch.active();
+            windows_due = change_watch::take_windows_changed() | fallback | windows_unwatched;
+        }
+        if sessions_due || windows_due {
             self.next_session_refresh = now + SESSION_REFRESH_INTERVAL;
+            if sessions_due && windows_due {
+                self.next_session_fallback = now + SESSION_FALLBACK_INTERVAL;
+            }
             self.launched_processes = self.read_launched_processes();
+        }
+        if sessions_due {
             match enumerate_sessions(&configs, &self.launched_processes, &mut self.errors) {
                 Ok(mut enumeration) => {
                     self.available_sessions = enumeration
@@ -2260,8 +2299,11 @@ impl AudioEngine {
                 Err(error) => {
                     self.available_sessions.clear();
                     self.errors.log("enumerate-audio-sessions", error);
+                    change_watch::sessions_changed();
                 }
             }
+        }
+        if windows_due {
             self.visible_games = if config_available {
                 match enumerate_windows().and_then(|windows| {
                     list_game_windows(&configs, &self.launched_processes, &windows)
@@ -2269,6 +2311,8 @@ impl AudioEngine {
                     Ok(visibility) => {
                         self.uncertain_games = visibility.uncertain;
                         if !self.uncertain_games.is_empty() {
+                            // Tried again soon, since muting of those games waits for it.
+                            change_watch::windows_changed();
                             self.errors.log(
                                 "identify-game-windows",
                                 "Could not identify some game windows",
@@ -2279,6 +2323,7 @@ impl AudioEngine {
                     Err(error) => {
                         self.uncertain_games.clear();
                         self.errors.log("enumerate-game-windows", error);
+                        change_watch::windows_changed();
                         None
                     }
                 }

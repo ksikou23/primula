@@ -10,9 +10,10 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetMessageW,
-    GetWindowThreadProcessId, IsWindow, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-    TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_QUIT,
+    CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND,
+    GA_ROOT, GetAncestor, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, IsWindow,
+    MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, TranslateMessage,
+    WINEVENT_OUTOFCONTEXT, WM_QUIT,
 };
 
 use crate::games::Game;
@@ -64,6 +65,7 @@ struct CallbackContext {
     sender: mpsc::Sender<Activation>,
     failed: Arc<AtomicBool>,
     listener: ChangeListener,
+    window_listener: ChangeListener,
 }
 
 thread_local! {
@@ -115,6 +117,34 @@ unsafe extern "system" fn foreground_changed(
     send_foreground(window);
 }
 
+/// Reports a top-level window being shown or hidden, which changes the list of open windows.
+unsafe extern "system" fn window_visibility_changed(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    window: HWND,
+    object: i32,
+    child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    if object != OBJID_WINDOW || child != CHILDID_SELF as i32 || window.is_null() {
+        return;
+    }
+    // A window destroyed since has no ancestor left to check; its hiding still counts.
+    let root = unsafe { GetAncestor(window, GA_ROOT) };
+    if !root.is_null() && root != window {
+        return;
+    }
+    CALLBACK.with(|callback| {
+        if let Some(context) = callback.borrow().as_ref()
+            && let Ok(listener) = context.window_listener.lock()
+            && let Some(listener) = listener.as_ref()
+        {
+            listener();
+        }
+    });
+}
+
 fn valid_window(window: usize, process: u32) -> bool {
     let window = window as HWND;
     if unsafe { IsWindow(window) } == 0 {
@@ -129,6 +159,8 @@ fn run_hook(
     sender: mpsc::Sender<Activation>,
     failed: Arc<AtomicBool>,
     listener: ChangeListener,
+    window_listener: ChangeListener,
+    windows_unwatched: Arc<AtomicBool>,
     ready: mpsc::SyncSender<Result<u32, String>>,
 ) {
     CALLBACK.with(|callback| {
@@ -136,6 +168,7 @@ fn run_hook(
             sender,
             failed: Arc::clone(&failed),
             listener,
+            window_listener,
         });
     });
     let mut message: MSG = unsafe { std::mem::zeroed() };
@@ -157,6 +190,25 @@ fn run_hook(
         let _ = ready.send(Err(error));
         return;
     }
+    let visibility_hook = unsafe {
+        SetWinEventHook(
+            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_HIDE,
+            std::ptr::null_mut(),
+            Some(window_visibility_changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    if visibility_hook.is_null() {
+        // Window changes are then found by listing the windows regularly.
+        windows_unwatched.store(true, Ordering::Release);
+        eprintln!(
+            "Failed to watch window visibility: {}",
+            io::Error::last_os_error()
+        );
+    }
     if ready.send(Ok(unsafe { GetCurrentThreadId() })).is_err() {
         eprintln!("Failed to report foreground monitor startup");
     } else {
@@ -176,6 +228,12 @@ fn run_hook(
                 DispatchMessageW(&message);
             }
         }
+    }
+    if !visibility_hook.is_null() && unsafe { UnhookWinEvent(visibility_hook) } == 0 {
+        eprintln!(
+            "Failed to remove window visibility hook: {}",
+            io::Error::last_os_error()
+        );
     }
     if unsafe { UnhookWinEvent(hook) } == 0 {
         eprintln!(
@@ -238,6 +296,8 @@ pub(crate) struct ForegroundMonitor {
     history: Arc<Mutex<History>>,
     failed: Arc<AtomicBool>,
     listener: ChangeListener,
+    window_listener: ChangeListener,
+    windows_unwatched: Arc<AtomicBool>,
     worker: Option<HookWorker>,
 }
 
@@ -246,10 +306,14 @@ impl ForegroundMonitor {
         let history = Arc::new(Mutex::new(History::default()));
         let failed = Arc::new(AtomicBool::new(false));
         let listener: ChangeListener = Arc::default();
+        let window_listener: ChangeListener = Arc::default();
+        let windows_unwatched = Arc::new(AtomicBool::new(false));
         let result = Self::start_worker(
             Arc::clone(&history),
             Arc::clone(&failed),
             Arc::clone(&listener),
+            Arc::clone(&window_listener),
+            Arc::clone(&windows_unwatched),
         );
         let worker = match result {
             Ok(worker) => Some(worker),
@@ -263,6 +327,8 @@ impl ForegroundMonitor {
             history,
             failed,
             listener,
+            window_listener,
+            windows_unwatched,
             worker,
         }
     }
@@ -271,6 +337,8 @@ impl ForegroundMonitor {
         history: Arc<Mutex<History>>,
         failed: Arc<AtomicBool>,
         listener: ChangeListener,
+        window_listener: ChangeListener,
+        windows_unwatched: Arc<AtomicBool>,
     ) -> Result<HookWorker, String> {
         let (sender, receiver) = mpsc::channel::<Activation>();
         let recorder_failed = Arc::clone(&failed);
@@ -282,8 +350,16 @@ impl ForegroundMonitor {
         let hook_failed = Arc::clone(&failed);
         let thread = match std::thread::Builder::new()
             .name("foreground-hook".to_owned())
-            .spawn(move || run_hook(sender, hook_failed, listener, ready))
-        {
+            .spawn(move || {
+                run_hook(
+                    sender,
+                    hook_failed,
+                    listener,
+                    window_listener,
+                    windows_unwatched,
+                    ready,
+                )
+            }) {
             Ok(thread) => thread,
             Err(error) => {
                 if let Err(error) = recorder.join() {
@@ -329,6 +405,20 @@ impl ForegroundMonitor {
             Ok(mut current) => *current = Some(Box::new(listener)),
             Err(error) => eprintln!("Failed to set foreground change listener: {error}"),
         }
+    }
+
+    /// Sets what to call whenever a top-level window is shown or hidden; it runs on the hook
+    /// thread, so it must return quickly.
+    pub(crate) fn set_window_listener(&self, listener: impl Fn() + Send + 'static) {
+        match self.window_listener.lock() {
+            Ok(mut current) => *current = Some(Box::new(listener)),
+            Err(error) => eprintln!("Failed to set window change listener: {error}"),
+        }
+    }
+
+    /// Whether shown and hidden windows are reported to the window listener.
+    pub(crate) fn watches_windows(&self) -> bool {
+        !self.failed() && !self.windows_unwatched.load(Ordering::Acquire)
     }
 
     pub(crate) fn rank_windows(&self, windows: &mut [WindowInfo]) -> Result<(), String> {
