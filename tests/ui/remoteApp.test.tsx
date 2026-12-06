@@ -625,6 +625,8 @@ it("hides the fullscreen and picture-in-picture buttons this browser cannot use 
     // iOS has no fullscreen, and Home Screen web apps cannot use picture-in-picture, but the buttons explain that.
     expect(has("remote.fullscreen")).toBe(true);
     expect(has("remote.pictureInPicture")).toBe(true);
+    expect(button(container, "remote.fullscreen").getAttribute("aria-disabled")).toBe("true");
+    expect(button(container, "remote.pictureInPicture").getAttribute("aria-disabled")).toBe("true");
     await act(async () => button(container, "remote.settings").click());
     expect(option().checked).toBe(false);
     expect(container.querySelector("#remote-hide-unavailable-buttons-targets")?.textContent).toBe(
@@ -4140,7 +4142,11 @@ it("disables the fullscreen button on iOS while connected", async () => {
     await act(async () => {
       callbacks.onConnectionState("connected");
     });
-    expect(button(container, "remote.fullscreen").disabled).toBe(true);
+    const fullscreen = button(container, "remote.fullscreen");
+    expect(fullscreen.disabled).toBe(false);
+    expect(fullscreen.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => fullscreen.click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.fullscreenUseExpand");
     expect(button(container, "remote.expand").disabled).toBe(false);
     expect(container.querySelector(".remote-stream-hints")?.textContent).toContain(
       "remote.controlsGuide.fullscreenUnsupported",

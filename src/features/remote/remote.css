@@ -70,7 +70,8 @@ button {
   border: 1px solid #454c58;
   border-radius: 0.6rem;
 }
-button:disabled {
+button:disabled,
+button[aria-disabled="true"] {
   cursor: default;
   opacity: 0.5;
 }

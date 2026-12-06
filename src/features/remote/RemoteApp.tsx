@@ -2312,8 +2312,12 @@ export function RemoteApp() {
                     </button>
                     {!(hideUnavailableButtons && !canFullscreen) && (
                       <button
-                        onClick={() => void fullscreenDisplay()}
-                        disabled={appleMobile || (!connecting && !connected)}
+                        // iOS has no fullscreen, so the button looks unavailable but explains what to use instead.
+                        aria-disabled={appleMobile || undefined}
+                        onClick={() =>
+                          appleMobile ? setDisplayError(t("remote.fullscreenUseExpand")) : void fullscreenDisplay()
+                        }
+                        disabled={!connecting && !connected}
                         title={appleMobile ? t("remote.fullscreenNotSupported") : undefined}
                       >
                         <Fullscreen aria-hidden="true" />
@@ -2326,6 +2330,9 @@ export function RemoteApp() {
                         title={t(pictureInPicture ? "remote.exitPictureInPicture" : "remote.pictureInPicture")}
                         aria-pressed={pictureInPicture}
                         className={pictureInPicture ? "remote-stream-active" : undefined}
+                        // Home Screen web apps cannot use picture-in-picture, so the button looks unavailable but
+                        // explains that Safari can.
+                        aria-disabled={homeScreenApp || undefined}
                         onClick={() => void togglePictureInPicture()}
                         disabled={!connected}
                       >
