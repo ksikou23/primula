@@ -147,8 +147,15 @@ pub(super) fn control_processes(
     if let Some(error) = first_error {
         return Err(error.to_string());
     }
+    read_sessions(&sessions)
+}
+
+/// Reads the volume and mute of sessions that were already listed.
+pub(super) fn read_sessions<'a>(
+    sessions: impl IntoIterator<Item = &'a Session>,
+) -> Result<Option<StreamVolume>, String> {
     let states = sessions
-        .iter()
+        .into_iter()
         .map(|Session { volume, .. }| unsafe {
             Ok((volume.GetMasterVolume()?, volume.GetMute()?.as_bool()))
         })

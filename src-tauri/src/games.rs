@@ -3644,14 +3644,8 @@ async fn running_game_audio(
     change: crate::audio::GameAudioChange,
 ) -> Result<crate::audio::GameAudio, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let process_ids = launch::game_process_ids(&app, &game_id)?;
-        crate::audio::game_audio(&app, process_ids, change).map_err(|error| match error.as_str() {
-            "invalid_volume" | "output_isolated" | "output_reset_failed" => error,
-            _ => {
-                eprintln!("Failed to control running game audio: {error}");
-                "audio_unavailable".to_owned()
-            }
-        })
+        let (process_ids, processes) = launch::game_process_ids(&app, &game_id)?;
+        crate::audio::game_audio(&app, process_ids, processes, change).map_err(audio_error)
     })
     .await
     .map_err(|error| {
@@ -3660,21 +3654,68 @@ async fn running_game_audio(
     })?
 }
 
-/// Reads the volume, mute, and non-default outputs of a running game.
+#[cfg(target_os = "windows")]
+fn audio_error(error: String) -> String {
+    match error.as_str() {
+        "invalid_volume" | "output_isolated" | "output_reset_failed" => error,
+        _ => {
+            eprintln!("Failed to control running game audio: {error}");
+            "audio_unavailable".to_owned()
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum RunningGameAudioResult {
+    #[cfg(target_os = "windows")]
+    Audio(crate::audio::GameAudio),
+    Error(String),
+}
+
+/// Reads the audio of several running games in one request, in the order of `game_ids`.
+/// Each game's failure, such as `game_not_running`, is reported in its own entry.
 #[tauri::command]
-pub(crate) async fn get_running_game_audio(
+pub(crate) async fn get_running_games_audio(
     app: tauri::AppHandle,
-    game_id: String,
-) -> Result<serde_json::Value, String> {
+    game_ids: Vec<String>,
+) -> Result<Vec<RunningGameAudioResult>, String> {
     #[cfg(target_os = "windows")]
     {
-        running_game_audio(app, game_id, crate::audio::GameAudioChange::Read)
-            .await
-            .and_then(|audio| serde_json::to_value(audio).map_err(|error| error.to_string()))
+        tauri::async_runtime::spawn_blocking(move || {
+            let (games, processes) = launch::games_process_ids(&app, &game_ids)?;
+            let running: Vec<_> = games.iter().flatten().cloned().collect();
+            let mut audio = if running.is_empty() {
+                Vec::new()
+            } else {
+                crate::audio::read_games_audio(&app, running, processes).map_err(audio_error)?
+            }
+            .into_iter();
+            Ok(games
+                .into_iter()
+                .map(|game| {
+                    let result = game.and_then(|_| {
+                        audio
+                            .next()
+                            .unwrap_or_else(|| Err("audio_unavailable".to_owned()))
+                            .map_err(audio_error)
+                    });
+                    match result {
+                        Ok(audio) => RunningGameAudioResult::Audio(audio),
+                        Err(error) => RunningGameAudioResult::Error(error),
+                    }
+                })
+                .collect())
+        })
+        .await
+        .map_err(|error| {
+            eprintln!("Running game audio task failed: {error}");
+            "audio_unavailable".to_owned()
+        })?
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (app, game_id);
+        let _ = (app, game_ids);
         Err("unsupported_platform".to_owned())
     }
 }

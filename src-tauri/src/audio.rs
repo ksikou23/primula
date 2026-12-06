@@ -66,8 +66,14 @@ enum AudioCommand {
     OutputDevices(mpsc::Sender<Result<Vec<OutputDevice>, String>>),
     GameAudio {
         process_ids: Vec<u32>,
+        processes: Vec<processes::ProcessInfo>,
         change: GameAudioChange,
         reply: mpsc::Sender<Result<GameAudio, String>>,
+    },
+    ReadGamesAudio {
+        games: Vec<Vec<u32>>,
+        processes: Vec<processes::ProcessInfo>,
+        reply: mpsc::Sender<Vec<Result<GameAudio, String>>>,
     },
     StreamIsolation {
         process_id: u32,
@@ -184,9 +190,11 @@ pub(crate) fn stream_isolation(
 }
 
 /// Reads or changes the volume, mute, and output routing of a running game's processes.
+/// `processes` is a snapshot of the running processes, used to find the processes' descendants.
 pub(crate) fn game_audio(
     app: &tauri::AppHandle,
     process_ids: Vec<u32>,
+    processes: Vec<processes::ProcessInfo>,
     change: GameAudioChange,
 ) -> Result<GameAudio, String> {
     let (reply, result) = mpsc::channel();
@@ -194,6 +202,7 @@ pub(crate) fn game_audio(
         .sender
         .send(AudioCommand::GameAudio {
             process_ids,
+            processes,
             change,
             reply,
         })
@@ -201,6 +210,26 @@ pub(crate) fn game_audio(
     result
         .recv_timeout(STREAM_VOLUME_TIMEOUT)
         .map_err(|error| error.to_string())?
+}
+
+/// Reads the audio of several running games, each given by its processes, in one request.
+pub(crate) fn read_games_audio(
+    app: &tauri::AppHandle,
+    games: Vec<Vec<u32>>,
+    processes: Vec<processes::ProcessInfo>,
+) -> Result<Vec<Result<GameAudio, String>>, String> {
+    let (reply, result) = mpsc::channel();
+    app.state::<AudioMonitor>()
+        .sender
+        .send(AudioCommand::ReadGamesAudio {
+            games,
+            processes,
+            reply,
+        })
+        .map_err(|error| error.to_string())?;
+    result
+        .recv_timeout(STREAM_VOLUME_TIMEOUT)
+        .map_err(|error| error.to_string())
 }
 
 /// Lists active output devices for choosing the streamed game's dedicated output.
@@ -344,11 +373,13 @@ fn run_worker(
             }
             Ok(AudioCommand::GameAudio {
                 process_ids,
+                processes,
                 change,
                 reply,
             }) => {
                 let result = game_audio.control(
                     &process_ids,
+                    &processes,
                     change,
                     isolation.isolation.active_process(),
                     &mut |process_id| engine.release_process(process_id),
@@ -361,6 +392,21 @@ fn run_worker(
                 {
                     stream_mute.changed(stream(), &process_ids, muted, &mut isolation.errors);
                 }
+                if let Err(error) = reply.send(result) {
+                    eprintln!("Failed to report game audio result: {error:?}");
+                }
+            }
+            Ok(AudioCommand::ReadGamesAudio {
+                games,
+                processes,
+                reply,
+            }) => {
+                let result = game_audio.read_many(
+                    &games,
+                    &processes,
+                    isolation.isolation.active_process(),
+                    &mut isolation.errors,
+                );
                 if let Err(error) = reply.send(result) {
                     eprintln!("Failed to report game audio result: {error:?}");
                 }

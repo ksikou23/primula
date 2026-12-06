@@ -377,15 +377,54 @@ pub(super) fn terminate_game(app: &tauri::AppHandle, game_id: &str) -> Result<()
 }
 
 /// Finds the running processes of a registered game by executable path.
-pub(super) fn game_process_ids(app: &tauri::AppHandle, game_id: &str) -> Result<Vec<u32>, String> {
+/// Finds the processes of a running game, and returns them with the snapshot they were found in.
+pub(super) fn game_process_ids(
+    app: &tauri::AppHandle,
+    game_id: &str,
+) -> Result<(Vec<u32>, Vec<processes::ProcessInfo>), String> {
     let game = registered_game(app, game_id)?;
-    let check_error = |error: &dyn std::fmt::Display| {
-        eprintln!("Failed to find game processes: {error}");
-        "running_check_error".to_owned()
-    };
-    let processes = processes::list_processes().map_err(|error| check_error(&error))?;
+    let processes = processes::list_processes().map_err(|error| process_check_error(&error))?;
+    let process_ids = running_process_ids(&game, &processes)?;
+    Ok((process_ids, processes))
+}
+
+/// Each game's processes, or why they could not be found, with the snapshot they were found in.
+pub(super) type GamesProcessIds = (Vec<Result<Vec<u32>, String>>, Vec<processes::ProcessInfo>);
+
+/// Finds the processes of each game from one read of the games and one process snapshot.
+pub(super) fn games_process_ids(
+    app: &tauri::AppHandle,
+    game_ids: &[String],
+) -> Result<GamesProcessIds, String> {
+    let games = storage::list(app).map_err(|error| {
+        eprintln!("Failed to retrieve games for running game audio: {error}");
+        "launch_error".to_owned()
+    })?;
+    let processes = processes::list_processes().map_err(|error| process_check_error(&error))?;
+    let results = game_ids
+        .iter()
+        .map(|game_id| {
+            let game = games
+                .iter()
+                .find(|game| game.game_id == *game_id)
+                .ok_or_else(|| "not_found".to_owned())?;
+            running_process_ids(game, &processes)
+        })
+        .collect();
+    Ok((results, processes))
+}
+
+fn process_check_error(error: &dyn std::fmt::Display) -> String {
+    eprintln!("Failed to find game processes: {error}");
+    "running_check_error".to_owned()
+}
+
+fn running_process_ids(
+    game: &Game,
+    processes: &[processes::ProcessInfo],
+) -> Result<Vec<u32>, String> {
     let process_ids =
-        matching_process_ids(&game, &processes).map_err(|error| check_error(&error))?;
+        matching_process_ids(game, processes).map_err(|error| process_check_error(&error))?;
     if process_ids.is_empty() {
         return Err("game_not_running".to_owned());
     }

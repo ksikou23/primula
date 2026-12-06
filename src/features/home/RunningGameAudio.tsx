@@ -8,15 +8,29 @@ type Volume = { percent: number; muted: boolean };
 type RoutedOutput = { id: string; name: string | null };
 /** `outputs` lists devices other than the default output; `null` when routing cannot be read. */
 export type RunningGameAudioState = { volume: Volume | null; outputs: RoutedOutput[] | null; isolated: boolean };
+/** A periodic reading of a game's audio, and when it was requested. */
+export type RunningGameAudioReading = {
+  requestedAt: number;
+  result: { audio: RunningGameAudioState } | { error: unknown };
+};
 type VolumeChange = { percent?: number; muted?: boolean };
 
 const SEND_INTERVAL_MS = 150;
-/** Short enough to show background muting and its fade soon after they start. */
-const REFRESH_INTERVAL_MS = 1000;
 const knownErrors = new Set(["audio_unavailable", "output_isolated", "output_reset_failed", "invalid_volume"]);
 
-/** Controls a running game's volume and mute, and sends it back to the default output when routed elsewhere. */
-export function RunningGameAudio({ gameId, title }: { gameId: string; title: string }) {
+/**
+ * Controls a running game's volume and mute, and sends it back to the default output when routed elsewhere.
+ * `reading` is the latest periodic reading, which the running games list requests for all games at once.
+ */
+export function RunningGameAudio({
+  gameId,
+  title,
+  reading,
+}: {
+  gameId: string;
+  title: string;
+  reading: RunningGameAudioReading | undefined;
+}) {
   const { t } = useTranslation();
   const [audio, setAudio] = useState<RunningGameAudioState | null>(null);
   const [draft, setDraft] = useState<number | null>(null);
@@ -25,6 +39,8 @@ export function RunningGameAudio({ gameId, title }: { gameId: string; title: str
   const queued = useRef<VolumeChange | null>(null);
   const sending = useRef(false);
   const lastSent = useRef(0);
+  /** When the last change finished; readings requested before it may predate the change. */
+  const lastChanged = useRef(0);
   const timer = useRef<number | undefined>(undefined);
   const mounted = useRef(true);
 
@@ -38,19 +54,6 @@ export function RunningGameAudio({ gameId, title }: { gameId: string; title: str
     }
     console.error("Failed to control running game audio:", reason);
     setError(typeof reason === "string" && knownErrors.has(reason) ? reason : "default");
-  }
-
-  async function load() {
-    // A pending slider change would be overwritten by an older reading.
-    if (sending.current || queued.current) return;
-    try {
-      const result = await invoke<RunningGameAudioState>("get_running_game_audio", { gameId });
-      if (!mounted.current || sending.current || queued.current) return;
-      setAudio(result);
-      setError(null);
-    } catch (reason) {
-      if (mounted.current) fail(reason);
-    }
   }
 
   async function send() {
@@ -77,6 +80,7 @@ export function RunningGameAudio({ gameId, title }: { gameId: string; title: str
       fail(reason);
     } finally {
       sending.current = false;
+      lastChanged.current = Date.now();
       if (queued.current) schedule();
     }
   }
@@ -101,25 +105,28 @@ export function RunningGameAudio({ gameId, title }: { gameId: string; title: str
     } catch (reason) {
       if (mounted.current) fail(reason);
     } finally {
+      lastChanged.current = Date.now();
       if (mounted.current) setResetting(false);
     }
   }
 
   useEffect(() => {
-    mounted.current = true;
-    void load();
-    // Skips reads while the app is hidden, and catches up as soon as it is shown again.
-    const refresh = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, REFRESH_INTERVAL_MS);
-    function onVisibilityChange() {
-      if (document.visibilityState === "visible") void load();
+    // A pending slider change or reset would be overwritten by an older reading.
+    if (!reading || sending.current || queued.current || resetting) return;
+    if (reading.requestedAt < lastChanged.current) return;
+    if ("audio" in reading.result) {
+      setAudio(reading.result.audio);
+      setError(null);
+    } else {
+      fail(reading.result.error);
     }
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    // Runs only for a new reading, so a reading is applied once.
+  }, [reading]);
+
+  useEffect(() => {
+    mounted.current = true;
     return () => {
       mounted.current = false;
-      window.clearInterval(refresh);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.clearTimeout(timer.current);
       timer.current = undefined;
       // Deliver the last slider position even when the game leaves the list mid-drag.

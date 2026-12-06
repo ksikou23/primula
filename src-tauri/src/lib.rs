@@ -269,7 +269,7 @@ pub fn run() {
             settings::get_remote_audio_settings,
             settings::set_remote_audio_settings,
             audio::list_output_devices,
-            games::get_running_game_audio,
+            games::get_running_games_audio,
             games::set_running_game_volume,
             games::reset_running_game_output,
             settings::get_remote_port,

@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { RunningGameAudio } from "../../src/features/home/RunningGameAudio";
+import { RunningGameAudio, type RunningGameAudioReading } from "../../src/features/home/RunningGameAudio";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -50,13 +50,23 @@ const state = (overrides: object = {}) => ({
   ...overrides,
 });
 
+const audioReading = (overrides: object = {}): RunningGameAudioReading => ({
+  requestedAt: Date.now(),
+  result: { audio: state(overrides) },
+});
+const errorReading = (error: string): RunningGameAudioReading => ({ requestedAt: Date.now(), result: { error } });
+
+async function render(reading: RunningGameAudioReading | undefined) {
+  await act(async () => root.render(<RunningGameAudio gameId="game-1" title="Game" reading={reading} />));
+}
+
 it("changes volume and mute with throttling", async () => {
   mocks.invoke.mockImplementation(async (command: string, args: { percent?: number | null; muted?: boolean | null }) =>
     command === "set_running_game_volume"
       ? state({ volume: { percent: args.percent ?? 40, muted: args.muted ?? false } })
       : state(),
   );
-  await act(async () => root.render(<RunningGameAudio gameId="game-1" title="Game" />));
+  await render(audioReading());
   expect(slider().value).toBe("40");
 
   await act(async () => {
@@ -81,17 +91,15 @@ it("changes volume and mute with throttling", async () => {
 });
 
 it("offers to send the game back to the default output", async () => {
-  mocks.invoke.mockImplementation(async (command: string) =>
-    command === "reset_running_game_output"
-      ? state()
-      : state({
-          outputs: [
-            { id: "display", name: "Display" },
-            { id: "usb", name: null },
-          ],
-        }),
+  mocks.invoke.mockResolvedValue(state());
+  await render(
+    audioReading({
+      outputs: [
+        { id: "display", name: "Display" },
+        { id: "usb", name: null },
+      ],
+    }),
   );
-  await act(async () => root.render(<RunningGameAudio gameId="game-1" title="Game" />));
   expect(container.textContent).toContain("home.audio.output:Display, home.audio.unknownDevice");
   await act(async () => button("home.audio.resetOutput").click());
   expect(mocks.invoke).toHaveBeenLastCalledWith("reset_running_game_output", { gameId: "game-1" });
@@ -99,25 +107,36 @@ it("offers to send the game back to the default output", async () => {
 });
 
 it("leaves the output of a game isolated for a remote stream alone", async () => {
-  mocks.invoke.mockResolvedValue(state({ outputs: [{ id: "display", name: "Display" }], isolated: true }));
-  await act(async () => root.render(<RunningGameAudio gameId="game-1" title="Game" />));
+  await render(audioReading({ outputs: [{ id: "display", name: "Display" }], isolated: true }));
   expect(container.textContent).toContain("home.audio.isolated");
   expect(container.textContent).not.toContain("home.audio.resetOutput");
 });
 
 it("disables controls without audio and reports errors", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
-  mocks.invoke
-    .mockResolvedValueOnce(state({ volume: null }))
-    .mockRejectedValueOnce("game_not_running")
-    .mockRejectedValueOnce("audio_unavailable");
-  await act(async () => root.render(<RunningGameAudio gameId="game-1" title="Game" />));
+  await render(audioReading({ volume: null }));
   expect(slider().disabled).toBe(true);
   expect(container.textContent).toContain("home.audio.noAudio");
   // A game that just exited is not an error; its card disappears with the next running games update.
-  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  await render(errorReading("game_not_running"));
   expect(container.querySelector('[role="alert"]')).toBeNull();
   expect(slider().disabled).toBe(true);
-  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  await render(errorReading("audio_unavailable"));
   expect(container.querySelector('[role="alert"]')!.textContent).toBe("home.audio.errors.audio_unavailable");
+});
+
+it("ignores a reading requested before the last change finished", async () => {
+  mocks.invoke.mockImplementation(async (_command: string, args: { percent?: number | null }) =>
+    state({ volume: { percent: args.percent ?? 40, muted: false } }),
+  );
+  const stale = audioReading();
+  await render(audioReading());
+  await act(async () => vi.advanceTimersByTimeAsync(10));
+  await act(async () => setSlider(70));
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(slider().value).toBe("70");
+  await render(stale);
+  expect(slider().value).toBe("70");
+  await render(audioReading({ volume: { percent: 55, muted: false } }));
+  expect(slider().value).toBe("55");
 });

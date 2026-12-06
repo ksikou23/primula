@@ -7,11 +7,13 @@ import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { useSettingsSnapshot } from "@/settings";
 import { refreshRunningGames, useRunningGamesSnapshot, type RunningGame } from "../games/runningGames";
 import { GameThumbnail } from "../games/GameThumbnail";
-import { RunningGameAudio } from "./RunningGameAudio";
+import { RunningGameAudio, type RunningGameAudioReading, type RunningGameAudioState } from "./RunningGameAudio";
 import type { InitialGameDetails } from "../games/GameDetailFeature";
 import { formatPlaytime, type PlaytimeStatus } from "../playtime/playtime";
 
 const displayRefreshInterval = 1000;
+/** Short enough to show background muting and its fade soon after they start. */
+const audioRefreshInterval = 1000;
 
 export function RunningGames({
   onOpenGame,
@@ -31,6 +33,55 @@ export function RunningGames({
   const focusingRef = useRef(new Set<string>());
   const showRunningError = useDelayedNotice(state.status === "error" && state.error !== "unsupported_platform");
   const showPlaytimeError = useDelayedNotice(playtimeError);
+  const [audioReadings, setAudioReadings] = useState<Record<string, RunningGameAudioReading>>({});
+  const audioGameKey = state.status === "loaded" ? state.result.games.map((game) => game.gameId).join(",") : "";
+
+  // Reads every running game's audio in one request, which shares the costly process and audio session lookups.
+  useEffect(() => {
+    if (!audioGameKey) return;
+    const gameIds = audioGameKey.split(",");
+    let cancelled = false;
+    let loading = false;
+    async function load() {
+      if (loading) return;
+      loading = true;
+      const requestedAt = Date.now();
+      let results: RunningGameAudioReading["result"][];
+      try {
+        results = await invoke<({ audio: RunningGameAudioState } | { error: string })[]>("get_running_games_audio", {
+          gameIds,
+        });
+      } catch (error) {
+        results = gameIds.map(() => ({ error }));
+      } finally {
+        loading = false;
+      }
+      if (cancelled) return;
+      setAudioReadings(
+        Object.fromEntries(
+          gameIds.map((gameId, index) => [
+            gameId,
+            { requestedAt, result: results[index] ?? { error: "audio_unavailable" } },
+          ]),
+        ),
+      );
+    }
+
+    void load();
+    // Skips reads while the app is hidden, and catches up as soon as it is shown again.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, audioRefreshInterval);
+    function onVisibilityChange() {
+      if (document.visibilityState === "visible") void load();
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [audioGameKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -258,7 +309,11 @@ export function RunningGames({
                       >
                         {t("home.showGameLabel")}
                       </Button>
-                      <RunningGameAudio gameId={game.gameId} title={game.title ?? t("games.unknownTitle")} />
+                      <RunningGameAudio
+                        gameId={game.gameId}
+                        title={game.title ?? t("games.unknownTitle")}
+                        reading={audioReadings[game.gameId]}
+                      />
                     </div>
                   </li>
                 );
