@@ -5,13 +5,13 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { useSettingsSnapshot } from "@/settings";
+import { watchBackendChanges } from "@/lib/backendChanges";
 import { refreshRunningGames, useRunningGamesSnapshot, type RunningGame } from "../games/runningGames";
 import { GameThumbnail } from "../games/GameThumbnail";
 import { RunningGameAudio, type RunningGameAudioReading, type RunningGameAudioState } from "./RunningGameAudio";
 import type { InitialGameDetails } from "../games/GameDetailFeature";
 import { formatPlaytime, type PlaytimeStatus } from "../playtime/playtime";
 
-const displayRefreshInterval = 1000;
 /**
  * Volumes rarely change outside Primula, and then mostly while another window is in front, so the audio is read
  * again whenever Primula's window regains focus or background muting starts or finishes, and only occasionally
@@ -38,12 +38,12 @@ export function RunningGames({
   const showRunningError = useDelayedNotice(state.status === "error" && state.error !== "unsupported_platform");
   const showPlaytimeError = useDelayedNotice(playtimeError);
   const [audioReadings, setAudioReadings] = useState<Record<string, RunningGameAudioReading>>({});
-  const audioGameKey = state.status === "loaded" ? state.result.games.map((game) => game.gameId).join(",") : "";
+  const runningGameKey = state.status === "loaded" ? state.result.games.map((game) => game.gameId).join(",") : "";
 
   // Reads every running game's audio in one request, which shares the costly process and audio session lookups.
   useEffect(() => {
-    if (!audioGameKey) return;
-    const gameIds = audioGameKey.split(",");
+    if (!runningGameKey) return;
+    const gameIds = runningGameKey.split(",");
     let cancelled = false;
     let loading = false;
     // A request made while one is in flight runs after it, since the change may come after that reading.
@@ -110,7 +110,7 @@ export function RunningGames({
       window.removeEventListener("focus", onFocus);
       if (unlisten) void Promise.resolve().then(unlisten);
     };
-  }, [audioGameKey]);
+  }, [runningGameKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -158,44 +158,36 @@ export function RunningGames({
     };
   }, []);
 
+  // The playtime is shown in minutes, so it is read when the backend saves it, about once a minute while a game is
+  // played, and when the running games change or the window is looked at again.
   useEffect(() => {
+    if (!runningGameKey) return;
     let cancelled = false;
-    let loading = false;
+    let shown: string | undefined;
     async function load() {
-      if (loading) {
-        return;
-      }
-      loading = true;
       try {
         const nextPlaytime = await invoke<PlaytimeStatus>("get_playtime_status");
-        if (!cancelled) {
+        if (cancelled) return true;
+        const json = JSON.stringify(nextPlaytime.games);
+        if (json !== shown) {
+          shown = json;
           setPlaytime(nextPlaytime);
-          setPlaytimeError(false);
         }
+        setPlaytimeError(false);
+        return true;
       } catch (error) {
-        if (!cancelled) {
-          console.error("Failed to retrieve playtime:", error);
-          setPlaytimeError(true);
-        }
-      } finally {
-        loading = false;
+        if (cancelled) return true;
+        console.error("Failed to retrieve playtime:", error);
+        setPlaytimeError(true);
+        return false;
       }
     }
-
-    void load();
-    const timer = window.setInterval(() => void load(), displayRefreshInterval);
-    function onVisibilityChange() {
-      if (document.visibilityState === "visible") {
-        void load();
-      }
-    }
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    const stop = watchBackendChanges("playtime-saved", load, { reloadOnFocus: true });
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      stop();
     };
-  }, [retry]);
+  }, [retry, runningGameKey]);
 
   async function showGame(game: RunningGame) {
     if (focusingRef.current.has(game.gameId)) return;

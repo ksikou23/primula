@@ -168,3 +168,64 @@ it("reads the audio again when background muting starts or finishes", async () =
   }
   expect(listeners.has("background-audio-changed")).toBe(false);
 });
+
+it("reads the playtime when it is saved or the window regains focus instead of every second", async () => {
+  vi.useFakeTimers();
+  const listeners = new Map<string, () => void>();
+  mocks.listen.mockImplementation(async (event: string, listener: () => void) => {
+    listeners.set(event, listener);
+    return () => listeners.delete(event);
+  });
+  let totalSeconds = 0;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_running_games")
+      return {
+        status: "loaded",
+        result: {
+          games: [{ gameId: "game-1", title: "Game", executablePath: "C:\game.exe", linkedId: null }],
+          incomplete: false,
+          uncertainGameIds: [],
+        },
+      };
+    if (command === "get_playtime_status")
+      return {
+        games: [{ gameId: "game-1", totalSeconds, sessionSeconds: totalSeconds }],
+        notices: [],
+        shutdownFailed: false,
+      };
+    if (command === "get_running_games_audio") return [{ error: "audio_unavailable" }];
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const reads = () => mocks.invoke.mock.calls.filter(([command]) => command === "get_playtime_status").length;
+  try {
+    await initializeRunningGames();
+    await act(async () => root.render(<RunningGames onOpenGame={() => {}} />));
+    expect(reads()).toBe(1);
+    expect(container.textContent).toContain("playtime.total");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(reads()).toBe(1);
+
+    totalSeconds = 120;
+    await act(async () => listeners.get("playtime-saved")!());
+    expect(reads()).toBe(2);
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(reads()).toBe(3);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    mocks.invoke.mockReset();
+    mocks.listen.mockReset();
+    disposeRunningGames();
+  }
+});

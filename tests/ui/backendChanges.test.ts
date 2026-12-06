@@ -46,7 +46,7 @@ it("loads after subscribing and again only when the change is reported", async (
 it("retries a failed load until it succeeds", async () => {
   let succeed = false;
   const load = vi.fn(async () => succeed);
-  const stop = watchBackendChanges("changed", load, 1000);
+  const stop = watchBackendChanges("changed", load, { retryMs: 1000 });
   await vi.advanceTimersByTimeAsync(0);
   expect(load).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(1000);
@@ -86,7 +86,7 @@ it("polls when the change cannot be subscribed to", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   mocks.listen.mockRejectedValue(new Error("unavailable"));
   const load = vi.fn(async () => true);
-  const stop = watchBackendChanges("changed", load, 1000);
+  const stop = watchBackendChanges("changed", load, { retryMs: 1000 });
   await vi.advanceTimersByTimeAsync(0);
   expect(load).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(2000);
@@ -100,7 +100,7 @@ it("refreshes periodically only while the page is visible", async () => {
   const load = vi.fn(async () => true);
   let visibility: DocumentVisibilityState = "visible";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
-  const stop = watchBackendChanges("changed", load, 1000, 10_000);
+  const stop = watchBackendChanges("changed", load, { refreshMs: 10_000 });
   await vi.advanceTimersByTimeAsync(0);
   expect(load).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(10_000);
@@ -114,5 +114,26 @@ it("refreshes periodically only while the page is visible", async () => {
   expect(load).toHaveBeenCalledTimes(3);
   stop();
   await vi.advanceTimersByTimeAsync(20_000);
+  expect(load).toHaveBeenCalledTimes(3);
+});
+
+it("loads again when the window regains focus only if asked to", async () => {
+  const load = vi.fn(async () => true);
+  const stopWithout = watchBackendChanges("changed", load);
+  await vi.advanceTimersByTimeAsync(0);
+  window.dispatchEvent(new Event("focus"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(1);
+  stopWithout();
+
+  const stop = watchBackendChanges("changed", load, { reloadOnFocus: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(2);
+  window.dispatchEvent(new Event("focus"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(3);
+  stop();
+  window.dispatchEvent(new Event("focus"));
+  await vi.advanceTimersByTimeAsync(0);
   expect(load).toHaveBeenCalledTimes(3);
 });

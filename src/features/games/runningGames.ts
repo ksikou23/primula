@@ -125,8 +125,7 @@ export async function initializeRunningGames() {
         (displaySnapshot.status === "error" && displaySnapshot.error === "unsupported_platform")
       );
     },
-    1000,
-    runningGamesRefreshInterval,
+    { refreshMs: runningGamesRefreshInterval },
   );
   stopShared = () => {
     stop();

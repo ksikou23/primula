@@ -52,7 +52,7 @@ export function SandboxieNotifications() {
         return false;
       }
     }
-    const stop = watchBackendChanges("sandboxie-notices-changed", load, 5000);
+    const stop = watchBackendChanges("sandboxie-notices-changed", load, { retryMs: 5000 });
     return () => {
       active = false;
       stop();

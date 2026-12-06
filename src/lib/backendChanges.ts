@@ -4,14 +4,18 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
  * Loads state that the backend reports changes of: now, whenever it emits `event`, and when the page is shown again.
  * A failed load is retried after `retryMs`. Without the event, it polls every `retryMs` instead.
  * With `refreshMs`, it also loads that often while the page is visible, in case a change was not reported.
+ * With `reloadOnFocus`, it also loads whenever the window regains focus.
  * `load` resolves to whether it succeeded; a change reported during a load runs it again afterwards.
  * Returns a function that stops watching.
  */
 export function watchBackendChanges(
   event: string,
   load: () => Promise<boolean>,
-  retryMs = 1000,
-  refreshMs?: number,
+  {
+    retryMs = 1000,
+    refreshMs,
+    reloadOnFocus = false,
+  }: { retryMs?: number; refreshMs?: number; reloadOnFocus?: boolean } = {},
 ): () => void {
   let stopped = false;
   let loading = false;
@@ -51,6 +55,10 @@ export function watchBackendChanges(
     if (document.visibilityState === "visible") void run();
   }
   document.addEventListener("visibilitychange", onVisibilityChange);
+  function onFocus() {
+    void run();
+  }
+  if (reloadOnFocus) window.addEventListener("focus", onFocus);
 
   // Subscribed before the first load, so a change made meanwhile is not missed.
   listen(event, () => void run())
@@ -75,6 +83,7 @@ export function watchBackendChanges(
     window.clearInterval(polling);
     window.clearInterval(refresh);
     document.removeEventListener("visibilitychange", onVisibilityChange);
+    window.removeEventListener("focus", onFocus);
     if (unlisten) void Promise.resolve().then(unlisten);
   };
 }
