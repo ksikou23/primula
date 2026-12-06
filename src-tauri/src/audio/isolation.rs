@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::E_INVALIDARG;
 
 use super::ErrorLog;
 use super::output_policy::{self, PolicyConfig, same_endpoint};
@@ -45,12 +46,37 @@ pub(super) struct Target {
     pub(super) endpoint_id: String,
 }
 
+/// Why a per-application route could not be read or changed.
+#[derive(Debug, PartialEq)]
+pub(super) enum RouteError {
+    /// The process has not opened audio yet; Windows keeps routes only for processes that have.
+    NoAudio,
+    Failed(String),
+}
+
+impl std::fmt::Display for RouteError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoAudio => formatter.write_str("The process has not opened audio yet"),
+            Self::Failed(error) => formatter.write_str(error),
+        }
+    }
+}
+
+impl From<String> for RouteError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
 pub(super) trait Backend {
     fn default_output(&mut self) -> Result<String, String>;
     fn endpoint_muted(&mut self, endpoint_id: &str) -> Result<bool, String>;
     fn set_endpoint_muted(&mut self, endpoint_id: &str, muted: bool) -> Result<(), String>;
-    fn output(&mut self, process_id: u32) -> Result<Option<String>, String>;
-    fn set_output(&mut self, process_id: u32, endpoint_id: Option<&str>) -> Result<(), String>;
+    /// Fails when this Windows version does not offer per-application routing.
+    fn routing_available(&mut self) -> Result<(), String>;
+    fn output(&mut self, process_id: u32) -> Result<Option<String>, RouteError>;
+    fn set_output(&mut self, process_id: u32, endpoint_id: Option<&str>) -> Result<(), RouteError>;
     fn processes(&mut self) -> Result<Vec<ProcessInfo>, String>;
     fn executable_path(&mut self, process_id: u32) -> Result<String, String>;
 }
@@ -71,6 +97,15 @@ impl SystemBackend {
     }
 }
 
+/// Windows answers E_INVALIDARG for a process that has not opened audio yet.
+fn route_error(error: windows::core::Error) -> RouteError {
+    if error.code() == E_INVALIDARG {
+        RouteError::NoAudio
+    } else {
+        RouteError::Failed(error.to_string())
+    }
+}
+
 impl Backend for SystemBackend {
     fn default_output(&mut self) -> Result<String, String> {
         output_policy::default_output()
@@ -84,16 +119,18 @@ impl Backend for SystemBackend {
         output_policy::set_endpoint_muted(endpoint_id, muted).map_err(|error| error.to_string())
     }
 
-    fn output(&mut self, process_id: u32) -> Result<Option<String>, String> {
-        self.policy()?
-            .output(process_id)
-            .map_err(|error| error.to_string())
+    fn routing_available(&mut self) -> Result<(), String> {
+        self.policy().map(|_| ())
     }
 
-    fn set_output(&mut self, process_id: u32, endpoint_id: Option<&str>) -> Result<(), String> {
+    fn output(&mut self, process_id: u32) -> Result<Option<String>, RouteError> {
+        self.policy()?.output(process_id).map_err(route_error)
+    }
+
+    fn set_output(&mut self, process_id: u32, endpoint_id: Option<&str>) -> Result<(), RouteError> {
         self.policy()?
             .set_output(process_id, endpoint_id)
-            .map_err(|error| error.to_string())
+            .map_err(route_error)
     }
 
     fn processes(&mut self) -> Result<Vec<ProcessInfo>, String> {
@@ -276,8 +313,9 @@ impl<B: Backend> OutputIsolation<B> {
             .endpoint_muted(&target.endpoint_id)
             .map_err(|error| (IsolationError::DeviceUnavailable, error))?;
         // Check routing before muting anything, so an unsupported Windows version changes nothing.
+        // The game itself may not have opened audio yet, so it is routed by the scans that follow.
         self.backend
-            .output(target.process_id)
+            .routing_available()
             .map_err(|error| (IsolationError::RoutingUnavailable, error))?;
         if self.journal.device.is_none() {
             self.journal.device = Some(DeviceRecord {
@@ -407,7 +445,7 @@ impl<B: Backend> OutputIsolation<B> {
             return;
         };
         let endpoint_id = active.target.endpoint_id.clone();
-        let result = (|| -> Result<String, String> {
+        let result = (|| -> Result<String, RouteError> {
             let executable = self.backend.executable_path(process_id)?;
             let previous = self.backend.output(process_id)?;
             if !self
@@ -426,6 +464,10 @@ impl<B: Backend> OutputIsolation<B> {
             self.backend.set_output(process_id, Some(&endpoint_id))?;
             Ok(executable)
         })();
+        // A process without audio is retried every scan until it opens audio.
+        if result == Err(RouteError::NoAudio) {
+            return;
+        }
         let failed = result.is_err();
         let executable = result.unwrap_or_else(|error| {
             errors.log(format!("route-audio-isolation-{process_id}"), error);
@@ -497,6 +539,9 @@ mod tests {
         outputs: HashMap<String, Option<String>>,
         processes: Vec<(u32, u32, String)>,
         fail_output: bool,
+        unsupported: bool,
+        /// Processes that have not opened audio yet.
+        silent: HashSet<u32>,
         missing: bool,
     }
 
@@ -524,13 +569,29 @@ mod tests {
             self.muted.insert(endpoint_id.to_owned(), muted);
             Ok(())
         }
-        fn output(&mut self, process_id: u32) -> Result<Option<String>, String> {
+        fn routing_available(&mut self) -> Result<(), String> {
+            if self.unsupported {
+                return Err("unsupported".to_owned());
+            }
+            Ok(())
+        }
+        fn output(&mut self, process_id: u32) -> Result<Option<String>, RouteError> {
             let path = self.path(process_id)?;
+            if self.silent.contains(&process_id) {
+                return Err(RouteError::NoAudio);
+            }
             Ok(self.outputs.get(&path.to_lowercase()).cloned().flatten())
         }
-        fn set_output(&mut self, process_id: u32, endpoint_id: Option<&str>) -> Result<(), String> {
+        fn set_output(
+            &mut self,
+            process_id: u32,
+            endpoint_id: Option<&str>,
+        ) -> Result<(), RouteError> {
             if self.fail_output {
-                return Err("unavailable".to_owned());
+                return Err(RouteError::Failed("unavailable".to_owned()));
+            }
+            if self.silent.contains(&process_id) {
+                return Err(RouteError::NoAudio);
             }
             let path = self.path(process_id)?;
             self.outputs
@@ -722,5 +783,51 @@ mod tests {
         isolation.backend.fail_output = false;
         isolation.update(Some(target()), now + SCAN_INTERVAL, &mut errors);
         assert_eq!(output(&mut isolation, GAME), None);
+    }
+
+    #[test]
+    fn routes_the_game_once_it_opens_audio() {
+        let mut errors = ErrorLog::default();
+        let mut fake = backend();
+        fake.silent.extend([10, 11]);
+        let mut isolation = OutputIsolation::load(fake, None, &mut errors);
+        let now = Instant::now();
+
+        isolation.update(Some(target()), now, &mut errors);
+        assert_eq!(isolation.backend.muted["display"], true);
+        assert_eq!(isolation.status(10), IsolationStatus::Active);
+        assert!(isolation.active.as_ref().unwrap().routed.is_empty());
+        assert_eq!(output(&mut isolation, GAME), None);
+        assert!(isolation.journal.routes.is_empty());
+
+        isolation.backend.silent.remove(&10);
+        isolation.update(Some(target()), now + SCAN_INTERVAL, &mut errors);
+        assert_eq!(isolation.status(10), IsolationStatus::Active);
+        assert_eq!(output(&mut isolation, GAME).as_deref(), Some("display"));
+        assert_eq!(output(&mut isolation, MOVIE), None);
+
+        isolation.backend.silent.remove(&11);
+        isolation.update(Some(target()), now + SCAN_INTERVAL * 2, &mut errors);
+        assert_eq!(output(&mut isolation, MOVIE).as_deref(), Some("display"));
+
+        isolation.update(None, now + SCAN_INTERVAL * 3, &mut errors);
+        assert_eq!(output(&mut isolation, GAME), None);
+        assert_eq!(output(&mut isolation, MOVIE), None);
+        assert_eq!(isolation.journal, Journal::default());
+    }
+
+    #[test]
+    fn reports_unsupported_routing_without_changing_anything() {
+        let mut errors = ErrorLog::default();
+        let mut isolation = OutputIsolation::load(backend(), None, &mut errors);
+        isolation.backend.unsupported = true;
+        isolation.update(Some(target()), Instant::now(), &mut errors);
+        assert_eq!(
+            isolation.status(10),
+            IsolationStatus::Failed(IsolationError::RoutingUnavailable)
+        );
+        assert!(isolation.active.is_none());
+        assert_eq!(isolation.backend.muted.get("display"), None);
+        assert_eq!(isolation.journal, Journal::default());
     }
 }
