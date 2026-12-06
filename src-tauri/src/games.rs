@@ -3334,7 +3334,10 @@ pub(crate) async fn set_game_background_mute_enabled_override(
     #[cfg(target_os = "windows")]
     {
         match background_mute_storage::set_enabled_override(&app, &game_id, enabled) {
-            Ok(true) => Ok(()),
+            Ok(true) => {
+                crate::audio::games_changed(&app);
+                Ok(())
+            }
             Ok(false) => Err("not_found".to_owned()),
             Err(error) => {
                 eprintln!("Failed to update game background mute setting: {error}");
@@ -3361,7 +3364,10 @@ pub(crate) async fn set_game_background_mute_delay_override(
     #[cfg(target_os = "windows")]
     {
         match background_mute_storage::set_delay_override(&app, &game_id, delay_seconds) {
-            Ok(true) => Ok(()),
+            Ok(true) => {
+                crate::audio::games_changed(&app);
+                Ok(())
+            }
             Ok(false) => Err("not_found".to_owned()),
             Err(error) => {
                 eprintln!("Failed to update game background mute delay: {error}");
@@ -3439,6 +3445,7 @@ pub(crate) async fn register_game(
                 None
             };
             let id = storage::register(&app, &exe_path, &title, sandboxie.as_ref())?;
+            crate::audio::games_changed(&app);
             notify_game_data_changed(&app);
             crate::running_games::request_refresh(&app);
             Ok(id)
@@ -3487,6 +3494,7 @@ pub(crate) async fn set_game_sandboxie_settings(
     };
     match launcher_storage::set(&app, &game_id, enabled, &settings, expected_enabled) {
         Ok(launcher_storage::SetResult::Updated) => {
+            crate::audio::games_changed(&app);
             crate::running_games::request_refresh(&app);
             Ok(())
         }
@@ -3829,6 +3837,7 @@ pub(crate) async fn delete_game(app: tauri::AppHandle, game_id: String) -> Resul
                 }
             }
         })?;
+        crate::audio::games_changed(&app);
         notify_game_data_changed(&app);
         crate::running_games::request_refresh(&app);
         Ok(())

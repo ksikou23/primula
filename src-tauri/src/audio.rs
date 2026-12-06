@@ -47,6 +47,9 @@ const SESSION_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 /// The step while nothing fades; a change of the foreground window wakes the monitor at once.
 const IDLE_POLL_INTERVAL: Duration = SESSION_REFRESH_INTERVAL;
 const CONFIG_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+/// How often the games' settings are read again without a change being reported, in case a change
+/// was missed; reported changes are read at the next configuration refresh.
+const GAMES_RELOAD_INTERVAL: Duration = Duration::from_secs(60);
 const CLEANUP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const FADE_DURATION: Duration = Duration::from_secs(1);
 const VOLUME_EPSILON: f32 = 0.0001;
@@ -59,6 +62,8 @@ enum AudioCommand {
     PrepareShutdown(mpsc::Sender<Result<(), String>>),
     /// The foreground window changed, so background muting is updated without waiting for the step.
     ForegroundChanged,
+    /// Games or their background muting or Sandboxie settings changed, so they are read again.
+    GamesChanged,
     Resume,
     Finish,
     AcknowledgeReview {
@@ -203,6 +208,17 @@ pub(crate) fn stream_isolation(
     result
         .recv_timeout(STREAM_VOLUME_TIMEOUT)
         .map_err(|error| error.to_string())
+}
+
+/// Reports that games were registered or deleted, or that their background muting or Sandboxie
+/// settings changed, so background muting reads them again instead of reading them every second.
+pub(crate) fn games_changed(app: &tauri::AppHandle) {
+    let Some(monitor) = app.try_state::<AudioMonitor>() else {
+        return;
+    };
+    if let Err(error) = monitor.sender.send(AudioCommand::GamesChanged) {
+        eprintln!("Failed to report game changes to background muting: {error}");
+    }
 }
 
 /// Reads or changes the volume, mute, and output routing of a running game's processes.
@@ -356,6 +372,11 @@ fn run_worker(
             }
             Ok(AudioCommand::Resume) => shutdown_prepared = false,
             Ok(AudioCommand::ForegroundChanged) => next_step = Instant::now(),
+            Ok(AudioCommand::GamesChanged) => {
+                engine.games_stale = true;
+                engine.next_config_refresh = Instant::now();
+                next_step = Instant::now();
+            }
             Ok(AudioCommand::Finish) => {
                 isolation.stop(&mut engine);
                 break;
@@ -1725,6 +1746,11 @@ struct AudioEngine {
     next_session_refresh: Instant,
     next_config_refresh: Instant,
     next_cleanup_retry: Instant,
+    /// The games' settings must be read again before they are used.
+    games_stale: bool,
+    /// The global background muting setting the games' settings were read with.
+    loaded_global_mute: Option<(bool, u8)>,
+    next_games_reload: Instant,
     /// The background muting phase of each session when it was last reported.
     reported_phases: HashMap<String, std::mem::Discriminant<Phase>>,
     errors: ErrorLog,
@@ -1764,6 +1790,9 @@ impl AudioEngine {
             next_session_refresh: Instant::now(),
             next_config_refresh: Instant::now(),
             next_cleanup_retry: Instant::now(),
+            games_stale: true,
+            loaded_global_mute: None,
+            next_games_reload: Instant::now(),
             reported_phases: HashMap::new(),
             errors,
         }
@@ -2027,13 +2056,35 @@ impl AudioEngine {
             let mute = settings.background_mute;
             self.skip_streaming_games = mute.skip_streaming_games();
             self.keep_sandboxed_volume = settings.sandboxie.keep_volume;
+            let global = (mute.enabled(), mute.delay_seconds());
+            // The settings are in memory, but the games' settings are read from the database only
+            // when something changed.
+            if !self.games_stale
+                && self.loaded_global_mute == Some(global)
+                && now < self.next_games_reload
+            {
+                return Ok(None);
+            }
+            self.games_stale = false;
+            self.loaded_global_mute = None;
+            self.next_games_reload = now + GAMES_RELOAD_INTERVAL;
             // Loaded even while disabled, so enabling it later leaves already running sessions alone.
             match games::sandboxed_game_ids(&self.app) {
                 Ok(ids) => self.sandboxed_games = ids,
-                Err(error) => self.errors.log("read-sandboxed-games", error),
+                Err(error) => {
+                    self.games_stale = true;
+                    self.errors.log("read-sandboxed-games", error);
+                }
             }
-            games::background_mute_games(&self.app, mute.enabled(), mute.delay_seconds())
+            let configs = games::background_mute_games(&self.app, global.0, global.1)?;
+            self.loaded_global_mute = Some(global);
+            Ok(Some(configs))
         })();
+        let result = match result {
+            Ok(None) => return,
+            Ok(Some(configs)) => Ok(configs),
+            Err(error) => Err(error),
+        };
         let result = result.and_then(|configs| {
             if let Some(existing) = &self.configs
                 && existing.games == configs
