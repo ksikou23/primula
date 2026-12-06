@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { RemoteApp } from "../../src/features/remote/RemoteApp";
@@ -65,7 +66,7 @@ function change(input: HTMLInputElement, value: string) {
 }
 
 function pointer(
-  target: HTMLVideoElement,
+  target: HTMLElement,
   type: string,
   id: number,
   x: number,
@@ -442,6 +443,7 @@ it("opens remote settings over the stream and keeps input settings on this devic
       reverseWheel: true,
       reverseSwipe: true,
       autoDisplay: "none",
+      threeFingerDisplay: "none",
     });
     await act(async () => button(container, "remote.closeSettings").click());
     expect(settings.hidden).toBe(true);
@@ -3003,6 +3005,66 @@ it("expands the existing video and restores controls on three-finger input", asy
     expect(container.querySelector("[inert]")).toBeNull();
     expect(sendInput.mock.calls.map(([value]) => value.action)).toEqual(["down", "up"]);
     expect(video.srcObject).toBe(media);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it.each([
+  [undefined, "video", false],
+  ["expanded", "video", true],
+  ["expanded", "bar", true],
+] as const)("opens the %s display on three-finger input on the %s (expands: %s)", async (mode, place, expands) => {
+  if (mode) localStorage.setItem("primula.remote.settings", JSON.stringify({ threeFingerDisplay: mode }));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse(true)));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  const sendInput = vi.fn();
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput, close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    await act(async () => {
+      callbacks.onInputState(true);
+    });
+    const video = container.querySelector("video")!;
+    Object.defineProperties(video, {
+      videoWidth: { value: 100 },
+      videoHeight: { value: 100 },
+      setPointerCapture: { value: vi.fn() },
+      getBoundingClientRect: { value: () => ({ left: 0, top: 0, width: 100, height: 100 }) },
+    });
+    const target = place === "video" ? video : container.querySelector<HTMLElement>(".remote-stream-bar")!;
+    // Browsers render the expansion before the video handles the same touch, so reproduce that order.
+    const render = () => flushSync(() => {});
+    document.addEventListener("pointerdown", render, true);
+    await act(async () => {
+      pointer(target, "pointerdown", 1, 50, 50);
+      pointer(target, "pointerdown", 2, 60, 50);
+      pointer(target, "pointerdown", 3, 70, 50);
+      pointer(target, "pointerup", 1, 50, 50);
+      pointer(target, "pointerup", 2, 60, 50);
+      pointer(target, "pointerup", 3, 70, 50);
+    });
+    document.removeEventListener("pointerdown", render, true);
+    expect(video.closest(".remote-display")?.classList.contains("expanded")).toBe(expands);
+    if (expands) {
+      expect(sendInput.mock.calls.map(([value]) => value.action)).toEqual(place === "video" ? ["down", "up"] : []);
+      const sent = sendInput.mock.calls.length;
+      await act(async () => {
+        pointer(video, "pointerdown", 4, 50, 50);
+        pointer(video, "pointerup", 4, 50, 50);
+      });
+      expect(sendInput.mock.calls.slice(sent).map(([value]) => value.action)).toEqual(["click"]);
+    }
   } finally {
     await act(async () => root.unmount());
     container.remove();
