@@ -14,7 +14,8 @@ import { formatPlaytime, type PlaytimeStatus } from "../playtime/playtime";
 const displayRefreshInterval = 1000;
 /**
  * Volumes rarely change outside Primula, and then mostly while another window is in front, so the audio is read
- * again whenever Primula's window regains focus and only occasionally otherwise.
+ * again whenever Primula's window regains focus or background muting starts or finishes, and only occasionally
+ * otherwise.
  */
 const audioRefreshInterval = 5000;
 
@@ -45,9 +46,16 @@ export function RunningGames({
     const gameIds = audioGameKey.split(",");
     let cancelled = false;
     let loading = false;
+    // A request made while one is in flight runs after it, since the change may come after that reading.
+    let reloadPending = false;
+    let unlisten: UnlistenFn | undefined;
     async function load() {
-      if (loading) return;
+      if (loading) {
+        reloadPending = true;
+        return;
+      }
       loading = true;
+      reloadPending = false;
       const requestedAt = Date.now();
       let results: RunningGameAudioReading["result"][];
       try {
@@ -68,6 +76,7 @@ export function RunningGames({
           ]),
         ),
       );
+      if (reloadPending) void load();
     }
 
     void load();
@@ -83,11 +92,23 @@ export function RunningGames({
     }
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("focus", onFocus);
+    listen("background-audio-changed", () => {
+      if (document.visibilityState === "visible") void load();
+    })
+      .then((stop) => {
+        if (cancelled) void Promise.resolve().then(stop);
+        else unlisten = stop;
+      })
+      .catch((error: unknown) => {
+        // The periodic reads still show the change, only later.
+        console.error("Failed to subscribe to background audio changes:", error);
+      });
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("focus", onFocus);
+      if (unlisten) void Promise.resolve().then(unlisten);
     };
   }, [audioGameKey]);
 

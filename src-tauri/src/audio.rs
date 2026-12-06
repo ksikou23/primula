@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use windows::Win32::Media::Audio::{
     AUDCLNT_E_DEVICE_INVALIDATED, AudioSessionStateExpired, DEVICE_STATE_ACTIVE,
     IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionEvents, IAudioSessionEvents_Impl,
@@ -47,6 +47,9 @@ const CONFIG_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const CLEANUP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const FADE_DURATION: Duration = Duration::from_secs(1);
 const VOLUME_EPSILON: f32 = 0.0001;
+/// Sent when background muting of a session starts, finishes, or is undone, so the home screen can
+/// show the new volume without reading it often.
+const BACKGROUND_AUDIO_CHANGED_EVENT: &str = "background-audio-changed";
 const PRIMULA_AUDIO_EVENT_CONTEXT: GUID = GUID::from_u128(0x9b86a95c_0c8e_4d75_9371_21f2674e80d2);
 
 enum AudioCommand {
@@ -1695,6 +1698,8 @@ struct AudioEngine {
     next_session_refresh: Instant,
     next_config_refresh: Instant,
     next_cleanup_retry: Instant,
+    /// The background muting phase of each session when it was last reported.
+    reported_phases: HashMap<String, std::mem::Discriminant<Phase>>,
     errors: ErrorLog,
 }
 
@@ -1732,7 +1737,31 @@ impl AudioEngine {
             next_session_refresh: Instant::now(),
             next_config_refresh: Instant::now(),
             next_cleanup_retry: Instant::now(),
+            reported_phases: HashMap::new(),
             errors,
+        }
+    }
+
+    /// Notifies the app once when any session changed its background muting phase, which happens
+    /// only when muting starts or finishes, not at each step of a fade.
+    fn report_phase_changes(&mut self) {
+        let changed = self.sessions.len() != self.reported_phases.len()
+            || self.sessions.iter().any(|(identifier, session)| {
+                self.reported_phases.get(identifier)
+                    != Some(&std::mem::discriminant(&session.phase))
+            });
+        if !changed {
+            return;
+        }
+        self.reported_phases = self
+            .sessions
+            .iter()
+            .map(|(identifier, session)| {
+                (identifier.clone(), std::mem::discriminant(&session.phase))
+            })
+            .collect();
+        if let Err(error) = self.app.emit(BACKGROUND_AUDIO_CHANGED_EVENT, ()) {
+            self.errors.log("report-background-audio-change", error);
         }
     }
 
@@ -2257,6 +2286,7 @@ impl AudioEngine {
             &mut self.journal,
             &mut self.errors,
         );
+        self.report_phase_changes();
         self.report_notices();
     }
 

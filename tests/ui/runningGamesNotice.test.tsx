@@ -118,3 +118,53 @@ it("shows a running game without launching it and retains an error if it exits",
     disposeRunningGames();
   }
 });
+
+it("reads the audio again when background muting starts or finishes", async () => {
+  vi.useFakeTimers();
+  const listeners = new Map<string, () => void>();
+  mocks.listen.mockImplementation(async (event: string, listener: () => void) => {
+    listeners.set(event, listener);
+    return () => listeners.delete(event);
+  });
+  let muted = false;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "refresh_running_games_for_update") return;
+    if (command === "get_running_games")
+      return {
+        status: "loaded",
+        result: {
+          games: [{ gameId: "game-1", title: "Game", executablePath: "C:\game.exe", linkedId: null }],
+          incomplete: false,
+          uncertainGameIds: [],
+        },
+      };
+    if (command === "get_playtime_status") return { games: [], notices: [], shutdownFailed: false };
+    if (command === "get_playtime_settings") return {};
+    if (command === "get_running_games_audio")
+      return [{ audio: { volume: { percent: 40, muted }, outputs: [], isolated: false } }];
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const muteButton = () => container.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
+  try {
+    await initializeRunningGames();
+    await act(async () => root.render(<RunningGames onOpenGame={() => {}} />));
+    expect(muteButton().getAttribute("aria-pressed")).toBe("false");
+
+    muted = true;
+    await act(async () => listeners.get("background-audio-changed")!());
+    expect(muteButton().getAttribute("aria-pressed")).toBe("true");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    mocks.invoke.mockReset();
+    mocks.listen.mockReset();
+    disposeRunningGames();
+  }
+  expect(listeners.has("background-audio-changed")).toBe(false);
+});
