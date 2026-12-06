@@ -45,6 +45,16 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+async function openWindowList() {
+  await act(async () => root.render(<WindowFeature />));
+  const open = Array.from(container.querySelectorAll("button")).find(
+    (element) => element.textContent === "home.showWindowList",
+  );
+  await act(async () => {
+    open!.click();
+  });
+}
+
 async function advance(ms: number) {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -61,7 +71,7 @@ it.each(["list_windows", "registered_window_paths"])(
       if (command === "window_executable_icon") return null;
       throw new Error(`Unexpected command: ${command}`);
     });
-    await act(async () => root.render(<WindowFeature />));
+    await openWindowList();
     const message = failedCommand === "list_windows" ? "home.loadError" : "home.registeredWindowsCheckError";
     expect(container.textContent).not.toContain(message);
     if (failedCommand === "registered_window_paths") {
@@ -89,7 +99,7 @@ it("suppresses a recovered automatic failure but shows a manual failure immediat
     throw new Error(`Unexpected command: ${command}`);
   });
 
-  await act(async () => root.render(<WindowFeature />));
+  await openWindowList();
   fail = false;
   await advance(1000);
   await advance(3000);
@@ -116,7 +126,7 @@ it("asks before registering normally when Sandboxie detection fails", async () =
     }
     throw new Error(`Unexpected command: ${command}`);
   });
-  await act(async () => root.render(<WindowFeature />));
+  await openWindowList();
   const register = container.querySelector<HTMLButtonElement>('button[aria-label="home.registerWindow"]');
   expect(register).not.toBeNull();
   await act(async () => {
@@ -140,4 +150,36 @@ it("asks before registering normally when Sandboxie detection fails", async () =
     processId: 123,
     allowUnverified: true,
   });
+});
+
+it("lists windows only while the list is open", async () => {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "list_windows") return windows;
+    if (command === "registered_window_paths") return [];
+    if (command === "window_executable_icon") return null;
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  await act(async () => root.render(<WindowFeature />));
+  await advance(10_000);
+  expect(mocks.invoke).not.toHaveBeenCalled();
+
+  const open = Array.from(container.querySelectorAll("button")).find(
+    (element) => element.textContent === "home.showWindowList",
+  );
+  await act(async () => {
+    open!.click();
+  });
+  expect(mocks.invoke).toHaveBeenCalledWith("list_windows");
+  expect(container.textContent).toContain("Test");
+
+  const close = Array.from(container.querySelectorAll("button")).find(
+    (element) => element.textContent === "common.close",
+  );
+  await act(async () => {
+    close!.click();
+  });
+  mocks.invoke.mockClear();
+  await advance(10_000);
+  expect(mocks.invoke).not.toHaveBeenCalled();
+  expect(document.activeElement?.textContent).toBe("home.showWindowList");
 });

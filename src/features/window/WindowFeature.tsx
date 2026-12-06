@@ -1,4 +1,4 @@
-import { Fragment, useId, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Switch } from "@base-ui/react/switch";
@@ -27,7 +27,35 @@ type RegistrationMessage =
   | "invalidGamePath"
   | "registerGameError";
 
+/** Offers to add a game from an open window; the windows are listed and refreshed only while the list is open. */
 export function WindowFeature() {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [closedByUser, setClosedByUser] = useState(false);
+
+  if (open) {
+    return (
+      <WindowList
+        onClose={() => {
+          setOpen(false);
+          setClosedByUser(true);
+        }}
+      />
+    );
+  }
+  return (
+    <section className="space-y-4">
+      <h2 className="text-lg font-semibold">{t("home.addFromWindowTitle")}</h2>
+      <p className="text-sm text-muted-foreground">{t("home.addFromWindowDescription")}</p>
+      {/* Returns focus here after the list is closed, but leaves it alone when the page first opens. */}
+      <Button autoFocus={closedByUser} onClick={() => setOpen(true)}>
+        {t("home.showWindowList")}
+      </Button>
+    </section>
+  );
+}
+
+function WindowList({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const showHiddenExecutablesId = useId();
   const autoRefreshId = useId();
@@ -53,6 +81,12 @@ export function WindowFeature() {
     loadWindows,
   } = useWindowList(autoRefresh);
   const showError = useDelayedNotice(error !== null && automaticError);
+
+  // Opening the list asks for the windows; with automatic refresh the list loads them itself.
+  useEffect(() => {
+    if (!autoRefresh) void loadWindows();
+    // Only when the list opens, not when the refresh setting changes.
+  }, []);
   const showRegistrationError = useDelayedNotice(automaticRegistrationError);
   const [showHiddenExecutables, setShowHiddenExecutables] = useState(false);
   const [registrationMessage, setRegistrationMessage] = useState<RegistrationMessage | null>(null);
@@ -159,7 +193,12 @@ export function WindowFeature() {
         </AlertDialog.Portal>
       </AlertDialog.Root>
       {linkGameId && <ErogamescapeLinkDialog gameId={linkGameId} onClose={() => setLinkGameId(null)} />}
-      <h2 className="text-lg font-semibold">{t("home.windowListTitle")}</h2>
+      <div className="flex items-center justify-between gap-4">
+        <h2 className="text-lg font-semibold">{t("home.addFromWindowTitle")}</h2>
+        <Button type="button" variant="outline" size="sm" autoFocus onClick={onClose}>
+          {t("common.close")}
+        </Button>
+      </div>
       <div className="flex flex-col items-start gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Button onClick={() => void loadWindows()}>{t("home.loadWindows")}</Button>
