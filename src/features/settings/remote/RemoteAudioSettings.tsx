@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 
 export type RemoteAudioSettingsValue = { isolate: boolean; deviceId: string | null };
-export type OutputDevice = { id: string; name: string; isDefault: boolean };
+export type OutputDevice = { id: string; name: string; isDefault: boolean; isCommunications: boolean };
 
 /** Chooses a dedicated output for the streamed game, muted during the stream so the game stays silent on the PC. */
 export function RemoteAudioSettings() {
@@ -70,6 +70,13 @@ export function RemoteAudioSettings() {
   const selected = devices?.find((device) => device.id === settings?.deviceId);
   const missing = settings?.deviceId != null && devices !== null && !selected;
   const selectedIsDefault = selected?.isDefault ?? false;
+  const selectedIsCommunications = !selectedIsDefault && (selected?.isCommunications ?? false);
+
+  function deviceLabel(device: OutputDevice) {
+    if (device.isDefault) return t("remoteAdmin.audioIsolation.defaultDevice", { name: device.name });
+    if (device.isCommunications) return t("remoteAdmin.audioIsolation.communicationsDevice", { name: device.name });
+    return device.name;
+  }
 
   return (
     <section className="space-y-3 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm">
@@ -111,9 +118,7 @@ export function RemoteAudioSettings() {
               <option value="">{t("remoteAdmin.audioIsolation.noDevice")}</option>
               {devices?.map((device) => (
                 <option key={device.id} value={device.id} disabled={device.isDefault}>
-                  {device.isDefault
-                    ? t("remoteAdmin.audioIsolation.defaultDevice", { name: device.name })
-                    : device.name}
+                  {deviceLabel(device)}
                 </option>
               ))}
               {missing && <option value={settings.deviceId!}>{t("remoteAdmin.audioIsolation.missingDevice")}</option>}
@@ -129,6 +134,11 @@ export function RemoteAudioSettings() {
       {settings?.isolate && selectedIsDefault && (
         <p role="alert" className="text-sm text-destructive">
           {t("remoteAdmin.audioIsolation.defaultSelected")}
+        </p>
+      )}
+      {selectedIsCommunications && (
+        <p role="alert" className="text-sm text-destructive">
+          {t("remoteAdmin.audioIsolation.communicationsSelected")}
         </p>
       )}
       {settings?.isolate && missing && (

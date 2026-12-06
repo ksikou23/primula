@@ -10,7 +10,7 @@ use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
-    eConsole, eMultimedia, eRender,
+    eCommunications, eConsole, eMultimedia, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ};
@@ -144,10 +144,14 @@ fn device_id(device: &IMMDevice) -> Result<String, String> {
     read_com_string(unsafe { device.GetId() }.map_err(|error| error.to_string())?)
 }
 
-pub(super) fn default_output() -> Result<String, String> {
-    let device = unsafe { enumerator().and_then(|e| e.GetDefaultAudioEndpoint(eRender, eConsole)) }
+fn default_output_for(role: ERole) -> Result<String, String> {
+    let device = unsafe { enumerator().and_then(|e| e.GetDefaultAudioEndpoint(eRender, role)) }
         .map_err(|error| error.to_string())?;
     device_id(&device)
+}
+
+pub(super) fn default_output() -> Result<String, String> {
+    default_output_for(eConsole)
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -156,10 +160,13 @@ pub(crate) struct OutputDevice {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) is_default: bool,
+    /// Windows' default communications device; some games cannot be captured on it while it is.
+    pub(crate) is_communications: bool,
 }
 
 pub(super) fn output_devices() -> Result<Vec<OutputDevice>, String> {
     let default = default_output().ok();
+    let communications = default_output_for(eCommunications).ok();
     let devices =
         unsafe { enumerator().and_then(|e| e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)) }
             .map_err(|error| error.to_string())?;
@@ -180,10 +187,14 @@ pub(super) fn output_devices() -> Result<Vec<OutputDevice>, String> {
         let is_default = default
             .as_deref()
             .is_some_and(|default| same_endpoint(default, &id));
+        let is_communications = communications
+            .as_deref()
+            .is_some_and(|communications| same_endpoint(communications, &id));
         result.push(OutputDevice {
             id,
             name,
             is_default,
+            is_communications,
         });
     }
     Ok(result)

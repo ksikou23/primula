@@ -13,8 +13,8 @@ vi.mock("react-i18next", () => ({
 }));
 
 const devices = [
-  { id: "speakers", name: "Speakers", isDefault: true },
-  { id: "display", name: "Display", isDefault: false },
+  { id: "speakers", name: "Speakers", isDefault: true, isCommunications: false },
+  { id: "display", name: "Display", isDefault: false, isCommunications: false },
 ];
 
 let container: HTMLDivElement;
@@ -88,11 +88,31 @@ it("warns when the saved device is missing or became the default", async () => {
   await act(async () => root.unmount());
   root = createRoot(container);
   mockBackend({ isolate: true, deviceId: "display" }, [
-    { id: "speakers", name: "Speakers", isDefault: false },
-    { id: "display", name: "Display", isDefault: true },
+    { id: "speakers", name: "Speakers", isDefault: false, isCommunications: false },
+    { id: "display", name: "Display", isDefault: true, isCommunications: false },
   ]);
   await act(async () => root.render(<RemoteAudioSettings />));
   expect(container.textContent).toContain("remoteAdmin.audioIsolation.defaultSelected");
+});
+
+it("marks the default communications device and warns when it is selected", async () => {
+  const listed = [
+    { id: "speakers", name: "Speakers", isDefault: true, isCommunications: false },
+    { id: "cable", name: "Cable", isDefault: false, isCommunications: true },
+    { id: "display", name: "Display", isDefault: false, isCommunications: false },
+  ];
+  mockBackend({ isolate: false, deviceId: "display" }, listed);
+  await act(async () => root.render(<RemoteAudioSettings />));
+  const cable = Array.from(select().options).find((option) => option.value === "cable")!;
+  expect(cable.disabled).toBe(false);
+  expect(cable.textContent).toBe("remoteAdmin.audioIsolation.communicationsDevice:Cable");
+  expect(container.textContent).not.toContain("remoteAdmin.audioIsolation.communicationsSelected");
+
+  await act(async () => {
+    select().value = "cable";
+    select().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(container.textContent).toContain("remoteAdmin.audioIsolation.communicationsSelected");
 });
 
 it("reports failures", async () => {
