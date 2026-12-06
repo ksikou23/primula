@@ -121,7 +121,7 @@ describe("remote input gestures", () => {
     vi.useFakeTimers();
     const { sent, input } = setup();
     const bar = (id: number, x = 10, y = 10, options: Partial<PointerInput> = {}) =>
-      point(id, x, y, { position: null, blackBar: true, ...options });
+      point(id, x, y, { position: null, blackBar: { x: 0.5, y: 0.5 }, ...options });
     input.down(bar(1));
     input.up(bar(1));
     input.down(bar(2, 10, 10, { kind: "mouse" }));
@@ -153,10 +153,19 @@ describe("remote input gestures", () => {
     ]);
   });
 
+  it("sends black-bar input to the given target position", () => {
+    const { sent, input } = setup();
+    input.down(point(1, 10, 50, { position: null, blackBar: { x: 0, y: 0.5 } }));
+    input.up(point(1, 10, 50, { position: null, blackBar: { x: 0, y: 0.5 } }));
+    input.down(point(2, 10, 50, { position: null, blackBar: null }));
+    input.up(point(2, 10, 50, { position: null, blackBar: null }));
+    expect(sent).toEqual([{ action: "click", x: 0, y: 0.5 }]);
+  });
+
   it("scrolls at the center when swiping on a black bar", () => {
     vi.useFakeTimers();
     const { sent, input } = setup();
-    const bar = (y: number) => point(1, 10, y, { position: null, blackBar: true });
+    const bar = (y: number) => point(1, 10, y, { position: null, blackBar: { x: 0.5, y: 0.5 } });
     input.down(bar(50));
     input.move(bar(85));
     input.move(bar(45));

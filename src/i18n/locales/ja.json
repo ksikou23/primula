@@ -144,7 +144,12 @@
     "restoreWindow": "元に戻す",
     "restoreWindowNeedsControl": "元に戻すには操作権が必要です。",
     "restoreWindowError": "ゲームのウィンドウを元に戻せませんでした。PC側で操作してください。",
-    "blackBarClick": "黒帯のタッチ・マウス操作を画面中央に転送",
+    "blackBarClick": "黒帯のタッチ・マウス操作をゲーム画面に転送",
+    "blackBarTarget": "黒帯の操作の転送先",
+    "blackBarTargets": {
+      "center": "画面中央",
+      "nearest": "黒帯に最も近い画面の端"
+    },
     "mouseHover": "マウス使用時、カーソルの移動をゲームに反映",
     "reverseWheel": "マウスホイールのスクロール方向を反転",
     "reverseSwipe": "上下スワイプのスクロール方向を反転",

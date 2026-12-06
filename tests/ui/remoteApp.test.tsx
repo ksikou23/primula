@@ -439,6 +439,7 @@ it("opens remote settings over the stream and keeps input settings on this devic
     await act(async () => option("remote.reverseWheel").click());
     expect(JSON.parse(localStorage.getItem("primula.remote.settings")!)).toEqual({
       blackBarClick: true,
+      blackBarTarget: "center",
       mouseHover: true,
       reverseWheel: true,
       reverseSwipe: true,
@@ -460,6 +461,7 @@ it("opens remote settings over the stream and keeps input settings on this devic
 it("resets every remote setting to its default after confirmation", async () => {
   const saved = {
     blackBarClick: false,
+    blackBarTarget: "nearest",
     mouseHover: false,
     reverseWheel: true,
     reverseSwipe: true,
@@ -492,6 +494,7 @@ it("resets every remote setting to its default after confirmation", async () => 
     expect(container.querySelector("dialog")).toBeNull();
     expect(stored()).toEqual({
       blackBarClick: true,
+      blackBarTarget: "center",
       mouseHover: true,
       reverseWheel: false,
       reverseSwipe: false,
@@ -3370,6 +3373,74 @@ it("maps horizontal and vertical black bars to the center only when enabled", as
       pointer(video, "pointerup", 10, 50, 45);
     });
     expect(sendInput).toHaveBeenCalledTimes(7);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("maps black-bar input to the nearest point of the game when chosen", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  const sendInput = vi.fn();
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput, close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.connect").click());
+    await act(async () => {
+      callbacks.onInputState(true);
+    });
+    const video = container.querySelector("video")!;
+    let box = { left: 0, top: 0, right: 200, bottom: 100, width: 200, height: 100 };
+    Object.defineProperties(video, {
+      videoWidth: { value: 100 },
+      videoHeight: { value: 100 },
+      setPointerCapture: { value: vi.fn() },
+      getBoundingClientRect: { value: () => box },
+    });
+    const target = (value: string) =>
+      container.querySelector<HTMLInputElement>(`input[name="remote-black-bar-target"][value="${value}"]`)!;
+    expect(target("center").checked).toBe(true);
+    await act(async () => target("nearest").click());
+    expect(JSON.parse(localStorage.getItem("primula.remote.settings")!).blackBarTarget).toBe("nearest");
+    const wheel = (x: number, y: number) =>
+      video.dispatchEvent(
+        new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: x, clientY: y, deltaY: 1 }),
+      );
+    await act(async () => {
+      pointer(video, "pointerdown", 1, 10, 30);
+      pointer(video, "pointerup", 1, 10, 30);
+      pointer(video, "pointerdown", 2, 190, 80);
+      pointer(video, "pointerup", 2, 190, 80);
+      wheel(10, 30);
+      box = { left: 0, top: 0, right: 100, bottom: 200, width: 100, height: 200 };
+      pointer(video, "pointerdown", 3, 20, 10);
+      pointer(video, "pointerup", 3, 20, 10);
+      pointer(video, "pointerdown", 4, 70, 190);
+      pointer(video, "pointerup", 4, 70, 190);
+      pointer(video, "pointerdown", 5, -1, 10);
+      pointer(video, "pointerup", 5, -1, 10);
+    });
+    expect(sendInput.mock.calls.map(([value]) => value)).toEqual([
+      { action: "click", x: 0, y: 0.3 },
+      { action: "click", x: 1, y: 0.8 },
+      { action: "scroll", x: 0, y: 0.3, delta: -120 },
+      { action: "click", x: 0.2, y: 0 },
+      { action: "click", x: 0.7, y: 1 },
+    ]);
+    const option = [...container.querySelectorAll("label")]
+      .find((label) => label.textContent === "remote.blackBarClick")!
+      .querySelector<HTMLInputElement>("input")!;
+    await act(async () => option.click());
+    expect(target("nearest").disabled).toBe(true);
   } finally {
     await act(async () => root.unmount());
     container.remove();

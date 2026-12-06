@@ -60,8 +60,10 @@ const editKeys: { key: RemoteEditKey; Icon: LucideIcon | null }[] = [
 ];
 type VideoInfo = { width: number; height: number; fps: number | null; fpsAvailable: boolean };
 type AutoDisplay = "none" | "expanded" | "fullscreen";
+type BlackBarTarget = "center" | "nearest";
 type RemoteSettings = {
   blackBarClick: boolean;
+  blackBarTarget: BlackBarTarget;
   mouseHover: boolean;
   reverseWheel: boolean;
   reverseSwipe: boolean;
@@ -74,8 +76,10 @@ type DisplaySettingKey = "autoDisplay" | "threeFingerDisplay" | "middleHoldDispl
 const SETTINGS_STORAGE_KEY = "primula.remote.settings";
 const THREE_FINGER_HOLD_MS = 500;
 const AUTO_DISPLAYS: readonly AutoDisplay[] = ["none", "expanded", "fullscreen"];
+const BLACK_BAR_TARGETS: readonly BlackBarTarget[] = ["center", "nearest"];
 const DEFAULT_SETTINGS: RemoteSettings = {
   blackBarClick: true,
+  blackBarTarget: "center",
   mouseHover: true,
   reverseWheel: false,
   reverseSwipe: false,
@@ -94,12 +98,15 @@ function loadSettings(): RemoteSettings {
     const value: unknown = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) ?? "null");
     if (value && typeof value === "object") {
       const stored = value as Record<string, unknown>;
-      const flag = (key: Exclude<keyof RemoteSettings, DisplaySettingKey>) =>
+      const flag = (key: Exclude<keyof RemoteSettings, DisplaySettingKey | "blackBarTarget">) =>
         typeof stored[key] === "boolean" ? stored[key] : DEFAULT_SETTINGS[key];
       const display = (key: DisplaySettingKey) =>
         AUTO_DISPLAYS.includes(stored[key] as AutoDisplay) ? (stored[key] as AutoDisplay) : DEFAULT_SETTINGS[key];
       return {
         blackBarClick: flag("blackBarClick"),
+        blackBarTarget: BLACK_BAR_TARGETS.includes(stored.blackBarTarget as BlackBarTarget)
+          ? (stored.blackBarTarget as BlackBarTarget)
+          : DEFAULT_SETTINGS.blackBarTarget,
         mouseHover: flag("mouseHover"),
         reverseWheel: flag("reverseWheel"),
         reverseSwipe: flag("reverseSwipe"),
@@ -137,7 +144,8 @@ function saveSettings(settings: RemoteSettings) {
   }
 }
 
-function videoPosition(
+// Maps a client point to coordinates relative to the shown image, which may fall outside 0 to 1 on a black bar.
+function imagePoint(
   video: HTMLVideoElement,
   clientX: number,
   clientY: number,
@@ -150,23 +158,34 @@ function videoPosition(
   const scale = Math.min(box.width / sourceWidth, box.height / sourceHeight);
   const width = sourceWidth * scale;
   const height = sourceHeight * scale;
-  const x = (clientX - box.left - (box.width - width) / 2) / width;
-  const y = (clientY - box.top - (box.height - height) / 2) / height;
-  return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : null;
+  return {
+    x: (clientX - box.left - (box.width - width) / 2) / width,
+    y: (clientY - box.top - (box.height - height) / 2) / height,
+  };
 }
 
-function withinVideoBox(video: HTMLVideoElement, clientX: number, clientY: number): boolean {
+function videoPosition(
+  video: HTMLVideoElement,
+  clientX: number,
+  clientY: number,
+  image?: HTMLImageElement | null,
+): Position | null {
+  const point = imagePoint(video, clientX, clientY, image);
+  return point && point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1 ? point : null;
+}
+
+function blackBarPosition(
+  video: HTMLVideoElement,
+  clientX: number,
+  clientY: number,
+  target: BlackBarTarget,
+  image?: HTMLImageElement | null,
+): Position | null {
   const box = video.getBoundingClientRect();
-  return (
-    box.width > 0 &&
-    box.height > 0 &&
-    video.videoWidth > 0 &&
-    video.videoHeight > 0 &&
-    clientX >= box.left &&
-    clientX <= box.right &&
-    clientY >= box.top &&
-    clientY <= box.bottom
-  );
+  const point = imagePoint(video, clientX, clientY, image);
+  if (!point || clientX < box.left || clientX > box.right || clientY < box.top || clientY > box.bottom) return null;
+  if (target === "center") return { x: 0.5, y: 0.5 };
+  return { x: Math.min(Math.max(point.x, 0), 1), y: Math.min(Math.max(point.y, 0), 1) };
 }
 
 async function post(path: string, body: object, signal?: AbortSignal): Promise<Response> {
@@ -254,6 +273,7 @@ export function RemoteApp() {
   const [statsError, setStatsError] = useState(false);
   const [initialSettings] = useState(loadSettings);
   const [blackBarClick, setBlackBarClick] = useState(initialSettings.blackBarClick);
+  const [blackBarTarget, setBlackBarTarget] = useState(initialSettings.blackBarTarget);
   const [mouseHover, setMouseHover] = useState(initialSettings.mouseHover);
   const [reverseWheel, setReverseWheel] = useState(initialSettings.reverseWheel);
   const [reverseSwipe, setReverseSwipe] = useState(initialSettings.reverseSwipe);
@@ -427,8 +447,8 @@ export function RemoteApp() {
   }, [disconnect]);
 
   useEffect(() => {
-    saveSettings({ blackBarClick, mouseHover, reverseWheel, reverseSwipe, ...displaySettings });
-  }, [blackBarClick, mouseHover, reverseWheel, reverseSwipe, displaySettings]);
+    saveSettings({ blackBarClick, blackBarTarget, mouseHover, reverseWheel, reverseSwipe, ...displaySettings });
+  }, [blackBarClick, blackBarTarget, mouseHover, reverseWheel, reverseSwipe, displaySettings]);
 
   const streamSwitched = useCallback(() => {
     streamRevision.current++;
@@ -688,20 +708,17 @@ export function RemoteApp() {
     const element = video.current;
     if (!element || !inputReady) return;
     const wheel = (event: WheelEvent) => {
+      const image = dialogState.current?.status === "image" ? dialogImage.current : null;
       const position =
-        videoPosition(
-          element,
-          event.clientX,
-          event.clientY,
-          dialogState.current?.status === "image" ? dialogImage.current : null,
-        ) ?? (blackBarClick && withinVideoBox(element, event.clientX, event.clientY) ? { x: 0.5, y: 0.5 } : null);
+        videoPosition(element, event.clientX, event.clientY, image) ??
+        (blackBarClick ? blackBarPosition(element, event.clientX, event.clientY, blackBarTarget, image) : null);
       if (!position || !event.deltaY) return;
       event.preventDefault();
       controls.current?.wheel(position, event.deltaY, reverseWheel);
     };
     element.addEventListener("wheel", wheel, { passive: false });
     return () => element.removeEventListener("wheel", wheel);
-  }, [registration, inputReady, blackBarClick, reverseWheel]);
+  }, [registration, inputReady, blackBarClick, blackBarTarget, reverseWheel]);
 
   const checkSession = useCallback(
     async (signal?: AbortSignal, background = false) => {
@@ -1378,12 +1395,8 @@ export function RemoteApp() {
   }, [showStreamStats, connected, screen, available]);
 
   function pointerInput(event: PointerEvent<HTMLVideoElement>): PointerInput {
-    const position = videoPosition(
-      event.currentTarget,
-      event.clientX,
-      event.clientY,
-      dialogState.current?.status === "image" ? dialogImage.current : null,
-    );
+    const image = dialogState.current?.status === "image" ? dialogImage.current : null;
+    const position = videoPosition(event.currentTarget, event.clientX, event.clientY, image);
     return {
       id: event.pointerId,
       kind: event.pointerType,
@@ -1391,7 +1404,10 @@ export function RemoteApp() {
       x: event.clientX,
       y: event.clientY,
       position,
-      blackBar: blackBarClick && !position && withinVideoBox(event.currentTarget, event.clientX, event.clientY),
+      blackBar:
+        blackBarClick && !position
+          ? blackBarPosition(event.currentTarget, event.clientX, event.clientY, blackBarTarget, image)
+          : null,
     };
   }
 
@@ -1613,6 +1629,7 @@ export function RemoteApp() {
 
   const settingsAreDefault =
     blackBarClick === DEFAULT_SETTINGS.blackBarClick &&
+    blackBarTarget === DEFAULT_SETTINGS.blackBarTarget &&
     mouseHover === DEFAULT_SETTINGS.mouseHover &&
     reverseWheel === DEFAULT_SETTINGS.reverseWheel &&
     reverseSwipe === DEFAULT_SETTINGS.reverseSwipe &&
@@ -1622,6 +1639,7 @@ export function RemoteApp() {
     // Changing where clicks land must not leave a press that began under the old settings.
     controls.current?.cancel();
     setBlackBarClick(DEFAULT_SETTINGS.blackBarClick);
+    setBlackBarTarget(DEFAULT_SETTINGS.blackBarTarget);
     setMouseHover(DEFAULT_SETTINGS.mouseHover);
     setReverseWheel(DEFAULT_SETTINGS.reverseWheel);
     setReverseSwipe(DEFAULT_SETTINGS.reverseSwipe);
@@ -1744,6 +1762,28 @@ export function RemoteApp() {
                 />
                 <span>{t("remote.blackBarClick")}</span>
               </label>
+              <div
+                className="remote-choice-group remote-black-bar-targets"
+                role="radiogroup"
+                aria-label={t("remote.blackBarTarget")}
+              >
+                {BLACK_BAR_TARGETS.map((target) => (
+                  <label key={target} className="remote-choice" aria-disabled={!blackBarClick || undefined}>
+                    <input
+                      type="radio"
+                      name="remote-black-bar-target"
+                      value={target}
+                      disabled={!blackBarClick}
+                      checked={blackBarTarget === target}
+                      onChange={() => {
+                        controls.current?.cancel();
+                        setBlackBarTarget(target);
+                      }}
+                    />
+                    <span>{t(`remote.blackBarTargets.${target}`)}</span>
+                  </label>
+                ))}
+              </div>
               <label className="remote-switch">
                 <input
                   type="checkbox"

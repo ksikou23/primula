@@ -253,6 +253,10 @@ button svg {
   gap: 0.25rem;
   max-width: 35rem;
 }
+/* Indents the black-bar targets under their switch, aligned with its label. */
+.remote-black-bar-targets {
+  padding-left: 3.25rem;
+}
 .remote-settings .remote-choice {
   display: flex;
   align-items: center;

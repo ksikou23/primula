@@ -144,7 +144,12 @@
     "restoreWindow": "Restore",
     "restoreWindowNeedsControl": "Control is required to restore it.",
     "restoreWindowError": "The game window could not be restored. Operate it on the PC.",
-    "blackBarClick": "Send touch and mouse input on the black bars to the center of the game",
+    "blackBarClick": "Send touch and mouse input on the black bars to the game",
+    "blackBarTarget": "Where black-bar input is sent",
+    "blackBarTargets": {
+      "center": "The center of the game",
+      "nearest": "The nearest edge of the game"
+    },
     "mouseHover": "Send cursor movement to the game when using a mouse",
     "reverseWheel": "Reverse mouse wheel scrolling",
     "reverseSwipe": "Reverse vertical swipe scrolling",

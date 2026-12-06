@@ -8,7 +8,8 @@ export type PointerInput = {
   x: number;
   y: number;
   position: Position | null;
-  blackBar?: boolean;
+  // Where a press outside the image but on a black bar is sent, when black-bar input is enabled.
+  blackBar?: Position | null;
 };
 
 type Gesture = {
@@ -74,14 +75,15 @@ export class RemoteInputController {
       }
       return;
     }
-    if (!event.position && !event.blackBar) return;
+    const position = event.position ?? event.blackBar;
+    if (!position) return;
     const gesture: Gesture = {
       id: event.id,
       kind: event.kind,
       x: event.x,
       y: event.y,
       lastY: event.y,
-      position: event.position ?? { x: 0.5, y: 0.5 },
+      position,
       moved: false,
       handled: false,
       pressed: false,
