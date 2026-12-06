@@ -294,10 +294,23 @@ pub(crate) struct RemoteSession {
     stream_process_id: Option<u32>,
 }
 
-type FocusWindow = fn(usize, u32) -> Result<(), String>;
+type FocusWindow =
+    fn(usize, u32, &mut dyn FnMut(usize) -> Result<(), String>) -> Result<(), String>;
 
-fn try_focus_stream_window(hwnd: usize, pid: u32, focus: FocusWindow) -> bool {
-    match focus(hwnd, pid) {
+fn foreground_command(hwnd: usize, pid: u32) -> serde_json::Value {
+    serde_json::json!({ "action": "foreground", "hwnd": hwnd, "pid": pid })
+}
+
+/// The remote process can bring the game to the foreground after Windows refuses this process.
+fn try_focus_stream_window(
+    hwnd: usize,
+    pid: u32,
+    focus: FocusWindow,
+    mut request: impl FnMut(serde_json::Value) -> Result<(), String>,
+) -> bool {
+    match focus(hwnd, pid, &mut |target| {
+        request(foreground_command(target, pid))
+    }) {
         Ok(()) => false,
         Err(error) => {
             eprintln!("Failed to bring remote game to the foreground: {error}");
@@ -761,7 +774,14 @@ impl RemoteSupervisor {
         )?;
         let mut focus_failed = false;
         if let Some((hwnd, pid, focus)) = initial_stream {
-            focus_failed = try_focus_stream_window(hwnd, pid, focus);
+            focus_failed = try_focus_stream_window(hwnd, pid, focus, |command| {
+                child
+                    .request::<Empty>(command)
+                    .map(|_| ())
+                    .map_err(|error| match error {
+                        RequestError::Remote(error) | RequestError::Transport(error) => error,
+                    })
+            });
             let result: Result<Empty, RequestError> = child.request(serde_json::json!({
                 "action": "start_stream", "hwnd": hwnd, "pid": pid
             }));
@@ -935,7 +955,9 @@ impl RemoteSupervisor {
         session.stream_error = status.error;
         session.termination_target = None;
         session.stream_process_id = None;
-        let focus_failed = try_focus_stream_window(hwnd, pid, focus);
+        let focus_failed = try_focus_stream_window(hwnd, pid, focus, |command| {
+            Self::request_locked::<Empty>(&mut process, command).map(|_| ())
+        });
         let ends_before = self.streaming.ends();
         let _: Empty = Self::request_locked(&mut process, command)?;
         let termination_target = capture_termination_target(
@@ -2116,7 +2138,7 @@ mod tests {
             "inactive"
         );
         supervisor
-            .start_stream_window(1, 2, "game-1", |_, _| Err("focus_error".into()))
+            .start_stream_window(1, 2, "game-1", |_, _, _| Err("focus_error".into()))
             .unwrap();
         let session = supervisor.status().unwrap().unwrap();
         assert_eq!(session.game_id.as_deref(), Some("game-1"));
@@ -2141,13 +2163,13 @@ mod tests {
             .start_stream(
                 serde_json::json!({ "action": "start_stream", "hwnd": 1, "pid": 2 }),
                 "game-1",
-                (1, 2, |_, _| Ok(())),
+                (1, 2, |_, _, _| Ok(())),
                 Some(instance),
             )
             .unwrap();
         assert!(
             supervisor
-                .start_stream_window(1, 2, "game-2", |_, _| Ok(()))
+                .start_stream_window(1, 2, "game-2", |_, _, _| Ok(()))
                 .is_err()
         );
         assert_eq!(
@@ -2166,7 +2188,7 @@ mod tests {
         assert_eq!(session.port, 1234);
         assert!(!session.focus_failed);
         supervisor
-            .start_stream_window(3, 4, "game-2", |_, _| Ok(()))
+            .start_stream_window(3, 4, "game-2", |_, _, _| Ok(()))
             .unwrap();
         let session = supervisor.status().unwrap().unwrap();
         assert_eq!(session.game_id.as_deref(), Some("game-2"));
@@ -2259,7 +2281,7 @@ mod tests {
         assert_eq!(supervisor.streaming_game(), None);
 
         supervisor
-            .start_stream_window(1, 2, "game-1", |_, _| Ok(()))
+            .start_stream_window(1, 2, "game-1", |_, _, _| Ok(()))
             .unwrap();
         assert_eq!(
             supervisor
@@ -2272,7 +2294,7 @@ mod tests {
         assert_eq!(supervisor.streaming_game(), None);
 
         supervisor
-            .start_stream_window(1, 2, "game-2", |_, _| Ok(()))
+            .start_stream_window(1, 2, "game-2", |_, _, _| Ok(()))
             .unwrap();
         assert_eq!(
             supervisor
@@ -2286,7 +2308,7 @@ mod tests {
         assert_eq!(supervisor.streaming_game(), None);
 
         supervisor
-            .start_stream_window(1, 2, "game-3", |_, _| Ok(()))
+            .start_stream_window(1, 2, "game-3", |_, _, _| Ok(()))
             .unwrap();
         supervisor.stop().unwrap();
         let deadline = Instant::now() + timeout;
@@ -2388,7 +2410,7 @@ mod tests {
                 timeout,
                 timeout,
                 Some((Some("game-1"), "https://example.ts.net")),
-                Some((123, 456, |hwnd, pid| {
+                Some((123, 456, |hwnd, pid, _| {
                     assert_eq!((hwnd, pid), (123, 456));
                     Err("focus_error".into())
                 })),
@@ -2605,7 +2627,7 @@ mod tests {
                 .start_stream(
                     serde_json::json!({ "action": "start_synthetic" }),
                     game_id,
-                    (1, 1, |_, _| Ok(())),
+                    (1, 1, |_, _, _| Ok(())),
                     None,
                 )
                 .unwrap();

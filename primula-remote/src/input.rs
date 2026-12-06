@@ -233,6 +233,53 @@ fn raise_foreground_window(hwnd: HWND, pid: u32) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn activate(
+    hwnd: HWND,
+    pid: u32,
+    validate: impl Fn() -> Result<(), Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    if unsafe { GetForegroundWindow() } != hwnd {
+        request_foreground(
+            || {
+                validate()?;
+                if unsafe { GetForegroundWindow() } == hwnd {
+                    return Ok(None);
+                }
+                if unsafe { SetForegroundWindow(hwnd) } == 0 {
+                    return Ok(Some("foreground_request_denied"));
+                }
+                let deadline = Instant::now() + Duration::from_millis(500);
+                loop {
+                    validate()?;
+                    if unsafe { GetForegroundWindow() } == hwnd {
+                        return Ok(None);
+                    }
+                    if Instant::now() >= deadline {
+                        return Ok(Some("foreground_activation_timeout"));
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+            },
+            || {
+                validate()?;
+                if unsafe { GetForegroundWindow() } == hwnd {
+                    return Ok(());
+                }
+                prime_foreground()
+            },
+        )?;
+    }
+    // The window becomes the foreground window before its thread raises it, so input sent right
+    // after activation could still hit a window that covered it.
+    raise_foreground_window(hwnd, pid)
+}
+
+/// Brings a game window to the foreground for the parent process, which Windows may refuse.
+pub(crate) fn activate_window(hwnd: usize, pid: u32) -> Result<(), Box<dyn Error>> {
+    enable_dpi_awareness()?;
+    activate(hwnd as HWND, pid, || validate_window(hwnd, pid))
+}
+
 fn request_foreground(
     mut request: impl FnMut() -> Result<Option<&'static str>, Box<dyn Error>>,
     prime: impl FnOnce() -> Result<(), Box<dyn Error>>,
@@ -398,40 +445,7 @@ impl MouseBackend for WindowBackend {
         let Source::Window(hwnd) = self.target else {
             return Ok(());
         };
-        let hwnd = hwnd as HWND;
-        if unsafe { GetForegroundWindow() } == hwnd {
-            return raise_foreground_window(hwnd, self.pid);
-        }
-        request_foreground(
-            || {
-                self.validate_target()?;
-                if unsafe { GetForegroundWindow() } == hwnd {
-                    return Ok(None);
-                }
-                if unsafe { SetForegroundWindow(hwnd) } == 0 {
-                    return Ok(Some("foreground_request_denied"));
-                }
-                let deadline = Instant::now() + Duration::from_millis(500);
-                loop {
-                    self.validate_target()?;
-                    if unsafe { GetForegroundWindow() } == hwnd {
-                        return Ok(None);
-                    }
-                    if Instant::now() >= deadline {
-                        return Ok(Some("foreground_activation_timeout"));
-                    }
-                    thread::sleep(Duration::from_millis(10));
-                }
-            },
-            || {
-                self.validate_target()?;
-                if unsafe { GetForegroundWindow() } == hwnd {
-                    return Ok(());
-                }
-                prime_foreground()
-            },
-        )?;
-        Ok(())
+        activate(hwnd as HWND, self.pid, || self.validate_target())
     }
 
     fn move_to(&self, x: f64, y: f64) -> Result<(), Box<dyn Error>> {

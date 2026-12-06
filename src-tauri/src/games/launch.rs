@@ -394,7 +394,13 @@ fn focus_window(hwnd: HWND) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn focus_remote_window(window_id: usize, pid: u32) -> Result<(), String> {
+/// `activate` asks the remote process to bring the given window to the foreground, which it can do
+/// after Windows refuses this process, such as when a game was launched with no user at the PC.
+pub(crate) fn focus_remote_window(
+    window_id: usize,
+    pid: u32,
+    activate: &mut dyn FnMut(usize) -> Result<(), String>,
+) -> Result<(), String> {
     let game = window_id as HWND;
     let mut actual_pid = 0;
     if unsafe { GetWindowThreadProcessId(game, &mut actual_pid) } == 0 || actual_pid != pid {
@@ -403,23 +409,37 @@ pub(crate) fn focus_remote_window(window_id: usize, pid: u32) -> Result<(), Stri
     // A Delphi modal form is owned by the application window that owns the game, not the game.
     let popup = unsafe { GetLastActivePopup(GetAncestor(game, GA_ROOTOWNER)) };
     let hwnd = remote_focus_target(game, popup, pid)?;
+    if focus_window(hwnd).is_ok() && wait_for_remote_focus(window_id, hwnd, pid)? {
+        return Ok(());
+    }
+    activate(hwnd as usize)?;
     focus_window(hwnd)?;
+    if wait_for_remote_focus(window_id, hwnd, pid)? {
+        Ok(())
+    } else {
+        Err("focus_error".to_owned())
+    }
+}
+
+/// Waits for a focused window to become the foreground window, returning false on timeout.
+fn wait_for_remote_focus(window_id: usize, hwnd: HWND, pid: u32) -> Result<bool, String> {
+    let mut actual_pid = 0;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
         if unsafe { GetWindowThreadProcessId(hwnd, &mut actual_pid) } == 0 || actual_pid != pid {
             return Err("focus_error".to_owned());
         }
-        if hwnd != game
+        if hwnd != window_id as HWND
             && capture_window(hwnd as usize, pid).map_err(|_| "focus_error".to_owned())?
                 != window_id
         {
             return Err("focus_error".to_owned());
         }
         if unsafe { GetForegroundWindow() } == hwnd && unsafe { IsIconic(hwnd) } == 0 {
-            return Ok(());
+            return Ok(true);
         }
         if std::time::Instant::now() >= deadline {
-            return Err("focus_error".to_owned());
+            return Ok(false);
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -716,7 +736,10 @@ mod tests {
 
     #[test]
     fn remote_focus_rejects_an_invalid_window() {
-        assert_eq!(focus_remote_window(0, 0), Err("focus_error".to_owned()));
+        assert_eq!(
+            focus_remote_window(0, 0, &mut |_| panic!("activated an invalid window")),
+            Err("focus_error".to_owned())
+        );
     }
 
     #[test]

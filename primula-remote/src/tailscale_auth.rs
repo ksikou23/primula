@@ -862,6 +862,10 @@ enum ParentCommand {
         confirmation: Option<String>,
     },
     StreamStatus {},
+    Foreground {
+        hwnd: usize,
+        pid: u32,
+    },
     ClientClaim {
         id: u64,
     },
@@ -920,6 +924,18 @@ fn read_parent(
                         }
                         let _ = state.revoked.send(id);
                         Ok(serde_json::json!({}))
+                    }
+                    ParentCommand::Foreground { hwnd, pid } => {
+                        #[cfg(windows)]
+                        {
+                            crate::input::activate_window(hwnd, pid)?;
+                            Ok(serde_json::json!({}))
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            let _ = (hwnd, pid);
+                            Err("Foreground activation is only supported on Windows".into())
+                        }
                     }
                     ParentCommand::ClientClaim { id } => {
                         let device_id = state.client_requests.claim(id, |device_id| {
