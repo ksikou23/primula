@@ -444,6 +444,7 @@ it("opens remote settings over the stream and keeps input settings on this devic
       reverseSwipe: true,
       autoDisplay: "none",
       threeFingerDisplay: "none",
+      middleHoldDisplay: "none",
     });
     await act(async () => button(container, "remote.closeSettings").click());
     expect(settings.hidden).toBe(true);
@@ -3747,6 +3748,72 @@ it("reports a rejected fullscreen request and supports middle-button hold to exi
     });
     expect(container.querySelector(".remote-display.expanded")).toBeNull();
     expect(container.querySelector("[inert]")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it.each([
+  [undefined, "video", 600, false],
+  ["expanded", "video", 599, false],
+  ["expanded", "video", 600, true],
+  ["expanded", "bar", 600, true],
+] as const)(
+  "opens the %s display on a middle-button hold on the %s for %sms (expands: %s)",
+  async (mode, place, duration, expands) => {
+    vi.useFakeTimers();
+    if (mode) localStorage.setItem("primula.remote.settings", JSON.stringify({ middleHoldDisplay: mode }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse(true)));
+    vi.stubGlobal("MediaStream", FakeMediaStream);
+    const sendInput = vi.fn();
+    mocks.connect.mockReturnValue({ sendInput, close: vi.fn() });
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<RemoteApp />));
+      await act(async () => button(container, "remote.openStream").click());
+      const video = container.querySelector("video")!;
+      Object.defineProperty(video, "setPointerCapture", { value: vi.fn() });
+      const target = place === "video" ? video : container.querySelector<HTMLElement>(".remote-stream-bar")!;
+      await act(async () => {
+        pointer(target, "pointerdown", 1, 50, 50, "mouse", 1, 4);
+        await vi.advanceTimersByTimeAsync(duration);
+        pointer(target, "pointerup", 1, 50, 50, "mouse", 1);
+        await vi.advanceTimersByTimeAsync(600);
+      });
+      expect(video.closest(".remote-display")?.classList.contains("expanded")).toBe(expands);
+      expect(sendInput).not.toHaveBeenCalled();
+      expect(container.textContent?.includes("remote.controlsGuide.displayEnterMiddle")).toBe(mode !== undefined);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  },
+);
+
+it("cancels a middle-button hold that moves before it opens the display", async () => {
+  vi.useFakeTimers();
+  localStorage.setItem("primula.remote.settings", JSON.stringify({ middleHoldDisplay: "expanded" }));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse(true)));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    const bar = container.querySelector<HTMLElement>(".remote-stream-bar")!;
+    await act(async () => {
+      pointer(bar, "pointerdown", 1, 50, 50, "mouse", 1, 4);
+      pointer(bar, "pointermove", 1, 70, 50, "mouse", -1, 4);
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(container.querySelector(".remote-display.expanded")).toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();

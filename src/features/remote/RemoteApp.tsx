@@ -67,7 +67,9 @@ type RemoteSettings = {
   reverseSwipe: boolean;
   autoDisplay: AutoDisplay;
   threeFingerDisplay: AutoDisplay;
+  middleHoldDisplay: AutoDisplay;
 };
+type DisplaySettingKey = "autoDisplay" | "threeFingerDisplay" | "middleHoldDisplay";
 
 const SETTINGS_STORAGE_KEY = "primula.remote.settings";
 const THREE_FINGER_HOLD_MS = 500;
@@ -79,16 +81,22 @@ const DEFAULT_SETTINGS: RemoteSettings = {
   reverseSwipe: false,
   autoDisplay: "none",
   threeFingerDisplay: "none",
+  middleHoldDisplay: "none",
 };
+const DISPLAY_SETTINGS: readonly DisplaySettingKey[] = ["autoDisplay", "threeFingerDisplay", "middleHoldDisplay"];
+
+function kebab(value: string): string {
+  return value.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+}
 
 function loadSettings(): RemoteSettings {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) ?? "null");
     if (value && typeof value === "object") {
       const stored = value as Record<string, unknown>;
-      const flag = (key: Exclude<keyof RemoteSettings, "autoDisplay" | "threeFingerDisplay">) =>
+      const flag = (key: Exclude<keyof RemoteSettings, DisplaySettingKey>) =>
         typeof stored[key] === "boolean" ? stored[key] : DEFAULT_SETTINGS[key];
-      const display = (key: "autoDisplay" | "threeFingerDisplay") =>
+      const display = (key: DisplaySettingKey) =>
         AUTO_DISPLAYS.includes(stored[key] as AutoDisplay) ? (stored[key] as AutoDisplay) : DEFAULT_SETTINGS[key];
       return {
         blackBarClick: flag("blackBarClick"),
@@ -97,6 +105,7 @@ function loadSettings(): RemoteSettings {
         reverseSwipe: flag("reverseSwipe"),
         autoDisplay: display("autoDisplay"),
         threeFingerDisplay: display("threeFingerDisplay"),
+        middleHoldDisplay: display("middleHoldDisplay"),
       };
     }
   } catch (reason) {
@@ -250,14 +259,15 @@ export function RemoteApp() {
   const [reverseSwipe, setReverseSwipe] = useState(initialSettings.reverseSwipe);
   const [canFullscreen] = useState(fullscreenSupported);
   const [appleMobile] = useState(isAppleMobile);
-  const [autoDisplay, setAutoDisplay] = useState<AutoDisplay>(() =>
-    initialSettings.autoDisplay === "fullscreen" && !canFullscreen ? "expanded" : initialSettings.autoDisplay,
-  );
-  const [threeFingerDisplay, setThreeFingerDisplay] = useState<AutoDisplay>(() =>
-    initialSettings.threeFingerDisplay === "fullscreen" && !canFullscreen
-      ? "expanded"
-      : initialSettings.threeFingerDisplay,
-  );
+  const [displaySettings, setDisplaySettings] = useState<Record<DisplaySettingKey, AutoDisplay>>(() => {
+    const supported = (mode: AutoDisplay) => (mode === "fullscreen" && !canFullscreen ? "expanded" : mode);
+    return {
+      autoDisplay: supported(initialSettings.autoDisplay),
+      threeFingerDisplay: supported(initialSettings.threeFingerDisplay),
+      middleHoldDisplay: supported(initialSettings.middleHoldDisplay),
+    };
+  });
+  const { autoDisplay, threeFingerDisplay, middleHoldDisplay } = displaySettings;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gameExitTarget, setGameExitTarget] = useState<{ targetId: string; title: string | null } | null>(null);
   const [textInputOpen, setTextInputOpen] = useState(false);
@@ -309,6 +319,12 @@ export function RemoteApp() {
   const suppressTouches = useRef(false);
   const pageTouches = useRef(new Set<number>());
   const threeFingerAction = useRef<(run: boolean) => boolean>(() => false);
+  const openDisplayByMiddleHold = useRef<() => void>(() => {});
+  const displayModeRef = useRef(displayMode);
+  displayModeRef.current = displayMode;
+  const latestDisplaySettings = useRef(displaySettings);
+  latestDisplaySettings.current = displaySettings;
+  const pageMiddlePress = useRef<{ id: number; x: number; y: number; timer: number } | null>(null);
   const threeFingerGesture = useRef<{ fingers: number; ended: boolean; timer: number } | null>(null);
   const middlePress = useRef<{ id: number; x: number; y: number; timer: number } | null>(null);
   if (!controls.current) controls.current = new RemoteInputController((input) => sendInput.current(input));
@@ -409,8 +425,8 @@ export function RemoteApp() {
   }, [disconnect]);
 
   useEffect(() => {
-    saveSettings({ blackBarClick, mouseHover, reverseWheel, reverseSwipe, autoDisplay, threeFingerDisplay });
-  }, [blackBarClick, mouseHover, reverseWheel, reverseSwipe, autoDisplay, threeFingerDisplay]);
+    saveSettings({ blackBarClick, mouseHover, reverseWheel, reverseSwipe, ...displaySettings });
+  }, [blackBarClick, mouseHover, reverseWheel, reverseSwipe, displaySettings]);
 
   const streamSwitched = useCallback(() => {
     streamRevision.current++;
@@ -1456,6 +1472,17 @@ export function RemoteApp() {
     }
   }
 
+  // Returns whether a gesture set to the mode can open a display now; with run, also opens it.
+  function openGestureDisplay(mode: AutoDisplay, run: boolean) {
+    if (screen !== "stream" || settingsOpen || mode === "none" || !available || (!connecting && !connected))
+      return false;
+    if (!run) return true;
+    // The touch or press is still a user activation here, so the fullscreen request is allowed.
+    if (mode === "fullscreen") void fullscreenDisplay(true);
+    else expandDisplay();
+    return true;
+  }
+
   // Returns whether a three-finger gesture applies now; with run, also exits the expanded view or fullscreen, or in the
   // normal view switches to the display the setting chooses.
   threeFingerAction.current = (run) => {
@@ -1463,24 +1490,36 @@ export function RemoteApp() {
       if (run) void exitDisplay();
       return true;
     }
-    if (
-      screen !== "stream" ||
-      settingsOpen ||
-      threeFingerDisplay === "none" ||
-      !available ||
-      (!connecting && !connected)
-    )
-      return false;
-    if (!run) return true;
-    // The release is still a user activation here, so the fullscreen request is allowed.
-    if (threeFingerDisplay === "fullscreen") void fullscreenDisplay(true);
-    else expandDisplay();
-    return true;
+    return openGestureDisplay(threeFingerDisplay, run);
+  };
+  openDisplayByMiddleHold.current = () => {
+    if (displayMode === "normal") openGestureDisplay(middleHoldDisplay, true);
   };
 
   useEffect(() => {
     // Capture phase runs before the video's handler, so the third touch on the video is suppressed instead of sent.
+    const clearPageMiddlePress = () => {
+      if (pageMiddlePress.current) window.clearTimeout(pageMiddlePress.current.timer);
+      pageMiddlePress.current = null;
+    };
     const down = (event: globalThis.PointerEvent) => {
+      if (event.pointerType === "mouse" && event.button === 1) {
+        clearPageMiddlePress();
+        // In the expanded view or fullscreen the video's own long press exits instead.
+        if (displayModeRef.current !== "normal" || latestDisplaySettings.current.middleHoldDisplay === "none") return;
+        event.preventDefault();
+        const { pointerId, clientX, clientY } = event;
+        pageMiddlePress.current = {
+          id: pointerId,
+          x: clientX,
+          y: clientY,
+          timer: window.setTimeout(() => {
+            pageMiddlePress.current = null;
+            openDisplayByMiddleHold.current();
+          }, 600),
+        };
+        return;
+      }
       if (event.pointerType !== "touch") return;
       pageTouches.current.add(event.pointerId);
       const gesture = threeFingerGesture.current;
@@ -1505,8 +1544,17 @@ export function RemoteApp() {
         controls.current?.cancel();
       }
     };
+    const move = (event: globalThis.PointerEvent) => {
+      const middle = pageMiddlePress.current;
+      if (
+        middle?.id === event.pointerId &&
+        ((event.buttons & 4) === 0 || Math.hypot(event.clientX - middle.x, event.clientY - middle.y) > 10)
+      )
+        clearPageMiddlePress();
+    };
     // Bubble phase runs after the video's handler, so its last release still sees the suppression.
     const up = (event: globalThis.PointerEvent) => {
+      if (pageMiddlePress.current?.id === event.pointerId) clearPageMiddlePress();
       if (event.pointerType !== "touch") return;
       pageTouches.current.delete(event.pointerId);
       const gesture = threeFingerGesture.current;
@@ -1521,9 +1569,14 @@ export function RemoteApp() {
       if (gesture.fingers === 3 && !gesture.ended) threeFingerAction.current(true);
     };
     window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointermove", move, true);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
+    window.addEventListener("blur", clearPageMiddlePress);
     return () => {
+      clearPageMiddlePress();
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("blur", clearPageMiddlePress);
       if (threeFingerGesture.current) window.clearTimeout(threeFingerGesture.current.timer);
       window.removeEventListener("pointerdown", down, true);
       window.removeEventListener("pointerup", up);
@@ -1682,47 +1735,34 @@ export function RemoteApp() {
                 />
                 <span>{t("remote.reverseSwipe")}</span>
               </label>
-              <h3 id="remote-auto-display-title">{t("remote.autoDisplay")}</h3>
-              <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-auto-display-title">
-                {AUTO_DISPLAYS.map((mode) => {
-                  const disabled = mode === "fullscreen" && !canFullscreen;
-                  return (
-                    <label key={mode} className="remote-choice" aria-disabled={disabled || undefined}>
-                      <input
-                        type="radio"
-                        name="remote-auto-display"
-                        value={mode}
-                        disabled={disabled}
-                        checked={autoDisplay === mode}
-                        onChange={() => setAutoDisplay(mode)}
-                      />
-                      <span>{t(`remote.autoDisplayModes.${mode}`)}</span>
-                    </label>
-                  );
-                })}
-              </div>
-              <h3 id="remote-three-finger-display-title">{t("remote.threeFingerDisplay")}</h3>
-              <div
-                className="remote-choice-group"
-                role="radiogroup"
-                aria-labelledby="remote-three-finger-display-title"
-              >
-                {AUTO_DISPLAYS.map((mode) => {
-                  const disabled = mode === "fullscreen" && !canFullscreen;
-                  return (
-                    <label key={mode} className="remote-choice" aria-disabled={disabled || undefined}>
-                      <input
-                        type="radio"
-                        name="remote-three-finger-display"
-                        value={mode}
-                        disabled={disabled}
-                        checked={threeFingerDisplay === mode}
-                        onChange={() => setThreeFingerDisplay(mode)}
-                      />
-                      <span>{t(`remote.autoDisplayModes.${mode}`)}</span>
-                    </label>
-                  );
-                })}
+              <div className="remote-display-settings">
+                {DISPLAY_SETTINGS.map((key) => (
+                  <div key={key}>
+                    <h3 id={`remote-${kebab(key)}-title`}>{t(`remote.${key}`)}</h3>
+                    <div
+                      className="remote-choice-group"
+                      role="radiogroup"
+                      aria-labelledby={`remote-${kebab(key)}-title`}
+                    >
+                      {AUTO_DISPLAYS.map((mode) => {
+                        const disabled = mode === "fullscreen" && !canFullscreen;
+                        return (
+                          <label key={mode} className="remote-choice" aria-disabled={disabled || undefined}>
+                            <input
+                              type="radio"
+                              name={`remote-${kebab(key)}`}
+                              value={mode}
+                              disabled={disabled}
+                              checked={displaySettings[key] === mode}
+                              onChange={() => setDisplaySettings((current) => ({ ...current, [key]: mode }))}
+                            />
+                            <span>{t(`remote.autoDisplayModes.${mode}`)}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </div>
               {!canFullscreen && <p className="remote-settings-note">{t("remote.fullscreenNotSupported")}</p>}
             </section>
@@ -1953,6 +1993,7 @@ export function RemoteApp() {
                   <h3>{t("remote.controlsGuide.displayTitle")}</h3>
                   <ul>
                     {threeFingerDisplay !== "none" && <li>{t("remote.controlsGuide.displayEnter")}</li>}
+                    {middleHoldDisplay !== "none" && <li>{t("remote.controlsGuide.displayEnterMiddle")}</li>}
                     <li>{t("remote.controlsGuide.displayExit")}</li>
                     <li>{t("remote.controlsGuide.displayCaution")}</li>
                     {appleMobile && <li>{t("remote.controlsGuide.fullscreenUnsupported")}</li>}

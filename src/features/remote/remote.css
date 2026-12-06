@@ -241,6 +241,13 @@ button svg {
 .remote-settings .remote-switch input {
   flex: none;
 }
+/* The display settings sit side by side when the screen is wide enough for them. */
+.remote-display-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  column-gap: 2rem;
+  max-width: 60rem;
+}
 .remote-choice-group {
   display: grid;
   gap: 0.25rem;

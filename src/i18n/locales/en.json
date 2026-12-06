@@ -21,6 +21,7 @@
       "fullscreen": "Fullscreen (Fullscreen API)"
     },
     "threeFingerDisplay": "Display opened by a three-finger tap",
+    "middleHoldDisplay": "Display opened by holding the middle mouse button",
     "fullscreenNotSupported": "Fullscreen is not available in this device's browser.",
     "connect": "Connect",
     "disconnect": "Disconnect",
@@ -110,6 +111,7 @@
       "textPurpose": "This is intended for simple fields such as entering a character name. It is not suited for playing games that rely on keyboard controls. Some games may not accept this input.",
       "displayTitle": "Expanded view and fullscreen",
       "displayEnter": "Tap or briefly hold anywhere on the stream screen with three fingers to switch to the view chosen in Remote settings.",
+      "displayEnterMiddle": "Hold the middle mouse button anywhere on the stream screen to switch to the view chosen in Remote settings.",
       "displayExit": "Tap or briefly hold with three fingers, press Escape, or hold the middle mouse button to return to the normal view.",
       "displayCaution": "A three-finger touch may briefly click the game.",
       "fullscreenUnsupported": "This browser does not support fullscreen on this device, so the Fullscreen button is unavailable. Use Expand instead."
