@@ -12,8 +12,11 @@ import type { InitialGameDetails } from "../games/GameDetailFeature";
 import { formatPlaytime, type PlaytimeStatus } from "../playtime/playtime";
 
 const displayRefreshInterval = 1000;
-/** Short enough to show background muting and its fade soon after they start. */
-const audioRefreshInterval = 1000;
+/**
+ * Volumes rarely change outside Primula, and then mostly while another window is in front, so the audio is read
+ * again whenever Primula's window regains focus and only occasionally otherwise.
+ */
+const audioRefreshInterval = 5000;
 
 export function RunningGames({
   onOpenGame,
@@ -75,11 +78,16 @@ export function RunningGames({
     function onVisibilityChange() {
       if (document.visibilityState === "visible") void load();
     }
+    function onFocus() {
+      void load();
+    }
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", onFocus);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", onFocus);
     };
   }, [audioGameKey]);
 
