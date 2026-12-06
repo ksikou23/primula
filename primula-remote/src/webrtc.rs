@@ -363,6 +363,8 @@ struct Stream {
     capture_progress: Option<Arc<Mutex<CaptureProgress>>>,
     unavailable_since: Option<Instant>,
     video_suspended: bool,
+    #[cfg(windows)]
+    placement: crate::window_placement::WindowPlacement,
     stopped: bool,
 }
 
@@ -389,6 +391,9 @@ impl Stream {
         };
         if let capture::CaptureSource::Window { hwnd, pid } = source {
             capture::validate_window(hwnd, pid)?;
+            // Window placement is compared with display bounds in physical pixels.
+            #[cfg(windows)]
+            crate::input::enable_dpi_awareness()?;
         }
         gst::init()?;
         // The signaller logs request headers at high GStreamer debug levels.
@@ -516,6 +521,8 @@ impl Stream {
             capture_progress,
             unavailable_since: None,
             video_suspended: false,
+            #[cfg(windows)]
+            placement: Default::default(),
             stopped: false,
         })
     }
@@ -606,6 +613,12 @@ impl Stream {
             self.unavailable_since = None;
             #[cfg(windows)]
             self.suspend_video_while_minimized(hwnd)?;
+            #[cfg(windows)]
+            if !self.video_suspended
+                && let Err(error) = self.placement.keep_on_screen(hwnd)
+            {
+                eprintln!("{error}");
+            }
         }
         if self.video_suspended {
             // No frames arrive while suspended, so a pending resize must not trigger recovery.

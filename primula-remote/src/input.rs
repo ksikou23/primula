@@ -755,7 +755,7 @@ fn handle_message<B: MouseBackend>(
 
 pub(crate) struct WindowController(Controller<WindowBackend>);
 
-fn enable_dpi_awareness() -> Result<(), String> {
+pub(crate) fn enable_dpi_awareness() -> Result<(), String> {
     static RESULT: OnceLock<Result<(), String>> = OnceLock::new();
     RESULT
         .get_or_init(|| {

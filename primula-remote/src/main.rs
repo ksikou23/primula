@@ -14,6 +14,8 @@ mod signalling;
 mod signalling_proxy;
 mod tailscale;
 mod webrtc;
+#[cfg(windows)]
+mod window_placement;
 
 use gstreamer as gst;
 use serde::Serialize;
