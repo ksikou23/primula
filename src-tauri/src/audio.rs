@@ -41,8 +41,11 @@ pub(crate) use output_policy::OutputDevice;
 pub(crate) use stream_volume::{StreamVolume, VolumeChange};
 
 const STREAM_VOLUME_TIMEOUT: Duration = Duration::from_secs(5);
+/// The step of a fade, and of keeping a remote stream's dedicated output muted.
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
 const SESSION_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
+/// The step while nothing fades; a change of the foreground window wakes the monitor at once.
+const IDLE_POLL_INTERVAL: Duration = SESSION_REFRESH_INTERVAL;
 const CONFIG_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const CLEANUP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const FADE_DURATION: Duration = Duration::from_secs(1);
@@ -54,6 +57,8 @@ const PRIMULA_AUDIO_EVENT_CONTEXT: GUID = GUID::from_u128(0x9b86a95c_0c8e_4d75_9
 
 enum AudioCommand {
     PrepareShutdown(mpsc::Sender<Result<(), String>>),
+    /// The foreground window changed, so background muting is updated without waiting for the step.
+    ForegroundChanged,
     Resume,
     Finish,
     AcknowledgeReview {
@@ -113,6 +118,14 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         Ok(Ok(())) => {}
         Ok(Err(error)) => eprintln!("Background audio monitoring is unavailable: {error}"),
         Err(error) => eprintln!("Timed out while starting background audio monitoring: {error}"),
+    }
+    // Lets the monitor step slowly while nothing fades, yet follow focus changes immediately.
+    if let Some(foreground) = app.try_state::<crate::foreground::ForegroundMonitor>() {
+        let sender = monitor.sender.clone();
+        foreground.set_change_listener(move || {
+            // Fails only after the monitor stopped, when there is nothing to update.
+            let _ = sender.send(AudioCommand::ForegroundChanged);
+        });
     }
     app.manage(monitor);
     Ok(())
@@ -320,8 +333,15 @@ fn run_worker(
     }
 
     let mut shutdown_prepared = false;
+    let mut next_step = Instant::now();
     loop {
-        let command = receiver.recv_timeout(POLL_INTERVAL);
+        // Nothing steps while shutdown is prepared, so the wait must not depend on the next step.
+        let wait = if shutdown_prepared {
+            POLL_INTERVAL
+        } else {
+            next_step.saturating_duration_since(Instant::now())
+        };
+        let command = receiver.recv_timeout(wait);
         // Read after waiting, so an unmute the user makes meanwhile is not taken for one made by this step.
         let device = isolation.isolation.watch_device(&mut isolation.errors);
         match command {
@@ -335,6 +355,7 @@ fn run_worker(
                 }
             }
             Ok(AudioCommand::Resume) => shutdown_prepared = false,
+            Ok(AudioCommand::ForegroundChanged) => next_step = Instant::now(),
             Ok(AudioCommand::Finish) => {
                 isolation.stop(&mut engine);
                 break;
@@ -419,16 +440,6 @@ fn run_worker(
                     eprintln!("Failed to report output devices: {error:?}");
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) if !shutdown_prepared => {
-                isolation.tick(&mut engine);
-                engine.tick();
-                stream_mute.tick(
-                    stream(),
-                    Instant::now(),
-                    &|process_id| engine.controls_process(process_id),
-                    &mut isolation.errors,
-                );
-            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 isolation.stop(&mut engine);
@@ -438,6 +449,22 @@ fn run_worker(
                 engine.report_notices();
                 break;
             }
+        }
+        if !shutdown_prepared && Instant::now() >= next_step {
+            isolation.tick(&mut engine);
+            engine.tick();
+            stream_mute.tick(
+                stream(),
+                Instant::now(),
+                &|process_id| engine.controls_process(process_id),
+                &mut isolation.errors,
+            );
+            let interval = if engine.fading() || isolation.isolation.active_process().is_some() {
+                POLL_INTERVAL
+            } else {
+                IDLE_POLL_INTERVAL
+            };
+            next_step = Instant::now() + interval;
         }
         isolation
             .isolation
@@ -1740,6 +1767,16 @@ impl AudioEngine {
             reported_phases: HashMap::new(),
             errors,
         }
+    }
+
+    /// Whether a session is fading, which needs the short step to change its volume smoothly.
+    fn fading(&self) -> bool {
+        self.sessions.values().any(|session| {
+            matches!(
+                session.phase,
+                Phase::FadingOut { .. } | Phase::FadingIn { .. }
+            ) || (session.restore_failed && session.controlled())
+        })
     }
 
     /// Notifies the app once when any session changed its background muting phase, which happens

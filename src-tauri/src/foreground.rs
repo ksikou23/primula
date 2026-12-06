@@ -57,9 +57,13 @@ struct Activation {
     process: u32,
 }
 
+/// Called on the hook thread whenever the foreground window changes, including to Primula itself.
+type ChangeListener = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
+
 struct CallbackContext {
     sender: mpsc::Sender<Activation>,
     failed: Arc<AtomicBool>,
+    listener: ChangeListener,
 }
 
 thread_local! {
@@ -70,6 +74,14 @@ fn send_foreground(window: HWND) {
     if window.is_null() {
         return;
     }
+    CALLBACK.with(|callback| {
+        if let Some(context) = callback.borrow().as_ref()
+            && let Ok(listener) = context.listener.lock()
+            && let Some(listener) = listener.as_ref()
+        {
+            listener();
+        }
+    });
     let mut process = 0;
     if unsafe { GetWindowThreadProcessId(window, &mut process) } == 0 || process == 0 {
         eprintln!("Failed to identify activated window process");
@@ -116,12 +128,14 @@ fn valid_window(window: usize, process: u32) -> bool {
 fn run_hook(
     sender: mpsc::Sender<Activation>,
     failed: Arc<AtomicBool>,
+    listener: ChangeListener,
     ready: mpsc::SyncSender<Result<u32, String>>,
 ) {
     CALLBACK.with(|callback| {
         *callback.borrow_mut() = Some(CallbackContext {
             sender,
             failed: Arc::clone(&failed),
+            listener,
         });
     });
     let mut message: MSG = unsafe { std::mem::zeroed() };
@@ -223,6 +237,7 @@ struct HookWorker {
 pub(crate) struct ForegroundMonitor {
     history: Arc<Mutex<History>>,
     failed: Arc<AtomicBool>,
+    listener: ChangeListener,
     worker: Option<HookWorker>,
 }
 
@@ -230,7 +245,12 @@ impl ForegroundMonitor {
     fn start() -> Self {
         let history = Arc::new(Mutex::new(History::default()));
         let failed = Arc::new(AtomicBool::new(false));
-        let result = Self::start_worker(Arc::clone(&history), Arc::clone(&failed));
+        let listener: ChangeListener = Arc::default();
+        let result = Self::start_worker(
+            Arc::clone(&history),
+            Arc::clone(&failed),
+            Arc::clone(&listener),
+        );
         let worker = match result {
             Ok(worker) => Some(worker),
             Err(error) => {
@@ -242,6 +262,7 @@ impl ForegroundMonitor {
         Self {
             history,
             failed,
+            listener,
             worker,
         }
     }
@@ -249,6 +270,7 @@ impl ForegroundMonitor {
     fn start_worker(
         history: Arc<Mutex<History>>,
         failed: Arc<AtomicBool>,
+        listener: ChangeListener,
     ) -> Result<HookWorker, String> {
         let (sender, receiver) = mpsc::channel::<Activation>();
         let recorder_failed = Arc::clone(&failed);
@@ -260,7 +282,7 @@ impl ForegroundMonitor {
         let hook_failed = Arc::clone(&failed);
         let thread = match std::thread::Builder::new()
             .name("foreground-hook".to_owned())
-            .spawn(move || run_hook(sender, hook_failed, ready))
+            .spawn(move || run_hook(sender, hook_failed, listener, ready))
         {
             Ok(thread) => thread,
             Err(error) => {
@@ -298,6 +320,15 @@ impl ForegroundMonitor {
                 .worker
                 .as_ref()
                 .is_some_and(|worker| worker.thread.is_finished() || worker.recorder.is_finished())
+    }
+
+    /// Sets what to call whenever the foreground window changes; it runs on the hook thread, so it
+    /// must return quickly.
+    pub(crate) fn set_change_listener(&self, listener: impl Fn() + Send + 'static) {
+        match self.listener.lock() {
+            Ok(mut current) => *current = Some(Box::new(listener)),
+            Err(error) => eprintln!("Failed to set foreground change listener: {error}"),
+        }
     }
 
     pub(crate) fn rank_windows(&self, windows: &mut [WindowInfo]) -> Result<(), String> {
