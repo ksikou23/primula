@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
+import { watchBackendChanges } from "@/lib/backendChanges";
 import { refreshSandboxieSettings, useSettingsSnapshot } from "@/settings";
 
 type Notice = {
@@ -33,10 +34,7 @@ export function SandboxieNotifications() {
   useEffect(() => {
     if (!sandboxie?.enabled) return;
     let active = true;
-    let loading = false;
     async function load() {
-      if (loading) return;
-      loading = true;
       try {
         const snapshot = await invoke<{ notices: Notice[]; failed: boolean; unavailable: boolean }>(
           "get_sandboxie_notices",
@@ -47,18 +45,17 @@ export function SandboxieNotifications() {
           setUnavailable(snapshot.unavailable);
           if (snapshot.unavailable) setSelected(null);
         }
+        return true;
       } catch (error) {
         console.error("Failed to load Sandboxie notices:", error);
         if (active) setFailed(true);
-      } finally {
-        loading = false;
+        return false;
       }
     }
-    void load();
-    const timer = window.setInterval(() => void load(), 5000);
+    const stop = watchBackendChanges("sandboxie-notices-changed", load, 5000);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      stop();
     };
   }, [sandboxie?.enabled]);
 

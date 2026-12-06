@@ -1,7 +1,10 @@
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
+
+/// Sent whenever the audio notices or the failed shutdown change, so the app reads them only then.
+const AUDIO_NOTICES_CHANGED_EVENT: &str = "audio-notices-changed";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,9 +38,18 @@ struct NoticeState {
 }
 
 #[derive(Default)]
-pub(crate) struct AudioNotices(Mutex<NoticeState>);
+pub(crate) struct AudioNotices(Mutex<NoticeState>, OnceLock<tauri::AppHandle>);
 
 impl AudioNotices {
+    /// Tells the app that the notices changed; called after the state is unlocked.
+    fn changed(&self) {
+        if let Some(app) = self.1.get()
+            && let Err(error) = app.emit(AUDIO_NOTICES_CHANGED_EVENT, ())
+        {
+            eprintln!("Failed to notify audio notice changes: {error}");
+        }
+    }
+
     #[cfg(target_os = "windows")]
     pub(crate) fn report_collision(&self, executable_path: &str) -> Result<(), String> {
         self.report(executable_path, None, None, AudioNoticeKind::Collision)
@@ -65,12 +77,7 @@ impl AudioNotices {
 
     #[cfg(target_os = "windows")]
     pub(crate) fn clear_information_failure(&self) -> Result<(), String> {
-        self.0
-            .lock()
-            .map_err(|error| error.to_string())?
-            .notices
-            .retain(|notice| notice.kind != AudioNoticeKind::InformationFailure);
-        Ok(())
+        self.retain(|notice| notice.kind != AudioNoticeKind::InformationFailure)
     }
 
     #[cfg(target_os = "windows")]
@@ -96,12 +103,19 @@ impl AudioNotices {
         title: &str,
     ) -> Result<(), String> {
         let mut state = self.0.lock().map_err(|error| error.to_string())?;
+        let mut changed = false;
         if let Some(notice) = state.notices.iter_mut().find(|notice| {
             notice.kind == AudioNoticeKind::ManualReview
                 && notice.executable_path == executable_path
                 && notice.session_identifier.as_deref() == Some(session_identifier)
-        }) {
+        }) && notice.executable_name != title
+        {
             notice.executable_name = title.to_owned();
+            changed = true;
+        }
+        drop(state);
+        if changed {
+            self.changed();
         }
         Ok(())
     }
@@ -112,16 +126,11 @@ impl AudioNotices {
         executable_path: &str,
         session_identifier: &str,
     ) -> Result<(), String> {
-        self.0
-            .lock()
-            .map_err(|error| error.to_string())?
-            .notices
-            .retain(|notice| {
-                notice.kind != AudioNoticeKind::ManualReview
-                    || notice.executable_path != executable_path
-                    || notice.session_identifier.as_deref() != Some(session_identifier)
-            });
-        Ok(())
+        self.retain(|notice| {
+            notice.kind != AudioNoticeKind::ManualReview
+                || notice.executable_path != executable_path
+                || notice.session_identifier.as_deref() != Some(session_identifier)
+        })
     }
 
     #[cfg(target_os = "windows")]
@@ -140,11 +149,12 @@ impl AudioNotices {
                 .unwrap_or(executable_path)
         });
         let mut state = self.0.lock().map_err(|error| error.to_string())?;
-        if !state.notices.iter().any(|notice| {
+        let added = !state.notices.iter().any(|notice| {
             notice.executable_path == executable_path
                 && notice.session_identifier.as_deref() == session_identifier
                 && notice.kind == kind
-        }) {
+        });
+        if added {
             state.next_id += 1;
             let id = state.next_id;
             state.notices.push(AudioNotice {
@@ -154,6 +164,23 @@ impl AudioNotices {
                 executable_path: executable_path.to_owned(),
                 session_identifier: session_identifier.map(str::to_owned),
             });
+        }
+        drop(state);
+        if added {
+            self.changed();
+        }
+        Ok(())
+    }
+
+    /// Keeps the notices `keep` accepts, and tells the app when any was removed.
+    fn retain(&self, keep: impl FnMut(&AudioNotice) -> bool) -> Result<(), String> {
+        let mut state = self.0.lock().map_err(|error| error.to_string())?;
+        let count = state.notices.len();
+        state.notices.retain(keep);
+        let changed = state.notices.len() != count;
+        drop(state);
+        if changed {
+            self.changed();
         }
         Ok(())
     }
@@ -179,17 +206,14 @@ impl AudioNotices {
     }
 
     fn dismiss(&self, id: u64) -> Result<(), String> {
-        self.0
-            .lock()
-            .map_err(|error| error.to_string())?
-            .notices
-            .retain(|notice| notice.id != id);
-        Ok(())
+        self.retain(|notice| notice.id != id)
     }
 }
 
 pub(crate) fn setup(app: &mut tauri::App) {
-    app.manage(AudioNotices::default());
+    let notices = AudioNotices::default();
+    let _ = notices.1.set(app.handle().clone());
+    app.manage(notices);
 }
 
 #[tauri::command]
@@ -256,10 +280,12 @@ pub(crate) fn get_audio_shutdown_status(
 }
 
 pub(crate) fn shutdown_failed(app: &tauri::AppHandle) {
-    match app.state::<AudioNotices>().0.lock() {
+    let notices = app.state::<AudioNotices>();
+    match notices.0.lock() {
         Ok(mut state) => state.shutdown_failed = true,
         Err(error) => eprintln!("Failed to report audio shutdown error: {error}"),
     }
+    notices.changed();
     crate::tray::show_window(app);
 }
 

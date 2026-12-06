@@ -1,13 +1,16 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 use super::{Game, launcher_storage};
 use crate::windows::{ExecutablePathError, executable_path, processes};
 
-#[derive(Clone, serde::Serialize)]
+/// Sent whenever the notices shown to the user change, so the app reads them only then.
+const SANDBOXIE_NOTICES_CHANGED_EVENT: &str = "sandboxie-notices-changed";
+
+#[derive(Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SandboxieNotice {
     key: String,
@@ -35,14 +38,39 @@ pub(crate) struct SandboxieNotices {
     state: Mutex<NoticeState>,
     scanning: AtomicBool,
     generation: AtomicU64,
+    app: OnceLock<tauri::AppHandle>,
 }
 
 impl SandboxieNotices {
+    pub(crate) fn new(app: tauri::AppHandle) -> Self {
+        let notices = Self::default();
+        let _ = notices.app.set(app);
+        notices
+    }
+
     pub(crate) fn settings_changed(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
-        match self.state.lock() {
-            Ok(mut state) => state.observations.clear(),
-            Err(error) => eprintln!("Failed to lock Sandboxie notices: {error}"),
+        self.update(|state| state.observations.clear());
+    }
+
+    /// Changes the state, and tells the app when the notices shown to the user changed.
+    fn update(&self, change: impl FnOnce(&mut NoticeState)) {
+        let changed = match self.state.lock() {
+            Ok(mut state) => {
+                let before = snapshot(&state);
+                change(&mut state);
+                snapshot(&state) != before
+            }
+            Err(error) => {
+                eprintln!("Failed to lock Sandboxie notices: {error}");
+                return;
+            }
+        };
+        if changed
+            && let Some(app) = self.app.get()
+            && let Err(error) = app.emit(SANDBOXIE_NOTICES_CHANGED_EVENT, ())
+        {
+            eprintln!("Failed to notify Sandboxie notice changes: {error}");
         }
     }
 }
@@ -197,15 +225,12 @@ pub(crate) fn refresh(app: &tauri::AppHandle, games: &[Game]) {
     if let Ok(settings) = app.state::<crate::settings::SettingsState>().get() {
         if !settings.sandboxie.enabled {
             notices.generation.fetch_add(1, Ordering::AcqRel);
-            match notices.state.lock() {
-                Ok(mut state) => {
-                    state.observations.clear();
-                    state.dismissed.clear();
-                    state.failed = false;
-                    state.unavailable = false;
-                }
-                Err(error) => eprintln!("Failed to lock Sandboxie notices: {error}"),
-            }
+            notices.update(|state| {
+                state.observations.clear();
+                state.dismissed.clear();
+                state.failed = false;
+                state.unavailable = false;
+            });
             return;
         }
     }
@@ -237,26 +262,22 @@ pub(crate) fn refresh(app: &tauri::AppHandle, games: &[Game]) {
     {
         eprintln!("Failed to start Sandboxie inspection: {error}");
         notices.scanning.store(false, Ordering::Release);
-        match notices.state.lock() {
-            Ok(mut state) => state.failed = true,
-            Err(error) => eprintln!("Failed to lock Sandboxie notices: {error}"),
-        }
+        notices.update(|state| state.failed = true);
     }
 }
 
 fn refresh_worker(app: &tauri::AppHandle, games: &[Game], generation: u64) {
     let result = scan(app, games);
     let notices = app.state::<SandboxieNotices>();
-    let mut state = match notices.state.lock() {
-        Ok(state) => state,
-        Err(error) => {
-            eprintln!("Failed to lock Sandboxie notices: {error}");
-            return;
+    notices.update(|state| {
+        // Checked under the lock, so a settings change during the scan discards its result.
+        if notices.generation.load(Ordering::Acquire) == generation {
+            apply_scan(state, result);
         }
-    };
-    if notices.generation.load(Ordering::Acquire) != generation {
-        return;
-    }
+    });
+}
+
+fn apply_scan(state: &mut NoticeState, result: Result<Vec<Observation>, ScanError>) {
     match result {
         Ok(observations) => {
             let keys: HashSet<_> = observations
@@ -282,7 +303,7 @@ fn refresh_worker(app: &tauri::AppHandle, games: &[Game], generation: u64) {
     }
 }
 
-#[derive(serde::Serialize)]
+#[derive(PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SandboxieNoticeSnapshot {
     notices: Vec<SandboxieNotice>,
@@ -290,12 +311,9 @@ pub(crate) struct SandboxieNoticeSnapshot {
     unavailable: bool,
 }
 
-#[tauri::command]
-pub(crate) fn get_sandboxie_notices(
-    state: State<'_, SandboxieNotices>,
-) -> Result<SandboxieNoticeSnapshot, String> {
-    let state = state.state.lock().map_err(|error| error.to_string())?;
-    Ok(SandboxieNoticeSnapshot {
+/// What the user is shown: the notices not dismissed, and whether inspection works.
+fn snapshot(state: &NoticeState) -> SandboxieNoticeSnapshot {
+    SandboxieNoticeSnapshot {
         notices: state
             .observations
             .iter()
@@ -304,7 +322,15 @@ pub(crate) fn get_sandboxie_notices(
             .collect(),
         failed: state.failed,
         unavailable: state.unavailable,
-    })
+    }
+}
+
+#[tauri::command]
+pub(crate) fn get_sandboxie_notices(
+    state: State<'_, SandboxieNotices>,
+) -> Result<SandboxieNoticeSnapshot, String> {
+    let state = state.state.lock().map_err(|error| error.to_string())?;
+    Ok(snapshot(&state))
 }
 
 #[tauri::command]
@@ -312,10 +338,11 @@ pub(crate) fn dismiss_sandboxie_notice(
     state: State<'_, SandboxieNotices>,
     key: String,
 ) -> Result<(), String> {
-    let mut state = state.state.lock().map_err(|error| error.to_string())?;
-    if state.observations.iter().any(|item| item.notice.key == key) {
-        state.dismissed.insert(key);
-    }
+    state.update(|state| {
+        if state.observations.iter().any(|item| item.notice.key == key) {
+            state.dismissed.insert(key);
+        }
+    });
     Ok(())
 }
 

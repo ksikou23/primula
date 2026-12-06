@@ -1,0 +1,97 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { watchBackendChanges } from "../../src/lib/backendChanges";
+
+const mocks = vi.hoisted(() => ({ listen: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
+
+let emit: (() => void) | undefined;
+let unlisten: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  emit = undefined;
+  unlisten = vi.fn();
+  mocks.listen.mockImplementation(async (_event: string, handler: () => void) => {
+    emit = handler;
+    return unlisten;
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  mocks.listen.mockReset();
+});
+
+it("loads after subscribing and again only when the change is reported", async () => {
+  const load = vi.fn(async () => true);
+  const stop = watchBackendChanges("changed", load);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mocks.listen).toHaveBeenCalledWith("changed", expect.any(Function));
+  expect(load).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(load).toHaveBeenCalledTimes(1);
+
+  emit!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(2);
+
+  stop();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(unlisten).toHaveBeenCalled();
+});
+
+it("retries a failed load until it succeeds", async () => {
+  let succeed = false;
+  const load = vi.fn(async () => succeed);
+  const stop = watchBackendChanges("changed", load, 1000);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(load).toHaveBeenCalledTimes(2);
+  succeed = true;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(load).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(load).toHaveBeenCalledTimes(3);
+  stop();
+});
+
+it("loads again after a change reported during a load", async () => {
+  let finish: (() => void) | undefined;
+  const load = vi.fn(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finish = () => resolve(true);
+      }),
+  );
+  const stop = watchBackendChanges("changed", load);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(1);
+  emit!();
+  emit!();
+  expect(load).toHaveBeenCalledTimes(1);
+  finish!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(2);
+  finish!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(2);
+  stop();
+});
+
+it("polls when the change cannot be subscribed to", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  mocks.listen.mockRejectedValue(new Error("unavailable"));
+  const load = vi.fn(async () => true);
+  const stop = watchBackendChanges("changed", load, 1000);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(load).toHaveBeenCalledTimes(3);
+  stop();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(load).toHaveBeenCalledTimes(3);
+});

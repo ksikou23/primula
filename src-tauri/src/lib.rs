@@ -234,7 +234,9 @@ pub fn run() {
             app.manage(remote_process::RemoteSupervisor::default());
             app.manage(games::RemoteSearchTerms::default());
             #[cfg(target_os = "windows")]
-            app.manage(games::sandboxie_monitor::SandboxieNotices::default());
+            app.manage(games::sandboxie_monitor::SandboxieNotices::new(
+                app.handle().clone(),
+            ));
             #[cfg(target_os = "windows")]
             startup_step!("foreground monitor", foreground::setup(app));
             #[cfg(target_os = "windows")]

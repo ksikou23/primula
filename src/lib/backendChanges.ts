@@ -1,0 +1,67 @@
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+/**
+ * Loads state that the backend reports changes of: now, whenever it emits `event`, and when the page is shown again.
+ * A failed load is retried after `retryMs`. Without the event, it polls every `retryMs` instead.
+ * `load` resolves to whether it succeeded; a change reported during a load runs it again afterwards.
+ * Returns a function that stops watching.
+ */
+export function watchBackendChanges(event: string, load: () => Promise<boolean>, retryMs = 1000): () => void {
+  let stopped = false;
+  let loading = false;
+  let pending = false;
+  let unlisten: UnlistenFn | undefined;
+  let retry: number | undefined;
+  let polling: number | undefined;
+
+  async function run() {
+    if (stopped) return;
+    if (loading) {
+      pending = true;
+      return;
+    }
+    loading = true;
+    pending = false;
+    window.clearTimeout(retry);
+    retry = undefined;
+    let succeeded = false;
+    try {
+      succeeded = await load();
+    } finally {
+      loading = false;
+    }
+    if (stopped) return;
+    if (pending) void run();
+    else if (!succeeded && polling === undefined) retry = window.setTimeout(() => void run(), retryMs);
+  }
+
+  function onVisibilityChange() {
+    if (document.visibilityState === "visible") void run();
+  }
+  document.addEventListener("visibilitychange", onVisibilityChange);
+
+  // Subscribed before the first load, so a change made meanwhile is not missed.
+  listen(event, () => void run())
+    .then((stop) => {
+      if (stopped) {
+        void Promise.resolve().then(stop);
+        return;
+      }
+      unlisten = stop;
+      void run();
+    })
+    .catch((error: unknown) => {
+      if (stopped) return;
+      console.error(`Failed to subscribe to ${event}; polling instead:`, error);
+      void run();
+      polling = window.setInterval(() => void run(), retryMs);
+    });
+
+  return () => {
+    stopped = true;
+    window.clearTimeout(retry);
+    window.clearInterval(polling);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    if (unlisten) void Promise.resolve().then(unlisten);
+  };
+}

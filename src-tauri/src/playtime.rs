@@ -64,6 +64,15 @@ struct SharedState {
 
 pub(crate) struct PlaytimeShared(Mutex<SharedState>);
 
+/// Sent whenever the playtime notices or the failed shutdown change, so the app reads them only then.
+const PLAYTIME_NOTICES_CHANGED_EVENT: &str = "playtime-notices-changed";
+
+fn notify_notices_changed(app: &tauri::AppHandle) {
+    if let Err(error) = app.emit(PLAYTIME_NOTICES_CHANGED_EVENT, ()) {
+        eprintln!("Failed to notify playtime notice changes: {error}");
+    }
+}
+
 impl PlaytimeShared {
     fn notice(state: &mut SharedState, kind: &'static str) {
         state.next_notice_id += 1;
@@ -117,11 +126,18 @@ pub(crate) fn get_playtime_status(
 
 #[tauri::command]
 pub(crate) fn dismiss_playtime_notice(
+    app: tauri::AppHandle,
     state: State<'_, PlaytimeShared>,
     id: u64,
 ) -> Result<(), String> {
     let mut state = state.0.lock().map_err(|error| error.to_string())?;
+    let count = state.status.notices.len();
     state.status.notices.retain(|notice| notice.id != id);
+    let changed = state.status.notices.len() != count;
+    drop(state);
+    if changed {
+        notify_notices_changed(&app);
+    }
     Ok(())
 }
 
@@ -154,6 +170,7 @@ pub(crate) fn shutdown_failed(app: &tauri::AppHandle) {
         Ok(mut state) => state.status.shutdown_failed = true,
         Err(error) => eprintln!("Failed to report playtime shutdown error: {error}"),
     }
+    notify_notices_changed(app);
     crate::tray::show_window(app);
 }
 
@@ -163,21 +180,26 @@ struct Failures {
     notified: bool,
 }
 
+/// Each method returns whether it added a notice.
 impl Failures {
-    fn failed(&mut self, state: &mut SharedState, kind: &'static str) {
+    fn failed(&mut self, state: &mut SharedState, kind: &'static str) -> bool {
         self.count = self.count.saturating_add(1);
         if self.count >= FAILURE_THRESHOLD && !self.notified {
             PlaytimeShared::notice(state, kind);
             self.notified = true;
+            return true;
         }
+        false
     }
 
-    fn succeeded(&mut self, state: &mut SharedState, kind: &'static str) {
-        if self.notified {
+    fn succeeded(&mut self, state: &mut SharedState, kind: &'static str) -> bool {
+        let notify = self.notified;
+        if notify {
             PlaytimeShared::notice(state, kind);
         }
         self.count = 0;
         self.notified = false;
+        notify
     }
 }
 
@@ -824,17 +846,23 @@ impl Tracker {
 
     fn note_detection(&mut self, app: &tauri::AppHandle, failed: bool) {
         let shared = app.state::<PlaytimeShared>();
-        match shared.0.lock() {
+        let added = match shared.0.lock() {
             Ok(mut state) => {
                 if failed {
                     self.detection_failures
-                        .failed(&mut state, "detection_failed");
+                        .failed(&mut state, "detection_failed")
                 } else {
                     self.detection_failures
-                        .succeeded(&mut state, "detection_recovered");
+                        .succeeded(&mut state, "detection_recovered")
                 }
             }
-            Err(error) => eprintln!("Failed to update playtime detection status: {error}"),
+            Err(error) => {
+                eprintln!("Failed to update playtime detection status: {error}");
+                false
+            }
+        };
+        if added {
+            notify_notices_changed(app);
         }
     }
 
@@ -1049,15 +1077,21 @@ impl Tracker {
             return Ok(());
         }
         let shared = app.state::<PlaytimeShared>();
-        match shared.0.lock() {
+        let added = match shared.0.lock() {
             Ok(mut state) => {
                 if result.is_ok() {
-                    self.save_failures.succeeded(&mut state, "save_recovered");
+                    self.save_failures.succeeded(&mut state, "save_recovered")
                 } else {
-                    self.save_failures.failed(&mut state, "save_failed");
+                    self.save_failures.failed(&mut state, "save_failed")
                 }
             }
-            Err(error) => eprintln!("Failed to update playtime save status: {error}"),
+            Err(error) => {
+                eprintln!("Failed to update playtime save status: {error}");
+                false
+            }
+        };
+        if added {
+            notify_notices_changed(app);
         }
         if let Ok(Some(ref dates)) = result {
             if let Err(error) = app.emit("playtime-saved", dates) {

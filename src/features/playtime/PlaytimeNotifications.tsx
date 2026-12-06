@@ -4,6 +4,7 @@ import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
+import { watchBackendChanges } from "@/lib/backendChanges";
 import type { PlaytimeStatus } from "./playtime";
 
 export function PlaytimeNotifications() {
@@ -18,35 +19,26 @@ export function PlaytimeNotifications() {
 
   useEffect(() => {
     let cancelled = false;
-    let loading = false;
     async function load() {
-      if (loading) return;
-      loading = true;
       try {
         const next = await invoke<PlaytimeStatus>("get_playtime_status");
         if (!cancelled) {
           setStatus(next);
           setError(false);
         }
+        return true;
       } catch (error) {
         if (!cancelled) {
           console.error("Failed to retrieve playtime status:", error);
           setError(true);
         }
-      } finally {
-        loading = false;
+        return false;
       }
     }
-    void load();
-    const timer = window.setInterval(() => void load(), 1000);
-    function onVisibilityChange() {
-      if (document.visibilityState === "visible") void load();
-    }
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    const stop = watchBackendChanges("playtime-notices-changed", load);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      stop();
     };
   }, []);
 
