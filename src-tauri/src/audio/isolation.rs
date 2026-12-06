@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::E_INVALIDARG;
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 
 use super::ErrorLog;
 use super::output_policy::{self, PolicyConfig, same_endpoint};
@@ -84,6 +85,9 @@ pub(super) trait Backend {
 #[derive(Default)]
 pub(super) struct SystemBackend {
     policy: Option<PolicyConfig>,
+    /// The last output whose mute was used, kept as the dedicated output's mute is read on every poll
+    /// while streaming. Dropped when a call on it fails, such as after the output was removed.
+    endpoint: Option<(String, IAudioEndpointVolume)>,
 }
 
 impl SystemBackend {
@@ -94,6 +98,26 @@ impl SystemBackend {
             })?);
         }
         Ok(self.policy.as_ref().expect("initialized above"))
+    }
+
+    fn with_endpoint<T>(
+        &mut self,
+        endpoint_id: &str,
+        call: impl FnOnce(&IAudioEndpointVolume) -> windows::core::Result<T>,
+    ) -> Result<T, String> {
+        let volume = match &self.endpoint {
+            Some((cached, volume)) if same_endpoint(cached, endpoint_id) => volume.clone(),
+            _ => {
+                let volume = output_policy::endpoint_volume(endpoint_id)
+                    .map_err(|error| error.to_string())?;
+                self.endpoint = Some((endpoint_id.to_owned(), volume.clone()));
+                volume
+            }
+        };
+        call(&volume).map_err(|error| {
+            self.endpoint = None;
+            error.to_string()
+        })
     }
 }
 
@@ -112,11 +136,15 @@ impl Backend for SystemBackend {
     }
 
     fn endpoint_muted(&mut self, endpoint_id: &str) -> Result<bool, String> {
-        output_policy::endpoint_muted(endpoint_id).map_err(|error| error.to_string())
+        self.with_endpoint(endpoint_id, |volume| {
+            unsafe { volume.GetMute() }.map(|muted| muted.as_bool())
+        })
     }
 
     fn set_endpoint_muted(&mut self, endpoint_id: &str, muted: bool) -> Result<(), String> {
-        output_policy::set_endpoint_muted(endpoint_id, muted).map_err(|error| error.to_string())
+        self.with_endpoint(endpoint_id, |volume| unsafe {
+            volume.SetMute(muted, std::ptr::null())
+        })
     }
 
     fn routing_available(&mut self) -> Result<(), String> {
@@ -170,6 +198,12 @@ struct Active {
     routed: HashMap<u32, String>,
     /// Set when the game's own process could not be routed.
     error: Option<IsolationError>,
+}
+
+/// The muted dedicated output, read before a step of the audio worker; see [`OutputIsolation::keep_device_muted`].
+#[must_use]
+pub(super) struct DeviceWatch {
+    endpoint_id: String,
 }
 
 pub(super) struct OutputIsolation<B> {
@@ -284,6 +318,45 @@ impl<B: Backend> OutputIsolation<B> {
         if now >= self.next_scan {
             self.next_scan = now + SCAN_INTERVAL;
             self.scan(release, errors);
+        }
+    }
+
+    /// Reads the dedicated output's mute before a step that may unmute audio sessions.
+    /// Returns `None` unless isolating with the output muted.
+    pub(super) fn watch_device(&mut self, errors: &mut ErrorLog) -> Option<DeviceWatch> {
+        let endpoint_id = self.active.as_ref()?.target.endpoint_id.clone();
+        match self.backend.endpoint_muted(&endpoint_id) {
+            Ok(muted) => muted.then_some(DeviceWatch { endpoint_id }),
+            Err(error) => {
+                errors.log("read-audio-isolation-device", error);
+                None
+            }
+        }
+    }
+
+    /// Mutes the dedicated output again when it was unmuted during the step `watch` was read before.
+    /// Windows unmutes an output when one of its sessions is unmuted, as Primula does when it follows
+    /// the remote client, keeps the stream audible or ends background muting; the game would then be
+    /// heard on the PC. An unmute the user makes between steps is left as is.
+    pub(super) fn keep_device_muted(&mut self, watch: Option<DeviceWatch>, errors: &mut ErrorLog) {
+        let Some(DeviceWatch { endpoint_id }) = watch else {
+            return;
+        };
+        if !self
+            .active
+            .as_ref()
+            .is_some_and(|active| same_endpoint(&active.target.endpoint_id, &endpoint_id))
+        {
+            return;
+        }
+        match self.backend.endpoint_muted(&endpoint_id) {
+            Ok(true) => {}
+            Ok(false) => {
+                if let Err(error) = self.backend.set_endpoint_muted(&endpoint_id, true) {
+                    errors.log("keep-audio-isolation-device-muted", error);
+                }
+            }
+            Err(error) => errors.log("read-audio-isolation-device", error),
         }
     }
 
@@ -747,6 +820,35 @@ mod tests {
         isolation.update(None, now + SCAN_INTERVAL * 2, &mut |_| true, &mut errors);
         assert_eq!(output(&mut isolation, GAME), None);
         assert!(isolation.journal.routes.is_empty());
+    }
+
+    #[test]
+    fn mutes_the_dedicated_output_again_only_after_a_step_unmuted_it() {
+        let mut errors = ErrorLog::default();
+        let mut isolation = OutputIsolation::load(backend(), None, &mut errors);
+        assert!(isolation.watch_device(&mut errors).is_none());
+
+        isolation.update(Some(target()), Instant::now(), &mut |_| true, &mut errors);
+        let watch = isolation.watch_device(&mut errors);
+        // A session unmuted during the step unmutes its output.
+        isolation.backend.muted.insert("display".into(), false);
+        isolation.keep_device_muted(watch, &mut errors);
+        assert_eq!(isolation.backend.muted["display"], true);
+
+        // The user unmuted it before the step.
+        isolation.backend.muted.insert("display".into(), false);
+        let watch = isolation.watch_device(&mut errors);
+        assert!(watch.is_none());
+        isolation.keep_device_muted(watch, &mut errors);
+        assert_eq!(isolation.backend.muted["display"], false);
+
+        // The stream ended during the step, restoring the output.
+        isolation.backend.muted.insert("display".into(), true);
+        let watch = isolation.watch_device(&mut errors);
+        isolation.update(None, Instant::now(), &mut |_| true, &mut errors);
+        assert_eq!(isolation.backend.muted["display"], false);
+        isolation.keep_device_muted(watch, &mut errors);
+        assert_eq!(isolation.backend.muted["display"], false);
     }
 
     #[test]

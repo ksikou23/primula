@@ -20,7 +20,7 @@ use windows::core::{BOOL, GUID, Interface, PWSTR, implement};
 use crate::audio_notices::AudioNotices;
 use crate::games::audio_restore_storage::{AudioRestoreJournal, AudioRestoreRecord};
 use crate::games::{self, BackgroundMuteGame, ExecutableIndex, LaunchedProcesses};
-use crate::remote_process::RemoteSupervisor;
+use crate::remote_process::{RemoteSupervisor, StreamedGame};
 use crate::running_games::{RunningGamesMonitor, RunningGamesState};
 use crate::settings::{RemoteAudioSettings, SettingsState};
 use crate::windows::{
@@ -32,6 +32,7 @@ mod game_audio;
 mod isolation;
 mod output_policy;
 mod sandbox_volume;
+mod stream_mute;
 mod stream_volume;
 
 pub(crate) use game_audio::{GameAudio, GameAudioChange};
@@ -273,7 +274,14 @@ fn run_worker(
     };
     let mut isolation = StreamIsolation::new(app.clone());
     let mut game_audio = game_audio::GameAudioControl::default();
-    let mut engine = AudioEngine::new(app);
+    let mut stream_mute = stream_mute::StreamMuteGuard::default();
+    let stream = || {
+        streamed_game(&app).map(|game| stream_mute::Stream {
+            game: game.process_id,
+            remote: game.remote_process_id,
+        })
+    };
+    let mut engine = AudioEngine::new(app.clone());
     engine.recover();
     if let Err(error) = ready.send(Ok(())) {
         eprintln!("Failed to report audio monitor readiness: {error}");
@@ -281,7 +289,10 @@ fn run_worker(
 
     let mut shutdown_prepared = false;
     loop {
-        match receiver.recv_timeout(POLL_INTERVAL) {
+        let command = receiver.recv_timeout(POLL_INTERVAL);
+        // Read after waiting, so an unmute the user makes meanwhile is not taken for one made by this step.
+        let device = isolation.isolation.watch_device(&mut isolation.errors);
+        match command {
             Ok(AudioCommand::PrepareShutdown(reply)) => {
                 isolation.stop(&mut engine);
                 let result = engine.restore_all();
@@ -311,7 +322,13 @@ fn run_worker(
                 change,
                 reply,
             }) => {
-                if let Err(error) = reply.send(stream_volume::control(process_id, change)) {
+                let result = stream_volume::control(process_id, change);
+                if result.is_ok()
+                    && let Some(muted) = change.muted
+                {
+                    stream_mute.changed(stream(), &[process_id], muted, &mut isolation.errors);
+                }
+                if let Err(error) = reply.send(result) {
                     eprintln!("Failed to report stream volume result: {error:?}");
                 }
             }
@@ -337,6 +354,13 @@ fn run_worker(
                     &mut |process_id| engine.release_process(process_id),
                     &mut isolation.errors,
                 );
+                if result.is_ok()
+                    && let GameAudioChange::Volume(VolumeChange {
+                        muted: Some(muted), ..
+                    }) = change
+                {
+                    stream_mute.changed(stream(), &process_ids, muted, &mut isolation.errors);
+                }
                 if let Err(error) = reply.send(result) {
                     eprintln!("Failed to report game audio result: {error:?}");
                 }
@@ -349,6 +373,12 @@ fn run_worker(
             Err(mpsc::RecvTimeoutError::Timeout) if !shutdown_prepared => {
                 isolation.tick(&mut engine);
                 engine.tick();
+                stream_mute.tick(
+                    stream(),
+                    Instant::now(),
+                    &|process_id| engine.controls_process(process_id),
+                    &mut isolation.errors,
+                );
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -360,7 +390,16 @@ fn run_worker(
                 break;
             }
         }
+        isolation
+            .isolation
+            .keep_device_muted(device, &mut isolation.errors);
     }
+}
+
+/// The game being streamed to the remote client, if any.
+fn streamed_game(app: &tauri::AppHandle) -> Option<StreamedGame> {
+    app.try_state::<RemoteSupervisor>()
+        .and_then(|supervisor| supervisor.streaming_game())
 }
 
 /// Applies the remote audio isolation setting to the game being streamed.
@@ -425,11 +464,7 @@ impl StreamIsolation {
                 Err(error) => self.errors.log("read-remote-audio-settings", error),
             }
         }
-        let process_id = self
-            .app
-            .try_state::<RemoteSupervisor>()
-            .and_then(|supervisor| supervisor.streaming_game())
-            .map(|game| game.process_id);
+        let process_id = streamed_game(&self.app).map(|game| game.process_id);
         // The remote client's choice lasts only for the stream it was made in.
         if self
             .override_enabled
@@ -1856,6 +1891,14 @@ impl AudioEngine {
             &mut self.journal,
             &mut self.errors,
         )
+    }
+
+    /// Whether background muting controls a session of `process_id`, so others leave its mute alone.
+    fn controls_process(&self, process_id: u32) -> bool {
+        self.sessions.values().any(|session| {
+            session.key.process_id == process_id
+                && (session.controlled() || session.cleanup_pending)
+        })
     }
 
     fn refresh_configuration(&mut self, now: Instant) {

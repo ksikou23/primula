@@ -127,17 +127,9 @@ fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
 
-fn endpoint_volume(endpoint_id: &str) -> windows::core::Result<IAudioEndpointVolume> {
+pub(super) fn endpoint_volume(endpoint_id: &str) -> windows::core::Result<IAudioEndpointVolume> {
     let device = unsafe { enumerator()?.GetDevice(&HSTRING::from(endpoint_id))? };
     unsafe { device.Activate(CLSCTX_ALL, None) }
-}
-
-pub(super) fn endpoint_muted(endpoint_id: &str) -> windows::core::Result<bool> {
-    unsafe { endpoint_volume(endpoint_id)?.GetMute() }.map(|muted| muted.as_bool())
-}
-
-pub(super) fn set_endpoint_muted(endpoint_id: &str, muted: bool) -> windows::core::Result<()> {
-    unsafe { endpoint_volume(endpoint_id)?.SetMute(muted, std::ptr::null()) }
 }
 
 fn device_id(device: &IMMDevice) -> Result<String, String> {

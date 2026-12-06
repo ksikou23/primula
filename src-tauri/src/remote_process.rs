@@ -595,6 +595,8 @@ pub(crate) struct StreamedGame {
     pub(crate) game_id: String,
     /// The process owning the streamed window; audio is captured from its process tree.
     pub(crate) process_id: u32,
+    /// The remote service, whose capture session carries the stream's audio.
+    pub(crate) remote_process_id: u32,
 }
 
 #[derive(Default)]
@@ -814,6 +816,7 @@ impl RemoteSupervisor {
                 StreamedGame {
                     game_id: game_id.to_owned(),
                     process_id: pid,
+                    remote_process_id: child.child.id(),
                 },
                 ends_before,
             );
@@ -980,15 +983,14 @@ impl RemoteSupervisor {
         session.focus_failed = focus_failed;
         session.termination_target = termination_target;
         session.stream_process_id = Some(pid);
-        let instance = process
-            .as_ref()
-            .ok_or("Remote process is not running")?
-            .instance;
+        let child = process.as_ref().ok_or("Remote process is not running")?;
+        let (instance, remote_process_id) = (child.instance, child.child.id());
         self.streaming.start(
             instance,
             StreamedGame {
                 game_id: game_id.to_owned(),
                 process_id: pid,
+                remote_process_id,
             },
             ends_before,
         );
@@ -2362,6 +2364,7 @@ mod tests {
         let game = |game_id: &str| StreamedGame {
             game_id: game_id.to_owned(),
             process_id: 1,
+            remote_process_id: 2,
         };
         streaming.start(first, game("ended-before-recorded"), ends);
         assert_eq!(streaming.game(), None);

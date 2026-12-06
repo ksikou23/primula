@@ -5,8 +5,8 @@
 use std::collections::{HashMap, HashSet};
 
 use windows::Win32::Media::Audio::{
-    AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2,
-    IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eRender,
+    AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl2,
+    IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eRender,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::core::Interface;
@@ -48,7 +48,16 @@ pub(super) fn process_tree(root: u32, processes: &[ProcessInfo]) -> HashSet<u32>
     tree
 }
 
-fn sessions(processes: &HashSet<u32>) -> windows::core::Result<Vec<ISimpleAudioVolume>> {
+/// A live audio session of a process, on one output.
+pub(super) struct Session {
+    pub(super) process_id: u32,
+    /// The session is playing; an inactive one has no audio to capture until it plays again.
+    pub(super) active: bool,
+    pub(super) volume: ISimpleAudioVolume,
+}
+
+/// Lists the live audio sessions of the given processes on every active output.
+pub(super) fn sessions(processes: &HashSet<u32>) -> windows::core::Result<Vec<Session>> {
     let enumerator: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
     let devices = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)? };
@@ -63,7 +72,8 @@ fn sessions(processes: &HashSet<u32>) -> windows::core::Result<Vec<ISimpleAudioV
             else {
                 continue;
             };
-            if unsafe { control.GetState() }.is_ok_and(|state| state == AudioSessionStateExpired) {
+            let state = unsafe { control.GetState() }.ok();
+            if state == Some(AudioSessionStateExpired) {
                 continue;
             }
             let Ok(process_id) = (unsafe { control.GetProcessId() }) else {
@@ -73,7 +83,11 @@ fn sessions(processes: &HashSet<u32>) -> windows::core::Result<Vec<ISimpleAudioV
                 && processes.contains(&process_id)
                 && let Ok(volume) = control.cast::<ISimpleAudioVolume>()
             {
-                result.push(volume);
+                result.push(Session {
+                    process_id,
+                    active: state == Some(AudioSessionStateActive),
+                    volume,
+                });
             }
         }
     }
@@ -113,7 +127,7 @@ pub(super) fn control_processes(
     }
     let sessions = sessions(processes).map_err(|error| error.to_string())?;
     let mut first_error = None;
-    for volume in &sessions {
+    for Session { volume, .. } in &sessions {
         let result = unsafe {
             change
                 .percent
@@ -135,7 +149,9 @@ pub(super) fn control_processes(
     }
     let states = sessions
         .iter()
-        .map(|volume| unsafe { Ok((volume.GetMasterVolume()?, volume.GetMute()?.as_bool())) })
+        .map(|Session { volume, .. }| unsafe {
+            Ok((volume.GetMasterVolume()?, volume.GetMute()?.as_bool()))
+        })
         .collect::<windows::core::Result<Vec<_>>>()
         .map_err(|error| error.to_string())?;
     Ok(summarize(states))
