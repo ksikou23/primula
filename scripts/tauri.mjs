@@ -30,6 +30,28 @@ if (["build", "bundle"].includes(runnerArgs[0]) && !runnerArgs.includes("--help"
   }
 }
 
+// `tauri dev` runs only the default binary, so the Sandboxie helper that Primula starts from its
+// own directory is built here.
+if (args[0] === "dev" && !runnerArgs.includes("--help") && !runnerArgs.includes("-h")) {
+  const helper = spawnSync(
+    "cargo",
+    [
+      "build",
+      "--manifest-path",
+      path.join(root, "src-tauri", "Cargo.toml"),
+      "--bin",
+      "primula-sandboxie",
+      ...(runnerArgs.includes("--release") || runnerArgs.includes("-r") ? ["--release"] : []),
+    ],
+    { stdio: "inherit" },
+  );
+  if (helper.error) throw helper.error;
+  if (helper.status !== 0) {
+    process.exitCode = helper.status ?? 1;
+    process.exit();
+  }
+}
+
 const require = createRequire(import.meta.url);
 const cli = require.resolve("@tauri-apps/cli/tauri.js");
 const result = spawnSync(process.execPath, [cli, ...args], { stdio: "inherit" });
