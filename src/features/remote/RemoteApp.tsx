@@ -84,6 +84,7 @@ type RemoteSettings = {
   mouseHover: boolean;
   reverseWheel: boolean;
   reverseSwipe: boolean;
+  hideUnavailableButtons: boolean;
   autoDisplay: AutoDisplay;
   threeFingerDisplay: AutoDisplay;
   middleHoldDisplay: AutoDisplay;
@@ -101,6 +102,7 @@ const DEFAULT_SETTINGS: RemoteSettings = {
   mouseHover: true,
   reverseWheel: false,
   reverseSwipe: false,
+  hideUnavailableButtons: false,
   autoDisplay: "none",
   threeFingerDisplay: "none",
   middleHoldDisplay: "none",
@@ -160,6 +162,7 @@ function loadSettings(): RemoteSettings {
         mouseHover: flag("mouseHover"),
         reverseWheel: flag("reverseWheel"),
         reverseSwipe: flag("reverseSwipe"),
+        hideUnavailableButtons: flag("hideUnavailableButtons"),
         autoDisplay: display("autoDisplay"),
         threeFingerDisplay: display("threeFingerDisplay"),
         middleHoldDisplay: display("middleHoldDisplay"),
@@ -371,11 +374,16 @@ export function RemoteApp() {
   const [mouseHover, setMouseHover] = useState(initialSettings.mouseHover);
   const [reverseWheel, setReverseWheel] = useState(initialSettings.reverseWheel);
   const [reverseSwipe, setReverseSwipe] = useState(initialSettings.reverseSwipe);
+  const [hideUnavailableButtons, setHideUnavailableButtons] = useState(initialSettings.hideUnavailableButtons);
   const [canFullscreen] = useState(fullscreenSupported);
   const [homeScreenApp] = useState(appleMobileHomeScreenApp);
   // Home Screen web apps keep the button to explain that Safari offers picture-in-picture instead.
   const [canPictureInPicture] = useState(() => homeScreenApp || pictureInPictureSupported());
   const [pictureInPicture, setPictureInPicture] = useState(false);
+  const unavailableFeatures = [
+    ...(canFullscreen ? [] : ["fullscreen"]),
+    ...(canPictureInPicture && !homeScreenApp ? [] : ["pictureInPicture"]),
+  ];
   const [appleMobile] = useState(isAppleMobile);
   const [displaySettings, setDisplaySettings] = useState<Record<DisplaySettingKey, AutoDisplay>>(() => {
     const supported = (mode: AutoDisplay) => (mode === "fullscreen" && !canFullscreen ? "expanded" : mode);
@@ -556,9 +564,19 @@ export function RemoteApp() {
       mouseHover,
       reverseWheel,
       reverseSwipe,
+      hideUnavailableButtons,
       ...displaySettings,
     });
-  }, [blackBarClick, blackBarTarget, blackBarPoints, mouseHover, reverseWheel, reverseSwipe, displaySettings]);
+  }, [
+    blackBarClick,
+    blackBarTarget,
+    blackBarPoints,
+    mouseHover,
+    reverseWheel,
+    reverseSwipe,
+    hideUnavailableButtons,
+    displaySettings,
+  ]);
 
   const streamSwitched = useCallback(() => {
     streamRevision.current++;
@@ -1910,6 +1928,7 @@ export function RemoteApp() {
     mouseHover === DEFAULT_SETTINGS.mouseHover &&
     reverseWheel === DEFAULT_SETTINGS.reverseWheel &&
     reverseSwipe === DEFAULT_SETTINGS.reverseSwipe &&
+    hideUnavailableButtons === DEFAULT_SETTINGS.hideUnavailableButtons &&
     DISPLAY_SETTINGS.every((key) => displaySettings[key] === DEFAULT_SETTINGS[key]);
 
   function resetSettings() {
@@ -1921,6 +1940,7 @@ export function RemoteApp() {
     setMouseHover(DEFAULT_SETTINGS.mouseHover);
     setReverseWheel(DEFAULT_SETTINGS.reverseWheel);
     setReverseSwipe(DEFAULT_SETTINGS.reverseSwipe);
+    setHideUnavailableButtons(DEFAULT_SETTINGS.hideUnavailableButtons);
     setDisplaySettings({
       autoDisplay: DEFAULT_SETTINGS.autoDisplay,
       threeFingerDisplay: DEFAULT_SETTINGS.threeFingerDisplay,
@@ -2144,6 +2164,26 @@ export function RemoteApp() {
                 />
                 <span>{t("remote.reverseSwipe")}</span>
               </label>
+              <label className="remote-switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={hideUnavailableButtons}
+                  aria-describedby="remote-hide-unavailable-buttons-targets"
+                  onChange={(event) => setHideUnavailableButtons(event.target.checked)}
+                />
+                <span>{t("remote.hideUnavailableButtons")}</span>
+              </label>
+              <p id="remote-hide-unavailable-buttons-targets" className="remote-settings-note">
+                {unavailableFeatures.length > 0
+                  ? t("remote.hideUnavailableButtonsTargets", {
+                      targets: unavailableFeatures
+                        .map((feature) => t(`remote.unavailableFeatures.${feature}`))
+                        .join(t("remote.listSeparator")),
+                    })
+                  : t("remote.hideUnavailableButtonsNoTargets")}
+              </p>
+              <hr className="remote-settings-divider" />
               <div className="remote-display-settings">
                 {DISPLAY_SETTINGS.map((key) => (
                   <div key={key}>
@@ -2270,15 +2310,17 @@ export function RemoteApp() {
                       <Maximize2 aria-hidden="true" />
                       <span>{t("remote.expandShort")}</span>
                     </button>
-                    <button
-                      onClick={() => void fullscreenDisplay()}
-                      disabled={appleMobile || (!connecting && !connected)}
-                      title={appleMobile ? t("remote.fullscreenNotSupported") : undefined}
-                    >
-                      <Fullscreen aria-hidden="true" />
-                      <span>{t("remote.fullscreen")}</span>
-                    </button>
-                    {canPictureInPicture && (
+                    {!(hideUnavailableButtons && !canFullscreen) && (
+                      <button
+                        onClick={() => void fullscreenDisplay()}
+                        disabled={appleMobile || (!connecting && !connected)}
+                        title={appleMobile ? t("remote.fullscreenNotSupported") : undefined}
+                      >
+                        <Fullscreen aria-hidden="true" />
+                        <span>{t("remote.fullscreen")}</span>
+                      </button>
+                    )}
+                    {canPictureInPicture && !(hideUnavailableButtons && homeScreenApp) && (
                       <button
                         aria-label={t(pictureInPicture ? "remote.exitPictureInPicture" : "remote.pictureInPicture")}
                         title={t(pictureInPicture ? "remote.exitPictureInPicture" : "remote.pictureInPicture")}

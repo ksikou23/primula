@@ -170,6 +170,14 @@
     "mouseHover": "マウス使用時、カーソルの移動をゲームに反映",
     "reverseWheel": "マウスホイールのスクロール方向を反転",
     "reverseSwipe": "上下スワイプのスクロール方向を反転",
+    "hideUnavailableButtons": "この端末のブラウザで使用できない機能のボタンを非表示にする",
+    "hideUnavailableButtonsTargets": "対象：{{targets}}",
+    "hideUnavailableButtonsNoTargets": "対象：なし",
+    "unavailableFeatures": {
+      "fullscreen": "全画面",
+      "pictureInPicture": "ピクチャー イン ピクチャー"
+    },
+    "listSeparator": "、",
     "exitGame": "ゲームを終了",
     "gameExitConfirmation": "「{{title}}」を終了しますか？",
     "closeGameHint": "ゲームのウィンドウを閉じます。ゲーム内で確認が表示される場合があります。",

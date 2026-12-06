@@ -170,6 +170,14 @@
     "mouseHover": "Send cursor movement to the game when using a mouse",
     "reverseWheel": "Reverse mouse wheel scrolling",
     "reverseSwipe": "Reverse vertical swipe scrolling",
+    "hideUnavailableButtons": "Hide buttons for features this device's browser cannot use",
+    "hideUnavailableButtonsTargets": "Applies to: {{targets}}",
+    "hideUnavailableButtonsNoTargets": "Applies to: none",
+    "unavailableFeatures": {
+      "fullscreen": "Fullscreen",
+      "pictureInPicture": "Picture-in-picture"
+    },
+    "listSeparator": ", ",
     "exitGame": "Exit game",
     "gameExitConfirmation": "Exit “{{title}}”?",
     "closeGameHint": "Closes the game window. The game may ask for confirmation.",

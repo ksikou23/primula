@@ -336,6 +336,12 @@ button svg {
   color: #c0c6d2;
   font-size: 0.85rem;
 }
+.remote-settings-divider {
+  max-width: 60rem;
+  margin: 1.5rem 0 0;
+  border: 0;
+  border-top: 1px solid #333a46;
+}
 .remote-switch input {
   appearance: none;
   position: relative;

@@ -444,6 +444,7 @@ it("opens remote settings over the stream and keeps input settings on this devic
       mouseHover: true,
       reverseWheel: true,
       reverseSwipe: true,
+      hideUnavailableButtons: false,
       autoDisplay: "none",
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
@@ -467,6 +468,7 @@ it("resets every remote setting to its default after confirmation", async () => 
     mouseHover: false,
     reverseWheel: true,
     reverseSwipe: true,
+    hideUnavailableButtons: true,
     autoDisplay: "expanded",
     threeFingerDisplay: "expanded",
     middleHoldDisplay: "expanded",
@@ -501,6 +503,7 @@ it("resets every remote setting to its default after confirmation", async () => 
       mouseHover: true,
       reverseWheel: false,
       reverseSwipe: false,
+      hideUnavailableButtons: false,
       autoDisplay: "none",
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
@@ -589,6 +592,53 @@ it("disables the fullscreen option on iOS and falls back to the expanded view", 
   } finally {
     await act(async () => root.unmount());
     delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled;
+    container.remove();
+  }
+});
+
+it("hides the fullscreen and picture-in-picture buttons this browser cannot use only when the setting is on", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)");
+  Object.defineProperty(navigator, "standalone", { configurable: true, value: true });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(true)),
+  );
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const has = (key: string) =>
+    [...container.querySelectorAll("button")].some(
+      (item) => item.textContent === key || item.getAttribute("aria-label") === key,
+    );
+  const option = () =>
+    [...container.querySelectorAll("label")]
+      .find((label) => label.textContent === "remote.hideUnavailableButtons")!
+      .querySelector<HTMLInputElement>("input")!;
+  const translate = mocks.t;
+  mocks.t = (key: string, options?: { targets?: string }) => (options?.targets ? `${key}:${options.targets}` : key);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    // iOS has no fullscreen, and Home Screen web apps cannot use picture-in-picture, but the buttons explain that.
+    expect(has("remote.fullscreen")).toBe(true);
+    expect(has("remote.pictureInPicture")).toBe(true);
+    await act(async () => button(container, "remote.settings").click());
+    expect(option().checked).toBe(false);
+    expect(container.querySelector("#remote-hide-unavailable-buttons-targets")?.textContent).toBe(
+      "remote.hideUnavailableButtonsTargets:remote.unavailableFeatures.fullscreenremote.listSeparatorremote.unavailableFeatures.pictureInPicture",
+    );
+    await act(async () => option().click());
+    expect(JSON.parse(localStorage.getItem("primula.remote.settings")!).hideUnavailableButtons).toBe(true);
+    expect(has("remote.fullscreen")).toBe(false);
+    expect(has("remote.pictureInPicture")).toBe(false);
+    expect(has("remote.expand")).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    mocks.t = translate;
+    Reflect.deleteProperty(navigator, "standalone");
     container.remove();
   }
 });
