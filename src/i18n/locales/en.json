@@ -50,16 +50,16 @@
       "resetCapture": "Reset to 100%",
       "dismissCapture": "Keep as is",
       "isolate": "Silence on PC",
-      "isolateDescription": "For this stream only, switches the game audio to the PC's dedicated output device and mutes it. The remote device still hears it.",
+      "isolateDescription": "For this stream only, sends the game audio to the PC's dedicated output device and mutes that device. The remote device still hears the game.",
       "isolateActive": "Game audio is not playing on the PC.",
       "isolateNoDevice": "Available after choosing a dedicated output device in Settings > Remote on the PC.",
       "dismissIsolation": "Close",
       "isolationErrors": {
-        "no_device": "Game audio is playing on the PC because no dedicated output device is chosen. Choose one in Settings > Remote on the PC.",
-        "default_device": "Game audio is playing on the PC because the dedicated output device is the default output device. Check the PC's sound settings.",
+        "no_device": "Game audio is playing on the PC because no dedicated output device has been chosen. Choose one in Settings > Remote on the PC.",
+        "default_device": "Game audio is playing on the PC because the dedicated output device is also the default output device. Set a different default output device in the PC's sound settings.",
         "device_unavailable": "Game audio is playing on the PC because the dedicated output device was not found. Check that it is connected.",
-        "routing_unavailable": "Game audio may be playing on the PC because this version of Windows could not switch the game's output.",
-        "failed": "Game audio may be playing on the PC because the setting could not be applied. Check the logs on the PC."
+        "routing_unavailable": "Game audio may be playing on the PC because Windows could not switch the game audio to the dedicated output device.",
+        "failed": "Game audio may be playing on the PC because \"Silence on PC\" could not be applied. Check the logs on the PC."
       },
       "errors": {
         "not_viewing": "Only a device watching the stream can change this.",
