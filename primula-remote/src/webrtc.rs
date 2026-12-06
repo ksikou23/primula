@@ -1,8 +1,8 @@
 use crate::{
     H264_ENCODERS, capture,
+    remote_server::{AuthServer, Lifetime},
     signalling::Signalling,
     signalling_proxy::{StreamEndReason, Upstream, UpstreamRegistry},
-    tailscale_auth::{AuthServer, Lifetime},
 };
 use gst::prelude::*;
 use gstreamer as gst;

@@ -9,9 +9,10 @@ mod input;
 #[cfg(windows)]
 mod menu_bar;
 mod pairing;
+mod remote_server;
 mod signalling;
 mod signalling_proxy;
-mod tailscale_auth;
+mod tailscale;
 mod webrtc;
 
 use gstreamer as gst;
@@ -75,22 +76,22 @@ fn run() -> Result<(), Box<dyn Error>> {
             pairing::run(std::path::Path::new(path))?;
         }
         [arg, origin, path, port] if arg == "--tailscale-auth-check" => {
-            tailscale_auth::run(origin, std::path::Path::new(path), port.parse::<u16>()?)?;
+            remote_server::run(origin, std::path::Path::new(path), port.parse::<u16>()?)?;
         }
         [arg, origin, path, port] if arg == "--tailscale-managed-synthetic-check" => {
-            tailscale_auth::serve_synthetic_diagnostic(
+            remote_server::serve_synthetic_diagnostic(
                 origin,
                 std::path::Path::new(path),
                 port.parse()?,
             )?;
         }
         [arg, origin, path, port, assets] if arg == "--tailscale-pairing-server" => {
-            tailscale_auth::serve(
+            remote_server::serve(
                 origin,
                 std::path::Path::new(path),
                 port.parse()?,
                 Some(std::path::Path::new(assets)),
-                tailscale_auth::Lifetime::Managed,
+                remote_server::Lifetime::Managed,
             )?;
         }
         [arg, origin, path, port, assets @ ..]

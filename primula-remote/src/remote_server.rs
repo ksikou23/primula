@@ -1,6 +1,7 @@
 use crate::client_requests::{ClientAction, ClientRequests};
 use crate::pairing::{Device, PIN_LIFETIME, Pairing, PairingRejected};
 use crate::signalling_proxy::{self, Upstream, UpstreamRegistry};
+use crate::tailscale::TailscaleOrigin;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -31,7 +32,6 @@ use tokio::{
     runtime::Runtime,
     sync::{Semaphore, broadcast},
 };
-use url::Url;
 
 const COOKIE_NAME: &str = "__Host-primula_device";
 const MAX_PARENT_COMMAND: u64 = 65_536;
@@ -78,9 +78,7 @@ impl StaticAssets {
 #[derive(Clone)]
 struct AppState {
     pairing: Arc<Mutex<Pairing>>,
-    origin: String,
-    host: String,
-    port: u16,
+    origin: Arc<TailscaleOrigin>,
     upstream: Arc<UpstreamRegistry>,
     revoked: broadcast::Sender<String>,
     sockets: Arc<Semaphore>,
@@ -92,25 +90,9 @@ struct AppState {
 
 impl AppState {
     fn new(pairing: Pairing, origin: &str) -> Result<Self, Box<dyn Error>> {
-        let url = Url::parse(origin)?;
-        let host = url.host_str().ok_or("HTTPS origin needs a hostname")?;
-        if url.scheme() != "https"
-            || !host.ends_with(".ts.net")
-            || host == ".ts.net"
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.path() != "/"
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || url.port() == Some(0)
-        {
-            return Err("Expected a Tailscale HTTPS origin without a path".into());
-        }
         Ok(Self {
             pairing: Arc::new(Mutex::new(pairing)),
-            origin: url.origin().ascii_serialization(),
-            host: host.to_owned(),
-            port: url.port_or_known_default().ok_or("Missing HTTPS port")?,
+            origin: Arc::new(TailscaleOrigin::parse(origin)?),
             upstream: Arc::new(UpstreamRegistry::default()),
             revoked: broadcast::channel(64).0,
             sockets: Arc::new(Semaphore::new(8)),
@@ -119,41 +101,6 @@ impl AppState {
             client_requests: Arc::new(ClientRequests::default()),
             client_requests_enabled: false,
         })
-    }
-
-    fn accepts_headers(&self, headers: &HeaderMap, require_origin: bool) -> bool {
-        // These checks do not authenticate the proxy; only Serve should expose this loopback service.
-        fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-            let mut values = headers.get_all(name).iter();
-            let value = values.next()?.to_str().ok()?;
-            if values.next().is_some() {
-                return None;
-            }
-            Some(value)
-        }
-        let Some(host) = single(headers, "host")
-            .filter(|value| !value.contains('@'))
-            .and_then(|value| value.parse::<axum::http::uri::Authority>().ok())
-        else {
-            return false;
-        };
-        let port = match host.port() {
-            Some(_) => match host.port_u16() {
-                Some(port) => port,
-                None => return false,
-            },
-            None => 443,
-        };
-        let origin = single(headers, "origin");
-        let valid_origin = if require_origin {
-            origin == Some(self.origin.as_str())
-        } else {
-            !headers.contains_key(header::ORIGIN) || origin == Some(self.origin.as_str())
-        };
-        host.host().eq_ignore_ascii_case(&self.host)
-            && port == self.port
-            && valid_origin
-            && single(headers, "x-forwarded-proto") == Some("https")
     }
 }
 
@@ -282,44 +229,6 @@ mod tests {
             server.abort();
         });
     }
-
-    #[test]
-    fn tailscale_origin_must_be_https_and_have_no_extra_components() {
-        for origin in [
-            "http://host.example.ts.net",
-            "https://example.com",
-            "https://host.example.ts.net/path",
-            "https://host.example.ts.net/?query=1",
-            "https://name@host.example.ts.net",
-            "https://host.example.ts.net:0",
-        ] {
-            let pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
-            assert!(AppState::new(pairing, origin).is_err(), "{origin}");
-        }
-        let pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
-        let state = AppState::new(pairing, "https://host.example.ts.net:8443").unwrap();
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::HOST,
-            HeaderValue::from_static("host.example.ts.net:8443"),
-        );
-        headers.insert(
-            header::ORIGIN,
-            HeaderValue::from_static("https://host.example.ts.net:8443"),
-        );
-        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
-        assert!(state.accepts_headers(&headers, true));
-        headers.insert(
-            header::HOST,
-            HeaderValue::from_static("name@host.example.ts.net:8443"),
-        );
-        assert!(!state.accepts_headers(&headers, true));
-        headers.insert(
-            header::HOST,
-            HeaderValue::from_static("host.example.ts.net:999999"),
-        );
-        assert!(!state.accepts_headers(&headers, true));
-    }
 }
 
 async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
@@ -332,7 +241,10 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
                 | "/remote-icon-192.png"
                 | "/remote-icon-512.png"
         );
-    let mut response = if state.accepts_headers(request.headers(), !static_request) {
+    let mut response = if state
+        .origin
+        .accepts_headers(request.headers(), !static_request)
+    {
         next.run(request).await
     } else {
         (StatusCode::FORBIDDEN, "Invalid request origin").into_response()
@@ -340,7 +252,7 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     let csp = if static_request && state.assets.is_some() {
-        let websocket_origin = state.origin.replacen("https://", "wss://", 1);
+        let websocket_origin = state.origin.websocket_origin();
         HeaderValue::from_str(&format!(
             "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self' {websocket_origin}; media-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         ))
