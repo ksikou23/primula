@@ -70,6 +70,7 @@ type RemoteSettings = {
 };
 
 const SETTINGS_STORAGE_KEY = "primula.remote.settings";
+const THREE_FINGER_HOLD_MS = 500;
 const AUTO_DISPLAYS: readonly AutoDisplay[] = ["none", "expanded", "fullscreen"];
 const DEFAULT_SETTINGS: RemoteSettings = {
   blackBarClick: true,
@@ -307,7 +308,8 @@ export function RemoteApp() {
   const touches = useRef(new Set<number>());
   const suppressTouches = useRef(false);
   const pageTouches = useRef(new Set<number>());
-  const openDisplayByThreeFingers = useRef<() => boolean>(() => false);
+  const threeFingerAction = useRef<(run: boolean) => boolean>(() => false);
+  const threeFingerGesture = useRef<{ fingers: number; ended: boolean; timer: number } | null>(null);
   const middlePress = useRef<{ id: number; x: number; y: number; timer: number } | null>(null);
   if (!controls.current) controls.current = new RemoteInputController((input) => sendInput.current(input));
 
@@ -1384,14 +1386,8 @@ export function RemoteApp() {
       if (displayMode === "normal" && !inputReady) return;
       touches.current.add(event.pointerId);
       if (displayMode !== "normal" || inputReady) event.currentTarget.setPointerCapture(event.pointerId);
-      // A gesture already handled, such as the three-finger touch that just expanded the view, must not also exit it.
+      // The page-wide listener handles three-finger gestures and suppresses their touches.
       if (suppressTouches.current) return;
-      if (displayMode !== "normal" && touches.current.size >= 3) {
-        event.preventDefault();
-        suppressTouches.current = true;
-        void exitDisplay();
-        return;
-      }
     }
     if (!inputReady || (event.button !== 0 && !(event.pointerType === "mouse" && event.button === 2))) return;
     event.preventDefault();
@@ -1418,7 +1414,8 @@ export function RemoteApp() {
     if (event.pointerType === "touch") {
       touches.current.delete(event.pointerId);
       if (suppressTouches.current) {
-        if (touches.current.size === 0) suppressTouches.current = false;
+        // A three-finger tap releases the suppression only once fingers outside the video are lifted too.
+        if (touches.current.size === 0 && !threeFingerGesture.current) suppressTouches.current = false;
         return;
       }
     }
@@ -1459,17 +1456,23 @@ export function RemoteApp() {
     }
   }
 
-  openDisplayByThreeFingers.current = () => {
+  // Returns whether a three-finger gesture applies now; with run, also exits the expanded view or fullscreen, or in the
+  // normal view switches to the display the setting chooses.
+  threeFingerAction.current = (run) => {
+    if (displayMode !== "normal") {
+      if (run) void exitDisplay();
+      return true;
+    }
     if (
       screen !== "stream" ||
       settingsOpen ||
-      displayMode !== "normal" ||
       threeFingerDisplay === "none" ||
       !available ||
       (!connecting && !connected)
     )
       return false;
-    // The touch is still a user activation here, so the fullscreen request is allowed.
+    if (!run) return true;
+    // The release is still a user activation here, so the fullscreen request is allowed.
     if (threeFingerDisplay === "fullscreen") void fullscreenDisplay(true);
     else expandDisplay();
     return true;
@@ -1480,22 +1483,48 @@ export function RemoteApp() {
     const down = (event: globalThis.PointerEvent) => {
       if (event.pointerType !== "touch") return;
       pageTouches.current.add(event.pointerId);
+      const gesture = threeFingerGesture.current;
+      if (gesture) {
+        gesture.fingers = Math.max(gesture.fingers, pageTouches.current.size);
+        event.preventDefault();
+        return;
+      }
       if (suppressTouches.current) return;
-      if (pageTouches.current.size >= 3 && openDisplayByThreeFingers.current()) {
+      if (pageTouches.current.size === 3 && threeFingerAction.current(false)) {
         event.preventDefault();
         suppressTouches.current = true;
+        // Four- and five-finger system gestures, such as the iPad app switcher, put their fingers down together, so three
+        // fingers held this long are a three-finger gesture.
+        const gesture = { fingers: 3, ended: false, timer: 0 };
+        gesture.timer = window.setTimeout(() => {
+          if (gesture.ended || gesture.fingers !== 3 || pageTouches.current.size !== 3) return;
+          gesture.ended = true;
+          threeFingerAction.current(true);
+        }, THREE_FINGER_HOLD_MS);
+        threeFingerGesture.current = gesture;
+        controls.current?.cancel();
       }
     };
     // Bubble phase runs after the video's handler, so its last release still sees the suppression.
     const up = (event: globalThis.PointerEvent) => {
       if (event.pointerType !== "touch") return;
       pageTouches.current.delete(event.pointerId);
-      if (pageTouches.current.size === 0) suppressTouches.current = false;
+      const gesture = threeFingerGesture.current;
+      // The system takes over four- and five-finger gestures and cancels the touches.
+      if (gesture && event.type === "pointercancel") gesture.ended = true;
+      if (pageTouches.current.size > 0) return;
+      suppressTouches.current = false;
+      threeFingerGesture.current = null;
+      if (!gesture) return;
+      window.clearTimeout(gesture.timer);
+      // A fourth finger may still follow the third, so a quick tap acts only once every finger is released.
+      if (gesture.fingers === 3 && !gesture.ended) threeFingerAction.current(true);
     };
     window.addEventListener("pointerdown", down, true);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
     return () => {
+      if (threeFingerGesture.current) window.clearTimeout(threeFingerGesture.current.timer);
       window.removeEventListener("pointerdown", down, true);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);

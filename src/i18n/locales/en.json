@@ -109,8 +109,8 @@
       "textUsage": "Press Text to open a text field below the video. Tap a text field in the game to select it, then enter and send your text. The Backspace, Delete, and arrow key buttons let you delete characters and move the cursor.",
       "textPurpose": "This is intended for simple fields such as entering a character name. It is not suited for playing games that rely on keyboard controls. Some games may not accept this input.",
       "displayTitle": "Expanded view and fullscreen",
-      "displayEnter": "Touch anywhere on the stream screen with three fingers to switch to the view chosen in Remote settings.",
-      "displayExit": "Touch with three fingers, press Escape, or hold the middle mouse button to return to the normal view.",
+      "displayEnter": "Tap or briefly hold anywhere on the stream screen with three fingers to switch to the view chosen in Remote settings.",
+      "displayExit": "Tap or briefly hold with three fingers, press Escape, or hold the middle mouse button to return to the normal view.",
       "displayCaution": "A three-finger touch may briefly click the game.",
       "fullscreenUnsupported": "This browser does not support fullscreen on this device, so the Fullscreen button is unavailable. Use Expand instead."
     },

@@ -3012,64 +3012,168 @@ it("expands the existing video and restores controls on three-finger input", asy
 });
 
 it.each([
-  [undefined, "video", false],
-  ["expanded", "video", true],
-  ["expanded", "bar", true],
-] as const)("opens the %s display on three-finger input on the %s (expands: %s)", async (mode, place, expands) => {
-  if (mode) localStorage.setItem("primula.remote.settings", JSON.stringify({ threeFingerDisplay: mode }));
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse(true)));
-  vi.stubGlobal("MediaStream", FakeMediaStream);
-  let callbacks!: RemoteConnectionEvents;
-  const sendInput = vi.fn();
-  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
-    callbacks = events;
-    return { sendInput, close: vi.fn() };
-  });
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  try {
-    await act(async () => root.render(<RemoteApp />));
-    await act(async () => button(container, "remote.openStream").click());
-    await act(async () => {
-      callbacks.onInputState(true);
+  [undefined, "video", 3, "pointerup", false],
+  ["expanded", "video", 3, "pointerup", true],
+  ["expanded", "bar", 3, "pointerup", true],
+  ["expanded", "video", 4, "pointerup", false],
+  ["expanded", "bar", 5, "pointerup", false],
+  ["expanded", "video", 3, "pointercancel", false],
+] as const)(
+  "opens the %s display on a tap on the %s with %s fingers ending in %s (expands: %s)",
+  async (mode, place, fingers, release, expands) => {
+    if (mode) localStorage.setItem("primula.remote.settings", JSON.stringify({ threeFingerDisplay: mode }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse(true)));
+    vi.stubGlobal("MediaStream", FakeMediaStream);
+    let callbacks!: RemoteConnectionEvents;
+    const sendInput = vi.fn();
+    mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+      callbacks = events;
+      return { sendInput, close: vi.fn() };
     });
-    const video = container.querySelector("video")!;
-    Object.defineProperties(video, {
-      videoWidth: { value: 100 },
-      videoHeight: { value: 100 },
-      setPointerCapture: { value: vi.fn() },
-      getBoundingClientRect: { value: () => ({ left: 0, top: 0, width: 100, height: 100 }) },
-    });
-    const target = place === "video" ? video : container.querySelector<HTMLElement>(".remote-stream-bar")!;
-    // Browsers render the expansion before the video handles the same touch, so reproduce that order.
-    const render = () => flushSync(() => {});
-    document.addEventListener("pointerdown", render, true);
-    await act(async () => {
-      pointer(target, "pointerdown", 1, 50, 50);
-      pointer(target, "pointerdown", 2, 60, 50);
-      pointer(target, "pointerdown", 3, 70, 50);
-      pointer(target, "pointerup", 1, 50, 50);
-      pointer(target, "pointerup", 2, 60, 50);
-      pointer(target, "pointerup", 3, 70, 50);
-    });
-    document.removeEventListener("pointerdown", render, true);
-    expect(video.closest(".remote-display")?.classList.contains("expanded")).toBe(expands);
-    if (expands) {
-      expect(sendInput.mock.calls.map(([value]) => value.action)).toEqual(place === "video" ? ["down", "up"] : []);
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<RemoteApp />));
+      await act(async () => button(container, "remote.openStream").click());
+      await act(async () => {
+        callbacks.onInputState(true);
+      });
+      const video = container.querySelector("video")!;
+      Object.defineProperties(video, {
+        videoWidth: { value: 100 },
+        videoHeight: { value: 100 },
+        setPointerCapture: { value: vi.fn() },
+        getBoundingClientRect: { value: () => ({ left: 0, top: 0, width: 100, height: 100 }) },
+      });
+      const target = place === "video" ? video : container.querySelector<HTMLElement>(".remote-stream-bar")!;
+      // Browsers render a state change before the video handles the same touch, so reproduce that order.
+      const render = () => flushSync(() => {});
+      document.addEventListener("pointerdown", render, true);
+      document.addEventListener("pointerup", render, true);
+      const ids = Array.from({ length: fingers }, (_, index) => index + 1);
+      await act(async () => {
+        for (const id of ids) pointer(target, "pointerdown", id, 40 + id * 10, 50);
+        for (const id of ids) pointer(target, release, id, 40 + id * 10, 50);
+      });
+      document.removeEventListener("pointerdown", render, true);
+      document.removeEventListener("pointerup", render, true);
+      expect(video.closest(".remote-display")?.classList.contains("expanded")).toBe(expands);
+      // The first touch on the video is sent at once and is withdrawn when the third finger arrives.
+      if (mode) {
+        expect(sendInput.mock.calls.map(([value]) => value.action)).toEqual(place === "video" ? ["down", "up"] : []);
+      }
       const sent = sendInput.mock.calls.length;
       await act(async () => {
-        pointer(video, "pointerdown", 4, 50, 50);
-        pointer(video, "pointerup", 4, 50, 50);
+        pointer(video, "pointerdown", 9, 50, 50);
+        pointer(video, "pointerup", 9, 50, 50);
       });
       expect(sendInput.mock.calls.slice(sent).map(([value]) => value.action)).toEqual(["click"]);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
     }
-  } finally {
-    await act(async () => root.unmount());
-    container.remove();
-  }
-});
+  },
+);
+
+it.each([
+  [3, 499, false],
+  [3, 500, true],
+  [4, 500, false],
+] as const)(
+  "opens the display while %s fingers are held for %sms (expands: %s)",
+  async (fingers, duration, expands) => {
+    vi.useFakeTimers();
+    localStorage.setItem("primula.remote.settings", JSON.stringify({ threeFingerDisplay: "expanded" }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse(true)));
+    vi.stubGlobal("MediaStream", FakeMediaStream);
+    let callbacks!: RemoteConnectionEvents;
+    const sendInput = vi.fn();
+    mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+      callbacks = events;
+      return { sendInput, close: vi.fn() };
+    });
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<RemoteApp />));
+      await act(async () => button(container, "remote.openStream").click());
+      await act(async () => {
+        callbacks.onInputState(true);
+      });
+      const video = container.querySelector("video")!;
+      Object.defineProperties(video, {
+        videoWidth: { value: 100 },
+        videoHeight: { value: 100 },
+        setPointerCapture: { value: vi.fn() },
+        getBoundingClientRect: { value: () => ({ left: 0, top: 0, width: 100, height: 100 }) },
+      });
+      const ids = Array.from({ length: fingers }, (_, index) => index + 1);
+      const expanded = () => video.closest(".remote-display")?.classList.contains("expanded");
+      await act(async () => {
+        for (const id of ids) pointer(video, "pointerdown", id, 40 + id * 10, 50);
+        await vi.advanceTimersByTimeAsync(duration);
+      });
+      expect(expanded()).toBe(expands);
+      // Fingers added after the hold opened the display neither exit it nor reach the game.
+      await act(async () => {
+        pointer(video, "pointerdown", 8, 30, 50);
+        for (const id of [...ids, 8]) pointer(video, "pointerup", id, 40 + id * 10, 50);
+      });
+      expect(expanded()).toBe(expands);
+      expect(sendInput.mock.calls.map(([value]) => value.action)).toEqual(["down", "up"]);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  },
+);
+
+it.each([
+  [3, "pointerup", 0, true],
+  [4, "pointerup", 0, false],
+  [5, "pointerup", 0, false],
+  [3, "pointercancel", 0, false],
+  [3, "hold", 500, true],
+] as const)(
+  "exits the expanded view on %s fingers ending in %s after %sms (exits: %s)",
+  async (fingers, release, duration, exits) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse(true)));
+    vi.stubGlobal("MediaStream", FakeMediaStream);
+    mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<RemoteApp />));
+      await act(async () => button(container, "remote.openStream").click());
+      const video = container.querySelector("video")!;
+      Object.defineProperty(video, "setPointerCapture", { value: vi.fn() });
+      await act(async () => button(container, "remote.expand").click());
+      const expanded = () => video.closest(".remote-display")?.classList.contains("expanded");
+      expect(expanded()).toBe(true);
+      const ids = Array.from({ length: fingers }, (_, index) => index + 1);
+      await act(async () => {
+        for (const id of ids) pointer(video, "pointerdown", id, 40 + id * 10, 50);
+        await vi.advanceTimersByTimeAsync(duration);
+      });
+      // A held gesture exits before its fingers are released.
+      expect(expanded()).toBe(release !== "hold");
+      await act(async () => {
+        for (const id of ids) pointer(video, release === "pointercancel" ? release : "pointerup", id, 40 + id * 10, 50);
+      });
+      expect(expanded()).toBe(!exits);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  },
+);
 
 it("fits browser expansion to the visible viewport while zoomed and removes the overrides on exit", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
