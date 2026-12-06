@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Select } from "@base-ui/react/select";
 import { Switch } from "@base-ui/react/switch";
@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { setUiSetting, useSettingsSnapshot } from "@/settings";
-import { useGameData } from "@/gameData";
+import { useGameData, type Game } from "@/gameData";
 import { GameCover } from "./GameCover";
 import type { InitialGameDetails } from "./GameDetailFeature";
 import { prioritizeRunningGames, sortGames } from "./gameSorting";
@@ -42,6 +42,19 @@ export function GamesFeature({
   const [thumbnailRevisions, setThumbnailRevisions] = useState<Record<string, number>>({});
   const [thumbnailResync, setThumbnailResync] = useState(0);
   const gridRef = useRef<HTMLUListElement>(null);
+  const onOpenGameRef = useRef(onOpenGame);
+  useEffect(() => {
+    onOpenGameRef.current = onOpenGame;
+  });
+  // Stays the same across renders, so a game's card renders again only when the game itself changes.
+  const openGame = useCallback((game: Game, running: boolean | undefined) => {
+    onOpenGameRef.current(game.gameId, {
+      title: game.title,
+      executablePath: game.executablePath,
+      linkedId: game.linkedId,
+      initialRunning: running,
+    });
+  }, []);
   const furiganaDescriptionId = useId();
   const prioritizeRunningId = useId();
 
@@ -292,40 +305,45 @@ export function GamesFeature({
             ref={gridRef}
             className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 @[1384px]:grid-cols-6 @[1616px]:grid-cols-7 @[1848px]:grid-cols-8"
           >
-            {displayedGames.map((game) => {
-              const initialRunning =
-                runningGames.status === "loaded" ? runningGames.gameIds.has(game.gameId) : undefined;
-              const openGame = () =>
-                onOpenGame(game.gameId, {
-                  title: game.title,
-                  executablePath: game.executablePath,
-                  linkedId: game.linkedId,
-                  initialRunning,
-                });
-              return (
-                <li key={game.gameId}>
-                  <GameCover
-                    gameId={game.gameId}
-                    title={game.title}
-                    revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`}
-                    running={initialRunning === true}
-                    onOpen={openGame}
-                  />
-                  <button
-                    type="button"
-                    className="mt-2 w-full rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"
-                    onClick={openGame}
-                  >
-                    <span className="line-clamp-3 break-words font-medium">
-                      {game.title ?? t("games.unknownTitle")}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
+            {displayedGames.map((game) => (
+              <GameListItem
+                key={game.gameId}
+                game={game}
+                running={runningGames.status === "loaded" ? runningGames.gameIds.has(game.gameId) : undefined}
+                revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`}
+                onOpen={openGame}
+              />
+            ))}
           </ul>
         </>
       )}
     </section>
   );
 }
+
+const GameListItem = memo(function GameListItem({
+  game,
+  running,
+  revision,
+  onOpen,
+}: {
+  game: Game;
+  running: boolean | undefined;
+  revision: string;
+  onOpen: (game: Game, running: boolean | undefined) => void;
+}) {
+  const { t } = useTranslation();
+  const open = () => onOpen(game, running);
+  return (
+    <li>
+      <GameCover gameId={game.gameId} title={game.title} revision={revision} running={running === true} onOpen={open} />
+      <button
+        type="button"
+        className="mt-2 w-full rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"
+        onClick={open}
+      >
+        <span className="line-clamp-3 break-words font-medium">{game.title ?? t("games.unknownTitle")}</span>
+      </button>
+    </li>
+  );
+});

@@ -73,6 +73,15 @@ export function useGameData(): State {
   return useSyncExternalStore(subscribe, getGameDataState);
 }
 
+/** Keeps the previous object of each unchanged game, so only the screens' parts showing a changed game render again. */
+function keepUnchangedGames(games: Game[], previous: ReadonlyMap<string, Game> | undefined): Game[] {
+  if (!previous) return games;
+  return games.map((game) => {
+    const kept = previous.get(game.gameId);
+    return kept && JSON.stringify(kept) === JSON.stringify(game) ? kept : game;
+  });
+}
+
 export function refreshGameData(): Promise<void> {
   changeVersion++;
   if (request) return request;
@@ -87,13 +96,15 @@ export function refreshGameData(): Promise<void> {
         const json = JSON.stringify(data);
         if (json === loadedJson && state.data && state.error === null) return;
         loadedJson = json;
+        const games = keepUnchangedGames(data.games, state.data?.gamesById);
         state = {
           ...state,
           error: null,
           revision: state.revision + 1,
           data: {
             ...data,
-            gamesById: new Map(data.games.map((game) => [game.gameId, game])),
+            games,
+            gamesById: new Map(games.map((game) => [game.gameId, game])),
             historyById: new Map(data.latestHistory.map((item) => [item.gameId, item.record])),
             playtimeRevision: getPlaytimeSaved().revision,
           },

@@ -198,4 +198,6 @@ it("keeps the snapshot when a reload returns the same data", async () => {
   expect(getGameDataState()).not.toBe(loaded);
   expect(getGameDataState().revision).toBe(loaded.revision + 1);
   expect(getGameDataState().data?.games[0].totalPlaytimeSeconds).toBe(60);
+  expect(getGameDataState().data?.games[1]).toBe(loaded.data?.games[1]);
+  expect(getGameDataState().data?.gamesById.get("b")).toBe(loaded.data?.games[1]);
 });

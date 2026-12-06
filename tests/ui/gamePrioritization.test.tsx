@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { GamesFeature } from "../../src/features/games/GamesFeature";
 import type { RunningGamesStatus } from "../../src/features/games/runningGames";
-import { initializeGameData, disposeGameData } from "../../src/gameData";
+import { initializeGameData, disposeGameData, refreshGameData } from "../../src/gameData";
 import { gameDataFixture } from "./gameDataFixture";
 
 const mocks = vi.hoisted(() => {
@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => {
     values: { gameSort: "recently_registered", gameSortReversed: false, prioritizeRunningGames: false },
     retained: new Set(["b"]),
     running: { status: "loading" } as RunningGamesStatus,
+    coverRenders: new Map<string, number>(),
   };
 });
 
@@ -37,9 +38,10 @@ vi.mock("../../src/features/games/useGameTitlesChanged", () => ({
   useGameTitlesChanged: () => ({ initialized: true, revision: 0 }),
 }));
 vi.mock("../../src/features/games/GameCover", () => ({
-  GameCover: ({ gameId, onOpen }: { gameId: string; onOpen: () => void }) => (
-    <button aria-label={`cover-${gameId}`} onClick={onOpen} />
-  ),
+  GameCover: ({ gameId, onOpen }: { gameId: string; onOpen: () => void }) => {
+    mocks.coverRenders.set(gameId, (mocks.coverRenders.get(gameId) ?? 0) + 1);
+    return <button aria-label={`cover-${gameId}`} onClick={onOpen} />;
+  },
 }));
 
 it("saves the toggle and applies the running-first order without changing the selected sort", async () => {
@@ -179,5 +181,60 @@ it("passes confirmed running state from both cover and title, leaving unknown st
     mocks.invoke.mockReset();
     mocks.running = { status: "loading" };
     disposeGameData();
+  }
+});
+
+it("renders again only the cards of games that changed and opens them with the current callback", async () => {
+  const games = ["a", "b"].map((gameId) => ({
+    gameId,
+    title: gameId,
+    executablePath: `${gameId}.exe`,
+    linkedId: null,
+    furigana: null,
+    releaseDate: null,
+    lastPlayedAt: null,
+    totalPlaytimeSeconds: 0,
+  }));
+  let current = games;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_game_data_snapshot") return gameDataFixture(current);
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  mocks.values.prioritizeRunningGames = false;
+  mocks.running = { status: "loaded", gameIds: new Set(["a"]) };
+  mocks.coverRenders.clear();
+  Object.assign(globalThis, {
+    IS_REACT_ACT_ENVIRONMENT: true,
+    ResizeObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+  });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const opened: unknown[] = [];
+  const render = (label: string) =>
+    root.render(<GamesFeature onOpenGame={(gameId, initial) => opened.push([label, gameId, initial])} />);
+  try {
+    await initializeGameData();
+    await act(async () => render("first"));
+    expect(Object.fromEntries(mocks.coverRenders)).toEqual({ a: 1, b: 1 });
+    current = [{ ...games[0], title: "renamed" }, games[1]];
+    await act(async () => {
+      await refreshGameData();
+    });
+    expect(Object.fromEntries(mocks.coverRenders)).toEqual({ a: 2, b: 1 });
+    await act(async () => render("second"));
+    expect(Object.fromEntries(mocks.coverRenders)).toEqual({ a: 2, b: 1 });
+    await act(async () => container.querySelector<HTMLButtonElement>("[aria-label=cover-a]")!.click());
+    expect(opened).toEqual([
+      ["second", "a", { title: "renamed", executablePath: "a.exe", linkedId: null, initialRunning: true }],
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    disposeGameData();
+    mocks.running = { status: "loading" };
   }
 });
