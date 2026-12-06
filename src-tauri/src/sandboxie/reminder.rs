@@ -363,8 +363,8 @@ mod tests {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, WS_POPUP, WS_VISIBLE,
         };
-        let class = "STATIC ".encode_utf16().collect::<Vec<_>>();
-        let title = "Reminder ".encode_utf16().collect::<Vec<_>>();
+        let class = "STATIC\0".encode_utf16().collect::<Vec<_>>();
+        let title = "Reminder\0".encode_utf16().collect::<Vec<_>>();
         let window = unsafe {
             CreateWindowExW(
                 0,
