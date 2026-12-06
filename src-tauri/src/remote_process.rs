@@ -139,6 +139,8 @@ enum ClientAction {
     SetGameIsolation {
         enabled: bool,
     },
+    SandboxieReminder {},
+    ContinueSandboxieReminder {},
 }
 
 #[derive(Deserialize)]
@@ -1243,6 +1245,7 @@ impl RemoteSupervisor {
                             let code = match error.as_str() {
                                 "not_found" | "launch_in_progress" | "running_check_error" |
                                 "focus_error" | "window_not_found" | "stream_start_failed" | "sandboxie_disabled" | "sandboxie_launch_error" |
+                                "sandboxie_reminder" | "sandboxie_reminder_continue_unavailable" |
                                 "database_error" | "game_not_running" | "game_exit_unavailable" |
                                 "game_target_changed" | "game_window_changed" | "game_terminate_timeout" | "game_terminate_denied" |
                                 "invalid_volume" | "volume_unavailable" => error.as_str(),
@@ -1315,7 +1318,14 @@ fn run_client_action(
             if supervisor.client_stream_already_running(instance, &game_id)? {
                 return Ok(serde_json::json!({}));
             }
-            let (hwnd, pid) = crate::games::remote_game_window(app, &game_id)?;
+            let (hwnd, pid) = crate::games::remote_game_window(app, &game_id).map_err(|error| {
+                // A sandboxed game does not start while the support reminder is open.
+                if error == "window_not_found" && crate::sandboxie::reminder::is_open() {
+                    "sandboxie_reminder".to_owned()
+                } else {
+                    error
+                }
+            })?;
             supervisor.start_stream(
                 serde_json::json!({ "action": "start_stream", "hwnd": hwnd, "pid": pid, "owner_device_id": device_id }),
                 &game_id, (hwnd, pid, crate::games::focus_remote_window), Some(instance),
@@ -1369,6 +1379,29 @@ fn run_client_action(
             None,
             Some(enabled),
         ),
+        ClientAction::SandboxieReminder {} => {
+            let reminder = crate::sandboxie::reminder::find()?;
+            // The text is shown instead when the dialog cannot be captured.
+            let image = reminder.as_ref().and_then(|reminder| {
+                crate::sandboxie::reminder::capture(reminder)
+                    .inspect_err(|error| eprintln!("{error}"))
+                    .ok()
+            });
+            Ok(serde_json::json!({
+                "open": reminder.is_some(),
+                "image": image,
+                "message": reminder.as_ref().map(|reminder| reminder.message.as_str()),
+                "continuable": reminder.as_ref().is_some_and(|reminder| reminder.continuable),
+            }))
+        }
+        ClientAction::ContinueSandboxieReminder {} => {
+            match crate::sandboxie::reminder::continue_reminder()? {
+                crate::sandboxie::reminder::ContinueOutcome::Closed => Ok(serde_json::json!({})),
+                crate::sandboxie::reminder::ContinueOutcome::Unavailable => {
+                    Err("sandboxie_reminder_continue_unavailable".to_owned())
+                }
+            }
+        }
         ClientAction::SetGameVolume { percent, muted } => {
             if percent.is_some_and(|percent| percent > 100)
                 || (percent.is_none() && muted.is_none())

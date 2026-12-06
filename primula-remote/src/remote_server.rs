@@ -689,6 +689,22 @@ async fn client_set_game_isolation(
     .await
 }
 
+async fn client_sandboxie_reminder(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(_request): Json<EmptyRequest>,
+) -> Response {
+    client_request(state, headers, ClientAction::SandboxieReminder {}).await
+}
+
+async fn client_continue_sandboxie_reminder(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(_request): Json<EmptyRequest>,
+) -> Response {
+    client_request(state, headers, ClientAction::ContinueSandboxieReminder {}).await
+}
+
 async fn signalling_socket(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -984,6 +1000,11 @@ impl AuthServer {
                     post(client_reset_capture_volume),
                 )
                 .route("/api/game/isolation/set", post(client_set_game_isolation))
+                .route("/api/sandboxie/reminder", post(client_sandboxie_reminder))
+                .route(
+                    "/api/sandboxie/reminder/continue",
+                    post(client_continue_sandboxie_reminder),
+                )
                 .route("/ws", get(signalling_socket))
                 .layer(DefaultBodyLimit::max(2048))
                 .layer(middleware::from_fn_with_state(state.clone(), guard))

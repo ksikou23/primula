@@ -283,3 +283,38 @@ it("shows the full title on hover or keyboard focus only when truncated", async 
     container.remove();
   }
 });
+
+it("waits for the Sandboxie support reminder to close and launches again", async () => {
+  vi.useFakeTimers();
+  let reminderOpen = true;
+  let launches = 0;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "is_sandboxie_reminder_open") return reminderOpen;
+    launches++;
+    if (launches === 1) throw "sandboxie_reminder";
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<GameCover gameId="game-1" title="Game" revision="0" />));
+    const launch = container.querySelector<HTMLButtonElement>('[aria-label="games.launchOrShow"]')!;
+    await act(async () => launch.click());
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("games.sandboxieReminder");
+    expect(launch.disabled).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(launches).toBe(1);
+    reminderOpen = false;
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(launches).toBe(2);
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(launch.disabled).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+    mocks.invoke.mockReset();
+  }
+});

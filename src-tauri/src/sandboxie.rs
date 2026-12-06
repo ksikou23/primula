@@ -4,6 +4,7 @@
 //! by a Sandboxie update is picked up without restarting Primula.
 
 mod protocol;
+pub(crate) mod reminder;
 
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;

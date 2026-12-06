@@ -29,6 +29,7 @@ const WINDOW_WAIT_MS = 60_000;
 const WINDOW_RETRY_MS = 1_000;
 const STREAM_START_RETRIES = 3;
 const REQUEST_TIMEOUT_MS = 12_000;
+const REMINDER_POLL_MS = 1_000;
 const STATUS_INTERVAL_MS = 5_000;
 const MAX_GAME_PAGES = 1_000;
 const SORT_STORAGE_KEY = "primula.remote.gameSort";
@@ -156,6 +157,26 @@ function waitForRetry(delay: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+type SandboxieReminder = { open: false } | { open: true; image: string | null; message: string; continuable: boolean };
+
+function sandboxieReminder(value: unknown): SandboxieReminder {
+  if (!value || typeof value !== "object" || !("open" in value) || typeof value.open !== "boolean")
+    throw new Error("Invalid Sandboxie reminder response");
+  if (!value.open) return { open: false };
+  if (
+    !("image" in value) ||
+    (value.image !== null &&
+      (typeof value.image !== "string" ||
+        !(value.image.startsWith("data:image/png;base64,") || value.image.startsWith("data:image/jpeg;base64,")))) ||
+    !("message" in value) ||
+    typeof value.message !== "string" ||
+    !("continuable" in value) ||
+    typeof value.continuable !== "boolean"
+  )
+    throw new Error("Invalid Sandboxie reminder response");
+  return { open: true, image: value.image, message: value.message, continuable: value.continuable };
+}
+
 function gamePage(value: unknown): GamePage {
   if (
     !value ||
@@ -270,6 +291,13 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
   const [listError, setListError] = useState("");
   const [notice, setNotice] = useState("");
   const [progress, setProgress] = useState("");
+  const [reminder, setReminder] = useState<{
+    image: string | null;
+    message: string;
+    continuable: boolean;
+    continuing: boolean;
+  } | null>(null);
+  const reminderContinue = useRef<(() => void) | null>(null);
   const [images, setImages] = useState<Record<string, Thumbnail | null>>({});
   const [switchConfirmation, setSwitchConfirmation] = useState<{ game: Game; confirmation: string } | null>(null);
   const switchDialog = useRef<HTMLDialogElement>(null);
@@ -567,6 +595,7 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
       "stream_start_failed",
       "sandboxie_disabled",
       "sandboxie_launch_error",
+      "sandboxie_reminder",
       "stream_already_active",
       "timeout",
       "unknown_outcome",
@@ -574,6 +603,64 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
       "game_terminate_denied",
     ];
     setError(t(known.includes(code) ? `remote.gameErrors.${code}` : "remote.gameActionError"));
+  }
+
+  /** Resolves true when Continue is pressed for the reminder, or false after the delay. */
+  function waitForReminderAction(delay: number, signal: AbortSignal): Promise<boolean> {
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        reject(new DOMException("Aborted", "AbortError"));
+        return;
+      }
+      const finish = (pressed: boolean) => {
+        window.clearTimeout(timer);
+        signal.removeEventListener("abort", abort);
+        reminderContinue.current = null;
+        resolve(pressed);
+      };
+      const timer = window.setTimeout(() => finish(false), delay);
+      function abort() {
+        window.clearTimeout(timer);
+        reminderContinue.current = null;
+        reject(new DOMException("Aborted", "AbortError"));
+      }
+      signal.addEventListener("abort", abort, { once: true });
+      reminderContinue.current = () => finish(true);
+    });
+  }
+
+  /**
+   * Waits until the Sandboxie support reminder on the PC has closed, either because Continue was
+   * pressed here or because it was closed on the PC. A sandboxed game does not start while it is open.
+   */
+  async function resolveSandboxieReminder(signal: AbortSignal) {
+    let unavailable = false;
+    try {
+      for (;;) {
+        const state = sandboxieReminder(await workflowRequest("/api/sandboxie/reminder", {}, signal));
+        if (!state.open) return;
+        if (!active.current) throw new DOMException("Aborted", "AbortError");
+        setProgress(t("remote.sandboxieReminder"));
+        setReminder({
+          image: state.image,
+          message: state.message,
+          continuable: state.continuable && !unavailable,
+          continuing: false,
+        });
+        if (!(await waitForReminderAction(REMINDER_POLL_MS, signal))) continue;
+        setReminder((current) => current && { ...current, continuing: true });
+        try {
+          await workflowRequest("/api/sandboxie/reminder/continue", {}, signal);
+          return;
+        } catch (reason) {
+          if (!(reason instanceof Error) || reason.message !== "sandboxie_reminder_continue_unavailable") throw reason;
+          unavailable = true;
+        }
+      }
+    } finally {
+      reminderContinue.current = null;
+      if (active.current) setReminder(null);
+    }
   }
 
   async function terminateGame(game: Game) {
@@ -644,7 +731,7 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
         return;
       }
       if (prepared.status === "stopped" || availableRef.current) onStreamChanged(false);
-      const deadline = Date.now() + WINDOW_WAIT_MS;
+      let deadline = Date.now() + WINDOW_WAIT_MS;
       let needsLaunch = !game.running;
       let launchCompleted = false;
       let streamStartRetries = 0;
@@ -661,6 +748,15 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
           await workflowRequest("/api/stream/start", { gameId: game.gameId }, controller.signal);
           break;
         } catch (reason) {
+          if (!controller.signal.aborted && reason instanceof Error && reason.message === "sandboxie_reminder") {
+            // The game did not start, so it is launched again once the reminder has closed.
+            await resolveSandboxieReminder(controller.signal);
+            needsLaunch = true;
+            launchCompleted = false;
+            streamStartRetries = 0;
+            deadline = Date.now() + WINDOW_WAIT_MS;
+            continue;
+          }
           if (
             !controller.signal.aborted &&
             reason instanceof Error &&
@@ -725,6 +821,22 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
       {progress && (
         <div className="remote-games-progress">
           <p role="status">{progress}</p>
+          {reminder && (
+            <div className="remote-sandboxie-reminder">
+              {reminder.image ? (
+                <img className="remote-sandboxie-reminder-image" src={reminder.image} alt={reminder.message} />
+              ) : (
+                <p className="remote-sandboxie-reminder-message">{reminder.message}</p>
+              )}
+              {reminder.continuable ? (
+                <button type="button" disabled={reminder.continuing} onClick={() => reminderContinue.current?.()}>
+                  {t("remote.sandboxieReminderContinue")}
+                </button>
+              ) : (
+                <p>{t("remote.sandboxieReminderClosePc")}</p>
+              )}
+            </div>
+          )}
           <button type="button" onClick={() => workflow.current?.abort()}>
             {t("remote.cancelLaunch")}
           </button>

@@ -50,6 +50,8 @@ pub(crate) enum ClientAction {
     SetGameIsolation {
         enabled: bool,
     },
+    SandboxieReminder {},
+    ContinueSandboxieReminder {},
 }
 
 #[derive(Serialize)]

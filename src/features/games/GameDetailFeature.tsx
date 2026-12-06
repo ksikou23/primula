@@ -87,7 +87,7 @@ export function GameDetailFeature({
   const saved = usePlaytimeSaved();
   const { data, error } = useGameData();
   const { playtime: settings } = useSettingsSnapshot();
-  const { busy: launching, error: launchError, launch } = useGameLaunch(gameId);
+  const { busy: launching, error: launchError, notice: launchNotice, launch } = useGameLaunch(gameId);
   const current = data?.gamesById.get(gameId);
   const history = useMemo(
     () => (data && current ? initialPlaytimeHistory(data, gameId) : undefined),
@@ -208,6 +208,11 @@ export function GameDetailFeature({
                   <Play aria-hidden="true" />
                   {t("games.launchOrShowLabel")}
                 </Button>
+                {launchNotice && (
+                  <p role="status" className="text-sm text-muted-foreground">
+                    {t(launchNotice)}
+                  </p>
+                )}
                 {launchError && (
                   <p role="alert" className="text-sm text-destructive">
                     {t(launchError)}

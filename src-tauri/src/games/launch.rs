@@ -136,6 +136,8 @@ fn start_sandboxie(app: &tauri::AppHandle, game: &Game, explorer: bool) -> Resul
         return Err("sandboxie_launch_error".to_owned());
     }
     let box_name = resolve_box_name(settings.box_name.as_deref(), &global.default_box)?;
+    // A sandboxed program does not start while the support reminder is open.
+    reject_open_reminder()?;
     let start = crate::sandboxie::start_exe(global.install_dir.as_deref()).map_err(|error| {
         eprintln!("Failed to locate Sandboxie Start.exe: {error}");
         "sandboxie_launch_error".to_owned()
@@ -155,7 +157,34 @@ fn start_sandboxie(app: &tauri::AppHandle, game: &Game, explorer: bool) -> Resul
     } else {
         command.arg(&settings.virtual_executable_path);
     }
-    run_sandboxie_start(&mut command)
+    // Explorer opening a folder is not waited for beyond Start.exe itself.
+    let started = || {
+        explorer
+            || processes::list_processes().is_ok_and(|processes| {
+                running::find_running_games(vec![game.clone()], &processes, executable_path)
+                    .is_ok_and(|running| !running.games.is_empty())
+            })
+    };
+    match run_sandboxie_start(&mut command, started, crate::sandboxie::reminder::is_open)? {
+        SandboxieStart::Started => Ok(()),
+        SandboxieStart::Reminder => reject_open_reminder(),
+    }
+}
+
+/// Fails with `sandboxie_reminder` while the Sandboxie support reminder is
+/// open, bringing it to the front so that it can be closed.
+fn reject_open_reminder() -> Result<(), String> {
+    match crate::sandboxie::reminder::find() {
+        Ok(Some(reminder)) => {
+            crate::sandboxie::reminder::bring_to_front(&reminder);
+            Err("sandboxie_reminder".to_owned())
+        }
+        Ok(None) => Ok(()),
+        Err(error) => {
+            eprintln!("Failed to look for the Sandboxie support reminder: {error}");
+            Ok(())
+        }
+    }
 }
 
 fn resolve_box_name<'a>(specific: Option<&'a str>, default: &'a str) -> Result<&'a str, String> {
@@ -167,16 +196,56 @@ fn resolve_box_name<'a>(specific: Option<&'a str>, default: &'a str) -> Result<&
     Ok(name)
 }
 
-fn run_sandboxie_start(command: &mut std::process::Command) -> Result<(), String> {
-    let status = command.status().map_err(|error| {
+#[derive(Debug, PartialEq, Eq)]
+enum SandboxieStart {
+    /// Start.exe succeeded and the support reminder did not interrupt it.
+    Started,
+    /// The support reminder opened during the start, so the program is not
+    /// going to start.
+    Reminder,
+}
+
+/// How long after Start.exe has exited the support reminder may still open
+/// for the program it started.
+const SANDBOXIE_SETTLE_TIME: Duration = Duration::from_secs(5);
+const SANDBOXIE_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Runs Start.exe and watches until the program has started, the support
+/// reminder has opened, or the settle time after Start.exe has passed.
+fn run_sandboxie_start(
+    command: &mut std::process::Command,
+    mut started: impl FnMut() -> bool,
+    mut reminder_open: impl FnMut() -> bool,
+) -> Result<SandboxieStart, String> {
+    let mut child = command.spawn().map_err(|error| {
         eprintln!("Failed to start Sandboxie: {error}");
         "sandboxie_launch_error".to_owned()
     })?;
-    if status.success() {
-        Ok(())
-    } else {
-        eprintln!("Sandboxie Start.exe failed: {status}");
-        Err("sandboxie_launch_error".to_owned())
+    let mut exited_at = None;
+    loop {
+        if exited_at.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => exited_at = Some(Instant::now()),
+                Ok(Some(status)) => {
+                    eprintln!("Sandboxie Start.exe failed: {status}");
+                    return Err("sandboxie_launch_error".to_owned());
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("Failed to wait for Sandboxie Start.exe: {error}");
+                    return Err("sandboxie_launch_error".to_owned());
+                }
+            }
+        }
+        if reminder_open() {
+            return Ok(SandboxieStart::Reminder);
+        }
+        if let Some(exited_at) = exited_at
+            && (started() || exited_at.elapsed() >= SANDBOXIE_SETTLE_TIME)
+        {
+            return Ok(SandboxieStart::Started);
+        }
+        std::thread::sleep(SANDBOXIE_POLL_INTERVAL);
     }
 }
 
@@ -1046,12 +1115,34 @@ fn main() {
         let command = std::env::var_os("COMSPEC").unwrap();
         let mut success = std::process::Command::new(&command);
         success.args(["/c", "exit", "0"]);
-        assert_eq!(run_sandboxie_start(&mut success), Ok(()));
+        assert_eq!(
+            run_sandboxie_start(&mut success, || true, || false),
+            Ok(SandboxieStart::Started)
+        );
         let mut failure = std::process::Command::new(command);
         failure.args(["/c", "exit", "7"]);
         assert_eq!(
-            run_sandboxie_start(&mut failure),
+            run_sandboxie_start(&mut failure, || true, || false),
             Err("sandboxie_launch_error".to_owned())
+        );
+    }
+
+    #[test]
+    fn sandboxie_start_reports_a_support_reminder_that_opens_after_start_exe() {
+        let command = std::env::var_os("COMSPEC").unwrap();
+        let mut start = std::process::Command::new(command);
+        start.args(["/c", "exit", "0"]);
+        let mut checks = 0;
+        assert_eq!(
+            run_sandboxie_start(
+                &mut start,
+                || false,
+                || {
+                    checks += 1;
+                    checks > 3
+                }
+            ),
+            Ok(SandboxieStart::Reminder)
         );
     }
 

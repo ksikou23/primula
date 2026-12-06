@@ -19,7 +19,7 @@ export function GameCover({
   onOpen?: () => void;
 }) {
   const { t } = useTranslation();
-  const { busy, error, launch } = useGameLaunch(gameId);
+  const { busy, error, notice, launch } = useGameLaunch(gameId);
   const displayTitle = title ?? t("games.unknownTitle");
 
   return (
@@ -51,6 +51,11 @@ export function GameCover({
           <Play aria-hidden="true" />
         </Button>
       </div>
+      {notice && (
+        <p role="status" className="mt-1 break-words text-sm text-muted-foreground">
+          {t(notice)}
+        </p>
+      )}
       {error && (
         <p role="alert" className="mt-1 break-words text-sm text-destructive">
           {t(error)}

@@ -4682,3 +4682,81 @@ it("reports and retries a failed background session refresh", async () => {
     vi.useRealTimers();
   }
 });
+
+it.each([true, false])(
+  "shows the Sandboxie support reminder and launches again once it is continued or closed: %s",
+  async (continuedHere) => {
+    vi.useFakeTimers();
+    let reminderOpen = false;
+    let launches = 0;
+    let available = false;
+    const fetchMock = vi.fn(async (path: string) => {
+      if (path === "/api/session") return successResponse(available);
+      if (path === "/api/games")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: [{ gameId: "game-1", title: "Test game", running: false }],
+            more: false,
+            streamGameId: null,
+          }),
+        };
+      if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+      if (path === "/api/games/launch") {
+        launches++;
+        if (launches === 1) {
+          reminderOpen = true;
+          return { ok: false, status: 409, json: async () => ({ error: "sandboxie_reminder" }) };
+        }
+      }
+      if (path === "/api/sandboxie/reminder")
+        return {
+          ok: true,
+          status: 200,
+          json: async () =>
+            reminderOpen
+              ? { open: true, image: "data:image/png;base64,AAAA", message: "Reminder text", continuable: true }
+              : { open: false },
+        };
+      if (path === "/api/sandboxie/reminder/continue") reminderOpen = false;
+      if (path === "/api/stream/start") available = true;
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("MediaStream", FakeMediaStream);
+    mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<RemoteApp />));
+      await act(async () => gameCover(container).click());
+      expect(container.textContent).toContain("remote.sandboxieReminder");
+      const image = container.querySelector<HTMLImageElement>(".remote-sandboxie-reminder-image");
+      expect(image?.src).toBe("data:image/png;base64,AAAA");
+      expect(image?.alt).toBe("Reminder text");
+      expect(launches).toBe(1);
+      if (continuedHere) {
+        await act(async () => button(container, "remote.sandboxieReminderContinue").click());
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(fetchMock.mock.calls.some(([path]) => path === "/api/sandboxie/reminder/continue")).toBe(true);
+      } else {
+        reminderOpen = false;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+        expect(fetchMock.mock.calls.some(([path]) => path === "/api/sandboxie/reminder/continue")).toBe(false);
+      }
+      expect(launches).toBe(2);
+      expect(container.querySelector(".remote-sandboxie-reminder-image")).toBeNull();
+      expect(mocks.connect).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  },
+);

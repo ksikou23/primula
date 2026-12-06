@@ -3582,6 +3582,22 @@ pub(crate) async fn get_game(app: tauri::AppHandle, game_id: String) -> Result<G
     }
 }
 
+/// Whether the Sandboxie support reminder, which keeps sandboxed games from
+/// starting, is open.
+#[tauri::command]
+pub(crate) async fn is_sandboxie_reminder_open() -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        tauri::async_runtime::spawn_blocking(crate::sandboxie::reminder::is_open)
+            .await
+            .map_err(|error| format!("Sandboxie reminder check failed: {error}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(false)
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn launch_game(app: tauri::AppHandle, game_id: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]

@@ -307,6 +307,7 @@ pub fn run() {
             games::get_game_data_snapshot,
             games::get_game,
             games::launch_game,
+            games::is_sandboxie_reminder_open,
             games::show_running_game,
             games::get_game_total_playtime,
             games::list_playtime_games,

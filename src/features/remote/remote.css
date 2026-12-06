@@ -122,6 +122,26 @@ button svg {
 .remote-games-progress p {
   margin: 0;
 }
+.remote-sandboxie-reminder {
+  display: grid;
+  gap: 0.75rem;
+  flex-basis: 100%;
+  justify-items: start;
+}
+.remote-sandboxie-reminder-image {
+  display: block;
+  max-width: 100%;
+  max-height: 60vh;
+  height: auto;
+  border-radius: 0.4rem;
+}
+.remote-sandboxie-reminder-message {
+  max-height: 40vh;
+  overflow-y: auto;
+  font-size: 0.9rem;
+  white-space: pre-wrap;
+  opacity: 0.85;
+}
 .remote-games-toolbar {
   display: flex;
   align-items: center;
