@@ -25,9 +25,11 @@ use windows_sys::Win32::{
             VK_RIGHT, VK_UP, VK_XBUTTON1, VK_XBUTTON2,
         },
         WindowsAndMessaging::{
-            GA_ROOT, GetAncestor, GetClientRect, GetClipCursor, GetCursorPos, GetForegroundWindow,
-            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-            SM_YVIRTUALSCREEN, SetForegroundWindow, WindowFromPoint,
+            GA_ROOT, GW_HWNDPREV, GWL_EXSTYLE, GetAncestor, GetClientRect, GetClipCursor,
+            GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW,
+            GetWindowThreadProcessId, HWND_TOP, IsWindowVisible, SM_CXVIRTUALSCREEN,
+            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SetForegroundWindow, SetWindowPos, WS_EX_TOPMOST, WindowFromPoint,
         },
     },
 };
@@ -188,6 +190,45 @@ fn send_mouse(flags: u32, dx: i32, dy: i32, data: u32) -> Result<(), Box<dyn Err
             io::Error::last_os_error()
         )
         .into());
+    }
+    Ok(())
+}
+
+/// A window can be the foreground window while another process's window stays above it, such as
+/// when a game started in the background activates itself, so it is raised without activation.
+fn raise_foreground_window(hwnd: HWND, pid: u32) -> Result<(), Box<dyn Error>> {
+    let mut above = unsafe { GetWindow(hwnd, GW_HWNDPREV) };
+    while !above.is_null() {
+        // Topmost windows come first in the z-order, so none above this one can be covering.
+        if unsafe { GetWindowLongPtrW(above, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0 {
+            return Ok(());
+        }
+        let mut above_pid = 0;
+        if unsafe { IsWindowVisible(above) } != 0
+            && unsafe { GetWindowThreadProcessId(above, &mut above_pid) } != 0
+            && above_pid != pid
+        {
+            if unsafe {
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            } == 0
+            {
+                eprintln!(
+                    "Failed to raise the foreground game window: {}",
+                    io::Error::last_os_error()
+                );
+                return Err("foreground_request_denied".into());
+            }
+            return Ok(());
+        }
+        above = unsafe { GetWindow(above, GW_HWNDPREV) };
     }
     Ok(())
 }
@@ -359,7 +400,7 @@ impl MouseBackend for WindowBackend {
         };
         let hwnd = hwnd as HWND;
         if unsafe { GetForegroundWindow() } == hwnd {
-            return Ok(());
+            return raise_foreground_window(hwnd, self.pid);
         }
         request_foreground(
             || {

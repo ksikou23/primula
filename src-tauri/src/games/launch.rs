@@ -15,8 +15,9 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOTOWNER, GW_HWNDNEXT, GW_OWNER, GWL_STYLE, GetAncestor, GetClassNameW,
     GetForegroundWindow, GetLastActivePopup, GetTopWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL,
-    SetForegroundWindow, ShowWindowAsync, WS_CAPTION, WS_CHILD,
+    GetWindowRect, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindowVisible, SW_RESTORE,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
+    ShowWindowAsync, WS_CAPTION, WS_CHILD,
 };
 use windows_sys::core::BOOL;
 
@@ -366,7 +367,28 @@ fn focus_window(hwnd: HWND) -> Result<(), String> {
     if unsafe { IsIconic(hwnd) } != 0 && unsafe { ShowWindowAsync(hwnd, SW_RESTORE) } == 0 {
         return Err("focus_error".to_owned());
     }
-    if unsafe { GetForegroundWindow() } != hwnd && unsafe { SetForegroundWindow(hwnd) } == 0 {
+    if unsafe { GetForegroundWindow() } == hwnd {
+        // A game started in the background can activate itself while another window stays above
+        // it, so the foreground window is still raised, without activating it again.
+        if unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        } == 0
+        {
+            eprintln!(
+                "Failed to raise the foreground game window: {}",
+                std::io::Error::last_os_error()
+            );
+            return Err("focus_error".to_owned());
+        }
+    } else if unsafe { SetForegroundWindow(hwnd) } == 0 {
         return Err("focus_error".to_owned());
     }
     Ok(())
