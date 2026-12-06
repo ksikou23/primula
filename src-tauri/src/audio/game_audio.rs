@@ -52,11 +52,14 @@ impl GameAudioControl {
 
     /// Reads or changes the audio of the given game processes and their descendants.
     /// `isolated_process` is the streamed game kept off the PC; its output is left to the stream.
+    /// `release` is called with each process just before its output is reset; the reset is skipped
+    /// for a process whose volume could not be restored.
     pub(super) fn control(
         &mut self,
         roots: &[u32],
         change: GameAudioChange,
         isolated_process: Option<u32>,
+        release: &mut dyn FnMut(u32) -> bool,
         errors: &mut ErrorLog,
     ) -> Result<GameAudio, String> {
         let processes = list_processes().map_err(|error| error.to_string())?;
@@ -79,6 +82,11 @@ impl GameAudioControl {
                     continue;
                 };
                 if matches!(change, GameAudioChange::ResetOutput) {
+                    // Windows ends the session on the old output, so its volume is restored first.
+                    if !release(process_id) {
+                        routed.insert(endpoint_id.to_lowercase(), endpoint_id);
+                        continue;
+                    }
                     if let Err(error) = policy.set_output(process_id, None) {
                         errors.log(format!("reset-game-output-{process_id}"), error);
                         routed.insert(endpoint_id.to_lowercase(), endpoint_id);

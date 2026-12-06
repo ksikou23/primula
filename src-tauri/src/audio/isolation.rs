@@ -248,13 +248,23 @@ impl<B: Backend> OutputIsolation<B> {
         }
     }
 
-    pub(super) fn update(&mut self, target: Option<Target>, now: Instant, errors: &mut ErrorLog) {
+    /// `release` is called with each process just before its output changes, so its session volume
+    /// can be restored while the session still exists. When it fails, moving the game back to its
+    /// previous output waits for the next scan; routing to the dedicated output does not wait,
+    /// as the game would otherwise be heard on the PC.
+    pub(super) fn update(
+        &mut self,
+        target: Option<Target>,
+        now: Instant,
+        release: &mut dyn FnMut(u32) -> bool,
+        errors: &mut ErrorLog,
+    ) {
         if self
             .active
             .as_ref()
             .is_some_and(|active| Some(&active.target) != target.as_ref())
         {
-            self.stop(errors);
+            self.stop(release, errors);
         }
         if self.failed.as_ref().map(|(failed, _)| failed) != target.as_ref() {
             self.failed = None;
@@ -273,7 +283,7 @@ impl<B: Backend> OutputIsolation<B> {
         }
         if now >= self.next_scan {
             self.next_scan = now + SCAN_INTERVAL;
-            self.scan(errors);
+            self.scan(release, errors);
         }
     }
 
@@ -338,7 +348,7 @@ impl<B: Backend> OutputIsolation<B> {
     }
 
     /// Undoes the routes and the device mute, leaving anything the user changed meanwhile.
-    pub(super) fn stop(&mut self, errors: &mut ErrorLog) {
+    pub(super) fn stop(&mut self, release: &mut dyn FnMut(u32) -> bool, errors: &mut ErrorLog) {
         let Some(active) = self.active.take() else {
             return;
         };
@@ -351,7 +361,7 @@ impl<B: Backend> OutputIsolation<B> {
             else {
                 continue;
             };
-            if self.restore_route(process_id, index, errors) {
+            if self.restore_route(process_id, index, release, errors) {
                 self.journal.routes.remove(index);
             }
         }
@@ -362,7 +372,13 @@ impl<B: Backend> OutputIsolation<B> {
     }
 
     /// Returns whether the route record is settled, either restored or changed by the user.
-    fn restore_route(&mut self, process_id: u32, index: usize, errors: &mut ErrorLog) -> bool {
+    fn restore_route(
+        &mut self,
+        process_id: u32,
+        index: usize,
+        release: &mut dyn FnMut(u32) -> bool,
+        errors: &mut ErrorLog,
+    ) -> bool {
         let route = self.journal.routes[index].clone();
         // An exited process ID may report no route or belong to another program; restore when the game runs again.
         if !self
@@ -374,6 +390,9 @@ impl<B: Backend> OutputIsolation<B> {
         }
         match self.backend.output(process_id) {
             Ok(Some(current)) if same_endpoint(&current, &route.endpoint_id) => {
+                if !release(process_id) {
+                    return false;
+                }
                 match self
                     .backend
                     .set_output(process_id, route.previous.as_deref())
@@ -418,7 +437,7 @@ impl<B: Backend> OutputIsolation<B> {
         }
     }
 
-    fn scan(&mut self, errors: &mut ErrorLog) {
+    fn scan(&mut self, release: &mut dyn FnMut(u32) -> bool, errors: &mut ErrorLog) {
         let processes = match self.backend.processes() {
             Ok(processes) => processes,
             Err(error) => {
@@ -432,15 +451,20 @@ impl<B: Backend> OutputIsolation<B> {
                 .filter(|process_id| !active.routed.contains_key(process_id))
                 .collect();
             for process_id in pending {
-                self.route(process_id, errors);
+                self.route(process_id, release, errors);
             }
         } else {
             self.restore_device(errors);
         }
-        self.restore_pending_routes(&processes, errors);
+        self.restore_pending_routes(&processes, release, errors);
     }
 
-    fn route(&mut self, process_id: u32, errors: &mut ErrorLog) {
+    fn route(
+        &mut self,
+        process_id: u32,
+        release: &mut dyn FnMut(u32) -> bool,
+        errors: &mut ErrorLog,
+    ) {
         let Some(active) = &self.active else {
             return;
         };
@@ -461,6 +485,8 @@ impl<B: Backend> OutputIsolation<B> {
                 });
                 self.save()?;
             }
+            // Routed even if the volume could not be restored, so the game is not heard on the PC.
+            release(process_id);
             self.backend.set_output(process_id, Some(&endpoint_id))?;
             Ok(executable)
         })();
@@ -483,7 +509,12 @@ impl<B: Backend> OutputIsolation<B> {
     }
 
     /// Restores routes left by exited processes once a process of the same executable runs again.
-    fn restore_pending_routes(&mut self, processes: &[ProcessInfo], errors: &mut ErrorLog) {
+    fn restore_pending_routes(
+        &mut self,
+        processes: &[ProcessInfo],
+        release: &mut dyn FnMut(u32) -> bool,
+        errors: &mut ErrorLog,
+    ) {
         let owned: HashSet<String> = self
             .active
             .as_ref()
@@ -514,7 +545,7 @@ impl<B: Backend> OutputIsolation<B> {
                         .is_ok_and(|path| same_path(&path, &route.executable_path))
                 });
             if let Some(process_id) = process_id
-                && self.restore_route(process_id, index, errors)
+                && self.restore_route(process_id, index, release, errors)
             {
                 self.journal.routes.remove(index);
                 changed = true;
@@ -530,6 +561,9 @@ impl<B: Backend> OutputIsolation<B> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use super::*;
 
     #[derive(Default)]
@@ -543,6 +577,8 @@ mod tests {
         /// Processes that have not opened audio yet.
         silent: HashSet<u32>,
         missing: bool,
+        /// Route changes, shared with the release callback to check their order.
+        events: Rc<RefCell<Vec<String>>>,
     }
 
     impl FakeBackend {
@@ -594,6 +630,7 @@ mod tests {
                 return Err(RouteError::NoAudio);
             }
             let path = self.path(process_id)?;
+            self.events.borrow_mut().push(format!("route {process_id}"));
             self.outputs
                 .insert(path.to_lowercase(), endpoint_id.map(str::to_owned));
             Ok(())
@@ -654,7 +691,7 @@ mod tests {
         let mut isolation = OutputIsolation::load(fake, None, &mut errors);
         let now = Instant::now();
 
-        isolation.update(Some(target()), now, &mut errors);
+        isolation.update(Some(target()), now, &mut |_| true, &mut errors);
         assert_eq!(isolation.backend.muted["display"], true);
         assert_eq!(output(&mut isolation, GAME).as_deref(), Some("display"));
         assert_eq!(output(&mut isolation, MOVIE).as_deref(), Some("display"));
@@ -663,7 +700,7 @@ mod tests {
         assert_eq!(isolation.status(20), IsolationStatus::Inactive);
         assert_eq!(isolation.journal.routes.len(), 2);
 
-        isolation.update(None, now + SCAN_INTERVAL, &mut errors);
+        isolation.update(None, now + SCAN_INTERVAL, &mut |_| true, &mut errors);
         assert_eq!(isolation.backend.muted["display"], false);
         assert_eq!(output(&mut isolation, GAME), None);
         assert_eq!(output(&mut isolation, MOVIE).as_deref(), Some("headphones"));
@@ -671,18 +708,60 @@ mod tests {
     }
 
     #[test]
+    fn releases_each_process_just_before_changing_its_output() {
+        let mut errors = ErrorLog::default();
+        let fake = backend();
+        let events = Rc::clone(&fake.events);
+        let mut isolation = OutputIsolation::load(fake, None, &mut errors);
+        let now = Instant::now();
+        let mut release = |process_id| {
+            events.borrow_mut().push(format!("release {process_id}"));
+            true
+        };
+
+        isolation.update(Some(target()), now, &mut release, &mut errors);
+        isolation.update(None, now + SCAN_INTERVAL, &mut release, &mut errors);
+
+        let mut events = events.take();
+        assert_eq!(events.len(), 8);
+        // Processes are routed in no particular order, but each release precedes its own route.
+        let (start, stop) = events.split_at_mut(4);
+        for half in [start, stop] {
+            half.sort_by_key(|event| event.rsplit(' ').next().unwrap().to_owned());
+            assert_eq!(half, ["release 10", "route 10", "release 11", "route 11"]);
+        }
+    }
+
+    #[test]
+    fn moving_back_waits_until_the_volume_is_restored() {
+        let mut errors = ErrorLog::default();
+        let mut isolation = OutputIsolation::load(backend(), None, &mut errors);
+        let now = Instant::now();
+        isolation.update(Some(target()), now, &mut |_| false, &mut errors);
+        assert_eq!(output(&mut isolation, GAME).as_deref(), Some("display"));
+
+        isolation.update(None, now + SCAN_INTERVAL, &mut |_| false, &mut errors);
+        assert_eq!(output(&mut isolation, GAME).as_deref(), Some("display"));
+        assert_eq!(isolation.journal.routes.len(), 2);
+
+        isolation.update(None, now + SCAN_INTERVAL * 2, &mut |_| true, &mut errors);
+        assert_eq!(output(&mut isolation, GAME), None);
+        assert!(isolation.journal.routes.is_empty());
+    }
+
+    #[test]
     fn leaves_changes_the_user_made_during_the_stream() {
         let mut errors = ErrorLog::default();
         let mut isolation = OutputIsolation::load(backend(), None, &mut errors);
         let now = Instant::now();
-        isolation.update(Some(target()), now, &mut errors);
+        isolation.update(Some(target()), now, &mut |_| true, &mut errors);
         isolation.backend.muted.insert("display".into(), false);
         isolation
             .backend
             .outputs
             .insert(GAME.to_lowercase(), Some("headphones".into()));
 
-        isolation.update(None, now, &mut errors);
+        isolation.update(None, now, &mut |_| true, &mut errors);
         assert_eq!(isolation.backend.muted["display"], false);
         assert_eq!(output(&mut isolation, GAME).as_deref(), Some("headphones"));
         assert_eq!(isolation.journal, Journal::default());
@@ -695,15 +774,15 @@ mod tests {
         fake.muted.insert("display".into(), true);
         let mut isolation = OutputIsolation::load(fake, None, &mut errors);
         let now = Instant::now();
-        isolation.update(Some(target()), now, &mut errors);
-        isolation.update(None, now, &mut errors);
+        isolation.update(Some(target()), now, &mut |_| true, &mut errors);
+        isolation.update(None, now, &mut |_| true, &mut errors);
         assert_eq!(isolation.backend.muted["display"], true);
 
         let default = Target {
             process_id: 10,
             endpoint_id: "SPEAKERS".into(),
         };
-        isolation.update(Some(default.clone()), now, &mut errors);
+        isolation.update(Some(default.clone()), now, &mut |_| true, &mut errors);
         assert!(isolation.active.is_none());
         assert_eq!(
             isolation.status(10),
@@ -717,16 +796,16 @@ mod tests {
         let mut errors = ErrorLog::default();
         let mut isolation = OutputIsolation::load(backend(), None, &mut errors);
         let now = Instant::now();
-        isolation.update(Some(target()), now, &mut errors);
+        isolation.update(Some(target()), now, &mut |_| true, &mut errors);
         let game = isolation.backend.processes.remove(0);
 
-        isolation.update(None, now + SCAN_INTERVAL, &mut errors);
+        isolation.update(None, now + SCAN_INTERVAL, &mut |_| true, &mut errors);
         assert_eq!(isolation.journal.routes.len(), 1);
         assert_eq!(output(&mut isolation, GAME).as_deref(), Some("display"));
         assert_eq!(isolation.backend.muted["display"], false);
 
         isolation.backend.processes.push((30, 1, game.2));
-        isolation.update(None, now + SCAN_INTERVAL * 2, &mut errors);
+        isolation.update(None, now + SCAN_INTERVAL * 2, &mut |_| true, &mut errors);
         assert_eq!(output(&mut isolation, GAME), None);
         assert_eq!(isolation.journal, Journal::default());
     }
@@ -738,7 +817,7 @@ mod tests {
         let path = directory.join("audio-isolation.json");
         let mut errors = ErrorLog::default();
         let mut isolation = OutputIsolation::load(backend(), Some(path.clone()), &mut errors);
-        isolation.update(Some(target()), Instant::now(), &mut errors);
+        isolation.update(Some(target()), Instant::now(), &mut |_| true, &mut errors);
         let crashed = std::mem::take(&mut isolation.backend);
         assert!(path.is_file());
 
@@ -747,7 +826,7 @@ mod tests {
         assert_eq!(recovered.journal.device, None);
         assert_eq!(recovered.journal.routes.len(), 2);
 
-        recovered.update(None, Instant::now(), &mut errors);
+        recovered.update(None, Instant::now(), &mut |_| true, &mut errors);
         assert_eq!(output(&mut recovered, GAME), None);
         assert!(!path.exists());
         std::fs::remove_dir_all(directory).unwrap();
@@ -758,7 +837,7 @@ mod tests {
         let mut errors = ErrorLog::default();
         let mut isolation = OutputIsolation::load(backend(), None, &mut errors);
         isolation.backend.missing = true;
-        isolation.update(Some(target()), Instant::now(), &mut errors);
+        isolation.update(Some(target()), Instant::now(), &mut |_| true, &mut errors);
         assert_eq!(
             isolation.status(10),
             IsolationStatus::Failed(IsolationError::DeviceUnavailable)
@@ -774,14 +853,19 @@ mod tests {
         fake.fail_output = true;
         let mut isolation = OutputIsolation::load(fake, None, &mut errors);
         let now = Instant::now();
-        isolation.update(Some(target()), now, &mut errors);
+        isolation.update(Some(target()), now, &mut |_| true, &mut errors);
         assert_eq!(isolation.active.as_ref().unwrap().routed.len(), 2);
         assert_eq!(
             isolation.status(10),
             IsolationStatus::Failed(IsolationError::RoutingUnavailable)
         );
         isolation.backend.fail_output = false;
-        isolation.update(Some(target()), now + SCAN_INTERVAL, &mut errors);
+        isolation.update(
+            Some(target()),
+            now + SCAN_INTERVAL,
+            &mut |_| true,
+            &mut errors,
+        );
         assert_eq!(output(&mut isolation, GAME), None);
     }
 
@@ -793,7 +877,7 @@ mod tests {
         let mut isolation = OutputIsolation::load(fake, None, &mut errors);
         let now = Instant::now();
 
-        isolation.update(Some(target()), now, &mut errors);
+        isolation.update(Some(target()), now, &mut |_| true, &mut errors);
         assert_eq!(isolation.backend.muted["display"], true);
         assert_eq!(isolation.status(10), IsolationStatus::Active);
         assert!(isolation.active.as_ref().unwrap().routed.is_empty());
@@ -801,16 +885,26 @@ mod tests {
         assert!(isolation.journal.routes.is_empty());
 
         isolation.backend.silent.remove(&10);
-        isolation.update(Some(target()), now + SCAN_INTERVAL, &mut errors);
+        isolation.update(
+            Some(target()),
+            now + SCAN_INTERVAL,
+            &mut |_| true,
+            &mut errors,
+        );
         assert_eq!(isolation.status(10), IsolationStatus::Active);
         assert_eq!(output(&mut isolation, GAME).as_deref(), Some("display"));
         assert_eq!(output(&mut isolation, MOVIE), None);
 
         isolation.backend.silent.remove(&11);
-        isolation.update(Some(target()), now + SCAN_INTERVAL * 2, &mut errors);
+        isolation.update(
+            Some(target()),
+            now + SCAN_INTERVAL * 2,
+            &mut |_| true,
+            &mut errors,
+        );
         assert_eq!(output(&mut isolation, MOVIE).as_deref(), Some("display"));
 
-        isolation.update(None, now + SCAN_INTERVAL * 3, &mut errors);
+        isolation.update(None, now + SCAN_INTERVAL * 3, &mut |_| true, &mut errors);
         assert_eq!(output(&mut isolation, GAME), None);
         assert_eq!(output(&mut isolation, MOVIE), None);
         assert_eq!(isolation.journal, Journal::default());
@@ -821,7 +915,7 @@ mod tests {
         let mut errors = ErrorLog::default();
         let mut isolation = OutputIsolation::load(backend(), None, &mut errors);
         isolation.backend.unsupported = true;
-        isolation.update(Some(target()), Instant::now(), &mut errors);
+        isolation.update(Some(target()), Instant::now(), &mut |_| true, &mut errors);
         assert_eq!(
             isolation.status(10),
             IsolationStatus::Failed(IsolationError::RoutingUnavailable)

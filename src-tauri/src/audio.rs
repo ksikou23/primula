@@ -283,7 +283,7 @@ fn run_worker(
     loop {
         match receiver.recv_timeout(POLL_INTERVAL) {
             Ok(AudioCommand::PrepareShutdown(reply)) => {
-                isolation.stop();
+                isolation.stop(&mut engine);
                 let result = engine.restore_all();
                 shutdown_prepared = result.is_ok();
                 engine.report_notices();
@@ -293,7 +293,7 @@ fn run_worker(
             }
             Ok(AudioCommand::Resume) => shutdown_prepared = false,
             Ok(AudioCommand::Finish) => {
-                isolation.stop();
+                isolation.stop(&mut engine);
                 break;
             }
             Ok(AudioCommand::AcknowledgeReview {
@@ -320,7 +320,7 @@ fn run_worker(
                 enabled,
                 reply,
             }) => {
-                let state = isolation.control(process_id, enabled, !shutdown_prepared);
+                let state = isolation.control(process_id, enabled, !shutdown_prepared, &mut engine);
                 if let Err(error) = reply.send(state) {
                     eprintln!("Failed to report stream isolation state: {error:?}");
                 }
@@ -334,6 +334,7 @@ fn run_worker(
                     &process_ids,
                     change,
                     isolation.isolation.active_process(),
+                    &mut |process_id| engine.release_process(process_id),
                     &mut isolation.errors,
                 );
                 if let Err(error) = reply.send(result) {
@@ -346,12 +347,12 @@ fn run_worker(
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) if !shutdown_prepared => {
-                isolation.tick();
+                isolation.tick(&mut engine);
                 engine.tick();
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                isolation.stop();
+                isolation.stop(&mut engine);
                 if let Err(error) = engine.restore_all() {
                     eprintln!("Failed to restore audio after monitor disconnect: {error}");
                 }
@@ -414,7 +415,8 @@ impl StreamIsolation {
         }
     }
 
-    fn tick(&mut self) {
+    /// `engine` restores a process's session volume before its output changes.
+    fn tick(&mut self, engine: &mut AudioEngine) {
         let now = Instant::now();
         if now >= self.next_config_refresh {
             self.next_config_refresh = now + CONFIG_REFRESH_INTERVAL;
@@ -442,7 +444,12 @@ impl StreamIsolation {
                 process_id,
                 endpoint_id,
             });
-        self.isolation.update(target, now, &mut self.errors);
+        self.isolation.update(
+            target,
+            now,
+            &mut |process_id| engine.release_process(process_id),
+            &mut self.errors,
+        );
     }
 
     /// Applies the remote client's choice for the streamed game of `process_id` and reports the result.
@@ -451,12 +458,13 @@ impl StreamIsolation {
         process_id: u32,
         enabled: Option<bool>,
         apply: bool,
+        engine: &mut AudioEngine,
     ) -> StreamIsolationState {
         if let Some(enabled) = enabled {
             self.override_enabled = Some((process_id, enabled));
             // Shutdown already restored everything; the choice applies if the app resumes.
             if apply {
-                self.tick();
+                self.tick(engine);
             }
         }
         let enabled = self.enabled(process_id);
@@ -477,8 +485,11 @@ impl StreamIsolation {
         }
     }
 
-    fn stop(&mut self) {
-        self.isolation.stop(&mut self.errors);
+    fn stop(&mut self, engine: &mut AudioEngine) {
+        self.isolation.stop(
+            &mut |process_id| engine.release_process(process_id),
+            &mut self.errors,
+        );
     }
 }
 
@@ -487,6 +498,7 @@ struct SessionKey {
     endpoint_id: String,
     identifier: String,
     executable_path: String,
+    process_id: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1336,6 +1348,9 @@ struct SessionsUpdateContext<'a> {
 struct PendingReview {
     record: AudioRestoreRecord,
     marked: bool,
+    /// Queued because the session could not be read, not because its volume was ambiguous.
+    /// Reviews carried over from an earlier run are not settled automatically, as their reason is unknown.
+    session_missing: bool,
     reported: bool,
     acknowledged: bool,
     next_title_retry: Option<Instant>,
@@ -1429,6 +1444,47 @@ fn recovery_decision(record: &AudioRestoreRecord, current: Option<AudioState>) -
     } else {
         RecoveryDecision::Resume
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReviewResolution {
+    /// The session is back at its original volume.
+    Restored,
+    /// The session still has the volume Primula set, so Primula restores it as usual.
+    Resume,
+    /// The user changed the volume, which is kept like any other change of theirs.
+    ChangedByUser,
+}
+
+/// Decides a reviewed record once its session can be read again, or `None` while the record is unreadable.
+fn review_resolution(record: &AudioRestoreRecord, current: AudioState) -> Option<ReviewResolution> {
+    if record.externally_modified
+        || record.pending_volume.is_some() != record.pending_muted.is_some()
+    {
+        return None;
+    }
+    let original = AudioState {
+        volume: record.original_volume,
+        muted: record.original_muted,
+    };
+    let last = AudioState {
+        volume: record.last_volume,
+        muted: record.last_muted,
+    };
+    let pending = record
+        .pending_volume
+        .zip(record.pending_muted)
+        .map(|(volume, muted)| AudioState { volume, muted });
+    Some(if current.matches(original) {
+        ReviewResolution::Restored
+    } else if current.matches(last) {
+        ReviewResolution::Resume
+    } else if pending.is_some_and(|pending| current.matches(pending)) {
+        // Like startup recovery, an unfinished change is not known to be Primula's.
+        return None;
+    } else {
+        ReviewResolution::ChangedByUser
+    })
 }
 
 fn update_sessions(
@@ -1642,7 +1698,9 @@ impl AudioEngine {
         }
     }
 
-    fn queue_manual_review(&mut self, record: AudioRestoreRecord) {
+    /// `session_missing` is set when the review is needed only because the session could not be read,
+    /// so it may be settled once the session appears again.
+    fn queue_manual_review(&mut self, record: AudioRestoreRecord, session_missing: bool) {
         let identifier = record.session_identifier.clone();
         if self.pending_reviews.contains_key(&identifier) {
             return;
@@ -1678,6 +1736,7 @@ impl AudioEngine {
             PendingReview {
                 marked,
                 record,
+                session_missing,
                 reported: false,
                 acknowledged: false,
                 next_title_retry: None,
@@ -1788,6 +1847,17 @@ impl AudioEngine {
         Ok(())
     }
 
+    /// Restores the volume of `process_id` at once before its output changes. Windows ends a session
+    /// whose stream moves to another output, after which its volume can no longer be restored.
+    fn release_process(&mut self, process_id: u32) -> bool {
+        release_sessions(
+            &mut self.sessions,
+            process_id,
+            &mut self.journal,
+            &mut self.errors,
+        )
+    }
+
     fn refresh_configuration(&mut self, now: Instant) {
         if now < self.next_config_refresh {
             return;
@@ -1893,22 +1963,22 @@ impl AudioEngine {
                 continue;
             }
             if record.manual_review {
-                self.queue_manual_review(record);
+                self.queue_manual_review(record, false);
                 continue;
             }
             let Some(snapshot) = snapshots.remove(&record.session_identifier) else {
-                self.queue_manual_review(record);
+                self.queue_manual_review(record, true);
                 continue;
             };
             match games::same_executable(&record.executable_path, &snapshot.key.executable_path) {
                 Ok(true) => {}
                 Ok(false) => {
-                    self.queue_manual_review(record);
+                    self.queue_manual_review(record, false);
                     continue;
                 }
                 Err(error) => {
                     self.errors.log("match-audio-recovery", error);
-                    self.queue_manual_review(record);
+                    self.queue_manual_review(record, false);
                     continue;
                 }
             }
@@ -1918,7 +1988,7 @@ impl AudioEngine {
                     continue;
                 }
                 RecoveryDecision::ManualReview => {
-                    self.queue_manual_review(record);
+                    self.queue_manual_review(record, false);
                     continue;
                 }
                 RecoveryDecision::Resume => {}
@@ -1930,7 +2000,7 @@ impl AudioEngine {
                 }
                 Err(error) => {
                     self.errors.log("register-audio-recovery", error);
-                    self.queue_manual_review(record);
+                    self.queue_manual_review(record, false);
                 }
             }
         }
@@ -2062,7 +2132,7 @@ impl AudioEngine {
                 &mut self.errors,
             );
             for record in manual_records {
-                self.queue_manual_review(record);
+                self.queue_manual_review(record, true);
             }
         }
         let notices = self.app.state::<AudioNotices>();
@@ -2194,9 +2264,11 @@ impl AudioEngine {
 
     fn sync_session(&mut self, mut snapshot: SessionSnapshot) {
         let identifier = snapshot.key.identifier.clone();
-        if self.pending_reviews.contains_key(&identifier)
-            || self.pending_record_deletions.contains_key(&identifier)
-        {
+        if self.pending_reviews.contains_key(&identifier) {
+            self.resolve_review(snapshot);
+            return;
+        }
+        if self.pending_record_deletions.contains_key(&identifier) {
             return;
         }
         if let Some(existing) = self.sessions.get_mut(&identifier)
@@ -2242,12 +2314,12 @@ impl AudioEngine {
                 {
                     Ok(true) => {}
                     Ok(false) => {
-                        self.queue_manual_review(record);
+                        self.queue_manual_review(record, false);
                         return;
                     }
                     Err(error) => {
                         self.errors.log("match-audio-recovery", error);
-                        self.queue_manual_review(record);
+                        self.queue_manual_review(record, false);
                         return;
                     }
                 }
@@ -2258,7 +2330,7 @@ impl AudioEngine {
                     return;
                 }
                 RecoveryDecision::ManualReview => {
-                    self.queue_manual_review(record);
+                    self.queue_manual_review(record, false);
                     return;
                 }
                 RecoveryDecision::Resume => {}
@@ -2289,6 +2361,89 @@ impl AudioEngine {
                 self.sessions.insert(identifier, session);
             }
             Err(error) => self.errors.log("register-audio-session", error),
+        }
+    }
+
+    /// Settles a review without asking the user once its session can be read again,
+    /// such as when a game is routed back to the output it was muted on.
+    fn resolve_review(&mut self, snapshot: SessionSnapshot) {
+        let identifier = snapshot.key.identifier.clone();
+        let Some(review) = self.pending_reviews.get(&identifier) else {
+            return;
+        };
+        if !review.session_missing || !review.marked || review.acknowledged {
+            return;
+        }
+        let record = review.record.clone();
+        match games::same_executable(&record.executable_path, &snapshot.key.executable_path) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                self.errors.log("match-audio-review", error);
+                return;
+            }
+        }
+        let Some(resolution) = review_resolution(&record, snapshot.state) else {
+            return;
+        };
+        let Some(journal) = self.journal.as_mut() else {
+            return;
+        };
+        let session = if resolution == ReviewResolution::Resume {
+            if let Err(error) = journal.clear_manual_review(&identifier, &record.executable_path) {
+                self.errors.log("resume-audio-review", error);
+                return;
+            }
+            let record = AudioRestoreRecord {
+                manual_review: false,
+                ..record.clone()
+            };
+            match ManagedSession::new(snapshot, record.game_id.clone(), Some(&record)) {
+                Ok(session) => Some(session),
+                Err(error) => {
+                    self.errors.log("register-audio-review", error);
+                    if let Err(error) =
+                        journal.mark_manual_review(&identifier, &record.executable_path)
+                    {
+                        self.errors.log("mark-audio-review", error);
+                        if let Some(review) = self.pending_reviews.get_mut(&identifier) {
+                            review.marked = false;
+                        }
+                    }
+                    return;
+                }
+            }
+        } else {
+            if let Err(error) = journal.delete(&identifier, &record.executable_path) {
+                self.errors.log("delete-audio-review", error);
+                return;
+            }
+            None
+        };
+        if let Err(error) = self
+            .app
+            .state::<AudioNotices>()
+            .clear_manual_review(&record.executable_path, &identifier)
+        {
+            self.errors.log("clear-audio-review", error);
+            // A deleted record is cleared again as if it were confirmed. A resumed one keeps its record,
+            // so it is not deleted with the notice.
+            if session.is_none() {
+                if let Some(review) = self.pending_reviews.get_mut(&identifier) {
+                    review.acknowledged = true;
+                }
+                return;
+            }
+        }
+        self.pending_reviews.remove(&identifier);
+        match (resolution, session) {
+            (ReviewResolution::ChangedByUser, _) => {
+                self.reviewed_sessions.insert(identifier);
+            }
+            (_, Some(session)) => {
+                self.sessions.insert(identifier, session);
+            }
+            _ => {}
         }
     }
 
@@ -2440,6 +2595,37 @@ impl ErrorLog {
             self.reported.insert(key);
         }
     }
+}
+
+/// Returns false when a readable session could not be restored, so the output change should wait.
+/// A session that cannot be read is left to the usual review, as waiting would not restore it.
+fn release_sessions(
+    sessions: &mut HashMap<String, ManagedSession>,
+    process_id: u32,
+    journal: &mut Option<AudioRestoreJournal>,
+    errors: &mut ErrorLog,
+) -> bool {
+    let mut released = true;
+    for session in sessions
+        .values_mut()
+        .filter(|session| session.key.process_id == process_id && session.controlled())
+    {
+        let current = match session.read_state() {
+            Ok(current) => current,
+            Err(error) => {
+                errors.log(format!("read-audio-{}", session.key.identifier), error);
+                continue;
+            }
+        };
+        if session.detect_external_change(current, journal, errors) {
+            continue;
+        }
+        if let Err(error) = session.finish_restore(journal) {
+            session.restore_error(error, errors);
+            released &= !session.controlled();
+        }
+    }
+    released
 }
 
 fn remove_missing_sessions(
@@ -2669,6 +2855,7 @@ fn enumerate_device_sessions(
                 endpoint_id: endpoint_id.clone(),
                 identifier,
                 executable_path,
+                process_id,
             },
             control,
             volume,
@@ -2938,10 +3125,11 @@ mod tests {
     use super::{
         AudioGames, AudioState, AudioWriteGuard, ErrorLog, FADE_DURATION, GameFocus,
         GameWindowVisibility, LaunchedProcesses, ManagedSession, PRIMULA_AUDIO_EVENT_CONTEXT,
-        PendingReview, Phase, RecoveryDecision, SessionKey, SessionSnapshot, SessionUpdateContext,
-        SessionsUpdateContext, add_launched_windows, cached_foreground_process_name, delay_elapsed,
-        external_change_detected, fade_value, game_window_visibility, identify_foreground_game,
-        process_creation_time, recovery_decision, remove_missing_sessions, should_fade_out,
+        PendingReview, Phase, RecoveryDecision, ReviewResolution, SessionKey, SessionSnapshot,
+        SessionUpdateContext, SessionsUpdateContext, add_launched_windows,
+        cached_foreground_process_name, delay_elapsed, external_change_detected, fade_value,
+        game_window_visibility, identify_foreground_game, process_creation_time, recovery_decision,
+        release_sessions, remove_missing_sessions, review_resolution, should_fade_out,
         should_suspend_after_external_change, update_game_focus, update_sessions,
     };
     use crate::audio_notices::AudioNotices;
@@ -2975,6 +3163,7 @@ mod tests {
                 manual_review: true,
             },
             marked: true,
+            session_missing: false,
             reported: false,
             acknowledged: false,
             next_title_retry: None,
@@ -3186,6 +3375,7 @@ mod tests {
                 endpoint_id: "endpoint".into(),
                 identifier: "endpoint::session".into(),
                 executable_path: r"C:\Games\game.exe".into(),
+                process_id: 1,
             },
             control,
             volume,
@@ -3540,6 +3730,74 @@ mod tests {
         }));
         assert!(matches!(session.phase, Phase::ExternallyModified));
         assert!(journal.unwrap().records().unwrap().is_empty());
+    }
+
+    #[test]
+    fn release_restores_only_the_sessions_of_the_rerouted_process() {
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        let (mut session, state) = test_session();
+        session.start_fade_out(*state.lock().unwrap(), Instant::now());
+        session.apply_volume(0.0, &mut journal).unwrap();
+        session.apply_mute(true, &mut journal).unwrap();
+        let mut sessions = HashMap::from([(session.key.identifier.clone(), session)]);
+        let mut errors = ErrorLog::default();
+
+        release_sessions(&mut sessions, 2, &mut journal, &mut errors);
+        assert!(sessions["endpoint::session"].controlled());
+        assert_eq!(journal.as_ref().unwrap().records().unwrap().len(), 1);
+
+        release_sessions(&mut sessions, 1, &mut journal, &mut errors);
+        assert!(!sessions["endpoint::session"].controlled());
+        assert!(state.lock().unwrap().matches(AudioState {
+            volume: 0.8,
+            muted: false,
+        }));
+        assert!(journal.as_ref().unwrap().records().unwrap().is_empty());
+    }
+
+    #[test]
+    fn review_settles_once_its_session_can_be_read_again() {
+        let record = AudioRestoreRecord {
+            session_identifier: "endpoint::session".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            game_id: Some("game".into()),
+            original_volume: 0.8,
+            original_muted: false,
+            last_volume: 0.0,
+            last_muted: true,
+            pending_volume: None,
+            pending_muted: None,
+            externally_modified: false,
+            manual_review: true,
+        };
+        let state = |volume, muted| AudioState { volume, muted };
+        assert_eq!(
+            review_resolution(&record, state(0.8, false)),
+            Some(ReviewResolution::Restored)
+        );
+        assert_eq!(
+            review_resolution(&record, state(0.0, true)),
+            Some(ReviewResolution::Resume)
+        );
+        assert_eq!(
+            review_resolution(&record, state(0.5, false)),
+            Some(ReviewResolution::ChangedByUser)
+        );
+        let pending = AudioRestoreRecord {
+            pending_volume: Some(0.3),
+            pending_muted: Some(true),
+            ..record.clone()
+        };
+        assert_eq!(review_resolution(&pending, state(0.3, true)), None);
+        assert_eq!(
+            review_resolution(&pending, state(0.0, true)),
+            Some(ReviewResolution::Resume)
+        );
+        let incomplete = AudioRestoreRecord {
+            pending_volume: Some(0.3),
+            ..record
+        };
+        assert_eq!(review_resolution(&incomplete, state(0.8, false)), None);
     }
 
     #[test]

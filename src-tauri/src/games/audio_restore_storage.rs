@@ -165,6 +165,26 @@ impl AudioRestoreJournal {
         })
     }
 
+    /// Lets automatic control resume on a reviewed record whose session has Primula's volume again.
+    pub(crate) fn clear_manual_review(
+        &mut self,
+        session_identifier: &str,
+        executable_path: &str,
+    ) -> StorageResult<()> {
+        self.write(|connection| {
+            let changed = connection.execute(
+                "UPDATE audio_restore_journal SET manual_review = 0
+                 WHERE session_identifier = ?1 AND executable_path = ?2
+                   AND externally_modified = 0 AND manual_review = 1",
+                params![session_identifier, executable_path],
+            )?;
+            if changed != 1 {
+                return Err("Audio review record is unavailable".into());
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn begin_change(
         &mut self,
         record: &AudioRestoreRecord,
@@ -498,6 +518,28 @@ mod tests {
         );
         journal.delete("session", r"C:\Games\game.exe").unwrap();
         assert!(journal.records().unwrap().is_empty());
+        journal.begin_change(&original, 0.2, false).unwrap();
+    }
+
+    #[test]
+    fn cleared_review_accepts_changes_again() {
+        let mut journal = AudioRestoreJournal::in_memory();
+        let original = record();
+        journal.begin_change(&original, 0.4, false).unwrap();
+        journal
+            .complete_change("session", r"C:\Games\game.exe", 0.4, false)
+            .unwrap();
+        journal
+            .mark_manual_review("session", r"C:\Games\game.exe")
+            .unwrap();
+
+        journal
+            .clear_manual_review("session", r"C:\Games\game.exe")
+            .unwrap();
+        assert!(!journal.records().unwrap()[0].manual_review);
+        journal
+            .clear_manual_review("session", r"C:\Games\game.exe")
+            .unwrap_err();
         journal.begin_change(&original, 0.2, false).unwrap();
     }
 
