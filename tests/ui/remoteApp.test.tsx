@@ -440,6 +440,7 @@ it("opens remote settings over the stream and keeps input settings on this devic
     expect(JSON.parse(localStorage.getItem("primula.remote.settings")!)).toEqual({
       blackBarClick: true,
       blackBarTarget: "center",
+      blackBarPoints: {},
       mouseHover: true,
       reverseWheel: true,
       reverseSwipe: true,
@@ -462,6 +463,7 @@ it("resets every remote setting to its default after confirmation", async () => 
   const saved = {
     blackBarClick: false,
     blackBarTarget: "nearest",
+    blackBarPoints: { "game-1": { x: 0.2, y: 0.9, title: "Game" } },
     mouseHover: false,
     reverseWheel: true,
     reverseSwipe: true,
@@ -495,6 +497,7 @@ it("resets every remote setting to its default after confirmation", async () => 
     expect(stored()).toEqual({
       blackBarClick: true,
       blackBarTarget: "center",
+      blackBarPoints: {},
       mouseHover: true,
       reverseWheel: false,
       reverseSwipe: false,
@@ -3441,6 +3444,112 @@ it("maps black-bar input to the nearest point of the game when chosen", async ()
       .querySelector<HTMLInputElement>("input")!;
     await act(async () => option.click());
     expect(target("nearest").disabled).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("uses a black-bar position saved per game before the fallback, and lists and deletes them", async () => {
+  localStorage.setItem(
+    "primula.remote.settings",
+    JSON.stringify({
+      blackBarTarget: "nearest",
+      blackBarPoints: { "game-2": { x: 0.1, y: 0.1, title: "Game Two" }, broken: { x: 2, y: 0, title: null } },
+    }),
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) =>
+      path === "/api/game/current"
+        ? { ok: true, status: 200, json: async () => ({ gameId: "game-1", title: "Game One" }) }
+        : successResponse(),
+    ),
+  );
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  const sendInput = vi.fn();
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput, close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const stored = () => JSON.parse(localStorage.getItem("primula.remote.settings")!);
+  const listed = () =>
+    [...container.querySelectorAll(".remote-black-bar-point-list li")].map(
+      (item) => item.querySelector(".remote-black-bar-point-title")!.textContent,
+    );
+  const tapBar = async (id: number) => {
+    await act(async () => {
+      pointer(video, "pointerdown", id, 10, 50);
+      pointer(video, "pointerup", id, 10, 50);
+    });
+    return sendInput.mock.lastCall?.[0];
+  };
+  let video!: HTMLVideoElement;
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.settings").click());
+    expect(listed()).toEqual(["Game Two"]);
+    expect(button(container, "remote.pickBlackBarPoint").disabled).toBe(true);
+    expect(container.textContent).toContain("remote.pickBlackBarPointUnavailable");
+    await act(async () => button(container, "remote.closeSettings").click());
+    await act(async () => button(container, "remote.openStream").click());
+    await act(async () => {
+      callbacks.onConnectionState("connected");
+      callbacks.onInputState(true);
+    });
+    video = container.querySelector("video")!;
+    Object.defineProperties(video, {
+      videoWidth: { value: 100 },
+      videoHeight: { value: 100 },
+      setPointerCapture: { value: vi.fn() },
+      getBoundingClientRect: { value: () => ({ left: 0, top: 0, right: 200, bottom: 100, width: 200, height: 100 }) },
+    });
+    expect(await tapBar(1)).toEqual({ action: "click", x: 0, y: 0.5 });
+    await act(async () => button(container, "remote.settings").click());
+    expect(container.textContent).toContain("remote.blackBarPointCurrentUnset");
+    await act(async () => button(container, "remote.pickBlackBarPoint").click());
+    const settings = container.querySelector<HTMLElement>(".remote-settings")!;
+    expect(settings.hidden).toBe(true);
+    expect(container.querySelector(".remote-pick-banner")?.textContent).toContain("remote.pickBlackBarPointHint");
+    sendInput.mockClear();
+    await act(async () => {
+      pointer(video, "pointerdown", 2, 10, 20);
+      pointer(video, "pointerup", 2, 10, 20);
+    });
+    expect(container.querySelector(".remote-pick-banner")).not.toBeNull();
+    await act(async () => {
+      pointer(video, "pointerdown", 3, 130, 20);
+      pointer(video, "pointerup", 3, 130, 20);
+    });
+    expect(sendInput).not.toHaveBeenCalled();
+    expect(container.querySelector(".remote-pick-banner")).toBeNull();
+    expect(settings.hidden).toBe(false);
+    expect(container.textContent).toContain("remote.blackBarPointCurrent");
+    expect(stored().blackBarPoints).toEqual({
+      "game-1": { x: 0.8, y: 0.2, title: "Game One" },
+      "game-2": { x: 0.1, y: 0.1, title: "Game Two" },
+    });
+    expect(listed()).toEqual(["Game One", "Game Two"]);
+    await act(async () => button(container, "remote.pickBlackBarPoint").click());
+    await act(async () => button(container, "remote.cancelPickBlackBarPoint").click());
+    expect(container.querySelector(".remote-pick-banner")).toBeNull();
+    expect(await tapBar(4)).toEqual({ action: "click", x: 0.8, y: 0.2 });
+    await act(async () => button(container, "remote.settings").click());
+    await act(async () =>
+      [...container.querySelectorAll(".remote-black-bar-point-list li")]
+        .find((item) => item.textContent?.includes("Game One"))!
+        .querySelector("button")!
+        .click(),
+    );
+    expect(listed()).toEqual(["Game Two"]);
+    expect(stored().blackBarPoints).toEqual({ "game-2": { x: 0.1, y: 0.1, title: "Game Two" } });
+    await act(async () => button(container, "remote.closeSettings").click());
+    expect(await tapBar(5)).toEqual({ action: "click", x: 0, y: 0.5 });
   } finally {
     await act(async () => root.unmount());
     container.remove();

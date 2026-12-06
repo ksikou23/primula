@@ -33,6 +33,7 @@ pub(crate) enum ClientAction {
         game_id: String,
     },
     StopStream {},
+    CurrentGame {},
     PrepareTerminate {},
     Terminate {
         target_id: String,

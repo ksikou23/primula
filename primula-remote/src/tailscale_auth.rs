@@ -684,6 +684,14 @@ async fn client_stop_stream(
     client_request(state, headers, ClientAction::StopStream {}).await
 }
 
+async fn client_current_game(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(_request): Json<EmptyRequest>,
+) -> Response {
+    client_request(state, headers, ClientAction::CurrentGame {}).await
+}
+
 async fn client_prepare_game_exit(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1037,6 +1045,7 @@ impl AuthServer {
                 .route("/api/stream/prepare", post(client_prepare_stream))
                 .route("/api/stream/start", post(client_start_stream))
                 .route("/api/stream/stop", post(client_stop_stream))
+                .route("/api/game/current", post(client_current_game))
                 .route("/api/game/exit/prepare", post(client_prepare_game_exit))
                 .route("/api/game/exit/close", post(client_close_game))
                 .route("/api/game/exit/terminate", post(client_terminate_game))

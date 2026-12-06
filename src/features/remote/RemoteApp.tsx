@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type PointerEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   calculateReceivedBitrates,
@@ -26,6 +35,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Crosshair,
   Delete,
   Fullscreen,
   Hand,
@@ -41,6 +51,7 @@ import {
   Settings,
   SlidersHorizontal,
   Square,
+  Trash2,
   Unplug,
   Volume2,
   VolumeX,
@@ -60,10 +71,15 @@ const editKeys: { key: RemoteEditKey; Icon: LucideIcon | null }[] = [
 ];
 type VideoInfo = { width: number; height: number; fps: number | null; fpsAvailable: boolean };
 type AutoDisplay = "none" | "expanded" | "fullscreen";
+// Where black-bar input goes in a game without a saved point.
 type BlackBarTarget = "center" | "nearest";
+// A black-bar point saved for one game, with the title it had when saved so the list can name it.
+type BlackBarPoint = Position & { title: string | null };
+type StreamGame = { gameId: string; title: string | null };
 type RemoteSettings = {
   blackBarClick: boolean;
   blackBarTarget: BlackBarTarget;
+  blackBarPoints: Record<string, BlackBarPoint>;
   mouseHover: boolean;
   reverseWheel: boolean;
   reverseSwipe: boolean;
@@ -80,6 +96,7 @@ const BLACK_BAR_TARGETS: readonly BlackBarTarget[] = ["center", "nearest"];
 const DEFAULT_SETTINGS: RemoteSettings = {
   blackBarClick: true,
   blackBarTarget: "center",
+  blackBarPoints: {},
   mouseHover: true,
   reverseWheel: false,
   reverseSwipe: false,
@@ -93,12 +110,43 @@ function kebab(value: string): string {
   return value.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
 }
 
+function storedPoints(value: unknown): Record<string, BlackBarPoint> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([gameId, point]): [string, BlackBarPoint][] => {
+      if (!point || typeof point !== "object") return [];
+      const { x, y, title } = point as Record<string, unknown>;
+      return typeof x === "number" &&
+        typeof y === "number" &&
+        x >= 0 &&
+        x <= 1 &&
+        y >= 0 &&
+        y <= 1 &&
+        (title === null || typeof title === "string")
+        ? [[gameId, { x, y, title }]]
+        : [];
+    }),
+  );
+}
+
+function parseStreamGame(value: unknown): StreamGame | null {
+  if (!value || typeof value !== "object" || !("gameId" in value) || !("title" in value)) {
+    throw new Error("Invalid current game response");
+  }
+  const { gameId, title } = value;
+  if (gameId === null) return null;
+  if (typeof gameId !== "string" || (title !== null && typeof title !== "string")) {
+    throw new Error("Invalid current game response");
+  }
+  return { gameId, title };
+}
+
 function loadSettings(): RemoteSettings {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) ?? "null");
     if (value && typeof value === "object") {
       const stored = value as Record<string, unknown>;
-      const flag = (key: Exclude<keyof RemoteSettings, DisplaySettingKey | "blackBarTarget">) =>
+      const flag = (key: Exclude<keyof RemoteSettings, DisplaySettingKey | "blackBarTarget" | "blackBarPoints">) =>
         typeof stored[key] === "boolean" ? stored[key] : DEFAULT_SETTINGS[key];
       const display = (key: DisplaySettingKey) =>
         AUTO_DISPLAYS.includes(stored[key] as AutoDisplay) ? (stored[key] as AutoDisplay) : DEFAULT_SETTINGS[key];
@@ -107,6 +155,7 @@ function loadSettings(): RemoteSettings {
         blackBarTarget: BLACK_BAR_TARGETS.includes(stored.blackBarTarget as BlackBarTarget)
           ? (stored.blackBarTarget as BlackBarTarget)
           : DEFAULT_SETTINGS.blackBarTarget,
+        blackBarPoints: storedPoints(stored.blackBarPoints),
         mouseHover: flag("mouseHover"),
         reverseWheel: flag("reverseWheel"),
         reverseSwipe: flag("reverseSwipe"),
@@ -179,11 +228,13 @@ function blackBarPosition(
   clientX: number,
   clientY: number,
   target: BlackBarTarget,
+  savedPoint: Position | null,
   image?: HTMLImageElement | null,
 ): Position | null {
   const box = video.getBoundingClientRect();
   const point = imagePoint(video, clientX, clientY, image);
   if (!point || clientX < box.left || clientX > box.right || clientY < box.top || clientY > box.bottom) return null;
+  if (savedPoint) return savedPoint;
   if (target === "center") return { x: 0.5, y: 0.5 };
   return { x: Math.min(Math.max(point.x, 0), 1), y: Math.min(Math.max(point.y, 0), 1) };
 }
@@ -274,6 +325,16 @@ export function RemoteApp() {
   const [initialSettings] = useState(loadSettings);
   const [blackBarClick, setBlackBarClick] = useState(initialSettings.blackBarClick);
   const [blackBarTarget, setBlackBarTarget] = useState(initialSettings.blackBarTarget);
+  const [blackBarPoints, setBlackBarPoints] = useState(initialSettings.blackBarPoints);
+  // The registered game being streamed, whose saved point black-bar input uses.
+  const [streamGame, setStreamGame] = useState<StreamGame | null>(null);
+  const savedGamePoint = streamGame ? blackBarPoints[streamGame.gameId] : undefined;
+  const savedPoint = useMemo(
+    () => (savedGamePoint ? { x: savedGamePoint.x, y: savedGamePoint.y } : null),
+    [savedGamePoint],
+  );
+  // While set, the next press on the game screen chooses the black-bar point instead of reaching the game.
+  const [pickingBlackBarPoint, setPickingBlackBarPoint] = useState(false);
   const [mouseHover, setMouseHover] = useState(initialSettings.mouseHover);
   const [reverseWheel, setReverseWheel] = useState(initialSettings.reverseWheel);
   const [reverseSwipe, setReverseSwipe] = useState(initialSettings.reverseSwipe);
@@ -447,8 +508,16 @@ export function RemoteApp() {
   }, [disconnect]);
 
   useEffect(() => {
-    saveSettings({ blackBarClick, blackBarTarget, mouseHover, reverseWheel, reverseSwipe, ...displaySettings });
-  }, [blackBarClick, blackBarTarget, mouseHover, reverseWheel, reverseSwipe, displaySettings]);
+    saveSettings({
+      blackBarClick,
+      blackBarTarget,
+      blackBarPoints,
+      mouseHover,
+      reverseWheel,
+      reverseSwipe,
+      ...displaySettings,
+    });
+  }, [blackBarClick, blackBarTarget, blackBarPoints, mouseHover, reverseWheel, reverseSwipe, displaySettings]);
 
   const streamSwitched = useCallback(() => {
     streamRevision.current++;
@@ -694,6 +763,32 @@ export function RemoteApp() {
     };
   }, [connected]);
 
+  useEffect(() => {
+    setStreamGame(null);
+    if (!connected) return;
+    let cancelled = false;
+    remoteActionRequest("/api/game/current", {})
+      .then((value) => {
+        if (cancelled) return;
+        const game = parseStreamGame(value);
+        setStreamGame(game);
+        // Keep a saved point's title current when the game has been renamed since.
+        if (game)
+          setBlackBarPoints((points) => {
+            const point = points[game.gameId];
+            return point && point.title !== game.title
+              ? { ...points, [game.gameId]: { ...point, title: game.title } }
+              : points;
+          });
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) console.error("Failed to check the streamed game:", reason);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [connected]);
+
   // Keeps the iOS software keyboard open while editing keys or Send are pressed.
   const keepTextFocus = (event: { preventDefault: () => void }) => event.preventDefault();
 
@@ -708,17 +803,20 @@ export function RemoteApp() {
     const element = video.current;
     if (!element || !inputReady) return;
     const wheel = (event: WheelEvent) => {
+      if (pickingBlackBarPoint) return;
       const image = dialogState.current?.status === "image" ? dialogImage.current : null;
       const position =
         videoPosition(element, event.clientX, event.clientY, image) ??
-        (blackBarClick ? blackBarPosition(element, event.clientX, event.clientY, blackBarTarget, image) : null);
+        (blackBarClick
+          ? blackBarPosition(element, event.clientX, event.clientY, blackBarTarget, savedPoint, image)
+          : null);
       if (!position || !event.deltaY) return;
       event.preventDefault();
       controls.current?.wheel(position, event.deltaY, reverseWheel);
     };
     element.addEventListener("wheel", wheel, { passive: false });
     return () => element.removeEventListener("wheel", wheel);
-  }, [registration, inputReady, blackBarClick, blackBarTarget, reverseWheel]);
+  }, [registration, inputReady, blackBarClick, blackBarTarget, savedPoint, pickingBlackBarPoint, reverseWheel]);
 
   const checkSession = useCallback(
     async (signal?: AbortSignal, background = false) => {
@@ -1406,12 +1504,23 @@ export function RemoteApp() {
       position,
       blackBar:
         blackBarClick && !position
-          ? blackBarPosition(event.currentTarget, event.clientX, event.clientY, blackBarTarget, image)
+          ? blackBarPosition(event.currentTarget, event.clientX, event.clientY, blackBarTarget, savedPoint, image)
           : null,
     };
   }
 
   function pointerDown(event: PointerEvent<HTMLVideoElement>) {
+    if (pickingBlackBarPoint) {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const point = videoPosition(event.currentTarget, event.clientX, event.clientY);
+      if (!point || !streamGame) return;
+      setBlackBarPoints((points) => ({ ...points, [streamGame.gameId]: { ...point, title: streamGame.title } }));
+      setPickingBlackBarPoint(false);
+      // The settings are unreachable behind an expanded or fullscreen display, so stay on the stream then.
+      if (displayMode === "normal") setSettingsOpen(true);
+      return;
+    }
     if (displayMode !== "normal" && event.pointerType === "mouse" && event.button === 1) {
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -1442,6 +1551,7 @@ export function RemoteApp() {
   }
 
   function pointerMove(event: PointerEvent<HTMLVideoElement>) {
+    if (pickingBlackBarPoint) return;
     const middle = middlePress.current;
     if (middle?.id === event.pointerId) {
       if (Math.hypot(event.clientX - middle.x, event.clientY - middle.y) > 10) clearMiddlePress();
@@ -1627,9 +1737,29 @@ export function RemoteApp() {
     else expandDisplay();
   });
 
+  const canPickBlackBarPoint = screen === "stream" && available && connected && streamGame !== null;
+  const savedBlackBarPoints = Object.entries(blackBarPoints).sort(([, a], [, b]) =>
+    (a.title ?? "").localeCompare(b.title ?? ""),
+  );
+
+  function deleteBlackBarPoint(gameId: string) {
+    controls.current?.cancel();
+    setBlackBarPoints((points) => Object.fromEntries(Object.entries(points).filter(([id]) => id !== gameId)));
+  }
+  useEffect(() => {
+    if (!canPickBlackBarPoint || settingsOpen) setPickingBlackBarPoint(false);
+  }, [canPickBlackBarPoint, settingsOpen]);
+
+  function startPickingBlackBarPoint() {
+    controls.current?.cancel();
+    setSettingsOpen(false);
+    setPickingBlackBarPoint(true);
+  }
+
   const settingsAreDefault =
     blackBarClick === DEFAULT_SETTINGS.blackBarClick &&
     blackBarTarget === DEFAULT_SETTINGS.blackBarTarget &&
+    savedBlackBarPoints.length === 0 &&
     mouseHover === DEFAULT_SETTINGS.mouseHover &&
     reverseWheel === DEFAULT_SETTINGS.reverseWheel &&
     reverseSwipe === DEFAULT_SETTINGS.reverseSwipe &&
@@ -1640,6 +1770,7 @@ export function RemoteApp() {
     controls.current?.cancel();
     setBlackBarClick(DEFAULT_SETTINGS.blackBarClick);
     setBlackBarTarget(DEFAULT_SETTINGS.blackBarTarget);
+    setBlackBarPoints(DEFAULT_SETTINGS.blackBarPoints);
     setMouseHover(DEFAULT_SETTINGS.mouseHover);
     setReverseWheel(DEFAULT_SETTINGS.reverseWheel);
     setReverseSwipe(DEFAULT_SETTINGS.reverseSwipe);
@@ -1762,27 +1893,82 @@ export function RemoteApp() {
                 />
                 <span>{t("remote.blackBarClick")}</span>
               </label>
-              <div
-                className="remote-choice-group remote-black-bar-targets"
-                role="radiogroup"
-                aria-label={t("remote.blackBarTarget")}
-              >
-                {BLACK_BAR_TARGETS.map((target) => (
-                  <label key={target} className="remote-choice" aria-disabled={!blackBarClick || undefined}>
-                    <input
-                      type="radio"
-                      name="remote-black-bar-target"
-                      value={target}
-                      disabled={!blackBarClick}
-                      checked={blackBarTarget === target}
-                      onChange={() => {
-                        controls.current?.cancel();
-                        setBlackBarTarget(target);
-                      }}
-                    />
-                    <span>{t(`remote.blackBarTargets.${target}`)}</span>
-                  </label>
-                ))}
+              <div className="remote-black-bar-options">
+                <p className="remote-settings-note">{t("remote.blackBarPointHelp")}</p>
+                {streamGame && (
+                  <p>
+                    {savedGamePoint
+                      ? t("remote.blackBarPointCurrent", {
+                          title: streamGame.title || t("remote.untitledGame"),
+                          x: Math.round(savedGamePoint.x * 100),
+                          y: Math.round(savedGamePoint.y * 100),
+                        })
+                      : t("remote.blackBarPointCurrentUnset", {
+                          title: streamGame.title || t("remote.untitledGame"),
+                        })}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  className="remote-black-bar-pick"
+                  disabled={!blackBarClick || !canPickBlackBarPoint}
+                  onClick={startPickingBlackBarPoint}
+                >
+                  <Crosshair aria-hidden="true" />
+                  {t("remote.pickBlackBarPoint")}
+                </button>
+                {!canPickBlackBarPoint && (
+                  <p className="remote-settings-note">{t("remote.pickBlackBarPointUnavailable")}</p>
+                )}
+                <h4 id="remote-black-bar-target-title">{t("remote.blackBarTarget")}</h4>
+                <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-black-bar-target-title">
+                  {BLACK_BAR_TARGETS.map((target) => (
+                    <label key={target} className="remote-choice" aria-disabled={!blackBarClick || undefined}>
+                      <input
+                        type="radio"
+                        name="remote-black-bar-target"
+                        value={target}
+                        disabled={!blackBarClick}
+                        checked={blackBarTarget === target}
+                        onChange={() => {
+                          controls.current?.cancel();
+                          setBlackBarTarget(target);
+                        }}
+                      />
+                      <span>{t(`remote.blackBarTargets.${target}`)}</span>
+                    </label>
+                  ))}
+                </div>
+                <h4 id="remote-black-bar-points-title">{t("remote.blackBarPoints")}</h4>
+                {savedBlackBarPoints.length === 0 ? (
+                  <p className="remote-settings-note">{t("remote.blackBarPointsEmpty")}</p>
+                ) : (
+                  <ul className="remote-black-bar-point-list" aria-labelledby="remote-black-bar-points-title">
+                    {savedBlackBarPoints.map(([gameId, point]) => {
+                      const title = point.title || t("remote.untitledGame");
+                      return (
+                        <li key={gameId}>
+                          <span className="remote-black-bar-point-title">{title}</span>
+                          <span>
+                            {t("remote.blackBarPointValue", {
+                              x: Math.round(point.x * 100),
+                              y: Math.round(point.y * 100),
+                            })}
+                          </span>
+                          <button
+                            type="button"
+                            className="remote-icon-button"
+                            aria-label={t("remote.deleteBlackBarPoint", { title })}
+                            title={t("remote.deleteBlackBarPoint", { title })}
+                            onClick={() => deleteBlackBarPoint(gameId)}
+                          >
+                            <Trash2 aria-hidden="true" />
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </div>
               <label className="remote-switch">
                 <input
@@ -2177,6 +2363,14 @@ export function RemoteApp() {
                 {sessionError && <p role="alert">{sessionError}</p>}
               </div>
             )}
+          {pickingBlackBarPoint && (
+            <div className="remote-pick-banner" role="status">
+              <p>{t("remote.pickBlackBarPointHint")}</p>
+              <button type="button" onClick={() => setPickingBlackBarPoint(false)}>
+                {t("remote.cancelPickBlackBarPoint")}
+              </button>
+            </div>
+          )}
           <div className="remote-video-container">
             <video
               ref={video}

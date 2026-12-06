@@ -122,6 +122,7 @@ enum ClientAction {
         game_id: String,
     },
     StopStream {},
+    CurrentGame {},
     PrepareTerminate {},
     Terminate {
         target_id: String,
@@ -999,6 +1000,28 @@ impl RemoteSupervisor {
         Ok(true)
     }
 
+    /// Returns the registered game being streamed, or `None` when no stream is active or it has no game.
+    fn client_stream_game(&self, instance: uuid::Uuid) -> Result<Option<String>, String> {
+        let mut process = self.process.lock().map_err(|error| error.to_string())?;
+        if process
+            .as_ref()
+            .is_none_or(|child| child.instance != instance)
+        {
+            return Err("Remote service was restarted".to_owned());
+        }
+        let status: StreamStatus = Self::request_locked(
+            &mut process,
+            serde_json::json!({ "action": "stream_status" }),
+        )?;
+        if !status.active {
+            return Ok(None);
+        }
+        Ok(process
+            .as_ref()
+            .and_then(|child| child.session.as_ref())
+            .and_then(|session| session.game_id.clone()))
+    }
+
     fn prepare_client_stream(
         &self,
         instance: uuid::Uuid,
@@ -1280,6 +1303,17 @@ fn run_client_action(
         ClientAction::StopStream {} => {
             supervisor.stop_stream_for(Some(instance))?;
             Ok(serde_json::json!({}))
+        }
+        ClientAction::CurrentGame {} => {
+            let Some(game_id) = supervisor.client_stream_game(instance)? else {
+                return Ok(serde_json::json!({ "gameId": null, "title": null }));
+            };
+            let title = match crate::games::remote_game_title(app, &game_id) {
+                Ok(title) => title,
+                Err(error) if error == "not_found" => None,
+                Err(error) => return Err(error),
+            };
+            Ok(serde_json::json!({ "gameId": game_id, "title": title }))
         }
         ClientAction::PrepareTerminate {} => {
             let (target_id, game_id) =
@@ -2138,6 +2172,20 @@ mod tests {
         assert_eq!(session.game_id.as_deref(), Some("game-2"));
         assert!(!session.focus_failed);
         supervisor.stop().unwrap();
+    }
+
+    #[test]
+    fn parses_current_game_requests_from_the_remote_service() {
+        assert!(matches!(
+            serde_json::from_value::<ClientAction>(serde_json::json!({ "action": "current_game" })),
+            Ok(ClientAction::CurrentGame {})
+        ));
+        assert!(
+            serde_json::from_value::<ClientAction>(
+                serde_json::json!({ "action": "current_game", "game_id": "game-1" })
+            )
+            .is_err()
+        );
     }
 
     #[test]
