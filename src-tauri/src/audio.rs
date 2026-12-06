@@ -46,10 +46,10 @@ const STREAM_VOLUME_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
 /// The shortest time between two listings of the audio sessions and windows.
 const SESSION_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
-/// How often the audio sessions and windows are listed without a change being reported, which
-/// also picks up volume changes of sessions that are not watched and processes started by
-/// launchers.
-const SESSION_FALLBACK_INTERVAL: Duration = Duration::from_secs(1);
+/// How often the audio sessions and windows are listed without a change being reported, in case a
+/// change was missed; it also picks up volume changes of sessions that are not watched. Changes of
+/// the running games, and of the processes they started, are reported by the running games monitor.
+const SESSION_FALLBACK_INTERVAL: Duration = Duration::from_secs(10);
 /// The step while nothing fades; a change of the foreground window wakes the monitor at once.
 const IDLE_POLL_INTERVAL: Duration = SESSION_REFRESH_INTERVAL;
 const CONFIG_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
@@ -221,6 +221,13 @@ pub(crate) fn stream_isolation(
 
 /// Reports that games were registered or deleted, or that their background muting or Sandboxie
 /// settings changed, so background muting reads them again instead of reading them every second.
+/// Lists the audio sessions and windows again at the next step, since which game a session or
+/// window belongs to depends on the running games and the processes they started.
+pub(crate) fn running_games_changed() {
+    change_watch::sessions_changed();
+    change_watch::windows_changed();
+}
+
 pub(crate) fn games_changed(app: &tauri::AppHandle) {
     let Some(monitor) = app.try_state::<AudioMonitor>() else {
         return;

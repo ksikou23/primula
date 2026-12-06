@@ -270,6 +270,8 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
                 }
             };
             if changed {
+                #[cfg(target_os = "windows")]
+                crate::audio::running_games_changed();
                 notify_changed(&handle);
             }
         },
