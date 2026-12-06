@@ -365,6 +365,10 @@ export function RemoteApp() {
   } | null>(null);
   const [gameExitBusy, setGameExitBusy] = useState(false);
   const [gameExitNotice, setGameExitNotice] = useState("");
+  // The stream end notice already tells the outcome, so drop the exit request notice whichever arrives first.
+  useEffect(() => {
+    if (endNotice && gameExitNotice) setGameExitNotice("");
+  }, [endNotice, gameExitNotice]);
   const [stopBusy, setStopBusy] = useState(false);
   const [dialog, setDialog] = useState<RemoteDialog | null>(null);
   // Menus open only from the game itself, not over a dialog or another menu.

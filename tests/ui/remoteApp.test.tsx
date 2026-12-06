@@ -3737,6 +3737,61 @@ it.each([
   }
 });
 
+it("drops the game close request notice once the stream ends because the window closed", async () => {
+  vi.useFakeTimers();
+  let streaming = false;
+  let ended = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+      if (path === "/api/session") return successResponse(streaming, ended ? "window_closed" : null);
+      if (path === "/api/games")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: [{ gameId: "game-1", title: "Test game", running: false }],
+            more: false,
+            streamGameId: null,
+          }),
+        };
+      if (path === "/api/game/exit/prepare")
+        return { ok: true, status: 200, json: async () => ({ targetId: "target-1", title: "Test game" }) };
+      if (path === "/api/stream/start") streaming = true;
+      return { ok: true, status: 200, json: async () => ({}) };
+    }),
+  );
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => (container.querySelector(".remote-game-cover") as HTMLButtonElement).click());
+    await act(async () => button(container, "remote.exitGame").click());
+    await act(async () => button(container, "remote.closeGame").click());
+    expect(container.textContent).toContain("remote.gameCloseRequested");
+    streaming = false;
+    ended = true;
+    await act(async () => {
+      callbacks.onConnectionState("closed");
+      callbacks.onError(new Error("Signalling connection failed"));
+    });
+    expect(container.textContent).toContain("remote.windowClosed");
+    expect(container.textContent).not.toContain("remote.gameCloseRequested");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("reports a changed game exit target without retrying", async () => {
   vi.stubGlobal(
     "fetch",
