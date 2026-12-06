@@ -1079,6 +1079,187 @@ it("plays video muted and enables audio on request", async () => {
   }
 });
 
+it("resumes the stream paused from the picture-in-picture window when it closes", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+      if (path === "/api/session") return successResponse(false);
+      if (path === "/api/games")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: [{ gameId: "game-1", title: "Test game", running: true }],
+            more: false,
+            streamGameId: null,
+          }),
+        };
+      return { ok: true, status: 200, json: async () => ({}) };
+    }),
+  );
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)");
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  let callbacks!: RemoteConnectionEvents;
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => gameCover(container).click());
+    const video = container.querySelector("video")!;
+    await act(async () => {
+      callbacks.onConnectionState("connected");
+      callbacks.onTrack({ kind: "video" } as MediaStreamTrack);
+    });
+    expect(play).toHaveBeenCalledOnce();
+    let paused = false;
+    Object.defineProperty(video, "paused", { configurable: true, get: () => paused });
+    await act(async () => video.dispatchEvent(new Event("leavepictureinpicture")));
+    expect(play).toHaveBeenCalledOnce();
+    paused = true;
+    await act(async () => video.dispatchEvent(new Event("leavepictureinpicture")));
+    expect(play).toHaveBeenCalledTimes(2);
+    Object.assign(video, { webkitPresentationMode: "inline" });
+    await act(async () => video.dispatchEvent(new Event("webkitpresentationmodechanged")));
+    expect(play).toHaveBeenCalledTimes(3);
+    // Closing the window leaves the page in the background, where the stream waits until the page is shown.
+    let hidden = true;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    await act(async () => video.dispatchEvent(new Event("leavepictureinpicture")));
+    expect(pause).toHaveBeenCalledOnce();
+    expect(play).toHaveBeenCalledTimes(3);
+    hidden = false;
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(play).toHaveBeenCalledTimes(4);
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(play).toHaveBeenCalledTimes(4);
+    // Safari on iOS can report the page as visible behind the Home Screen, so a page without focus also waits, and a
+    // playback the system resumes meanwhile is paused again.
+    let focused = false;
+    const hasFocus = vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+    await act(async () => video.dispatchEvent(new Event("leavepictureinpicture")));
+    expect(pause).toHaveBeenCalledTimes(2);
+    expect(play).toHaveBeenCalledTimes(4);
+    await act(async () => video.dispatchEvent(new Event("play")));
+    expect(pause).toHaveBeenCalledTimes(3);
+    // Showing the page resumes it even before the focus returns.
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(play).toHaveBeenCalledTimes(5);
+    await act(async () => video.dispatchEvent(new Event("play")));
+    expect(pause).toHaveBeenCalledTimes(3);
+    // Focus that returns without an event is found by checking again while waiting.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await act(async () => video.dispatchEvent(new Event("leavepictureinpicture")));
+      expect(pause).toHaveBeenCalledTimes(4);
+      await act(async () => vi.advanceTimersByTime(1000));
+      expect(play).toHaveBeenCalledTimes(5);
+      focused = true;
+      await act(async () => vi.advanceTimersByTime(1000));
+      expect(play).toHaveBeenCalledTimes(6);
+      await act(async () => vi.advanceTimersByTime(1000));
+      expect(play).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.useRealTimers();
+    }
+    hasFocus.mockRestore();
+  } finally {
+    Reflect.deleteProperty(document, "hidden");
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("offers the audio again when the stream resumes from picture-in-picture in the background or the browser blocks it", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+      if (path === "/api/session") return successResponse(false);
+      if (path === "/api/games")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: [{ gameId: "game-1", title: "Test game", running: true }],
+            more: false,
+            streamGameId: null,
+          }),
+        };
+      return { ok: true, status: 200, json: async () => ({}) };
+    }),
+  );
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  let callbacks!: RemoteConnectionEvents;
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => gameCover(container).click());
+    const video = container.querySelector("video")!;
+    await act(async () => {
+      callbacks.onConnectionState("connected");
+      callbacks.onTrack({ kind: "video" } as MediaStreamTrack);
+      callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
+    });
+    await act(async () => button(container, "remote.enableAudio").click());
+    expect(video.muted).toBe(false);
+    expect(container.querySelector("dialog[open]")).toBeNull();
+    Object.defineProperty(video, "paused", { configurable: true, get: () => true });
+    play.mockRejectedValueOnce(new DOMException("Playback blocked", "NotAllowedError"));
+    await act(async () => video.dispatchEvent(new Event("leavepictureinpicture")));
+    expect(video.muted).toBe(true);
+    expect(container.querySelector("dialog[open]")?.textContent).toContain("remote.audioPrompt");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => button(container, "remote.enableAudio").click());
+    expect(video.muted).toBe(false);
+    expect(container.querySelector("dialog[open]")).toBeNull();
+    // Closing the window behind the Home Screen resumes the stream muted and offers the audio once the page is shown.
+    let hidden = true;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    await act(async () => video.dispatchEvent(new Event("leavepictureinpicture")));
+    expect(video.muted).toBe(false);
+    hidden = false;
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(video.muted).toBe(true);
+    expect(container.querySelector("dialog[open]")?.textContent).toContain("remote.audioPrompt");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => button(container, "remote.enableAudio").click());
+    expect(video.muted).toBe(false);
+    // Closing it in front keeps the audio.
+    await act(async () => video.dispatchEvent(new Event("leavepictureinpicture")));
+    expect(video.muted).toBe(false);
+    expect(container.querySelector("dialog[open]")).toBeNull();
+    // Desktop browsers give the focus to the picture-in-picture window, so the stream resumes without it.
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const plays = play.mock.calls.length;
+    await act(async () => video.dispatchEvent(new Event("leavepictureinpicture")));
+    expect(play).toHaveBeenCalledTimes(plays + 1);
+    expect(video.muted).toBe(false);
+    expect(container.querySelector("dialog[open]")).toBeNull();
+  } finally {
+    Reflect.deleteProperty(document, "hidden");
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("mutes only local playback, preserves the choice across tracks, and resets it on reconnect", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
   vi.stubGlobal("MediaStream", FakeMediaStream);

@@ -42,6 +42,7 @@ import {
   Keyboard,
   Maximize2,
   Menu,
+  PictureInPicture2,
   Play,
   Plug,
   Power,
@@ -182,6 +183,38 @@ function fullscreenSupported(): boolean {
     !isAppleMobile() &&
     document.fullscreenEnabled === true &&
     typeof HTMLElement.prototype.requestFullscreen === "function"
+  );
+}
+
+type WebKitPresentationVideo = HTMLVideoElement & {
+  webkitSupportsPresentationMode?: (mode: string) => boolean;
+  webkitSetPresentationMode?: (mode: string) => void;
+  webkitPresentationMode?: string;
+};
+
+/** Safari on iOS offers picture-in-picture only through its own presentation mode. */
+function webkitPictureInPicture(video: HTMLVideoElement): boolean {
+  const element = video as WebKitPresentationVideo;
+  return (
+    typeof element.webkitSetPresentationMode === "function" &&
+    element.webkitSupportsPresentationMode?.("picture-in-picture") === true
+  );
+}
+
+/** Home Screen web apps on iOS report picture-in-picture as available, but requests fail (WebKit bug 303885). */
+function appleMobileHomeScreenApp(): boolean {
+  return (
+    isAppleMobile() &&
+    ((navigator as Navigator & { standalone?: boolean }).standalone === true ||
+      window.matchMedia?.("(display-mode: standalone)").matches === true)
+  );
+}
+
+function pictureInPictureSupported(): boolean {
+  return (
+    (document.pictureInPictureEnabled === true &&
+      typeof HTMLVideoElement.prototype.requestPictureInPicture === "function") ||
+    webkitPictureInPicture(document.createElement("video"))
   );
 }
 
@@ -339,6 +372,10 @@ export function RemoteApp() {
   const [reverseWheel, setReverseWheel] = useState(initialSettings.reverseWheel);
   const [reverseSwipe, setReverseSwipe] = useState(initialSettings.reverseSwipe);
   const [canFullscreen] = useState(fullscreenSupported);
+  const [homeScreenApp] = useState(appleMobileHomeScreenApp);
+  // Home Screen web apps keep the button to explain that Safari offers picture-in-picture instead.
+  const [canPictureInPicture] = useState(() => homeScreenApp || pictureInPictureSupported());
+  const [pictureInPicture, setPictureInPicture] = useState(false);
   const [appleMobile] = useState(isAppleMobile);
   const [displaySettings, setDisplaySettings] = useState<Record<DisplaySettingKey, AutoDisplay>>(() => {
     const supported = (mode: AutoDisplay) => (mode === "fullscreen" && !canFullscreen ? "expanded" : mode);
@@ -1170,14 +1207,15 @@ export function RemoteApp() {
     const current = () => stream.current === activeStream && playbackAttempt.current === attempt;
     const played = (audioBlocked = false) => {
       if (!current()) return;
-      setPlaybackError(audioBlocked ? "audioBlocked" : "");
-      if (
+      const offerAudio =
         element.muted &&
         !mutedByUser.current &&
         !enableAudio &&
         activeStream.getAudioTracks().length > 0 &&
-        !audioPromptOffered.current
-      ) {
+        !audioPromptOffered.current;
+      // The prompt already explains how to enable the audio that the browser blocked.
+      setPlaybackError(audioBlocked && !offerAudio ? "audioBlocked" : "");
+      if (offerAudio) {
         audioPromptOffered.current = true;
         setAudioPrompt(true);
       }
@@ -1206,6 +1244,85 @@ export function RemoteApp() {
         }
       });
   }, []);
+
+  useEffect(() => {
+    const element = video.current;
+    if (!element) return;
+    const entered = () => setPictureInPicture(true);
+    // A pause from the picture-in-picture window leaves no control to resume the live stream, so resume on return.
+    // Closing the window keeps the page in the background, where playing would only continue the audio, so pause until
+    // the page is shown again. Safari on iOS can report the page as visible while it stays behind the Home Screen, so the
+    // page there also counts as in the background while it lacks focus, and a playback the system resumes meanwhile is
+    // paused again. Desktop browsers give the focus to the picture-in-picture window, so only the visibility counts there. Focus can return without an event, and later than the page is shown, so the page being shown, focused or
+    // touched resumes it, and the focus is checked again while waiting. Safari plays a stream resumed from the background
+    // only muted without a user action, so it resumes muted and offers the audio again as when the stream started; a
+    // stream resumed in front keeps its audio, and is offered it again if the browser blocks it.
+    let resumeWhenShown = false;
+    let recheck: number | undefined;
+    const focusMatters = isAppleMobile();
+    const inBackground = () => document.hidden || (focusMatters && !document.hasFocus());
+    const stopWaiting = () => {
+      resumeWhenShown = false;
+      window.clearInterval(recheck);
+      recheck = undefined;
+    };
+    const resumePlayback = () => {
+      const fromBackground = resumeWhenShown;
+      stopWaiting();
+      if (!element.paused || !stream.current) return;
+      if (!element.muted) {
+        audioPromptOffered.current = false;
+        if (fromBackground) {
+          element.muted = true;
+          setMuted(true);
+        }
+      }
+      play(false);
+    };
+    const resume = () => {
+      if (!inBackground()) {
+        resumePlayback();
+        return;
+      }
+      element.pause();
+      resumeWhenShown = true;
+      recheck ??= window.setInterval(() => {
+        if (!inBackground()) resumePlayback();
+      }, 1000);
+    };
+    const shown = () => {
+      if (resumeWhenShown && !document.hidden) resumePlayback();
+    };
+    const played = () => {
+      if (resumeWhenShown && inBackground()) element.pause();
+    };
+    const left = () => {
+      setPictureInPicture(false);
+      resume();
+    };
+    const presentationChanged = () => {
+      const active = (element as WebKitPresentationVideo).webkitPresentationMode === "picture-in-picture";
+      setPictureInPicture(active);
+      if (!active) resume();
+    };
+    element.addEventListener("enterpictureinpicture", entered);
+    element.addEventListener("leavepictureinpicture", left);
+    element.addEventListener("webkitpresentationmodechanged", presentationChanged);
+    element.addEventListener("play", played);
+    document.addEventListener("visibilitychange", shown);
+    window.addEventListener("focus", shown);
+    window.addEventListener("pointerdown", shown);
+    return () => {
+      stopWaiting();
+      element.removeEventListener("enterpictureinpicture", entered);
+      element.removeEventListener("leavepictureinpicture", left);
+      element.removeEventListener("webkitpresentationmodechanged", presentationChanged);
+      element.removeEventListener("play", played);
+      document.removeEventListener("visibilitychange", shown);
+      window.removeEventListener("focus", shown);
+      window.removeEventListener("pointerdown", shown);
+    };
+  }, [screen, available, play]);
 
   function toggleMute() {
     const element = video.current;
@@ -1587,6 +1704,32 @@ export function RemoteApp() {
     controls.current?.cancel();
     setDisplayError("");
     setDisplayMode("expanded");
+  }
+
+  async function togglePictureInPicture() {
+    const element = video.current;
+    if (!element) return;
+    if (homeScreenApp) {
+      setDisplayError(t("remote.pictureInPictureHomeScreen"));
+      return;
+    }
+    setDisplayError("");
+    const webkit = element as WebKitPresentationVideo;
+    try {
+      if (document.pictureInPictureEnabled && element.requestPictureInPicture) {
+        if (document.pictureInPictureElement) await document.exitPictureInPicture();
+        else await element.requestPictureInPicture();
+      } else if (webkitPictureInPicture(element)) {
+        webkit.webkitSetPresentationMode?.(
+          webkit.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture",
+        );
+      } else {
+        setDisplayError(t("remote.pictureInPictureUnavailable"));
+      }
+    } catch (reason) {
+      console.error("Failed to toggle picture-in-picture:", reason);
+      setDisplayError(t("remote.pictureInPictureError"));
+    }
   }
 
   async function fullscreenDisplay(fallbackToExpanded = false) {
@@ -2135,6 +2278,19 @@ export function RemoteApp() {
                       <Fullscreen aria-hidden="true" />
                       <span>{t("remote.fullscreen")}</span>
                     </button>
+                    {canPictureInPicture && (
+                      <button
+                        aria-label={t(pictureInPicture ? "remote.exitPictureInPicture" : "remote.pictureInPicture")}
+                        title={t(pictureInPicture ? "remote.exitPictureInPicture" : "remote.pictureInPicture")}
+                        aria-pressed={pictureInPicture}
+                        className={pictureInPicture ? "remote-stream-active" : undefined}
+                        onClick={() => void togglePictureInPicture()}
+                        disabled={!connected}
+                      >
+                        <PictureInPicture2 aria-hidden="true" />
+                        <span aria-hidden="true">{t("remote.pictureInPictureShort")}</span>
+                      </button>
+                    )}
                     <button
                       aria-label={t(showStreamStats ? "remote.hideStreamStats" : "remote.showStreamStats")}
                       title={t(showStreamStats ? "remote.hideStreamStats" : "remote.showStreamStats")}
