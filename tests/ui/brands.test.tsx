@@ -38,10 +38,6 @@ vi.mock("@/settings", () => ({
 vi.mock("../../src/features/games/runningGames", () => ({
   useRetainedRunningGames: () => new Set(["two"]),
   useRunningGames: () => ({ status: "loaded", gameIds: new Set(["two"]) }),
-  watchRunningGames: (callback: (status: { status: "loaded"; gameIds: Set<string> }) => void) => {
-    callback({ status: "loaded", gameIds: new Set(["two"]) });
-    return () => {};
-  },
 }));
 vi.mock("../../src/features/games/useThumbnailCache", () => ({
   setVisibleThumbnailTargets: mocks.setVisibleThumbnailTargets,

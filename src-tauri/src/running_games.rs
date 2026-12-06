@@ -9,8 +9,17 @@ use crate::games::{self, RunningGames};
 use crate::playtime::Tracker;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+/// Sent when the running games or their order change, so the app reads them only then.
+const RUNNING_GAMES_CHANGED_EVENT: &str = "running-games-changed";
 
-#[derive(Clone, Serialize)]
+pub(crate) fn notify_changed(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    if let Err(error) = app.emit(RUNNING_GAMES_CHANGED_EVENT, ()) {
+        eprintln!("Failed to notify running games changes: {error}");
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 pub(crate) enum RunningGamesState {
     Loading,
@@ -249,9 +258,19 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
                 },
                 Err(error) => RunningGamesState::Error { error },
             };
-            match worker_state.lock() {
-                Ok(mut current) => *current = state,
-                Err(error) => eprintln!("Failed to update running games state: {error}"),
+            let changed = match worker_state.lock() {
+                Ok(mut current) => {
+                    let changed = *current != state;
+                    *current = state;
+                    changed
+                }
+                Err(error) => {
+                    eprintln!("Failed to update running games state: {error}");
+                    false
+                }
+            };
+            if changed {
+                notify_changed(&handle);
             }
         },
         move |discard| {
@@ -265,6 +284,12 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         },
     )?;
     app.manage(RunningGamesMonitor { state, worker });
+    // The running games are ordered by when they were last in front.
+    #[cfg(target_os = "windows")]
+    if let Some(foreground) = app.try_state::<crate::foreground::ForegroundMonitor>() {
+        let handle = app.handle().clone();
+        foreground.set_recorded_listener(move || notify_changed(&handle));
+    }
     Ok(())
 }
 
@@ -304,13 +329,6 @@ pub(crate) async fn refresh_running_games_for_update(app: tauri::AppHandle) -> R
     })
     .await
     .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-pub(crate) fn get_running_games_snapshot(
-    monitor: State<'_, RunningGamesMonitor>,
-) -> Result<RunningGamesState, String> {
-    monitor.snapshot()
 }
 
 #[tauri::command]

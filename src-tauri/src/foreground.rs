@@ -248,6 +248,7 @@ fn run_recorder(
     receiver: mpsc::Receiver<Activation>,
     history: Arc<Mutex<History>>,
     failed: Arc<AtomicBool>,
+    recorded_listener: ChangeListener,
 ) {
     while let Ok(activation) = receiver.recv() {
         let sequence = match history.lock() {
@@ -283,6 +284,11 @@ fn run_recorder(
                 activation.process
             ),
         }
+        if let Ok(listener) = recorded_listener.lock()
+            && let Some(listener) = listener.as_ref()
+        {
+            listener();
+        }
     }
 }
 
@@ -297,6 +303,7 @@ pub(crate) struct ForegroundMonitor {
     failed: Arc<AtomicBool>,
     listener: ChangeListener,
     window_listener: ChangeListener,
+    recorded_listener: ChangeListener,
     windows_unwatched: Arc<AtomicBool>,
     worker: Option<HookWorker>,
 }
@@ -307,12 +314,14 @@ impl ForegroundMonitor {
         let failed = Arc::new(AtomicBool::new(false));
         let listener: ChangeListener = Arc::default();
         let window_listener: ChangeListener = Arc::default();
+        let recorded_listener: ChangeListener = Arc::default();
         let windows_unwatched = Arc::new(AtomicBool::new(false));
         let result = Self::start_worker(
             Arc::clone(&history),
             Arc::clone(&failed),
             Arc::clone(&listener),
             Arc::clone(&window_listener),
+            Arc::clone(&recorded_listener),
             Arc::clone(&windows_unwatched),
         );
         let worker = match result {
@@ -328,6 +337,7 @@ impl ForegroundMonitor {
             failed,
             listener,
             window_listener,
+            recorded_listener,
             windows_unwatched,
             worker,
         }
@@ -338,13 +348,14 @@ impl ForegroundMonitor {
         failed: Arc<AtomicBool>,
         listener: ChangeListener,
         window_listener: ChangeListener,
+        recorded_listener: ChangeListener,
         windows_unwatched: Arc<AtomicBool>,
     ) -> Result<HookWorker, String> {
         let (sender, receiver) = mpsc::channel::<Activation>();
         let recorder_failed = Arc::clone(&failed);
         let recorder = std::thread::Builder::new()
             .name("foreground-recorder".to_owned())
-            .spawn(move || run_recorder(receiver, history, recorder_failed))
+            .spawn(move || run_recorder(receiver, history, recorder_failed, recorded_listener))
             .map_err(|error| error.to_string())?;
         let (ready, result) = mpsc::sync_channel(1);
         let hook_failed = Arc::clone(&failed);
@@ -404,6 +415,15 @@ impl ForegroundMonitor {
         match self.listener.lock() {
             Ok(mut current) => *current = Some(Box::new(listener)),
             Err(error) => eprintln!("Failed to set foreground change listener: {error}"),
+        }
+    }
+
+    /// Sets what to call after the activation of another app's window is recorded, which can
+    /// change the order `rank_games` and `rank_windows` give; it runs on the recorder thread.
+    pub(crate) fn set_recorded_listener(&self, listener: impl Fn() + Send + 'static) {
+        match self.recorded_listener.lock() {
+            Ok(mut current) => *current = Some(Box::new(listener)),
+            Err(error) => eprintln!("Failed to set foreground record listener: {error}"),
         }
     }
 
@@ -512,7 +532,18 @@ mod tests {
             sender.send(Activation { window, process }).unwrap();
         }
         drop(sender);
-        run_recorder(receiver, Arc::clone(&history), Arc::clone(&failed));
+        let recorded = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&recorded);
+        let listener: super::ChangeListener = Arc::new(Mutex::new(Some(Box::new(move || {
+            counter.fetch_add(1, Ordering::AcqRel);
+        }))));
+        run_recorder(
+            receiver,
+            Arc::clone(&history),
+            Arc::clone(&failed),
+            listener,
+        );
+        assert_eq!(recorded.load(Ordering::Acquire), 3);
         let history = history.lock().unwrap();
         assert_eq!(history.windows.get(&(1, process)), Some(&3));
         assert_eq!(history.windows.get(&(2, process)), Some(&2));

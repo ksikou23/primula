@@ -360,7 +360,6 @@ pub fn run() {
             audio_notices::resolve_audio_shutdown,
             running_games::refresh_running_games_for_update,
             running_games::get_running_games,
-            running_games::get_running_games_snapshot,
             #[cfg(target_os = "windows")]
             remote_process::start_remote,
             #[cfg(target_os = "windows")]

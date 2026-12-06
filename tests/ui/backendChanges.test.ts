@@ -95,3 +95,24 @@ it("polls when the change cannot be subscribed to", async () => {
   await vi.advanceTimersByTimeAsync(2000);
   expect(load).toHaveBeenCalledTimes(3);
 });
+
+it("refreshes periodically only while the page is visible", async () => {
+  const load = vi.fn(async () => true);
+  let visibility: DocumentVisibilityState = "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+  const stop = watchBackendChanges("changed", load, 1000, 10_000);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(load).toHaveBeenCalledTimes(2);
+  visibility = "hidden";
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(load).toHaveBeenCalledTimes(2);
+  visibility = "visible";
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(3);
+  stop();
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(load).toHaveBeenCalledTimes(3);
+});

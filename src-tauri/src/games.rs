@@ -290,7 +290,7 @@ pub(crate) fn remote_game_title(
     Ok(game.title.map(|title| title.chars().take(256).collect()))
 }
 
-#[derive(Clone, Default, serde::Serialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RunningGames {
     pub(crate) games: Vec<Game>,
