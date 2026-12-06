@@ -27,10 +27,23 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBa
   const [readingError, setReadingError] = useState(false);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  // Only the names and readings are indexed, so saved playtime and other changes do not build the index again.
+  const indexKey = useMemo(
+    () =>
+      data &&
+      JSON.stringify([
+        data.games.map((game) => [game.gameId, game.title, game.furigana, game.vndbAliases]),
+        data.brands.brands.map((brand) => [brand.kind, brand.id, brand.name, brand.furigana]),
+      ]),
+    [data],
+  );
 
   useEffect(() => {
     let cancelled = false;
-    if (!data) {
+    const data = dataRef.current;
+    if (!indexKey || !data) {
       setCandidates([]);
       setIndexing(false);
       setIndexError(false);
@@ -66,7 +79,7 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBa
     return () => {
       cancelled = true;
     };
-  }, [data]);
+  }, [indexKey]);
 
   useEffect(() => {
     function closeOnOutsidePointer(event: PointerEvent) {
@@ -86,7 +99,9 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBa
     setOpen(false);
     setQuery("");
     inputRef.current?.blur();
-    if (candidate.kind === "game") onOpenGame(candidate.game);
+    // The index keeps the game as it was when built, so the current details are opened.
+    if (candidate.kind === "game")
+      onOpenGame(dataRef.current?.games.find((game) => game.gameId === candidate.id) ?? candidate.game);
     else onOpenBrand(candidate.brandKey);
   }
 

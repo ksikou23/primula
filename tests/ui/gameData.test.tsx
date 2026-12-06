@@ -183,3 +183,19 @@ it("derives the global latest day from per-game records with the existing activi
   expect(initialPlaytimeHistory(snapshot, "empty", "2026-02-01")).toEqual({ date: "2026-02-01", activities: [] });
   expect(() => initialPlaytimeHistory(snapshot, "missing")).toThrow();
 });
+
+it("keeps the snapshot when a reload returns the same data", async () => {
+  mocks.invoke.mockImplementation(async () => gameDataFixture(games));
+  await initializeGameData();
+  const loaded = getGameDataState();
+  await refreshGameData();
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
+  expect(getGameDataState()).toBe(loaded);
+  mocks.invoke.mockImplementation(async () =>
+    gameDataFixture([{ ...games[0], totalPlaytimeSeconds: 60 }, ...games.slice(1)]),
+  );
+  await refreshGameData();
+  expect(getGameDataState()).not.toBe(loaded);
+  expect(getGameDataState().revision).toBe(loaded.revision + 1);
+  expect(getGameDataState().data?.games[0].totalPlaytimeSeconds).toBe(60);
+});

@@ -51,6 +51,8 @@ let dispose: (() => void) | undefined;
 let request: Promise<void> | undefined;
 let changeVersion = 0;
 let session = 0;
+// The last snapshot as received, so an unchanged reload does not make every screen that shows the games render again.
+let loadedJson: string | undefined;
 
 function notify() {
   for (const listener of listeners) listener();
@@ -82,6 +84,9 @@ export function refreshGameData(): Promise<void> {
         const data = await invoke<GameData>("get_game_data_snapshot");
         if (currentSession !== session) return;
         if (version !== changeVersion) continue;
+        const json = JSON.stringify(data);
+        if (json === loadedJson && state.data && state.error === null) return;
+        loadedJson = json;
         state = {
           ...state,
           error: null,
@@ -115,6 +120,7 @@ export function disposeGameData() {
   dispose?.();
   dispose = undefined;
   request = undefined;
+  loadedJson = undefined;
   resetPlaytimeSaved();
 }
 
