@@ -1,7 +1,8 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /**
- * Loads state that the backend reports changes of: now, whenever it emits `event`, and when the page is shown again.
+ * Loads state that the backend reports changes of: now, whenever it emits `event` (or any of several events), and when
+ * the page is shown again.
  * A failed load is retried after `retryMs`. Without the event, it polls every `retryMs` instead.
  * With `refreshMs`, it also loads that often while the page is visible, in case a change was not reported.
  * With `reloadOnFocus`, it also loads whenever the window regains focus.
@@ -9,7 +10,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
  * Returns a function that stops watching.
  */
 export function watchBackendChanges(
-  event: string,
+  event: string | readonly string[],
   load: () => Promise<boolean>,
   {
     retryMs = 1000,
@@ -20,7 +21,7 @@ export function watchBackendChanges(
   let stopped = false;
   let loading = false;
   let pending = false;
-  let unlisten: UnlistenFn | undefined;
+  let unlisten: UnlistenFn[] = [];
   let retry: number | undefined;
   let polling: number | undefined;
   const refresh =
@@ -61,18 +62,20 @@ export function watchBackendChanges(
   if (reloadOnFocus) window.addEventListener("focus", onFocus);
 
   // Subscribed before the first load, so a change made meanwhile is not missed.
-  listen(event, () => void run())
-    .then((stop) => {
-      if (stopped) {
-        void Promise.resolve().then(stop);
-        return;
-      }
-      unlisten = stop;
-      void run();
+  const events = typeof event === "string" ? [event] : event;
+  const subscriptions = events.map((name) =>
+    listen(name, () => void run()).then((stop) => {
+      if (stopped) void Promise.resolve().then(stop);
+      else unlisten.push(stop);
+    }),
+  );
+  Promise.all(subscriptions)
+    .then(() => {
+      if (!stopped) void run();
     })
     .catch((error: unknown) => {
       if (stopped) return;
-      console.error(`Failed to subscribe to ${event}; polling instead:`, error);
+      console.error(`Failed to subscribe to ${events.join(", ")}; polling instead:`, error);
       void run();
       polling = window.setInterval(() => void run(), retryMs);
     });
@@ -84,6 +87,6 @@ export function watchBackendChanges(
     window.clearInterval(refresh);
     document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("focus", onFocus);
-    if (unlisten) void Promise.resolve().then(unlisten);
+    for (const stop of unlisten) void Promise.resolve().then(stop);
   };
 }

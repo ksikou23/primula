@@ -4,9 +4,14 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_GEN_FAILURE, ERROR_INVALID_PARAMETER, FILETIME, GetLastError, HWND,
     LPARAM, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TokenIntegrityLevel,
+};
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
+    WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
@@ -124,6 +129,54 @@ pub(crate) fn process_creation_time(process_id: u32) -> Option<u64> {
     };
     (succeeded != 0)
         .then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
+/// Returns the process's mandatory integrity level, such as 0x2000 for medium or 0x3000 for high.
+pub(crate) fn integrity_level(process_id: u32) -> Result<u32, String> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+    if process.is_null() {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let mut token = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut length = 0_u32;
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenIntegrityLevel,
+            std::ptr::null_mut(),
+            0,
+            &mut length,
+        )
+    };
+    if (length as usize) < size_of::<TOKEN_MANDATORY_LABEL>() {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    // u64 elements keep the label and the SID that follows it aligned.
+    let mut buffer = vec![0_u64; (length as usize).div_ceil(size_of::<u64>())];
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenIntegrityLevel,
+            buffer.as_mut_ptr().cast(),
+            length,
+            &mut length,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let label = unsafe { &*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>() };
+    let sid = label.Label.Sid;
+    let count = unsafe { *GetSidSubAuthorityCount(sid) };
+    if count == 0 {
+        return Err("The integrity label has no subauthority".to_owned());
+    }
+    Ok(unsafe { *GetSidSubAuthority(sid, u32::from(count) - 1) })
 }
 
 fn handle_executable_path(process: &OwnedHandle) -> Result<String, ExecutablePathError> {

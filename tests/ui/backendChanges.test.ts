@@ -137,3 +137,31 @@ it("loads again when the window regains focus only if asked to", async () => {
   await vi.advanceTimersByTimeAsync(0);
   expect(load).toHaveBeenCalledTimes(3);
 });
+
+it("loads once after subscribing to several events and again when any of them is reported", async () => {
+  const handlers = new Map<string, () => void>();
+  const stops = new Map<string, ReturnType<typeof vi.fn>>();
+  mocks.listen.mockImplementation(async (event: string, handler: () => void) => {
+    handlers.set(event, handler);
+    const stop = vi.fn();
+    stops.set(event, stop);
+    return stop;
+  });
+  const load = vi.fn(async () => true);
+  const stop = watchBackendChanges(["first", "second"], load);
+  await vi.advanceTimersByTimeAsync(0);
+  expect([...handlers.keys()]).toEqual(["first", "second"]);
+  expect(load).toHaveBeenCalledTimes(1);
+
+  handlers.get("second")!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(2);
+  handlers.get("first")!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(3);
+
+  stop();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(stops.get("first")).toHaveBeenCalled();
+  expect(stops.get("second")).toHaveBeenCalled();
+});

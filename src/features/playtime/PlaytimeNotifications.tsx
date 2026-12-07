@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { watchBackendChanges } from "@/lib/backendChanges";
+import { IdlePeriodNotices } from "./IdlePeriods";
 import type { PlaytimeStatus } from "./playtime";
 
 export function PlaytimeNotifications() {
@@ -82,7 +83,7 @@ export function PlaytimeNotifications() {
   return (
     <>
       {(showError || failedNoticeIds.size > 0 || (status && status.notices.length > 0)) && (
-        <div className="space-y-2 px-4 pt-4">
+        <div className="space-y-2 pt-4">
           {showError && (
             <p role="alert" className="text-sm text-destructive">
               {t("playtime.statusError")}
@@ -110,6 +111,7 @@ export function PlaytimeNotifications() {
           ))}
         </div>
       )}
+      <IdlePeriodNotices />
       <AlertDialog.Root open={status?.shutdownFailed ?? false}>
         <AlertDialog.Portal>
           <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />

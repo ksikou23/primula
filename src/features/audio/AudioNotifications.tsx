@@ -94,7 +94,7 @@ export function AudioNotifications() {
   return (
     <>
       {(showError || failedNoticeId !== null || visibleNotices.length > 0) && (
-        <div className="space-y-2 px-4 pt-4">
+        <div className="space-y-2 pt-4">
           {showError && (
             <p role="alert" className="text-sm text-destructive">
               {t("audio.statusError")}

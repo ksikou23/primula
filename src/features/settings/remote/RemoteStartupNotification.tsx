@@ -38,7 +38,7 @@ export function RemoteStartupNotification() {
   if (!error || dismissed) return null;
   const errorKey = remoteErrorKey(error);
   return (
-    <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
+    <div role="alert" className="flex items-center justify-between gap-4 pt-4 text-sm text-destructive">
       <span className="break-all">
         {t("remoteAdmin.autoStartError")}: {errorKey ? t(errorKey) : error}
       </span>

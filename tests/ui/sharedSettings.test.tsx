@@ -60,6 +60,7 @@ it("shows startup settings immediately and retains successful changes across rem
       "false",
       "true",
       "false",
+      "false",
       "true",
       "true",
     ]);
@@ -75,10 +76,10 @@ it("shows startup settings immediately and retains successful changes across rem
     expect(switches()[2].getAttribute("aria-checked")).toBe("false");
     await act(async () => {
       switches()[0].click();
-      switches()[4].click();
+      switches()[5].click();
     });
     await act(async () => {
-      switches()[5].click();
+      switches()[6].click();
     });
     expect(mocks.invoke).toHaveBeenCalledWith("set_tray_enabled", { enabled: false });
     expect(mocks.invoke).toHaveBeenCalledWith("set_playtime_settings", {
@@ -92,6 +93,7 @@ it("shows startup settings immediately and retains successful changes across rem
     });
     await act(async () => render("second"));
     expect(switches().map((button) => button.getAttribute("aria-checked"))).toEqual([
+      "false",
       "false",
       "false",
       "false",
@@ -187,12 +189,13 @@ it("keeps failed settings saves unchanged and reloads the actual tray state", as
     await act(async () => {
       switches[0].click();
       switches[2].click();
-      switches[4].click();
+      switches[5].click();
     });
     expect(switches.map((button) => button.getAttribute("aria-checked"))).toEqual([
       "false",
       "false",
       "true",
+      "false",
       "false",
       "true",
       "true",

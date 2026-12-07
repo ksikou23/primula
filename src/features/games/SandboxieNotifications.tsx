@@ -79,7 +79,7 @@ export function SandboxieNotifications() {
 
   if (!sandboxie?.enabled)
     return settingsFailed && !sandboxie ? (
-      <div role="alert" className="flex items-center gap-2 px-4 pt-4 text-sm text-destructive">
+      <div role="alert" className="flex items-center gap-2 pt-4 text-sm text-destructive">
         {t("settings.launch.sandboxie.loadError")}
         <Button
           type="button"
@@ -94,7 +94,7 @@ export function SandboxieNotifications() {
   return (
     <>
       {(unavailable || showError || actionError || notices.length > 0) && (
-        <div className="space-y-2 px-4 pt-4">
+        <div className="space-y-2 pt-4">
           {unavailable && (
             <p role="alert" className="text-sm text-destructive">
               {t("sandboxieNotices.unavailable")}

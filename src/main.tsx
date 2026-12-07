@@ -89,8 +89,10 @@ async function start() {
     console.error("Failed to initialize game database:", error);
     root.render(
       <>
-        <AudioNotifications />
-        <PlaytimeNotifications />
+        <div className="px-4">
+          <AudioNotifications />
+          <PlaytimeNotifications />
+        </div>
         <div className="p-4">
           <p role="alert">{i18n.t("common.databaseLoadError")}</p>
         </div>

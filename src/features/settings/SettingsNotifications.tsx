@@ -9,7 +9,7 @@ export function SettingsNotifications() {
   if (notices.length === 0) return null;
 
   return (
-    <div className="space-y-2 px-4 pt-4">
+    <div className="space-y-2 pt-4">
       {notices.map((notice) => (
         <div
           key={notice.id}

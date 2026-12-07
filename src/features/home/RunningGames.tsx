@@ -10,7 +10,7 @@ import { refreshRunningGames, useRunningGamesSnapshot, type RunningGame } from "
 import { GameThumbnail } from "../games/GameThumbnail";
 import { RunningGameAudio, type RunningGameAudioReading, type RunningGameAudioState } from "./RunningGameAudio";
 import type { InitialGameDetails } from "../games/GameDetailFeature";
-import { formatPlaytime, type PlaytimeStatus } from "../playtime/playtime";
+import { formatClock, formatPlaytime, type PlaytimeStatus } from "../playtime/playtime";
 
 /**
  * Volumes rarely change outside Primula, and then mostly while another window is in front, so the audio is read
@@ -24,7 +24,7 @@ export function RunningGames({
 }: {
   onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const state = useRunningGamesSnapshot();
   const { playtime: settings } = useSettingsSnapshot();
   const [playtime, setPlaytime] = useState<PlaytimeStatus | null>(null);
@@ -159,7 +159,8 @@ export function RunningGames({
   }, []);
 
   // The playtime is shown in minutes, so it is read when the backend saves it, about once a minute while a game is
-  // played, and when the running games change or the window is looked at again.
+  // played, when counting stops or resumes for lack of input, and when the running games change or the window is
+  // looked at again.
   useEffect(() => {
     if (!runningGameKey) return;
     let cancelled = false;
@@ -168,7 +169,12 @@ export function RunningGames({
       try {
         const nextPlaytime = await invoke<PlaytimeStatus>("get_playtime_status");
         if (cancelled) return true;
-        const json = JSON.stringify(nextPlaytime.games);
+        const json = JSON.stringify([
+          nextPlaytime.games,
+          nextPlaytime.inputIdle,
+          nextPlaytime.idleSince,
+          nextPlaytime.idleHandling,
+        ]);
         if (json !== shown) {
           shown = json;
           setPlaytime(nextPlaytime);
@@ -182,7 +188,7 @@ export function RunningGames({
         return false;
       }
     }
-    const stop = watchBackendChanges("playtime-saved", load, { reloadOnFocus: true });
+    const stop = watchBackendChanges(["playtime-saved", "playtime-idle-changed"], load, { reloadOnFocus: true });
     return () => {
       cancelled = true;
       stop();
@@ -314,6 +320,24 @@ export function RunningGames({
                           <div className="mt-1 text-sm text-muted-foreground tabular-nums">
                             <p>{t("playtime.total", { time: formatPlaytime(time.totalSeconds, settings, t) })}</p>
                             <p>{t("playtime.session", { time: formatPlaytime(time.sessionSeconds, settings, t) })}</p>
+                            {time.unconfirmedSeconds >= 60 && (
+                              <p>
+                                {t("playtime.unconfirmed", {
+                                  time: formatPlaytime(time.unconfirmedSeconds, settings, t),
+                                })}
+                              </p>
+                            )}
+                            {playtime?.inputIdle && playtime.idleSince && (
+                              <p className="mt-2 whitespace-pre-line">
+                                {t(
+                                  playtime.idleHandling === "include" ? "playtime.idleInclude" : "playtime.idleExclude",
+                                  {
+                                    since: formatClock(playtime.idleSince, i18n.resolvedLanguage ?? i18n.language),
+                                    time: formatPlaytime(time.idleSeconds, settings, t),
+                                  },
+                                )}
+                              </p>
+                            )}
                           </div>
                         ) : (
                           <p className="mt-1 text-sm text-muted-foreground">{t("playtime.loading")}</p>

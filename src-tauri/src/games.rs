@@ -14,6 +14,8 @@ mod paths;
 pub(crate) use paths::ExecutableIndex;
 mod game_data;
 #[cfg(target_os = "windows")]
+pub(crate) mod idle_period_storage;
+#[cfg(target_os = "windows")]
 mod playtime_storage;
 #[cfg(target_os = "windows")]
 mod running;
@@ -606,6 +608,64 @@ pub(crate) struct LastPlayedUpdate {
     pub(crate) timestamp: String,
 }
 
+/// A period without input as the playtime tracker records it.
+pub(crate) struct IdlePeriodWrite {
+    /// The stored period, or `None` to store a new one.
+    pub(crate) period_id: Option<i64>,
+    pub(crate) game_id: String,
+    pub(crate) last_input_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) started_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) ended_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) handling: crate::playtime::IdleHandling,
+    pub(crate) review_required: bool,
+    /// The minutes first kept under `IdleHandling::Exclude`, and first offered when the user
+    /// chooses what to keep.
+    pub(crate) suggested_minutes: u32,
+    /// Whether the period has ended. Closing keeps the suggested minutes under
+    /// `IdleHandling::Exclude` and all of it under `IdleHandling::Include`, until the user
+    /// decides otherwise.
+    pub(crate) closed: bool,
+    /// Counted time in each minute from the minute `started_at` falls in.
+    pub(crate) slot_milliseconds: Vec<u16>,
+}
+
+/// The result of writing the tracker's periods without input.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct IdlePeriodWriteResult {
+    /// The stored period for each write, or `None` when its game no longer exists.
+    pub(crate) period_ids: Vec<Option<i64>>,
+    /// Dates whose playtime changed.
+    pub(crate) dates: Vec<String>,
+}
+
+/// A stored period in which a counted game received no input.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct IdlePeriod {
+    pub(crate) period_id: i64,
+    pub(crate) game_id: String,
+    pub(crate) title: Option<String>,
+    pub(crate) last_input_at: String,
+    pub(crate) started_at: String,
+    pub(crate) ended_at: String,
+    pub(crate) handling: crate::playtime::IdleHandling,
+    pub(crate) review_required: bool,
+    pub(crate) suggested_minutes: u32,
+    pub(crate) status: &'static str,
+    pub(crate) slot_milliseconds: Vec<u16>,
+    pub(crate) kept_minutes: u32,
+}
+
+pub(crate) enum IdlePeriodQuery<'a> {
+    /// Periods with a notice the user has not answered yet, oldest first.
+    Unreviewed,
+    /// Periods overlapping a local date, optionally for one game.
+    Date {
+        local_date: &'a str,
+        game_id: Option<&'a str>,
+    },
+}
+
 pub(crate) struct GameDatabaseInitialization(Result<(), String>);
 
 pub(crate) fn setup_database(app: &mut tauri::App) {
@@ -661,7 +721,7 @@ pub(crate) mod storage {
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 11;
+    const SCHEMA_VERSION: i64 = 12;
 
     const LAUNCHER_SCHEMA: &str = "
 CREATE TABLE game_launcher_steps (
@@ -813,7 +873,7 @@ CREATE TABLE game_erogamescape_links (
                      ALTER TABLE erogamescape_games ADD COLUMN erogame INTEGER CHECK (erogame IN (0, 1));",
                 )?;
             }
-            8 | 9 | 10 => {}
+            8..=11 => {}
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
         }
@@ -825,6 +885,9 @@ CREATE TABLE game_erogamescape_links (
         }
         if version < 11 {
             transaction.execute_batch(LAUNCHER_SCHEMA)?;
+        }
+        if version < 12 {
+            transaction.execute_batch(super::idle_period_storage::IDLE_PERIOD_SCHEMA)?;
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         transaction.commit()?;
@@ -1484,6 +1547,7 @@ CREATE TABLE game_erogamescape_links (
             db.execute_batch(
                 "DROP TABLE game_sandboxie_settings;
                  DROP TABLE game_launcher_steps;
+                 DROP TABLE idle_periods;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -1496,6 +1560,32 @@ CREATE TABLE game_erogamescape_links (
             );
             assert_eq!(
                 db.query_row("SELECT COUNT(*) FROM game_launcher_steps", [], |row| row
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+
+        #[test]
+        fn migrates_schema_eleven_adding_idle_periods() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let game = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
+                .unwrap()
+                .unwrap();
+            db.execute_batch(
+                "DROP TABLE idle_periods;
+                 PRAGMA user_version = 11;",
+            )
+            .unwrap();
+            let (db, _) = prepare_connection(db).unwrap();
+            assert_eq!(read_games(&db).unwrap()[0].game_id, game);
+            assert_eq!(
+                db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                SCHEMA_VERSION
+            );
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM idle_periods", [], |row| row
                     .get::<_, i64>(0))
                     .unwrap(),
                 0
@@ -1516,6 +1606,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE vndb_vn;
                  DROP TABLE game_sandboxie_settings;
                  DROP TABLE game_launcher_steps;
+                 DROP TABLE idle_periods;
                  PRAGMA user_version = 8;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -1546,6 +1637,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE vndb_vn;
                  DROP TABLE game_sandboxie_settings;
                  DROP TABLE game_launcher_steps;
+                 DROP TABLE idle_periods;
                  PRAGMA user_version = 9;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -3264,6 +3356,106 @@ pub(crate) fn save_playtime(
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (app, updates, last_played);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+pub(crate) fn save_idle_periods(
+    app: &tauri::AppHandle,
+    periods: &[IdlePeriodWrite],
+    close_orphans: bool,
+) -> Result<IdlePeriodWriteResult, String> {
+    #[cfg(target_os = "windows")]
+    {
+        idle_period_storage::save_idle_periods(app, periods, close_orphans)
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, periods, close_orphans);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+/// Lists the periods without input on a local date, or those not yet reviewed without one.
+#[tauri::command]
+pub(crate) async fn get_idle_periods(
+    app: tauri::AppHandle,
+    date: Option<String>,
+    game_id: Option<String>,
+) -> Result<Vec<IdlePeriod>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let query = match date.as_deref() {
+            Some(local_date) => IdlePeriodQuery::Date {
+                local_date,
+                game_id: game_id.as_deref(),
+            },
+            None => IdlePeriodQuery::Unreviewed,
+        };
+        idle_period_storage::idle_periods(&app, query).map_err(|error| {
+            eprintln!("Failed to retrieve idle periods: {error}");
+            error.to_string()
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, date, game_id);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+/// Keeps the first `kept_minutes` of a period without input in playtime and leaves out the rest.
+#[tauri::command]
+pub(crate) async fn set_idle_period_kept(
+    app: tauri::AppHandle,
+    period_id: i64,
+    kept_minutes: u32,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::Emitter;
+        let dates = idle_period_storage::keep_idle_period_minutes(&app, period_id, kept_minutes)
+            .map_err(|error| {
+                eprintln!("Failed to change idle period: {error}");
+                error.to_string()
+            })?
+            .ok_or("not_found")?;
+        crate::playtime::notify_idle_periods_changed(&app);
+        if !dates.is_empty()
+            && let Err(error) = app.emit("playtime-saved", &dates)
+        {
+            eprintln!("Failed to notify playtime save: {error}");
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, period_id, kept_minutes);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+/// Marks the listed periods awaiting a notice as seen, keeping what each keeps now.
+#[tauri::command]
+pub(crate) async fn acknowledge_idle_periods(
+    app: tauri::AppHandle,
+    period_ids: Vec<i64>,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let marked = idle_period_storage::acknowledge_all(&app, &period_ids).map_err(|error| {
+            eprintln!("Failed to acknowledge idle periods: {error}");
+            error.to_string()
+        })?;
+        if marked > 0 {
+            crate::playtime::notify_idle_periods_changed(&app);
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, period_ids);
         Err("unsupported_platform".to_owned())
     }
 }

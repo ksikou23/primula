@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { ActivityChart } from "./ActivityChart";
+import { IdlePeriodList } from "./IdlePeriods";
 import { PlaytimeHistoryDateSelector } from "./PlaytimeHistoryDateSelector";
 import { availableHistoryDates, localToday } from "./activity";
 import type { PlaytimeSettings } from "./playtime";
@@ -259,6 +260,7 @@ export function PlaytimeHistory({
           <p className="text-sm text-muted-foreground">{t("history.empty")}</p>
         ) : null}
       </ActivityChart>
+      <IdlePeriodList date={selectedDate} gameId={gameId} revision={saved.revision} />
     </div>
   );
 }

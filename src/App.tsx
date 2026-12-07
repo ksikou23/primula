@@ -121,43 +121,46 @@ function App() {
               setScreen({ type: "feature", feature: "brands" });
             }}
           />
-          <PlaytimeNotifications />
-          <AudioNotifications />
-          <SettingsNotifications />
-          <RemoteStartupNotification />
-          <SandboxieNotifications />
-          {(Boolean(gameData.error) || gameData.notificationError) && (
-            <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
-              <span>{t(gameData.notificationError ? "history.autoUpdateError" : "common.databaseLoadError")}</span>
-              <Button type="button" variant="outline" size="sm" onClick={() => void reloadGameData()}>
-                {t("audio.retry")}
-              </Button>
-            </div>
-          )}
-          {update.operationError && (
-            <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
-              <span>{t("erogamescape.pendingOperationError")}</span>
-              <Button type="button" variant="outline" size="sm" onClick={dismissOperationError}>
-                {t("common.close")}
-              </Button>
-            </div>
-          )}
-          {update.vndbLinkNotice && (
-            <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
-              <span>{t(`erogamescape.vndbLink.${update.vndbLinkNotice}`)}</span>
-              <Button type="button" variant="outline" size="sm" onClick={dismissVndbLinkNotice}>
-                {t("common.close")}
-              </Button>
-            </div>
-          )}
-          {update.vndbUpdateError && (
-            <div role="alert" className="flex items-center justify-between gap-4 px-4 pt-4 text-sm text-destructive">
-              <span>{t("erogamescape.vndbUpdateError")}</span>
-              <Button type="button" variant="outline" size="sm" onClick={dismissVndbUpdateError}>
-                {t("common.close")}
-              </Button>
-            </div>
-          )}
+          {/* Hidden while no notice shows, so it adds no space then. */}
+          <div className="mx-auto mb-6 w-full max-w-3xl empty:hidden">
+            <PlaytimeNotifications />
+            <AudioNotifications />
+            <SettingsNotifications />
+            <RemoteStartupNotification />
+            <SandboxieNotifications />
+            {(Boolean(gameData.error) || gameData.notificationError) && (
+              <div role="alert" className="flex items-center justify-between gap-4 pt-4 text-sm text-destructive">
+                <span>{t(gameData.notificationError ? "history.autoUpdateError" : "common.databaseLoadError")}</span>
+                <Button type="button" variant="outline" size="sm" onClick={() => void reloadGameData()}>
+                  {t("audio.retry")}
+                </Button>
+              </div>
+            )}
+            {update.operationError && (
+              <div role="alert" className="flex items-center justify-between gap-4 pt-4 text-sm text-destructive">
+                <span>{t("erogamescape.pendingOperationError")}</span>
+                <Button type="button" variant="outline" size="sm" onClick={dismissOperationError}>
+                  {t("common.close")}
+                </Button>
+              </div>
+            )}
+            {update.vndbLinkNotice && (
+              <div role="alert" className="flex items-center justify-between gap-4 pt-4 text-sm text-destructive">
+                <span>{t(`erogamescape.vndbLink.${update.vndbLinkNotice}`)}</span>
+                <Button type="button" variant="outline" size="sm" onClick={dismissVndbLinkNotice}>
+                  {t("common.close")}
+                </Button>
+              </div>
+            )}
+            {update.vndbUpdateError && (
+              <div role="alert" className="flex items-center justify-between gap-4 pt-4 text-sm text-destructive">
+                <span>{t("erogamescape.vndbUpdateError")}</span>
+                <Button type="button" variant="outline" size="sm" onClick={dismissVndbUpdateError}>
+                  {t("common.close")}
+                </Button>
+              </div>
+            )}
+          </div>
           {screen.type === "gameDetail" ? (
             <GameDetailFeature
               key={screen.gameId}

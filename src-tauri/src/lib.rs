@@ -9,6 +9,8 @@ mod erogamescape;
 #[cfg(target_os = "windows")]
 mod foreground;
 mod games;
+#[cfg(target_os = "windows")]
+mod input_activity;
 mod playtime;
 #[cfg(target_os = "windows")]
 pub mod remote_process;
@@ -240,6 +242,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             startup_step!("foreground monitor", foreground::setup(app));
             #[cfg(target_os = "windows")]
+            startup_step!("input activity", input_activity::setup(app));
+            #[cfg(target_os = "windows")]
             startup_step!("audio", audio::setup(app))?;
             startup_step!("running games monitor", running_games::setup(app))?;
             #[cfg(target_os = "windows")]
@@ -316,6 +320,9 @@ pub fn run() {
             games::list_game_background_mute_overrides,
             games::get_playtime_history,
             games::get_playtime_history_dates,
+            games::get_idle_periods,
+            games::set_idle_period_kept,
+            games::acknowledge_idle_periods,
             games::set_game_playtime_mode,
             games::set_game_background_mute_enabled_override,
             games::set_game_background_mute_delay_override,

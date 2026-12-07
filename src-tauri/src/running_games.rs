@@ -282,6 +282,7 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             let mut tracker = tracker.lock().map_err(|error| error.to_string())?;
             let result = games::list_running_games(&shutdown_handle);
             tracker.refresh(&shutdown_handle, &result, false);
+            tracker.finish();
             tracker.save(&shutdown_handle)
         },
     )?;
