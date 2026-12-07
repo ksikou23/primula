@@ -23,9 +23,45 @@ use super::paths::normalize_path;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GameFile {
     pub(crate) executable_path: String,
+    /// The first of `title_candidates`, as registering it would save it.
     pub(crate) title: String,
     /// The shortcut passes arguments, which launching the registered executable leaves out.
     pub(crate) shortcut_arguments: bool,
+    /// Titles for the game, the most reliable first: the shortcut's name, the name the game was
+    /// installed as, the name of the folder it is in, and the executable's name.
+    #[serde(skip)]
+    pub(crate) title_candidates: Vec<String>,
+    /// DLsite product IDs in the executable's path.
+    #[serde(skip)]
+    pub(crate) dlsite_ids: Vec<String>,
+}
+
+impl GameFile {
+    fn new(
+        executable_path: String,
+        shortcut_title: Option<String>,
+        shortcut_arguments: bool,
+    ) -> Self {
+        let hints = super::install_hints::read(&executable_path);
+        let mut title_candidates: Vec<String> = Vec::new();
+        let candidates = shortcut_title
+            .into_iter()
+            .chain(hints.titles)
+            .chain(Some(file_stem(Path::new(&executable_path))));
+        for candidate in candidates {
+            let candidate = suggested_title(&candidate);
+            if !candidate.is_empty() && !title_candidates.contains(&candidate) {
+                title_candidates.push(candidate);
+            }
+        }
+        Self {
+            title: title_candidates.first().cloned().unwrap_or_default(),
+            executable_path,
+            shortcut_arguments,
+            title_candidates,
+            dlsite_ids: hints.dlsite_ids,
+        }
+    }
 }
 
 /// Initializes COM as a single-threaded apartment for the current thread while it lives.
@@ -144,8 +180,8 @@ fn is_sandboxie_launcher(executable_path: &str, arguments: &str) -> bool {
             || path.with_file_name("SbieDll.dll").is_file())
 }
 
-/// The title suggested for the file, as registering it would save it.
-fn suggested_title(title: &str) -> String {
+/// A title as registering it would save it.
+pub(super) fn suggested_title(title: &str) -> String {
     super::storage::registered_title(title).to_owned()
 }
 
@@ -173,25 +209,17 @@ pub(crate) fn resolve(path: &str) -> Result<GameFile, String> {
         if is_sandboxie_launcher(&executable_path, &arguments) {
             return Err("sandboxie_shortcut".to_owned());
         }
-        let mut title = shortcut_title(&file_stem(file));
-        if title.is_empty() {
-            title = file_stem(Path::new(&executable_path));
-        }
-        return Ok(GameFile {
+        return Ok(GameFile::new(
             executable_path,
-            title: suggested_title(&title),
-            shortcut_arguments: !arguments.trim().is_empty(),
-        });
+            Some(shortcut_title(&file_stem(file))),
+            !arguments.trim().is_empty(),
+        ));
     }
     let executable_path = existing_executable(&normalized)?;
     if is_sandboxie_launcher(&executable_path, "") {
         return Err("sandboxie_shortcut".to_owned());
     }
-    Ok(GameFile {
-        title: suggested_title(&file_stem(Path::new(&executable_path))),
-        executable_path,
-        shortcut_arguments: false,
-    })
+    Ok(GameFile::new(executable_path, None, false))
 }
 
 fn read_shortcut(path: &str) -> Result<(String, String), String> {
@@ -316,18 +344,42 @@ mod tests {
         }
     }
 
+    fn folder_name(directory: &TestDirectory) -> String {
+        directory
+            .0
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
     #[test]
-    fn executable_suggests_its_name_as_the_title() {
+    fn executable_suggests_its_folder_then_its_own_name() {
         let directory = TestDirectory::new();
-        let executable = directory.file("Game Title.EXE");
+        std::fs::create_dir_all(directory.0.join("タイトル").join("data")).unwrap();
+        let executable = directory.file(r"タイトル\data\Game Title.EXE");
         assert_eq!(
             resolve(&executable).unwrap(),
             GameFile {
                 executable_path: executable,
-                title: "Game Title".to_owned(),
+                title: "タイトル".to_owned(),
                 shortcut_arguments: false,
+                title_candidates: vec!["タイトル".to_owned(), "Game Title".to_owned()],
+                dlsite_ids: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn executable_carries_the_dlsite_ids_in_its_path() {
+        let directory = TestDirectory::new();
+        std::fs::create_dir_all(directory.0.join("RJ01234567")).unwrap();
+        let executable = directory.file(r"RJ01234567\game.exe");
+        let file = resolve(&executable).unwrap();
+        assert_eq!(file.dlsite_ids, ["RJ01234567"]);
+        // A folder named only by the ID names no title.
+        assert_eq!(file.title, "game");
     }
 
     #[test]
@@ -342,6 +394,10 @@ mod tests {
                 .is_some_and(|name| name == "game.exe")
         );
         assert_eq!(file.title, "ゲーム");
+        assert_eq!(
+            file.title_candidates,
+            ["ゲーム", &folder_name(&directory), "game"]
+        );
         assert!(!file.shortcut_arguments);
 
         let with_arguments = directory.shortcut("with arguments.lnk", &executable, "-window");
@@ -393,9 +449,9 @@ mod tests {
         let shortcut =
             directory.shortcut("[#] ゲーム [#].exe - ショートカット.lnk", &executable, "");
         assert_eq!(resolve(&shortcut).unwrap().title, "ゲーム");
-        // A shortcut with nothing left of its name suggests the executable's name.
+        // A shortcut with nothing left of its name suggests the folder's name.
         let unnamed = directory.shortcut(".exe - ショートカット.lnk", &executable, "");
-        assert_eq!(resolve(&unnamed).unwrap().title, "game");
+        assert_eq!(resolve(&unnamed).unwrap().title, folder_name(&directory));
     }
 
     #[test]

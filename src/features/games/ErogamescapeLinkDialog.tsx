@@ -169,7 +169,12 @@ export function ErogamescapeLinkDialog({
     setInfoLoading(false);
   }
 
-  async function search(value: string) {
+  /**
+   * Searches for the value. The first search passes the game, so the games its executable points
+   * to, such as one with the DLsite product ID in its path, come first; a search typed afterwards
+   * finds only what it names.
+   */
+  async function search(value: string, hintGameId?: string) {
     const request = ++sequence.current;
     setBusy(true);
     setError(false);
@@ -179,7 +184,10 @@ export function ErogamescapeLinkDialog({
     setRetained(null);
     pendingUnlink.current = null;
     try {
-      const found = await invoke<SearchResult[]>("search_erogamescape", { query: value });
+      const found = await invoke<SearchResult[]>("search_erogamescape", {
+        query: value,
+        gameId: hintGameId ?? null,
+      });
       if (request === sequence.current) setResults(found);
     } catch (reason) {
       console.error("ErogameScape search failed:", reason);
@@ -232,7 +240,7 @@ export function ErogamescapeLinkDialog({
         if (initializedGame.current !== gameId) {
           initializedGame.current = gameId;
           setQuery(next.searchTitle);
-          if (next.searchTitle.trim()) void search(next.searchTitle);
+          if (next.searchTitle.trim()) void search(next.searchTitle, gameId);
           else setBusy(false);
         }
       })

@@ -21,7 +21,7 @@ use super::{
 };
 
 const DATABASE_NAME: &str = "erogamescape-catalog.sqlite3";
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const PAGE_SIZE: usize = 5000;
 const FULL_REFRESH_DAYS: i64 = 30;
 const NEW_GAMES_CHECK_HOURS: i64 = 24;
@@ -37,7 +37,18 @@ const NEAR_SIMILARITY: u32 = 750_000;
 const MIN_NEAR_CHARS: usize = 4;
 /// Shorter names would match too many queries that merely contain them.
 const MIN_CONTAINED_NAME_CHARS: usize = 3;
-const COLUMNS: [&str; 6] = ["id", "gamename", "brandname", "sellday", "model", "erogame"];
+const COLUMNS: [&str; 7] = [
+    "id",
+    "gamename",
+    "brandname",
+    "sellday",
+    "model",
+    "erogame",
+    "dlsite_id",
+];
+/// The time a copy made before DLsite product IDs were kept is recorded as last refreshed at, so
+/// a full refresh fetches them while the copy can still be searched.
+const OUTDATED_REFRESH: &str = "1970-01-01T00:00:00+00:00";
 
 const SCHEMA: &str = "
 CREATE TABLE catalog_games (
@@ -49,7 +60,8 @@ CREATE TABLE catalog_games (
     erogame INTEGER CHECK (erogame IN (0, 1)),
     name_key TEXT NOT NULL,
     main_key TEXT NOT NULL,
-    refresh INTEGER NOT NULL
+    refresh INTEGER NOT NULL,
+    dlsite_id TEXT
 );
 CREATE TABLE catalog_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -106,17 +118,49 @@ pub(crate) fn ensure_fresh(app: &tauri::AppHandle) {
     });
 }
 
+/// What is known about a game besides the query, to put the games it points to first.
+#[derive(Debug, Default)]
+pub(crate) struct SearchHints {
+    /// DLsite product IDs the game was downloaded as, in upper case.
+    pub(crate) dlsite_ids: Vec<String>,
+    /// Names that may be the brand that made the game.
+    pub(crate) brands: Vec<String>,
+}
+
+/// Opens the copy, or `None` when there is none yet.
+fn open_existing(app: &tauri::AppHandle) -> Result<Option<Connection>, String> {
+    let path = database_path(app)?;
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    open_at(&path).map(Some)
+}
+
 /// Searches the copy. `None` means it cannot answer: no full copy has been saved yet, or the
 /// query has nothing to compare.
 pub(crate) fn search(
     app: &tauri::AppHandle,
     query: &str,
+    hints: &SearchHints,
 ) -> Result<Option<Vec<SearchResult>>, String> {
-    let path = database_path(app)?;
-    if !path.try_exists().map_err(|e| e.to_string())? {
-        return Ok(None);
+    match open_existing(app)? {
+        Some(connection) => search_in(&connection, query, hints),
+        None => Ok(None),
     }
-    search_in(&open_at(&path)?, query)
+}
+
+/// The title to suggest for a game: the name of the only game with one of its DLsite product
+/// IDs, or else the first of the candidates that finds a game. `None` when the copy cannot tell,
+/// as when it has not been fetched.
+pub(crate) fn suggested_title(
+    app: &tauri::AppHandle,
+    candidates: &[String],
+    dlsite_ids: &[String],
+) -> Result<Option<String>, String> {
+    match open_existing(app)? {
+        Some(connection) => suggest_in(&connection, candidates, dlsite_ids),
+        None => Ok(None),
+    }
 }
 
 fn database_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
@@ -144,7 +188,9 @@ fn open_at(path: &std::path::Path) -> Result<Connection, String> {
 }
 
 /// Creates the tables. Version 1 only compared titles another way, so its keys are computed
-/// again; tables from any other version are recreated, as the copy can always be fetched again.
+/// again. Versions 1 and 2 kept no DLsite product IDs: a full refresh is due for them, and the
+/// copy stays searchable until it is done. Tables from any other version are recreated, as the
+/// copy can always be fetched again.
 fn prepare(connection: &mut Connection) -> Result<(), String> {
     let version = |connection: &Connection| {
         connection
@@ -159,7 +205,21 @@ fn prepare(connection: &mut Connection) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     match version(&transaction)? {
         SCHEMA_VERSION => {}
-        1 => update_keys(&transaction)?,
+        version @ (1 | 2) => {
+            if version == 1 {
+                update_keys(&transaction)?;
+            }
+            transaction
+                .execute_batch("ALTER TABLE catalog_games ADD COLUMN dlsite_id TEXT")
+                .and_then(|()| {
+                    transaction.execute(
+                        "UPDATE catalog_state SET cursor = NULL,
+                             refreshed_at = CASE WHEN refreshed_at IS NULL THEN NULL ELSE ?1 END",
+                        [OUTDATED_REFRESH],
+                    )
+                })
+                .map_err(|e| e.to_string())?;
+        }
         _ => transaction
             .execute_batch(
                 "DROP TABLE IF EXISTS catalog_games; DROP TABLE IF EXISTS catalog_state;",
@@ -210,6 +270,7 @@ struct CatalogGame {
     release_date: Option<String>,
     model: Option<String>,
     erogame: Option<bool>,
+    dlsite_id: Option<String>,
 }
 
 fn page_sql(after: i64, limit: usize) -> String {
@@ -221,6 +282,7 @@ fn page_sql(after: i64, limit: usize) -> String {
             "g.sellday",
             "g.model",
             "g.erogame",
+            "g.dlsite_id",
         ])
         .map(|(column, expression)| {
             format!("encode(convert_to({expression}::text, 'UTF8'), 'base64') AS {column}")
@@ -261,6 +323,7 @@ fn parse_page(html: &str, after: i64) -> Result<Vec<CatalogGame>, String> {
                     "false" => Some(false),
                     _ => return Err("Invalid erogame value".to_owned()),
                 },
+                dlsite_id: optional(&row[6]).map(|id| id.to_ascii_uppercase()),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -349,13 +412,13 @@ fn save_games(
     let mut statement = transaction
         .prepare_cached(
             "INSERT INTO catalog_games (erogamescape_game_id, game_name, brand_name, release_date,
-                 model, erogame, name_key, main_key, refresh)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 model, erogame, name_key, main_key, refresh, dlsite_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT (erogamescape_game_id) DO UPDATE SET game_name = excluded.game_name,
                  brand_name = excluded.brand_name, release_date = excluded.release_date,
                  model = excluded.model, erogame = excluded.erogame,
                  name_key = excluded.name_key, main_key = excluded.main_key,
-                 refresh = excluded.refresh",
+                 refresh = excluded.refresh, dlsite_id = excluded.dlsite_id",
         )
         .map_err(|e| e.to_string())?;
     for game in games {
@@ -370,6 +433,7 @@ fn save_games(
                 search_key(&game.name),
                 search_key(without_subtitle(&game.name)),
                 refresh,
+                game.dlsite_id,
             ])
             .map_err(|e| e.to_string())?;
     }
@@ -578,6 +642,7 @@ fn similarity(a: &[(char, char)], b: &[(char, char)]) -> u32 {
 struct KeyedGame {
     result: SearchResult,
     erogame: Option<bool>,
+    dlsite_id: Option<String>,
     name_key: String,
     main_key: String,
     name_pairs: Vec<(char, char)>,
@@ -595,6 +660,8 @@ struct Candidate<'a> {
     related: bool,
     /// How alike the game's name and the query are.
     similarity: u32,
+    /// Has one of the game's DLsite product IDs.
+    listed: bool,
 }
 
 fn label(model: Option<&str>, erogame: Option<bool>) -> Option<String> {
@@ -609,21 +676,28 @@ fn digits(key: &str) -> String {
     key.chars().filter(char::is_ascii_digit).collect()
 }
 
-/// Searches the copy for the query, as `rank_games` describes; `None` when no full copy has
-/// been saved yet or the query has nothing to compare.
-fn search_in(connection: &Connection, query: &str) -> Result<Option<Vec<SearchResult>>, String> {
-    let complete: bool = connection
+fn is_complete(connection: &Connection) -> Result<bool, String> {
+    connection
         .query_row(
             "SELECT refreshed_at IS NOT NULL FROM catalog_state WHERE id = 1",
             [],
             |row| row.get(0),
         )
-        .map_err(|e| e.to_string())?;
-    if !complete {
+        .map_err(|e| e.to_string())
+}
+
+/// Searches the copy for the query, as `rank_games` describes; `None` when no full copy has
+/// been saved yet or the query has nothing to compare.
+fn search_in(
+    connection: &Connection,
+    query: &str,
+    hints: &SearchHints,
+) -> Result<Option<Vec<SearchResult>>, String> {
+    if !is_complete(connection)? {
         return Ok(None);
     }
     let games = load_games(connection)?;
-    let Some(order) = rank_games(&games, query) else {
+    let Some(order) = rank_games(&games, query, hints) else {
         return Ok(None);
     };
     let mut games: Vec<Option<KeyedGame>> = games.into_iter().map(Some).collect();
@@ -636,6 +710,36 @@ fn search_in(connection: &Connection, query: &str) -> Result<Option<Vec<SearchRe
     ))
 }
 
+fn suggest_in(
+    connection: &Connection,
+    candidates: &[String],
+    dlsite_ids: &[String],
+) -> Result<Option<String>, String> {
+    if !is_complete(connection)? {
+        return Ok(None);
+    }
+    let games = load_games(connection)?;
+    let listed: Vec<&KeyedGame> = games
+        .iter()
+        .filter(|game| {
+            game.dlsite_id
+                .as_ref()
+                .is_some_and(|id| dlsite_ids.contains(id))
+        })
+        .collect();
+    // Editions of a game, such as a remaster, may share one product ID: then it names none.
+    if let [game] = listed.as_slice() {
+        return Ok(Some(game.result.title.clone()));
+    }
+    let hints = SearchHints::default();
+    Ok(candidates
+        .iter()
+        .find(|candidate| {
+            rank_games(&games, candidate, &hints).is_some_and(|found| !found.is_empty())
+        })
+        .cloned())
+}
+
 /// Reads the games searched. Only games played on a PC are searched: the models named in
 /// `PC_MODELS`, and games with no model. Console, handheld and smartphone versions are left
 /// out, so a new model is too.
@@ -643,7 +747,7 @@ fn load_games(connection: &Connection) -> Result<Vec<KeyedGame>, String> {
     connection
         .prepare(
             "SELECT erogamescape_game_id, game_name, brand_name, release_date, model, erogame,
-                 name_key, main_key FROM catalog_games
+                 name_key, main_key, dlsite_id FROM catalog_games
              WHERE model IS NULL OR trim(model) IN ('', ?1, ?2)",
         )
         .and_then(|mut statement| {
@@ -655,6 +759,7 @@ fn load_games(connection: &Connection) -> Result<Vec<KeyedGame>, String> {
                     let main_key: String = row.get(7)?;
                     Ok(KeyedGame {
                         erogame,
+                        dlsite_id: row.get(8)?,
                         result: SearchResult {
                             id: row.get(0)?,
                             title: row.get(1)?,
@@ -681,11 +786,21 @@ fn load_games(connection: &Connection) -> Result<Vec<KeyedGame>, String> {
 ///
 /// Ranks, the best first: 0 the same name, 1 a name containing the query, 2 a nearly identical
 /// name, 3 a name containing the query without its subtitle, 4 a name found in the query.
-fn rank_games(games: &[KeyedGame], query: &str) -> Option<Vec<usize>> {
+///
+/// Games with one of the hints' DLsite product IDs come before all of them, whatever their names,
+/// and among names that match alike, games of a brand the hints name come first.
+fn rank_games(games: &[KeyedGame], query: &str, hints: &SearchHints) -> Option<Vec<usize>> {
     let key = search_key(query);
     if key.is_empty() {
         return None;
     }
+    let brand_keys: Vec<String> = hints
+        .brands
+        .iter()
+        .map(|brand| search_key(brand))
+        .filter(|brand| !brand.is_empty())
+        .collect();
+
     let main = search_key(without_subtitle(query));
     let (key_pairs, main_pairs) = (character_pairs(&key), character_pairs(&main));
     let length = |key: &str| key.chars().count();
@@ -715,6 +830,7 @@ fn rank_games(games: &[KeyedGame], query: &str) -> Option<Vec<usize>> {
             covered,
             related: false,
             similarity: similarity(&key_pairs, &game.name_pairs),
+            listed: false,
         });
     }
     if candidates.iter().any(|candidate| candidate.rank <= 1) {
@@ -743,6 +859,7 @@ fn rank_games(games: &[KeyedGame], query: &str) -> Option<Vec<usize>> {
                     covered: None,
                     related: true,
                     similarity: similarity(&key_pairs, &game.name_pairs),
+                    listed: false,
                 });
             }
         }
@@ -772,6 +889,7 @@ fn rank_games(games: &[KeyedGame], query: &str) -> Option<Vec<usize>> {
                 covered: None,
                 related: false,
                 similarity: alike,
+                listed: false,
             };
             match positions.get(&index) {
                 Some(&position) => candidates[position] = near,
@@ -779,13 +897,60 @@ fn rank_games(games: &[KeyedGame], query: &str) -> Option<Vec<usize>> {
             }
         }
     }
-    // Among names that match alike, the names most like the query first, as when only the series
-    // name matched; then adult releases before all-ages ones of the same game, and newer
-    // releases first.
+    if !hints.dlsite_ids.is_empty() {
+        let positions: HashMap<usize, usize> = candidates
+            .iter()
+            .enumerate()
+            .map(|(position, candidate)| (candidate.index, position))
+            .collect();
+        for (index, game) in games.iter().enumerate() {
+            if !game
+                .dlsite_id
+                .as_ref()
+                .is_some_and(|id| hints.dlsite_ids.contains(id))
+            {
+                continue;
+            }
+            match positions.get(&index) {
+                Some(&position) => candidates[position].listed = true,
+                None => candidates.push(Candidate {
+                    index,
+                    rank: 0,
+                    order: 0,
+                    covered: None,
+                    related: false,
+                    similarity: similarity(&key_pairs, &game.name_pairs),
+                    listed: true,
+                }),
+            }
+        }
+    }
+    // Among names that match alike, the brand's games first; then the names most like the query,
+    // as when only the series name matched; then adult releases before all-ages ones of the same
+    // game, and newer releases first.
+    let branded: HashSet<usize> = if brand_keys.is_empty() {
+        HashSet::new()
+    } else {
+        candidates
+            .iter()
+            .map(|candidate| candidate.index)
+            .filter(|&index| brand_keys.contains(&search_key(&games[index].result.brand)))
+            .collect()
+    };
     candidates.sort_by(|a, b| {
         let (first, second) = (&games[a.index], &games[b.index]);
-        (a.rank, a.order, a.related, Reverse(a.similarity))
-            .cmp(&(b.rank, b.order, b.related, Reverse(b.similarity)))
+        let sort_key = |candidate: &Candidate| {
+            (
+                !candidate.listed,
+                candidate.rank,
+                !branded.contains(&candidate.index),
+                candidate.order,
+                candidate.related,
+                Reverse(candidate.similarity),
+            )
+        };
+        sort_key(a)
+            .cmp(&sort_key(b))
             .then_with(|| (second.erogame == Some(true)).cmp(&(first.erogame == Some(true))))
             .then_with(|| newest_first(&first.result).cmp(&newest_first(&second.result)))
             .then_with(|| first.result.id.cmp(&second.result.id))
@@ -818,6 +983,7 @@ mod tests {
             release_date: Some(format!("2020-01-{:02}", id % 28 + 1)),
             model: Some("PC".into()),
             erogame: Some(true),
+            dlsite_id: None,
         }
     }
 
@@ -846,7 +1012,7 @@ mod tests {
     }
 
     fn titles(connection: &Connection, query: &str) -> Vec<String> {
-        search_in(connection, query)
+        search_in(connection, query, &SearchHints::default())
             .unwrap()
             .unwrap()
             .into_iter()
@@ -893,10 +1059,18 @@ mod tests {
         }
     }
 
+    /// The tables of versions 1 and 2, which kept no DLsite product IDs.
+    fn version_two_tables() -> Connection {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(&SCHEMA.replace(",\n    dlsite_id TEXT", ""))
+            .unwrap();
+        connection
+    }
+
     #[test]
     fn version_one_keys_are_computed_again() {
-        let mut connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch(SCHEMA).unwrap();
+        let mut connection = version_two_tables();
         connection
             .execute_batch(
                 "INSERT INTO catalog_games VALUES (1, '風の灯台III ～副題～', NULL, NULL, 'PC', 1,
@@ -917,6 +1091,47 @@ mod tests {
             ("風の灯台3副題".into(), "風の灯台3".into())
         );
         assert_eq!(titles(&connection, "風の灯台３"), ["風の灯台III ～副題～"]);
+    }
+
+    #[test]
+    fn version_two_copies_stay_searchable_until_refreshed_with_dlsite_ids() {
+        let mut connection = version_two_tables();
+        connection
+            .execute_batch(
+                "INSERT INTO catalog_games VALUES (1, 'Alpha', NULL, NULL, 'PC', 1,
+                     'alpha', 'alpha', 1);
+                 UPDATE catalog_state SET refresh = 1, cursor = 1,
+                     refreshed_at = '2026-01-01T00:00:00+00:00',
+                     checked_at = '2026-01-01T00:00:00+00:00';
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        prepare(&mut connection).unwrap();
+        assert_eq!(titles(&connection, "alpha"), ["Alpha"]);
+        // The refresh under way kept no IDs either, so a new one starts from the beginning.
+        assert_eq!(
+            next_step(&connection, at(0)).unwrap(),
+            Step::Full {
+                refresh: 2,
+                after: 0
+            }
+        );
+        let listed = CatalogGame {
+            dlsite_id: Some("VJ012345".into()),
+            ..game(1, "Alpha")
+        };
+        sync(&mut connection, || at(0), 10, |_| Ok(vec![listed.clone()])).unwrap();
+        let hints = SearchHints {
+            dlsite_ids: vec!["VJ012345".into()],
+            ..SearchHints::default()
+        };
+        assert_eq!(
+            search_in(&connection, "unrelated", &hints)
+                .unwrap()
+                .unwrap()[0]
+                .id,
+            1
+        );
     }
 
     #[test]
@@ -942,7 +1157,7 @@ mod tests {
             },
         ];
         sync(&mut connection, || at(0), 10, |_| Ok(games.clone())).unwrap();
-        let ids: Vec<_> = search_in(&connection, "春待ちカフェ！")
+        let ids: Vec<_> = search_in(&connection, "春待ちカフェ！", &SearchHints::default())
             .unwrap()
             .unwrap()
             .into_iter()
@@ -1053,14 +1268,18 @@ mod tests {
     #[test]
     fn names_containing_the_query_come_first_and_exclude_looser_matches() {
         let connection = catalog(&[
-            "LANTERN FULL VOICE",
-            "LANTERN",
+            "LIGHTHOUSE FULL VOICE",
+            "LIGHTHOUSE",
             "ANTE",
-            "LANTERN 光る坂道で",
+            "LIGHTHOUSE 光る坂道で",
         ]);
         assert_eq!(
-            titles(&connection, "lantern"),
-            ["LANTERN", "LANTERN 光る坂道で", "LANTERN FULL VOICE"]
+            titles(&connection, "lighthouse"),
+            [
+                "LIGHTHOUSE",
+                "LIGHTHOUSE 光る坂道で",
+                "LIGHTHOUSE FULL VOICE"
+            ]
         );
     }
 
@@ -1108,7 +1327,11 @@ mod tests {
     #[test]
     fn search_is_unavailable_until_a_full_copy_is_saved() {
         let mut connection = database();
-        assert!(search_in(&connection, "A").unwrap().is_none());
+        assert!(
+            search_in(&connection, "A", &SearchHints::default())
+                .unwrap()
+                .is_none()
+        );
         let _ = sync(
             &mut connection,
             || at(0),
@@ -1121,8 +1344,16 @@ mod tests {
                 }
             },
         );
-        assert!(search_in(&connection, "Alpha").unwrap().is_none());
-        assert!(search_in(&catalog(&["Alpha"]), "!!!").unwrap().is_none());
+        assert!(
+            search_in(&connection, "Alpha", &SearchHints::default())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            search_in(&catalog(&["Alpha"]), "!!!", &SearchHints::default())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -1141,7 +1372,9 @@ mod tests {
             },
         ];
         sync(&mut connection, || at(0), 10, |_| Ok(games.clone())).unwrap();
-        let results = search_in(&connection, "title").unwrap().unwrap();
+        let results = search_in(&connection, "title", &SearchHints::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(results[0].label.as_deref(), Some("(BROWSER)"));
         assert_eq!(results[0].brand, "Brand");
         assert_eq!(results[1].label.as_deref(), Some("(非18禁)"));
@@ -1249,23 +1482,138 @@ mod tests {
         );
     }
 
+    fn search_ids(connection: &Connection, query: &str, hints: &SearchHints) -> Vec<i64> {
+        search_in(connection, query, hints)
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .map(|result| result.id)
+            .collect()
+    }
+
+    #[test]
+    fn games_with_the_dlsite_ids_come_first_whatever_their_names() {
+        let mut connection = database();
+        let games = vec![
+            game(1, "Title"),
+            CatalogGame {
+                dlsite_id: Some("VJ012346".into()),
+                ..game(2, "ゲーム")
+            },
+            CatalogGame {
+                dlsite_id: Some("VJ012346".into()),
+                release_date: Some("2021-06-25".into()),
+                ..game(3, "ゲーム Perfect Edition")
+            },
+            CatalogGame {
+                dlsite_id: Some("RJ01234567".into()),
+                ..game(4, "Title 2")
+            },
+        ];
+        sync(&mut connection, || at(0), 10, |_| Ok(games.clone())).unwrap();
+        let hints = |ids: &[&str]| SearchHints {
+            dlsite_ids: ids.iter().map(|id| id.to_string()).collect(),
+            ..SearchHints::default()
+        };
+        assert_eq!(search_ids(&connection, "title", &hints(&[])), [1, 4]);
+        assert_eq!(
+            search_ids(&connection, "title", &hints(&["RJ01234567"])),
+            [4, 1]
+        );
+        assert_eq!(
+            search_ids(&connection, "別の名前", &hints(&["VJ012346"])),
+            [3, 2]
+        );
+    }
+
+    #[test]
+    fn games_of_the_hinted_brand_come_first_among_names_that_match_alike() {
+        let mut connection = database();
+        let games = vec![
+            CatalogGame {
+                brand: Some("Other Brand".into()),
+                ..game(1, "Splash Game")
+            },
+            CatalogGame {
+                brand: Some("Maker".into()),
+                ..game(2, "SPLASH! スペシャル")
+            },
+            CatalogGame {
+                brand: Some("Maker".into()),
+                ..game(3, "Other")
+            },
+        ];
+        sync(&mut connection, || at(0), 10, |_| Ok(games.clone())).unwrap();
+        assert_eq!(
+            search_ids(&connection, "SPLASH", &SearchHints::default()),
+            [1, 2]
+        );
+        let hints = SearchHints {
+            brands: vec!["MAKER".into(), " ".into()],
+            ..SearchHints::default()
+        };
+        assert_eq!(search_ids(&connection, "SPLASH", &hints), [2, 1]);
+    }
+
+    #[test]
+    fn suggested_title_is_the_only_listed_game_or_the_first_candidate_found() {
+        let mut connection = database();
+        let games = vec![
+            CatalogGame {
+                dlsite_id: Some("VJ012346".into()),
+                ..game(1, "ゲーム")
+            },
+            CatalogGame {
+                dlsite_id: Some("VJ012346".into()),
+                ..game(2, "ゲーム Perfect Edition")
+            },
+            CatalogGame {
+                dlsite_id: Some("RJ01234567".into()),
+                ..game(3, "Download Game")
+            },
+            game(4, "カタカナ名"),
+        ];
+        let suggest = |connection: &Connection, candidates: &[&str], ids: &[&str]| {
+            let candidates: Vec<String> = candidates.iter().map(|c| c.to_string()).collect();
+            let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+            suggest_in(connection, &candidates, &ids).unwrap()
+        };
+        assert_eq!(suggest(&connection, &["カタカナ名"], &[]), None);
+        sync(&mut connection, || at(0), 10, |_| Ok(games.clone())).unwrap();
+        assert_eq!(
+            suggest(&connection, &["Download_Game-1.0-win"], &["RJ01234567"]).as_deref(),
+            Some("Download Game")
+        );
+        assert_eq!(
+            suggest(
+                &connection,
+                &["romaji", "カタカナ名", "game"],
+                &["VJ012346"]
+            )
+            .as_deref(),
+            Some("カタカナ名")
+        );
+        assert_eq!(suggest(&connection, &["romaji", "engine"], &[]), None);
+    }
+
     #[test]
     fn page_rows_are_parsed_and_checked() {
         use base64::Engine;
         let encode = |value: &str| base64::engine::general_purpose::STANDARD.encode(value);
         let row = |id: &str, name: &str, date: &str, erogame: &str| {
             format!(
-                "<tr><td>{id}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td>{id}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 encode(name),
                 encode("Brand"),
                 encode(date),
                 encode("PC"),
-                encode(erogame)
+                encode(erogame),
+                encode(if id == "11" { "rj01234567" } else { "" })
             )
         };
         let html = |rows: &str| {
             format!(
-                "<div id='query_result_main'><table><tr><th>id</th><th>gamename</th><th>brandname</th><th>sellday</th><th>model</th><th>erogame</th></tr>{rows}<tr><td>0</td><td></td><td></td><td></td><td></td><td></td></tr></table></div>"
+                "<div id='query_result_main'><table><tr><th>id</th><th>gamename</th><th>brandname</th><th>sellday</th><th>model</th><th>erogame</th><th>dlsite_id</th></tr>{rows}<tr><td>0</td><td></td><td></td><td></td><td></td><td></td><td></td></tr></table></div>"
             )
         };
         let games = parse_page(
@@ -1280,6 +1628,8 @@ mod tests {
         assert_eq!(games[0].release_date.as_deref(), Some("2020-01-02"));
         assert_eq!(games[1].release_date, None);
         assert_eq!(games[1].erogame, Some(false));
+        assert_eq!(games[0].dlsite_id.as_deref(), Some("RJ01234567"));
+        assert_eq!(games[1].dlsite_id, None);
         assert!(parse_page(&html(&row("10", "A", "", "true")), 10).is_err());
         assert!(parse_page(&html(&row("11", "A", "", "maybe")), 10).is_err());
         assert!(parse_page(&html(""), 10).unwrap().is_empty());
@@ -1311,11 +1661,12 @@ mod tests {
             games[0],
             CatalogGame {
                 id: 3454,
-                name: "LANTERN".into(),
+                name: "CLANNAD".into(),
                 brand: Some("Key".into()),
                 release_date: Some("2004-04-28".into()),
                 model: Some("PC".into()),
                 erogame: Some(false),
+                dlsite_id: None,
             }
         );
     }

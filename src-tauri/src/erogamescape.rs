@@ -416,10 +416,43 @@ impl ErogamescapeState {
     }
 }
 
+/// What a registered game's executable tells about it, to put the games it points to first.
+fn search_hints(app: &tauri::AppHandle, game_id: &str) -> catalog::SearchHints {
+    let path: Result<Option<String>, String> = database(app).and_then(|connection| {
+        connection
+            .query_row(
+                "SELECT executable_path FROM games WHERE game_id = ?1",
+                [game_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    });
+    match path {
+        #[cfg(target_os = "windows")]
+        Ok(Some(path)) => {
+            let hints = crate::games::install_hints::read(&path);
+            catalog::SearchHints {
+                dlsite_ids: hints.dlsite_ids,
+                brands: hints.brands,
+            }
+        }
+        Ok(_) => catalog::SearchHints::default(),
+        Err(error) => {
+            eprintln!("Failed to read the game searched for: {error}");
+            catalog::SearchHints::default()
+        }
+    }
+}
+
+/// Searches for the query. With a game's ID, the games its executable points to come first:
+/// those with a DLsite product ID in its path, and those of its brand among names that match
+/// alike.
 #[tauri::command]
 pub(crate) async fn search_erogamescape(
     app: tauri::AppHandle,
     query: String,
+    game_id: Option<String>,
 ) -> Result<Vec<SearchResult>, String> {
     if query.trim().is_empty() {
         return Err("empty_search".into());
@@ -428,7 +461,10 @@ pub(crate) async fn search_erogamescape(
         // Search the local copy first; the site's search form covers what it cannot answer,
         // including games added since the copy was last brought up to date.
         catalog::ensure_fresh(&app);
-        match catalog::search(&app, &query) {
+        let hints = game_id
+            .map(|game_id| search_hints(&app, &game_id))
+            .unwrap_or_default();
+        match catalog::search(&app, &query, &hints) {
             Ok(Some(results)) if !results.is_empty() => return Ok(results),
             Ok(_) => {}
             Err(error) => eprintln!("ErogameScape catalog search failed: {error}"),

@@ -5,6 +5,8 @@ mod background_mute_storage;
 #[cfg(target_os = "windows")]
 mod game_file;
 #[cfg(target_os = "windows")]
+pub(crate) mod install_hints;
+#[cfg(target_os = "windows")]
 mod launch;
 #[cfg(target_os = "windows")]
 pub(crate) use launch::{focus_remote_window, remote_game_window};
@@ -3719,17 +3721,39 @@ pub(crate) async fn pick_game_file(
     }
 }
 
-/// Reads which executable a chosen or dropped file registers, and the title suggested for it.
+/// Reads which executable a chosen or dropped file registers, and the title suggested for it:
+/// the name of the game it was downloaded as from DLsite, or else the first of its candidates
+/// the local copy of ErogameScape's game list finds, so that linking it finds the game.
 #[tauri::command]
-pub(crate) async fn inspect_game_file(path: String) -> Result<serde_json::Value, String> {
+pub(crate) async fn inspect_game_file(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "windows")]
     {
-        let file = tauri::async_runtime::spawn_blocking(move || game_file::resolve(&path))
-            .await
-            .map_err(|error| {
-                eprintln!("Game file inspection task failed: {error}");
-                "inspect_error".to_owned()
-            })??;
+        let file = tauri::async_runtime::spawn_blocking(move || {
+            let mut file = game_file::resolve(&path)?;
+            match crate::erogamescape::catalog::suggested_title(
+                &app,
+                &file.title_candidates,
+                &file.dlsite_ids,
+            ) {
+                Ok(Some(title)) => {
+                    let title = game_file::suggested_title(&title);
+                    if !title.is_empty() {
+                        file.title = title;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("Failed to suggest a title from the game list: {error}"),
+            }
+            Ok::<_, String>(file)
+        })
+        .await
+        .map_err(|error| {
+            eprintln!("Game file inspection task failed: {error}");
+            "inspect_error".to_owned()
+        })??;
         serde_json::to_value(file).map_err(|error| {
             eprintln!("Failed to serialize game file: {error}");
             "inspect_error".to_owned()
@@ -3738,7 +3762,7 @@ pub(crate) async fn inspect_game_file(path: String) -> Result<serde_json::Value,
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = path;
+        let _ = (app, path);
         Err("unsupported_platform".to_owned())
     }
 }
