@@ -84,6 +84,24 @@ fn existing_executable(path: &str) -> Result<String, String> {
     Ok(path)
 }
 
+/// Whether the executable is Sandboxie's launcher, which a Sandboxie shortcut opens with the box
+/// and the program to start in its arguments. Registering it would register Sandboxie, not the
+/// game, so the game is registered from its window instead. Other programs may be named Start.exe,
+/// so the name alone is not enough: the arguments must name a box, or Sandboxie's DLL must be
+/// beside it.
+fn is_sandboxie_launcher(executable_path: &str, arguments: &str) -> bool {
+    let path = Path::new(executable_path);
+    let named = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("SandMan.exe") || name.eq_ignore_ascii_case("Start.exe")
+        });
+    named
+        && (arguments.to_ascii_lowercase().contains("/box:")
+            || path.with_file_name("SbieDll.dll").is_file())
+}
+
 /// Reads the executable an executable or a shortcut file stands for.
 pub(crate) fn resolve(path: &str) -> Result<GameFile, String> {
     let normalized = normalize_path(path).map_err(|error| {
@@ -105,6 +123,9 @@ pub(crate) fn resolve(path: &str) -> Result<GameFile, String> {
                 "file_not_found" => "shortcut_target_not_found".to_owned(),
                 _ => error,
             })?;
+        if is_sandboxie_launcher(&executable_path, &arguments) {
+            return Err("sandboxie_shortcut".to_owned());
+        }
         let mut title = file_stem(file);
         if title.is_empty() {
             title = file_stem(Path::new(&executable_path));
@@ -116,6 +137,9 @@ pub(crate) fn resolve(path: &str) -> Result<GameFile, String> {
         });
     }
     let executable_path = existing_executable(&normalized)?;
+    if is_sandboxie_launcher(&executable_path, "") {
+        return Err("sandboxie_shortcut".to_owned());
+    }
     Ok(GameFile {
         title: file_stem(Path::new(&executable_path)),
         executable_path,
@@ -275,6 +299,29 @@ mod tests {
 
         let with_arguments = directory.shortcut("with arguments.lnk", &executable, "-window");
         assert!(resolve(&with_arguments).unwrap().shortcut_arguments);
+    }
+
+    #[test]
+    fn rejects_sandboxie_launchers() {
+        let directory = TestDirectory::new();
+        let sandman = directory.file("SandMan.exe");
+        let shortcut = directory.shortcut(
+            "[rara] Game.lnk",
+            &sandman,
+            r#"/box:rara "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Game.lnk""#,
+        );
+        assert_eq!(resolve(&shortcut).unwrap_err(), "sandboxie_shortcut");
+        let upper = directory.shortcut("upper.lnk", &sandman, r"/BOX:rara C:\Game\game.exe");
+        assert_eq!(resolve(&upper).unwrap_err(), "sandboxie_shortcut");
+
+        // Another program named Start.exe is registered unless Sandboxie's DLL is beside it.
+        let start = directory.file("Start.exe");
+        assert!(resolve(&start).is_ok());
+        let start_shortcut = directory.shortcut("start.lnk", &start, "-fullscreen");
+        assert!(resolve(&start_shortcut).is_ok());
+        directory.file("SbieDll.dll");
+        assert_eq!(resolve(&start).unwrap_err(), "sandboxie_shortcut");
+        assert_eq!(resolve(&start_shortcut).unwrap_err(), "sandboxie_shortcut");
     }
 
     #[test]

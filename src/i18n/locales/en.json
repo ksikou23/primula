@@ -746,6 +746,7 @@
         "shortcut_unreadable": "The shortcut could not be read.",
         "shortcut_target_unsupported": "This shortcut does not point to an executable, so it cannot be registered.",
         "shortcut_target_not_found": "The executable the shortcut points to was not found.",
+        "sandboxie_shortcut": "Shortcuts that start a game in Sandboxie cannot be registered. Start the game and register it from its window.",
         "duplicate": "This executable is already registered.",
         "invalid_title": "Enter a title.",
         "dialog_error": "The file dialog could not be opened.",

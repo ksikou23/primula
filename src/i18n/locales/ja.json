@@ -752,6 +752,7 @@
         "shortcut_unreadable": "ショートカットを読み込めませんでした。",
         "shortcut_target_unsupported": "このショートカットは exe ファイルを指していないため登録できません。",
         "shortcut_target_not_found": "ショートカットのリンク先の実行ファイルが見つかりません。",
+        "sandboxie_shortcut": "Sandboxie から起動するショートカットは登録できません。ゲームを起動して、ウィンドウから登録してください。",
         "duplicate": "この実行ファイルは既に登録されています。",
         "invalid_title": "タイトルを入力してください。",
         "dialog_error": "ファイルを選ぶ画面を開けませんでした。",

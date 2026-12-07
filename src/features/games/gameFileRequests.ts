@@ -24,6 +24,7 @@ const inspectErrors = [
   "shortcut_unreadable",
   "shortcut_target_unsupported",
   "shortcut_target_not_found",
+  "sandboxie_shortcut",
 ] as const;
 
 /** The translation key under `home.gameFile.errors` for a command's error. */
