@@ -1864,13 +1864,7 @@ CREATE TABLE game_erogamescape_links (
         fn saves_window_titles_without_paired_sandboxie_markers() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             let path = r"C:\Games\game.exe";
-            insert_plain_game(
-                &mut db,
-                &flag,
-                path,
-                "[#] タイトル・サブタイトル [#]",
-            )
-            .unwrap();
+            insert_plain_game(&mut db, &flag, path, "[#] タイトル・サブタイトル [#]").unwrap();
             let titles = || {
                 db.query_row(
                     "SELECT registered_window_title, latest_window_title FROM games",

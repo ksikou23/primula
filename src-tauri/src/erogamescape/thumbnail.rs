@@ -1297,10 +1297,21 @@ mod tests {
             id: 5,
             fanza_genre: Some("digital".into()),
             fanza_subgenre: Some("pcgame".into()),
+            fanza_id: Some("abcd_0001".into()),
+            booth_id: Some("1234567".into()),
+            dlsite_id: Some("RJ01234567".into()),
+            steam_id: Some("1234560".into()),
+        }
+    }
+
+    /// Products that exist, for the test that fetches their images.
+    fn live_info() -> ImageInfo {
+        ImageInfo {
             fanza_id: Some("vsat_0244".into()),
             booth_id: Some("6335131".into()),
             dlsite_id: Some("RJ01318457".into()),
             steam_id: Some("3101040".into()),
+            ..info()
         }
     }
 
@@ -1309,23 +1320,23 @@ mod tests {
         let mut game = info();
         assert_eq!(
             source_url(&game, ThumbnailSource::Fanza).unwrap().unwrap(),
-            "https://pics.dmm.co.jp/digital/pcgame/vsat_0244/vsat_0244ps.jpg"
+            "https://pics.dmm.co.jp/digital/pcgame/abcd_0001/abcd_0001ps.jpg"
         );
         assert_eq!(
             source_url(&game, ThumbnailSource::Dlsite).unwrap().unwrap(),
-            "https://img.dlsite.jp/modpub/images2/work/doujin/RJ01319000/RJ01318457_img_main.jpg"
+            "https://img.dlsite.jp/modpub/images2/work/doujin/RJ01235000/RJ01234567_img_main.jpg"
         );
         game.fanza_genre = Some("mono".into());
         game.fanza_subgenre = Some("doujin".into());
-        game.fanza_id = Some("d_d0009619".into());
+        game.fanza_id = Some("d_d0001234".into());
         assert_eq!(
             source_url(&game, ThumbnailSource::Fanza).unwrap().unwrap(),
-            "https://pics.dmm.co.jp/mono/doujin/d_d0009619/d_d0009619pl.jpg"
+            "https://pics.dmm.co.jp/mono/doujin/d_d0001234/d_d0001234pl.jpg"
         );
-        game.dlsite_id = Some("VJ007000".into());
+        game.dlsite_id = Some("VJ012000".into());
         assert_eq!(
             source_url(&game, ThumbnailSource::Dlsite).unwrap().unwrap(),
-            "https://img.dlsite.jp/modpub/images2/work/professional/VJ007000/VJ007000_img_main.jpg"
+            "https://img.dlsite.jp/modpub/images2/work/professional/VJ012000/VJ012000_img_main.jpg"
         );
         game.fanza_id = Some("../unexpected".into());
         assert!(source_url(&game, ThumbnailSource::Fanza).is_err());
@@ -1944,7 +1955,7 @@ mod tests {
             bulk_refreshing: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
         };
-        let game = info();
+        let game = live_info();
         for source in [
             ThumbnailSource::Fanza,
             ThumbnailSource::Booth,

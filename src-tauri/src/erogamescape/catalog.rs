@@ -1181,10 +1181,7 @@ mod tests {
         ];
         sync(&mut connection, || at(0), 10, |_| Ok(games.clone())).unwrap();
         assert_eq!(
-            titles(
-                &connection,
-                "星降る宿のカルテット First Days - Ver1.0.0H"
-            ),
+            titles(&connection, "星降る宿のカルテット First Days - Ver1.0.0H"),
             [
                 "星降る宿のカルテット ～Vol.1 First Days～",
                 "星降る宿のカルテット 〜Vol.3 Last Days〜"
