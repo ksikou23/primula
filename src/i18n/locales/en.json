@@ -726,6 +726,31 @@
         "invalid_volume": "The volume value is invalid.",
         "default": "Could not control the game audio."
       }
+    },
+    "gameFile": {
+      "title": "Add a game from a file",
+      "description": "Choose a game's executable or a shortcut to it.\nYou can also drop the file on the Primula window.",
+      "choose": "Choose file",
+      "filter": "Games (executables and shortcuts)",
+      "dropHint": "Drop to register the game",
+      "dialogTitle": "Register a game from a file",
+      "inspecting": "Checking the file.",
+      "executable": "Executable to register",
+      "gameTitle": "Title",
+      "argumentsIgnored": "The arguments in this shortcut are not used. The game is launched from its executable alone.",
+      "errors": {
+        "multiple_files": "Drop one file at a time.",
+        "unsupported_file": "Choose an executable or a shortcut.",
+        "file_not_found": "The file was not found.",
+        "invalid_path": "The file path is invalid, so it cannot be registered.",
+        "shortcut_unreadable": "The shortcut could not be read.",
+        "shortcut_target_unsupported": "This shortcut does not point to an executable, so it cannot be registered.",
+        "shortcut_target_not_found": "The executable the shortcut points to was not found.",
+        "duplicate": "This executable is already registered.",
+        "invalid_title": "Enter a title.",
+        "dialog_error": "The file dialog could not be opened.",
+        "default": "The game could not be registered. Try again."
+      }
     }
   },
   "games": {

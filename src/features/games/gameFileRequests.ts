@@ -1,0 +1,36 @@
+/** Files chosen or dropped to register as a game, handed to the registration dialog. */
+export const gameFileRequests = new EventTarget();
+
+export class GameFileRequest extends Event {
+  constructor(readonly paths: readonly string[]) {
+    super("request");
+  }
+}
+
+export function requestGameFileRegistration(paths: readonly string[]) {
+  gameFileRequests.dispatchEvent(new GameFileRequest(paths));
+}
+
+export type GameFile = {
+  executablePath: string;
+  title: string;
+  shortcutArguments: boolean;
+};
+
+const inspectErrors = [
+  "unsupported_file",
+  "file_not_found",
+  "invalid_path",
+  "shortcut_unreadable",
+  "shortcut_target_unsupported",
+  "shortcut_target_not_found",
+] as const;
+
+/** The translation key under `home.gameFile.errors` for a command's error. */
+export function gameFileErrorKey(error: unknown) {
+  if (typeof error === "string") {
+    if ((inspectErrors as readonly string[]).includes(error)) return error;
+    if (error === "duplicate" || error === "invalid_title") return error;
+  }
+  return "default";
+}

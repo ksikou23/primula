@@ -732,6 +732,31 @@
         "invalid_volume": "音量の値が正しくありません。",
         "default": "ゲームの音声を操作できませんでした。"
       }
+    },
+    "gameFile": {
+      "title": "ファイルからゲームを追加",
+      "description": "ゲームの exe ファイルかショートカットを選んで登録します。\nPrimula のウィンドウにファイルをドロップしても登録できます。",
+      "choose": "ファイルを選ぶ",
+      "filter": "ゲーム（exe・ショートカット）",
+      "dropHint": "ドロップしてゲームを登録",
+      "dialogTitle": "ファイルからゲームを登録",
+      "inspecting": "ファイルを確認しています。",
+      "executable": "登録する実行ファイル",
+      "gameTitle": "タイトル",
+      "argumentsIgnored": "このショートカットに指定された引数は使われません。ゲームは実行ファイルだけで起動します。",
+      "errors": {
+        "multiple_files": "ファイルは1つずつドロップしてください。",
+        "unsupported_file": "exe ファイルかショートカットを選んでください。",
+        "file_not_found": "ファイルが見つかりません。",
+        "invalid_path": "ファイルのパスが無効なため登録できません。",
+        "shortcut_unreadable": "ショートカットを読み込めませんでした。",
+        "shortcut_target_unsupported": "このショートカットは exe ファイルを指していないため登録できません。",
+        "shortcut_target_not_found": "ショートカットのリンク先の実行ファイルが見つかりません。",
+        "duplicate": "この実行ファイルは既に登録されています。",
+        "invalid_title": "タイトルを入力してください。",
+        "dialog_error": "ファイルを選ぶ画面を開けませんでした。",
+        "default": "ゲームを登録できませんでした。再試行してください。"
+      }
     }
   },
   "games": {

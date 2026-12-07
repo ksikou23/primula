@@ -12,6 +12,7 @@ import { SettingsNotifications } from "./features/settings/SettingsNotifications
 import { RemoteStartupNotification } from "./features/settings/remote/RemoteStartupNotification";
 import { SandboxieNotifications } from "./features/games/SandboxieNotifications";
 import { GameDetailFeature, type InitialGameDetails } from "./features/games/GameDetailFeature";
+import { GameFileRegistration } from "./features/games/GameFileRegistration";
 import { SearchBar } from "./features/search/SearchBar";
 import { useGameData, reloadGameData } from "./gameData";
 import { useThumbnailCache } from "./features/games/useThumbnailCache";
@@ -214,6 +215,7 @@ function App() {
         </SidebarInset>
       </SidebarProvider>
       <ErogamescapeUpdateDialog />
+      <GameFileRegistration />
     </TooltipProvider>
   );
 }

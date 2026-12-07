@@ -297,6 +297,9 @@ pub fn run() {
             brands::delete_local_brand,
             brands::set_game_brand,
             games::register_game,
+            games::pick_game_file,
+            games::inspect_game_file,
+            games::register_game_file,
             #[cfg(target_os = "windows")]
             games::get_game_sandboxie_settings,
             #[cfg(target_os = "windows")]

@@ -95,19 +95,26 @@ function changePending(delta: number, failed = false) {
   });
 }
 
-export function trackErogamescapeOperation<T>(action: () => Promise<T>): Promise<T> {
+/**
+ * Tracks a registration, deletion or link while it runs. A failure shows the shared error notice
+ * unless `reportFailure` is false, for a caller that shows every failure itself.
+ */
+export function trackErogamescapeOperation<T>(
+  action: () => Promise<T>,
+  { reportFailure = true }: { reportFailure?: boolean } = {},
+): Promise<T> {
   if (snapshot.starting || snapshot.update.status === "running") return Promise.reject("update_in_progress");
   changePending(1);
   let result: Promise<T>;
   try {
     result = action();
   } catch (error) {
-    changePending(-1, true);
+    changePending(-1, reportFailure);
     throw error;
   }
   void result.then(
     () => changePending(-1),
-    () => changePending(-1, true),
+    () => changePending(-1, reportFailure),
   );
   return result;
 }

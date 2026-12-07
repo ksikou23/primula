@@ -3,6 +3,8 @@ pub(super) mod audio_restore_storage;
 #[cfg(target_os = "windows")]
 mod background_mute_storage;
 #[cfg(target_os = "windows")]
+mod game_file;
+#[cfg(target_os = "windows")]
 mod launch;
 #[cfg(target_os = "windows")]
 pub(crate) use launch::{focus_remote_window, remote_game_window};
@@ -3637,9 +3639,7 @@ pub(crate) async fn register_game(
                 None
             };
             let id = storage::register(&app, &exe_path, &title, sandboxie.as_ref())?;
-            crate::audio::games_changed(&app);
-            notify_game_data_changed(&app);
-            crate::running_games::request_refresh(&app);
+            games_registered_or_deleted(&app);
             Ok(id)
         })
         .await
@@ -3652,6 +3652,102 @@ pub(crate) async fn register_game(
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (app, exe_path, title, process_id, allow_unverified);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn games_registered_or_deleted(app: &tauri::AppHandle) {
+    crate::audio::games_changed(app);
+    notify_game_data_changed(app);
+    crate::running_games::request_refresh(app);
+}
+
+/// Shows a file dialog for a game's executable or a shortcut to it; `None` when cancelled.
+#[tauri::command]
+pub(crate) async fn pick_game_file(
+    window: tauri::WebviewWindow,
+    filter_name: String,
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let owner = window.hwnd().map(|hwnd| hwnd.0 as isize).ok();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("game-file-dialog".to_owned())
+            .spawn(move || {
+                let owner = owner.map(|hwnd| windows::Win32::Foundation::HWND(hwnd as _));
+                let _ = sender.send(game_file::pick(owner, &filter_name));
+            })
+            .map_err(|error| {
+                eprintln!("Failed to start the game file dialog: {error}");
+                "dialog_error".to_owned()
+            })?;
+        receiver.await.map_err(|_| "dialog_error".to_owned())?
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, filter_name);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+/// Reads which executable a chosen or dropped file registers, and the title suggested for it.
+#[tauri::command]
+pub(crate) async fn inspect_game_file(path: String) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let file = tauri::async_runtime::spawn_blocking(move || game_file::resolve(&path))
+            .await
+            .map_err(|error| {
+                eprintln!("Game file inspection task failed: {error}");
+                "inspect_error".to_owned()
+            })??;
+        serde_json::to_value(file).map_err(|error| {
+            eprintln!("Failed to serialize game file: {error}");
+            "inspect_error".to_owned()
+        })
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+/// Registers the executable a chosen or dropped file stands for. The file is read again here,
+/// so the registered executable is the one the file names now.
+#[tauri::command]
+pub(crate) async fn register_game_file(
+    app: tauri::AppHandle,
+    path: String,
+    title: String,
+) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            use tauri::Manager;
+            let state = app.state::<crate::erogamescape::ErogamescapeState>();
+            let _operation = state.coordinator.begin_operation()?;
+            let file = game_file::resolve(&path)?;
+            // Without a running process Sandboxie cannot be detected; it can be set up afterwards
+            // in the game's settings.
+            let id = storage::register(&app, &file.executable_path, &title, None)?;
+            games_registered_or_deleted(&app);
+            Ok(id)
+        })
+        .await
+        .map_err(|error| {
+            eprintln!("Game file registration task failed: {error}");
+            "database_error".to_owned()
+        })?
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, path, title);
         Err("unsupported_platform".to_owned())
     }
 }
@@ -4029,9 +4125,7 @@ pub(crate) async fn delete_game(app: tauri::AppHandle, game_id: String) -> Resul
                 }
             }
         })?;
-        crate::audio::games_changed(&app);
-        notify_game_data_changed(&app);
-        crate::running_games::request_refresh(&app);
+        games_registered_or_deleted(&app);
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]

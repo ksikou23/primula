@@ -41,6 +41,13 @@ test("an earlier operation prevents update until it finishes and reports failure
   assert.equal(service.getErogamescapeUpdateSnapshot().operationError, true);
 });
 
+test("an operation whose caller shows its failure finishes without the shared error", async () => {
+  const service = await setup("unreported", async () => idle);
+  await assert.rejects(service.trackErogamescapeOperation(() => Promise.reject("duplicate"), { reportFailure: false }));
+  assert.equal(service.getErogamescapeUpdateSnapshot().pending, 0);
+  assert.equal(service.getErogamescapeUpdateSnapshot().operationError, false);
+});
+
 test("backend status releases the modal even if the update response is lost", async () => {
   let status = idle;
   const update = deferred<void>();
