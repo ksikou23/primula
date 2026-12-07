@@ -17,6 +17,23 @@ pub(crate) use win32::list_windows as enumerate_windows;
 #[cfg(target_os = "windows")]
 pub(crate) use win32::process_creation_time;
 
+/// Text as the NUL-terminated UTF-16 string that Windows APIs take.
+#[cfg(target_os = "windows")]
+pub(crate) fn to_wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    text.as_ref().encode_wide().chain(Some(0)).collect()
+}
+
+/// The text in a UTF-16 buffer up to its first NUL, or the whole buffer when it has none.
+#[cfg(target_os = "windows")]
+pub(crate) fn from_wide(buffer: &[u16]) -> String {
+    let end = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..end])
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WindowInfo {

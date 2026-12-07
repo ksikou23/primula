@@ -36,15 +36,10 @@ pub(crate) fn list_processes() -> io::Result<Vec<ProcessInfo>> {
     let mut result = unsafe { Process32FirstW(snapshot.0, &mut entry) };
     let mut processes = Vec::new();
     while result != 0 {
-        let length = entry
-            .szExeFile
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(entry.szExeFile.len());
         processes.push(ProcessInfo {
             id: entry.th32ProcessID,
             parent_id: entry.th32ParentProcessID,
-            name: String::from_utf16_lossy(&entry.szExeFile[..length]),
+            name: super::from_wide(&entry.szExeFile),
         });
         result = unsafe { Process32NextW(snapshot.0, &mut entry) };
     }

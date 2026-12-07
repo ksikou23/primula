@@ -1,6 +1,4 @@
 use std::collections::HashSet;
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -24,7 +22,7 @@ use windows_sys::core::BOOL;
 use super::{ExecutableIndex, Game, launcher_storage, running, storage};
 use crate::windows::{
     ExecutablePathError, TerminableProcess, WindowInfo, enumerate_windows, executable_path,
-    process_creation_time, processes,
+    process_creation_time, processes, to_wide,
 };
 
 static LAUNCHING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -799,8 +797,8 @@ fn select_window<'a>(windows: &'a [WindowInfo], z_order: &[usize]) -> Option<&'a
 
 fn start_game(executable_path: &str) -> Result<(), String> {
     let directory = Path::new(executable_path).parent().ok_or("launch_error")?;
-    let executable = wide(OsStr::new(executable_path));
-    let directory = wide(directory.as_os_str());
+    let executable = to_wide(executable_path);
+    let directory = to_wide(directory);
     let initialized = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
     if initialized < 0 {
         eprintln!("Failed to initialize COM for game launch: {initialized:#x}");
@@ -832,10 +830,6 @@ fn start_game(executable_path: &str) -> Result<(), String> {
             Err("launch_error".to_owned())
         }
     }
-}
-
-fn wide(value: &OsStr) -> Vec<u16> {
-    value.encode_wide().chain(std::iter::once(0)).collect()
 }
 
 #[cfg(test)]

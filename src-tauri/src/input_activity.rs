@@ -30,7 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_INPUT, WNDCLASSEXW,
 };
 
-use crate::windows::{foreground_process_id, integrity_level};
+use crate::windows::{foreground_process_id, integrity_level, to_wide};
 
 const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
 const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
@@ -120,10 +120,6 @@ fn awake_ticks() -> Result<u64, String> {
         return Err(io::Error::last_os_error().to_string());
     }
     Ok(ticks)
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 fn classify(input: &RAWINPUT) -> InputKind {
@@ -255,7 +251,7 @@ unsafe extern "system" fn window_proc(
 
 fn create_window() -> Result<HWND, String> {
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
-    let class_name = wide("PrimulaInputActivity");
+    let class_name = to_wide("PrimulaInputActivity");
     let class = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
         lpfnWndProc: Some(window_proc),

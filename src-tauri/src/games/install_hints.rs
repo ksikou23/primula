@@ -8,6 +8,8 @@
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
+use crate::windows::{from_wide, to_wide};
+
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
@@ -381,10 +383,6 @@ fn matching_entry<'a>(
     )
 }
 
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
-}
-
 struct Key(HKEY);
 
 impl Drop for Key {
@@ -395,7 +393,7 @@ impl Drop for Key {
 
 fn open_key(root: HKEY, path: &str, view: u32) -> Option<Key> {
     let mut key: HKEY = null_mut();
-    let path = wide(path);
+    let path = to_wide(path);
     let result = unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, KEY_READ | view, &mut key) };
     (result == ERROR_SUCCESS).then(|| Key(key))
 }
@@ -429,7 +427,7 @@ fn subkey_names(key: &Key) -> Vec<String> {
 }
 
 fn string_value(key: &Key, subkey: &[u16], name: &str) -> String {
-    let name = wide(name);
+    let name = to_wide(name);
     let mut size = 0u32;
     let flags = RRF_RT_REG_SZ;
     let result = unsafe {
@@ -461,11 +459,7 @@ fn string_value(key: &Key, subkey: &[u16], name: &str) -> String {
     if result != ERROR_SUCCESS {
         return String::new();
     }
-    let end = buffer
-        .iter()
-        .position(|&unit| unit == 0)
-        .unwrap_or(buffer.len());
-    String::from_utf16_lossy(&buffer[..end])
+    from_wide(&buffer)
 }
 
 /// The programs Windows can uninstall, for every user and for this one, both 64-bit and 32-bit.
@@ -480,7 +474,7 @@ fn uninstall_entries() -> Vec<UninstallEntry> {
             continue;
         };
         for subkey in subkey_names(&key) {
-            let subkey = wide(&subkey);
+            let subkey = to_wide(&subkey);
             let entry = UninstallEntry {
                 name: string_value(&key, &subkey, "DisplayName"),
                 publisher: string_value(&key, &subkey, "Publisher"),

@@ -130,7 +130,7 @@ fn read_executable_icon(path: &str, target_size: u16) -> io::Result<Option<Vec<u
     if path.contains('\0') || !Path::new(path).is_absolute() {
         return Err(io::Error::other("Invalid executable path"));
     }
-    let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    let wide = super::to_wide(path);
     let module = unsafe {
         LoadLibraryExW(
             wide.as_ptr(),

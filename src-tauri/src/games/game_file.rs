@@ -17,6 +17,7 @@ use windows::Win32::UI::Shell::{
 use windows_core::{HSTRING, Interface, PCWSTR};
 
 use super::paths::normalize_path;
+use crate::windows::from_wide;
 
 /// The executable a chosen file registers, with the title suggested for it.
 #[derive(Debug, PartialEq, serde::Serialize)]
@@ -233,20 +234,12 @@ fn read_shortcut(path: &str) -> Result<(String, String), String> {
         unsafe { link.GetPath(&mut target, std::ptr::null_mut(), 0)? };
         let mut arguments = vec![0u16; 32_768];
         unsafe { link.GetArguments(&mut arguments)? };
-        Ok((wide_text(&target), wide_text(&arguments)))
+        Ok((from_wide(&target), from_wide(&arguments)))
     })();
     result.map_err(|error| {
         eprintln!("Failed to read shortcut: {error}");
         "shortcut_unreadable".to_owned()
     })
-}
-
-fn wide_text(buffer: &[u16]) -> String {
-    let end = buffer
-        .iter()
-        .position(|&unit| unit == 0)
-        .unwrap_or(buffer.len());
-    String::from_utf16_lossy(&buffer[..end])
 }
 
 /// Shows a file dialog for an executable or a shortcut, owned by the window so it stays modal.
