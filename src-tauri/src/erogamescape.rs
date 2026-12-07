@@ -10,10 +10,13 @@ use scraper::{ElementRef, Html, Selector};
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 
+pub(crate) mod catalog;
 pub(crate) mod thumbnail;
 
 const BASE: &str = "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/";
 const BATCH_SIZE: usize = 1000;
+/// The release date ErogameScape gives games whose release date is unknown.
+const UNKNOWN_RELEASE_DATE: &str = "2050-01-01";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Priority {
@@ -116,6 +119,7 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         gate: RequestGate::default(),
         coordinator: crate::bulk_update::Coordinator::default(),
     });
+    catalog::setup(app);
     Ok(())
 }
 
@@ -324,6 +328,17 @@ fn sql_for_ids(table: &str, columns: &[&str], ids: &[i64]) -> Result<String, Str
 }
 
 fn parse_sql(html: &str, columns: &[&str], requested: &[i64]) -> Result<Vec<Vec<String>>, String> {
+    let requested: HashSet<_> = requested.iter().copied().collect();
+    parse_sql_rows(html, columns, |id| requested.contains(&id))
+}
+
+/// Reads the rows of a query whose first column is a positive ID and whose other columns are
+/// base64, followed by a sentinel row. `accept` says which IDs the query may return.
+fn parse_sql_rows(
+    html: &str,
+    columns: &[&str],
+    accept: impl Fn(i64) -> bool,
+) -> Result<Vec<Vec<String>>, String> {
     let document = Html::parse_document(html);
     let main = document
         .select(&selector("#query_result_main"))
@@ -343,7 +358,6 @@ fn parse_sql(html: &str, columns: &[&str], requested: &[i64]) -> Result<Vec<Vec<
     if names != columns {
         return Err("Unexpected SQL columns".into());
     }
-    let requested: HashSet<_> = requested.iter().copied().collect();
     let mut seen = HashSet::new();
     let mut sentinel = false;
     let mut values = Vec::new();
@@ -365,7 +379,7 @@ fn parse_sql(html: &str, columns: &[&str], requested: &[i64]) -> Result<Vec<Vec<
             }
             sentinel = true;
         } else {
-            if !requested.contains(&id) || !seen.insert(id) {
+            if id < 0 || !accept(id) || !seen.insert(id) {
                 return Err("Unexpected SQL ID".into());
             }
             for value in &mut cells[1..] {
@@ -411,6 +425,14 @@ pub(crate) async fn search_erogamescape(
         return Err("empty_search".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
+        // Search the local copy first; the site's search form covers what it cannot answer,
+        // including games added since the copy was last brought up to date.
+        catalog::ensure_fresh(&app);
+        match catalog::search(&app, &query) {
+            Ok(Some(results)) if !results.is_empty() => return Ok(results),
+            Ok(_) => {}
+            Err(error) => eprintln!("ErogameScape catalog search failed: {error}"),
+        }
         let mut url = Url::parse(BASE)
             .map_err(|e| e.to_string())?
             .join("kensaku.php")
@@ -482,7 +504,7 @@ fn parse_games(rows: Vec<Vec<String>>) -> Result<Vec<RemoteGame>, String> {
                 return Err("Invalid brand ID".into());
             }
             let mut fields: Vec<_> = row[2..14].iter().map(|value| optional(value)).collect();
-            if fields[2].as_deref() == Some("2050-01-01") {
+            if fields[2].as_deref() == Some(UNKNOWN_RELEASE_DATE) {
                 fields[2] = None;
             } else if let Some(date) = &fields[2] {
                 chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|e| e.to_string())?;

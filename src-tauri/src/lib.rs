@@ -256,6 +256,11 @@ pub fn run() {
                 "thumbnail worker",
                 erogamescape::thumbnail::start(app.handle().clone())
             );
+            #[cfg(target_os = "windows")]
+            startup_step!(
+                "erogamescape catalog",
+                erogamescape::catalog::ensure_fresh(app.handle())
+            );
             #[cfg(debug_assertions)]
             eprintln!(
                 "[startup/native] setup complete: {:.1} ms after run",
