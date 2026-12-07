@@ -952,25 +952,31 @@ CREATE TABLE game_erogamescape_links (
         }
     }
 
+    /// The title a game is registered with: the window title without its Sandboxie markers and
+    /// the spaces around it. Window titles seen later keep their spaces.
+    pub(super) fn registered_title(title: &str) -> &str {
+        stored_window_title(title).trim()
+    }
+
     #[cfg(test)]
-    fn insert_game(
+    fn insert_plain_game(
         connection: &mut Connection,
         comparison_failed: &AtomicBool,
         path: &str,
         title: &str,
     ) -> StorageResult<Option<String>> {
-        insert_game_with_sandboxie(connection, comparison_failed, path, title, None)
+        insert_game(connection, comparison_failed, path, title, None)
     }
 
-    fn insert_game_with_sandboxie(
+    fn insert_game(
         connection: &mut Connection,
         comparison_failed: &AtomicBool,
         path: &str,
         title: &str,
         sandboxie: Option<&super::launcher_storage::SandboxieConfiguration>,
     ) -> StorageResult<Option<String>> {
-        let title = stored_window_title(title);
-        if title.trim().is_empty() {
+        let title = registered_title(title);
+        if title.is_empty() {
             return Err("Window title is empty".into());
         }
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1003,7 +1009,7 @@ CREATE TABLE game_erogamescape_links (
         title: &str,
         sandboxie: Option<&super::launcher_storage::SandboxieConfiguration>,
     ) -> Result<String, String> {
-        if stored_window_title(title).trim().is_empty() {
+        if registered_title(title).is_empty() {
             return Err("invalid_title".to_owned());
         }
         let path = normalize_path(path).map_err(|error| {
@@ -1013,7 +1019,7 @@ CREATE TABLE game_erogamescape_links (
         let result = (|| -> StorageResult<Option<String>> {
             let database = database_path(app)?;
             let (mut connection, comparison_failed) = open_existing_database(&database)?;
-            insert_game_with_sandboxie(&mut connection, &comparison_failed, &path, title, sandboxie)
+            insert_game(&mut connection, &comparison_failed, &path, title, sandboxie)
         })();
         match result {
             Ok(Some(id)) => Ok(id),
@@ -1351,7 +1357,7 @@ CREATE TABLE game_erogamescape_links (
             let path = directory.join("primula.sqlite3");
             initialize_database_at(&path).unwrap();
             let (mut connection, comparison_failed) = open_existing_database(&path).unwrap();
-            let game_id = insert_game(
+            let game_id = insert_plain_game(
                 &mut connection,
                 &comparison_failed,
                 r"C:\Games\game.exe",
@@ -1382,7 +1388,7 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn launcher_schema_preserves_settings_and_enforces_game_relationships() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            let game = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
+            let game = insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
                 .unwrap()
                 .unwrap();
             db.execute(
@@ -1446,29 +1452,16 @@ CREATE TABLE game_erogamescape_links (
                 virtual_executable_path: r"C:\Games\game.exe".into(),
             };
             assert!(
-                insert_game_with_sandboxie(
-                    &mut db,
-                    &flag,
-                    r"C:\Games\game.exe",
-                    "Game",
-                    Some(&invalid)
-                )
-                .is_err()
+                insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game", Some(&invalid)).is_err()
             );
             assert!(read_games(&db).unwrap().is_empty());
             let valid = super::super::launcher_storage::SandboxieConfiguration {
                 box_name: Some("BoxA".into()),
                 virtual_executable_path: r"C:\Games\game.exe".into(),
             };
-            let id = insert_game_with_sandboxie(
-                &mut db,
-                &flag,
-                r"C:\Games\game.exe",
-                "Game",
-                Some(&valid),
-            )
-            .unwrap()
-            .unwrap();
+            let id = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game", Some(&valid))
+                .unwrap()
+                .unwrap();
             let saved: (String, String) = db
                 .query_row(
                     "SELECT s.box_name, s.virtual_executable_path
@@ -1501,7 +1494,7 @@ CREATE TABLE game_erogamescape_links (
                 virtual_executable_path: detected.virtual_executable_path,
             };
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            let game_id = insert_game_with_sandboxie(&mut db, &flag, &path, &title, Some(&config))
+            let game_id = insert_game(&mut db, &flag, &path, &title, Some(&config))
                 .unwrap()
                 .unwrap();
             let saved: (String, String, String, String) = db.query_row(
@@ -1543,7 +1536,7 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn migrates_schema_ten_preserving_games() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            let game = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
+            let game = insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
                 .unwrap()
                 .unwrap();
             db.execute_batch(
@@ -1571,7 +1564,7 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn migrates_schema_eleven_adding_idle_periods() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            let game = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
+            let game = insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
                 .unwrap()
                 .unwrap();
             db.execute_batch(
@@ -1683,7 +1676,7 @@ CREATE TABLE game_erogamescape_links (
             let copy_journal_path =
                 std::env::temp_dir().join(format!("primula-audio-copy-{id}.sqlite3"));
             let (mut game_db, flag) = open_database(&game_path).unwrap();
-            insert_game(&mut game_db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            insert_plain_game(&mut game_db, &flag, r"C:\Games\game.exe", "Game").unwrap();
             let game_id = read_games(&game_db).unwrap().remove(0).game_id;
             game_db.execute(
                 "INSERT INTO game_background_mute_enabled_overrides (game_id, enabled) VALUES (?1, 0)",
@@ -1827,7 +1820,7 @@ CREATE TABLE game_erogamescape_links (
                     .games
                     .is_empty()
             );
-            insert_game(&mut db, &flag, &executable, "Test game").unwrap();
+            insert_plain_game(&mut db, &flag, &executable, "Test game").unwrap();
             sender
                 .send(crate::running_games::MonitorCommand::Refresh)
                 .unwrap();
@@ -1869,7 +1862,7 @@ CREATE TABLE game_erogamescape_links (
         fn saves_window_titles_without_paired_sandboxie_markers() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             let path = r"C:\Games\game.exe";
-            insert_game(
+            insert_plain_game(
                 &mut db,
                 &flag,
                 path,
@@ -1921,7 +1914,36 @@ CREATE TABLE game_erogamescape_links (
                     .unwrap(),
                 "Chapter [#] One"
             );
-            assert!(insert_game(&mut db, &flag, r"C:\Games\empty.exe", "[#] [#]").is_err());
+            assert!(insert_plain_game(&mut db, &flag, r"C:\Games\empty.exe", "[#] [#]").is_err());
+        }
+
+        #[test]
+        fn registered_title_leaves_out_markers_and_surrounding_spaces() {
+            assert_eq!(registered_title(" \u{3000}Game  title\t "), "Game  title");
+            assert_eq!(registered_title("[#]  Game [#] "), "Game");
+            assert_eq!(registered_title(" [#] Only prefix "), "[#] Only prefix");
+            assert_eq!(registered_title(" \u{3000} "), "");
+        }
+
+        #[test]
+        fn registration_saves_titles_without_surrounding_spaces() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            insert_plain_game(
+                &mut db,
+                &flag,
+                r"C:\Games\game.exe",
+                " \u{3000}Game  title\t ",
+            )
+            .unwrap();
+            assert_eq!(
+                db.query_row(
+                    "SELECT registered_window_title, latest_window_title FROM games",
+                    [],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .unwrap(),
+                ("Game  title".to_owned(), "Game  title".to_owned())
+            );
         }
 
         #[test]
@@ -1935,8 +1957,8 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn updates_latest_title_only_for_a_single_running_window() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\Å\game.exe", "Original").unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\other.exe", "Other").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\Å\game.exe", "Original").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\other.exe", "Other").unwrap();
             let processes = [
                 processes::ProcessInfo {
                     id: 1,
@@ -2001,7 +2023,7 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn invalid_window_path_does_not_save_partial_title_updates() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Original").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Original").unwrap();
             let games = read_games(&db).unwrap();
             let result = update_latest_titles(
                 &mut db,
@@ -2025,7 +2047,7 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn latest_window_changes_report_only_effective_title_changes() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            let id = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Registered")
+            let id = insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Registered")
                 .unwrap()
                 .unwrap();
             let windows = [window("Latest", Some(r"C:\Games\game.exe"))];
@@ -2049,8 +2071,8 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn inaccessible_possible_window_preserves_only_the_affected_title() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Original").unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\other.exe", "Other").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Original").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\other.exe", "Other").unwrap();
             let games = read_games(&db).unwrap();
             let processes = [
                 processes::ProcessInfo {
@@ -2105,8 +2127,8 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn running_games_use_full_normalized_paths_and_report_inaccessible_candidates() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\Å\game.exe", "Game").unwrap();
-            insert_game(&mut db, &flag, r"C:\Other\game.exe", "Other").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\Å\game.exe", "Game").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Other\game.exe", "Other").unwrap();
             let games = read_games(&db).unwrap();
             let processes = [
                 processes::ProcessInfo {
@@ -2145,10 +2167,10 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn running_game_paths_distinguish_sandbox_installs_but_share_host_installs() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            let host = insert_game(&mut db, &flag, r"C:\Games\host.exe", "Host")
+            let host = insert_plain_game(&mut db, &flag, r"C:\Games\host.exe", "Host")
                 .unwrap()
                 .unwrap();
-            let box_a = insert_game(
+            let box_a = insert_plain_game(
                 &mut db,
                 &flag,
                 r"C:\Sandbox\User\BoxA\drive\C\Games\game.exe",
@@ -2156,7 +2178,7 @@ CREATE TABLE game_erogamescape_links (
             )
             .unwrap()
             .unwrap();
-            let box_b = insert_game(
+            let box_b = insert_plain_game(
                 &mut db,
                 &flag,
                 r"C:\Sandbox\User\BoxB\drive\C\Games\game.exe",
@@ -2192,7 +2214,7 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn exited_processes_do_not_make_results_incomplete() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
             let processes = [processes::ProcessInfo {
                 id: 1,
                 parent_id: 0,
@@ -2209,7 +2231,7 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn confirmed_game_is_not_incomplete_or_duplicated() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
             let processes = [
                 processes::ProcessInfo {
                     id: 1,
@@ -2242,7 +2264,7 @@ CREATE TABLE game_erogamescape_links (
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             let executable =
                 normalize_path(std::env::current_exe().unwrap().to_str().unwrap()).unwrap();
-            insert_game(&mut db, &flag, &executable, "Current process").unwrap();
+            insert_plain_game(&mut db, &flag, &executable, "Current process").unwrap();
             let result = find_running_games(
                 read_games(&db).unwrap(),
                 &processes::list_processes().unwrap(),
@@ -2259,7 +2281,7 @@ CREATE TABLE game_erogamescape_links (
             let before: String = db
                 .query_row("SELECT CURRENT_TIMESTAMP", [], |row| row.get(0))
                 .unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
             let after: String = db
                 .query_row("SELECT CURRENT_TIMESTAMP", [], |row| row.get(0))
                 .unwrap();
@@ -2471,7 +2493,7 @@ CREATE TABLE game_erogamescape_links (
             let path =
                 std::env::temp_dir().join(format!("primula-test-{}.sqlite3", uuid::Uuid::new_v4()));
             let (mut writer, flag) = open_database(&path).unwrap();
-            insert_game(&mut writer, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            insert_plain_game(&mut writer, &flag, r"C:\Games\game.exe", "Game").unwrap();
             writer.execute_batch("BEGIN IMMEDIATE").unwrap();
 
             let reader = open_existing_database_read_only(&path).unwrap();
@@ -2521,8 +2543,8 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn daily_playtimes_enforce_game_and_date_and_follow_game_deletion() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\one.exe", "One").unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\two.exe", "Two").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\one.exe", "One").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\two.exe", "Two").unwrap();
             let games = read_games(&db).unwrap();
             let first = games
                 .iter()
@@ -2615,7 +2637,7 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn playtime_writes_are_atomic_and_increment_daily_totals() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
             let id = read_games(&db).unwrap().remove(0).game_id;
             let update = |date: &str, seconds, minute: usize| {
                 let mut activity_minutes = [0; 180];
@@ -2678,7 +2700,7 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn game_list_includes_executable_path_for_details() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
 
             let game = read_games_for_display(&mut db).unwrap().remove(0);
             let json = serde_json::to_value(game).unwrap();
@@ -2689,10 +2711,10 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn shared_snapshot_includes_linked_metadata_brands_totals_and_latest_history() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            let id = insert_game(&mut db, &flag, r"C:\Games\one.exe", "Window title")
+            let id = insert_plain_game(&mut db, &flag, r"C:\Games\one.exe", "Window title")
                 .unwrap()
                 .unwrap();
-            let empty = insert_game(&mut db, &flag, r"C:\Games\empty.exe", "Empty")
+            let empty = insert_plain_game(&mut db, &flag, r"C:\Games\empty.exe", "Empty")
                 .unwrap()
                 .unwrap();
             db.execute_batch(
@@ -2758,7 +2780,7 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn game_and_list_include_linked_erogamescape_id() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            let game_id = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
+            let game_id = insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
                 .unwrap()
                 .unwrap();
             assert_eq!(
@@ -2793,7 +2815,7 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn saves_last_played_without_creating_playtime_history() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            let id = insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
+            let id = insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
                 .unwrap()
                 .unwrap();
             write_playtime(
@@ -2819,7 +2841,7 @@ CREATE TABLE game_erogamescape_links (
             let path =
                 std::env::temp_dir().join(format!("primula-test-{}.sqlite3", uuid::Uuid::new_v4()));
             let (mut db, flag) = open_database(&path).unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
             let id = read_games(&db).unwrap().remove(0).game_id;
             let mut first = [0; 180];
             first[0] = 0b0000_0001;
@@ -2869,7 +2891,7 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn playtime_mode_override_is_absent_by_default_and_rejects_invalid_values() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Game").unwrap();
             let (override_count, last_played_at): (i64, Option<String>) = db
                 .query_row(
                     "SELECT (SELECT COUNT(*) FROM game_playtime_mode_overrides), last_played_at
@@ -2918,8 +2940,8 @@ CREATE TABLE game_erogamescape_links (
         fn lists_registered_games_with_title_priority() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             assert!(read_games(&db).unwrap().is_empty());
-            insert_game(&mut db, &flag, r"C:\Games\one.exe", "Original").unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\two.exe", "Second").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\one.exe", "Original").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\two.exe", "Second").unwrap();
             db.execute(
                 "UPDATE games SET user_title = 'Preferred', latest_window_title = 'Latest'
                  WHERE executable_path = ?1",
@@ -2947,10 +2969,10 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn linked_titles_are_trimmed_and_missing_titles_do_not_block_other_games() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            let game_id = insert_game(&mut db, &flag, r"C:\Games\one.exe", " Registered ")
+            let game_id = insert_plain_game(&mut db, &flag, r"C:\Games\one.exe", " Registered ")
                 .unwrap()
                 .unwrap();
-            let other_id = insert_game(&mut db, &flag, r"C:\Games\two.exe", "タイトル不明")
+            let other_id = insert_plain_game(&mut db, &flag, r"C:\Games\two.exe", "タイトル不明")
                 .unwrap()
                 .unwrap();
             db.execute("INSERT INTO erogamescape_games (erogamescape_game_id, game_name) VALUES (1, '　Linked　')", []).unwrap();
@@ -3021,7 +3043,7 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn lists_sort_metadata_for_playtime_and_erogamescape() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            let game_id = insert_game(&mut db, &flag, r"C:\Games\one.exe", "Displayed title")
+            let game_id = insert_plain_game(&mut db, &flag, r"C:\Games\one.exe", "Displayed title")
                 .unwrap()
                 .unwrap();
             db.execute(
@@ -3082,7 +3104,7 @@ CREATE TABLE game_erogamescape_links (
         #[test]
         fn finds_registered_window_paths_using_registration_comparison() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\Å\game.exe", "Game").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\Å\game.exe", "Game").unwrap();
             let paths = vec![
                 r"c:/games/å/other/../GAME.exe".to_owned(),
                 r"C:\Other\game.exe".to_owned(),
@@ -3098,8 +3120,8 @@ CREATE TABLE game_erogamescape_links (
         fn deletes_only_selected_game_and_allows_reregistration() {
             let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             let path = r"C:\Games\one.exe";
-            insert_game(&mut db, &flag, path, "One").unwrap();
-            insert_game(&mut db, &flag, r"C:\Games\two.exe", "Two").unwrap();
+            insert_plain_game(&mut db, &flag, path, "One").unwrap();
+            insert_plain_game(&mut db, &flag, r"C:\Games\two.exe", "Two").unwrap();
             let games = read_games(&db).unwrap();
             let first = games
                 .iter()
@@ -3113,7 +3135,11 @@ CREATE TABLE game_erogamescape_links (
                     .unwrap()
                     .is_empty()
             );
-            assert!(insert_game(&mut db, &flag, path, "One").unwrap().is_some());
+            assert!(
+                insert_plain_game(&mut db, &flag, path, "One")
+                    .unwrap()
+                    .is_some()
+            );
         }
 
         #[test]
@@ -3123,7 +3149,7 @@ CREATE TABLE game_erogamescape_links (
             let executable = std::env::temp_dir().join(format!("{name}.exe"));
             std::fs::write(&executable, b"test").unwrap();
             let (mut db, flag) = open_database(&database).unwrap();
-            insert_game(&mut db, &flag, executable.to_str().unwrap(), "Game").unwrap();
+            insert_plain_game(&mut db, &flag, executable.to_str().unwrap(), "Game").unwrap();
             let game_id = read_games(&db).unwrap().remove(0).game_id;
             assert!(remove_game(&mut db, &flag, &game_id).unwrap());
             drop(db);
@@ -3142,12 +3168,12 @@ CREATE TABLE game_erogamescape_links (
             let path = normalize_path(r"C:\Games\Å\game.exe").unwrap();
             let equivalent = normalize_path(r"c:/games/å/other/../GAME.exe").unwrap();
             assert!(
-                insert_game(&mut db, &flag, &path, "Original")
+                insert_plain_game(&mut db, &flag, &path, "Original")
                     .unwrap()
                     .is_some()
             );
             assert!(
-                insert_game(&mut db, &flag, &equivalent, "Duplicate")
+                insert_plain_game(&mut db, &flag, &equivalent, "Duplicate")
                     .unwrap()
                     .is_none()
             );
@@ -3186,7 +3212,7 @@ CREATE TABLE game_erogamescape_links (
                             } else {
                                 r"c:\games\GAME.exe"
                             };
-                            insert_game(&mut db, &flag, executable, "Game").unwrap()
+                            insert_plain_game(&mut db, &flag, executable, "Game").unwrap()
                         })
                     })
                     .collect();

@@ -70,6 +70,48 @@ fn file_stem(path: &Path) -> String {
         .to_owned()
 }
 
+/// The shortcut's name without the " - ショートカット" or " - Shortcut" Windows adds when it
+/// creates one, along with a number such as " (2)" after it, the ".exe" of the executable it was
+/// named after and the spaces around it.
+fn shortcut_title(name: &str) -> String {
+    let title = without_executable_extension(without_shortcut_suffix(name.trim()));
+    title.trim().to_owned()
+}
+
+fn without_shortcut_suffix(name: &str) -> &str {
+    let mut title = name;
+    if let Some(rest) = title.strip_suffix(')')
+        && let Some((before, number)) = rest.rsplit_once('(')
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit())
+    {
+        title = before.trim_end();
+    }
+    for suffix in ["ショートカット", "shortcut"] {
+        let Some(start) = title.len().checked_sub(suffix.len()) else {
+            continue;
+        };
+        if !title.is_char_boundary(start) || !title[start..].eq_ignore_ascii_case(suffix) {
+            continue;
+        }
+        if let Some(before) = title[..start].trim_end().strip_suffix('-') {
+            return before.trim_end();
+        }
+    }
+    name
+}
+
+fn without_executable_extension(name: &str) -> &str {
+    let Some(start) = name.len().checked_sub(".exe".len()) else {
+        return name;
+    };
+    if name.is_char_boundary(start) && name[start..].eq_ignore_ascii_case(".exe") {
+        &name[..start]
+    } else {
+        name
+    }
+}
+
 fn existing_executable(path: &str) -> Result<String, String> {
     let path = normalize_path(path).map_err(|error| {
         eprintln!("Invalid game file path: {error}");
@@ -102,6 +144,11 @@ fn is_sandboxie_launcher(executable_path: &str, arguments: &str) -> bool {
             || path.with_file_name("SbieDll.dll").is_file())
 }
 
+/// The title suggested for the file, as registering it would save it.
+fn suggested_title(title: &str) -> String {
+    super::storage::registered_title(title).to_owned()
+}
+
 /// Reads the executable an executable or a shortcut file stands for.
 pub(crate) fn resolve(path: &str) -> Result<GameFile, String> {
     let normalized = normalize_path(path).map_err(|error| {
@@ -126,13 +173,13 @@ pub(crate) fn resolve(path: &str) -> Result<GameFile, String> {
         if is_sandboxie_launcher(&executable_path, &arguments) {
             return Err("sandboxie_shortcut".to_owned());
         }
-        let mut title = file_stem(file);
+        let mut title = shortcut_title(&file_stem(file));
         if title.is_empty() {
             title = file_stem(Path::new(&executable_path));
         }
         return Ok(GameFile {
             executable_path,
-            title,
+            title: suggested_title(&title),
             shortcut_arguments: !arguments.trim().is_empty(),
         });
     }
@@ -141,7 +188,7 @@ pub(crate) fn resolve(path: &str) -> Result<GameFile, String> {
         return Err("sandboxie_shortcut".to_owned());
     }
     Ok(GameFile {
-        title: file_stem(Path::new(&executable_path)),
+        title: suggested_title(&file_stem(Path::new(&executable_path))),
         executable_path,
         shortcut_arguments: false,
     })
@@ -287,7 +334,7 @@ mod tests {
     fn shortcut_registers_its_target_with_the_shortcut_name() {
         let directory = TestDirectory::new();
         let executable = directory.file("game.exe");
-        let shortcut = directory.shortcut("ゲーム.lnk", &executable, "");
+        let shortcut = directory.shortcut("ゲーム - ショートカット.lnk", &executable, "");
         let file = resolve(&shortcut).unwrap();
         assert!(
             Path::new(&file.executable_path)
@@ -322,6 +369,33 @@ mod tests {
         directory.file("SbieDll.dll");
         assert_eq!(resolve(&start).unwrap_err(), "sandboxie_shortcut");
         assert_eq!(resolve(&start_shortcut).unwrap_err(), "sandboxie_shortcut");
+    }
+
+    #[test]
+    fn shortcut_title_leaves_out_the_name_windows_adds() {
+        assert_eq!(shortcut_title("ゲーム - ショートカット"), "ゲーム");
+        assert_eq!(shortcut_title(" ゲーム -ショートカット (2) "), "ゲーム");
+        assert_eq!(shortcut_title("Game - Shortcut"), "Game");
+        assert_eq!(shortcut_title("Game Shortcut"), "Game Shortcut");
+        assert_eq!(shortcut_title("ゲーム (2)"), "ゲーム (2)");
+        assert_eq!(shortcut_title(" ショートカット "), "ショートカット");
+        assert_eq!(shortcut_title("game.exe - ショートカット"), "game");
+        assert_eq!(shortcut_title("Game.EXE - Shortcut (3)"), "Game");
+        assert_eq!(shortcut_title("ゲーム.exe"), "ゲーム");
+        assert_eq!(shortcut_title("Game.exe.bak"), "Game.exe.bak");
+        assert_eq!(shortcut_title(".exe - ショートカット"), "");
+    }
+
+    #[test]
+    fn suggests_the_title_registration_would_save() {
+        let directory = TestDirectory::new();
+        let executable = directory.file("game.exe");
+        let shortcut =
+            directory.shortcut("[#] ゲーム [#].exe - ショートカット.lnk", &executable, "");
+        assert_eq!(resolve(&shortcut).unwrap().title, "ゲーム");
+        // A shortcut with nothing left of its name suggests the executable's name.
+        let unnamed = directory.shortcut(".exe - ショートカット.lnk", &executable, "");
+        assert_eq!(resolve(&unnamed).unwrap().title, "game");
     }
 
     #[test]
