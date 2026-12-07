@@ -18,6 +18,9 @@ use super::stream_volume::process_tree;
 use crate::windows::processes::{ProcessInfo, list_processes};
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(1);
+/// How often routes left by exited processes are looked for without a new audio session being
+/// reported; listing the processes takes several milliseconds.
+const RESTORE_SCAN_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -214,6 +217,13 @@ pub(super) struct OutputIsolation<B> {
     /// A target that failed to start; it is not retried until the target changes.
     failed: Option<(Target, IsolationError)>,
     next_scan: Instant,
+    next_restore_scan: Instant,
+    /// An audio session was created since the last scan, so a process with a route to restore may
+    /// have started.
+    sessions_created: bool,
+    /// A process with a route to restore still runs, such as one waiting for its volume to be
+    /// restored first, so it is tried again at the next scan.
+    restore_soon: bool,
 }
 
 fn same_path(left: &str, right: &str) -> bool {
@@ -270,6 +280,9 @@ impl<B: Backend> OutputIsolation<B> {
             active: None,
             failed: None,
             next_scan: Instant::now(),
+            next_restore_scan: Instant::now(),
+            sessions_created: false,
+            restore_soon: false,
         };
         isolation.restore_device(errors);
         isolation
@@ -315,10 +328,29 @@ impl<B: Backend> OutputIsolation<B> {
                 }
             }
         }
-        if now >= self.next_scan {
+        // While isolating, new processes of the game are routed soon, and a running process is
+        // moved back soon. A route left by an exited process matters only once its executable plays
+        // audio again, so it is looked for when an audio session is created, and occasionally in
+        // case that was not reported.
+        let due = if self.active.is_some() || self.journal.device.is_some() {
+            now >= self.next_scan
+        } else {
+            !self.journal.routes.is_empty()
+                && (self.sessions_created
+                    || now >= self.next_restore_scan
+                    || (self.restore_soon && now >= self.next_scan))
+        };
+        if due {
             self.next_scan = now + SCAN_INTERVAL;
+            self.next_restore_scan = now + RESTORE_SCAN_INTERVAL;
+            self.sessions_created = false;
             self.scan(release, errors);
         }
+    }
+
+    /// Reports that an audio session was created, so routes left by exited processes are looked for.
+    pub(super) fn sessions_created(&mut self) {
+        self.sessions_created = true;
     }
 
     /// Reads the dedicated output's mute before a step that may unmute audio sessions.
@@ -438,6 +470,8 @@ impl<B: Backend> OutputIsolation<B> {
                 self.journal.routes.remove(index);
             }
         }
+        // Processes still routed may be running, waiting for their volume to be restored.
+        self.restore_soon = !self.journal.routes.is_empty();
         if let Err(error) = self.save() {
             errors.log("save-audio-isolation-journal", error);
         }
@@ -601,6 +635,7 @@ impl<B: Backend> OutputIsolation<B> {
             .unwrap_or_default();
         let mut index = 0;
         let mut changed = false;
+        let mut waiting = false;
         while index < self.journal.routes.len() {
             let route = self.journal.routes[index].clone();
             if owned.contains(&route.executable_path.to_lowercase()) {
@@ -623,9 +658,11 @@ impl<B: Backend> OutputIsolation<B> {
                 self.journal.routes.remove(index);
                 changed = true;
             } else {
+                waiting |= process_id.is_some();
                 index += 1;
             }
         }
+        self.restore_soon = waiting;
         if changed && let Err(error) = self.save() {
             errors.log("save-audio-isolation-journal", error);
         }
@@ -652,6 +689,8 @@ mod tests {
         missing: bool,
         /// Route changes, shared with the release callback to check their order.
         events: Rc<RefCell<Vec<String>>>,
+        /// How often the processes were listed.
+        process_lists: usize,
     }
 
     impl FakeBackend {
@@ -709,6 +748,7 @@ mod tests {
             Ok(())
         }
         fn processes(&mut self) -> Result<Vec<ProcessInfo>, String> {
+            self.process_lists += 1;
             Ok(self
                 .processes
                 .iter()
@@ -778,6 +818,66 @@ mod tests {
         assert_eq!(output(&mut isolation, GAME), None);
         assert_eq!(output(&mut isolation, MOVIE).as_deref(), Some("headphones"));
         assert_eq!(isolation.journal, Journal::default());
+    }
+
+    #[test]
+    fn lists_processes_for_routes_to_restore_only_when_audio_starts_or_occasionally() {
+        let mut errors = ErrorLog::default();
+        let mut isolation = OutputIsolation::load(backend(), None, &mut errors);
+        let now = Instant::now();
+
+        isolation.update(None, now, &mut |_| true, &mut errors);
+        isolation.sessions_created();
+        isolation.update(None, now + SCAN_INTERVAL, &mut |_| true, &mut errors);
+        assert_eq!(isolation.backend.process_lists, 0);
+
+        // While isolating, the processes are listed every scan.
+        let start = now + SCAN_INTERVAL * 2;
+        isolation.update(Some(target()), start, &mut |_| true, &mut errors);
+        isolation.update(
+            Some(target()),
+            start + SCAN_INTERVAL,
+            &mut |_| true,
+            &mut errors,
+        );
+        assert_eq!(isolation.backend.process_lists, 2);
+
+        // The movie exits during the stream, leaving its route to restore.
+        isolation.backend.processes.retain(|(id, _, _)| *id != 11);
+        let end = start + SCAN_INTERVAL * 2;
+        isolation.update(None, end, &mut |_| true, &mut errors);
+        assert_eq!(isolation.journal.routes.len(), 1);
+        let lists = isolation.backend.process_lists;
+        isolation.update(None, end + SCAN_INTERVAL, &mut |_| true, &mut errors);
+        assert_eq!(isolation.backend.process_lists, lists);
+        isolation.update(
+            None,
+            end + RESTORE_SCAN_INTERVAL,
+            &mut |_| true,
+            &mut errors,
+        );
+        assert_eq!(isolation.backend.process_lists, lists + 1);
+
+        // It plays audio again: the new session has its route restored at the next step.
+        isolation.backend.processes.push((12, 1, MOVIE.into()));
+        isolation.sessions_created();
+        isolation.update(
+            None,
+            end + RESTORE_SCAN_INTERVAL + SCAN_INTERVAL,
+            &mut |_| true,
+            &mut errors,
+        );
+        assert_eq!(isolation.backend.process_lists, lists + 2);
+        assert!(isolation.journal.routes.is_empty());
+
+        isolation.sessions_created();
+        isolation.update(
+            None,
+            end + RESTORE_SCAN_INTERVAL * 3,
+            &mut |_| true,
+            &mut errors,
+        );
+        assert_eq!(isolation.backend.process_lists, lists + 2);
     }
 
     #[test]
@@ -907,6 +1007,7 @@ mod tests {
         assert_eq!(isolation.backend.muted["display"], false);
 
         isolation.backend.processes.push((30, 1, game.2));
+        isolation.sessions_created();
         isolation.update(None, now + SCAN_INTERVAL * 2, &mut |_| true, &mut errors);
         assert_eq!(output(&mut isolation, GAME), None);
         assert_eq!(isolation.journal, Journal::default());

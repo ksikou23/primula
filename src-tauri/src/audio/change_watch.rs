@@ -19,6 +19,9 @@ use super::ErrorLog;
 static SESSIONS_CHANGED: AtomicBool = AtomicBool::new(true);
 /// A top-level window was shown or hidden, so the windows are listed again.
 static WINDOWS_CHANGED: AtomicBool = AtomicBool::new(true);
+/// An audio session was created since output isolation last asked, so a game whose output is still
+/// to be restored may be running again.
+static SESSIONS_CREATED: AtomicBool = AtomicBool::new(false);
 /// An output device was added, removed, enabled or disabled, so session notifications are
 /// registered again for the active outputs.
 static DEVICES_CHANGED: AtomicBool = AtomicBool::new(true);
@@ -40,6 +43,10 @@ pub(super) fn take_windows_changed() -> bool {
     WINDOWS_CHANGED.swap(false, Ordering::AcqRel)
 }
 
+pub(super) fn take_sessions_created() -> bool {
+    SESSIONS_CREATED.swap(false, Ordering::AcqRel)
+}
+
 #[implement(IAudioSessionNotification)]
 struct SessionCreated;
 
@@ -49,6 +56,7 @@ impl IAudioSessionNotification_Impl for SessionCreated_Impl {
         _newsession: Ref<IAudioSessionControl>,
     ) -> windows::core::Result<()> {
         sessions_changed();
+        SESSIONS_CREATED.store(true, Ordering::Release);
         Ok(())
     }
 }

@@ -577,6 +577,9 @@ impl StreamIsolation {
                 Err(error) => self.errors.log("read-remote-audio-settings", error),
             }
         }
+        if change_watch::take_sessions_created() {
+            self.isolation.sessions_created();
+        }
         let process_id = streamed_game(&self.app).map(|game| game.process_id);
         // The remote client's choice lasts only for the stream it was made in.
         if self
