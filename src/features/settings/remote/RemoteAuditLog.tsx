@@ -1,0 +1,229 @@
+import { useEffect, useId, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { RefreshCw } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { Button } from "@/components/ui/button";
+import { useGameData } from "@/gameData";
+
+/** An entry of the remote audit log. `occurredAt` is Unix time in seconds. */
+export type RemoteEvent = {
+  id: number;
+  occurredAt: number;
+  severity: "info" | "warning";
+  kind: string;
+  deviceId: string | null;
+  deviceName: string | null;
+  source: string;
+  detail: Record<string, unknown> | null;
+  count: number;
+};
+
+const kinds = new Set([
+  "pin_issued",
+  "paired",
+  "pair_failed",
+  "revoked",
+  "connected",
+  "invalid_credential",
+  "stream_connected",
+  "stream_ended",
+  "operation",
+]);
+const actions = new Set([
+  "launch",
+  "terminate_game",
+  "prepare_stream",
+  "start_stream",
+  "stop_stream",
+  "terminate",
+  "close_game",
+  "set_game_isolation",
+  "continue_sandboxie_reminder",
+  "take_control",
+]);
+const pairFailures = new Set(["not_active", "expired", "too_many_attempts", "incorrect_pin", "invalid_name"]);
+const streamEndReasons = new Set(["window_closed", "stopped", "failed", "switched"]);
+const sources = new Set(["pc", "local", "webrtc", "unknown"]);
+
+/** Events newest first, and whether older ones remain. */
+type Page = { events: RemoteEvent[]; more: boolean };
+type Day = { key: string; occurredAt: number; events: RemoteEvent[] };
+
+/** Groups events by their local date, keeping their order. */
+function byDay(events: RemoteEvent[]): Day[] {
+  const days: Day[] = [];
+  for (const event of events) {
+    const date = new Date(event.occurredAt * 1000);
+    const key = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+    const last = days[days.length - 1];
+    if (last?.key === key) last.events.push(event);
+    else days.push({ key, occurredAt: event.occurredAt, events: [event] });
+  }
+  return days;
+}
+
+function text(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+export function RemoteAuditLog() {
+  const { t, i18n } = useTranslation();
+  const warningsOnlyId = useId();
+  const games = useGameData().data?.gamesById;
+  const [warningsOnly, setWarningsOnly] = useState(false);
+  const [page, setPage] = useState<Page | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  // Only the latest request is shown, so switching the filter drops pages still loading.
+  const request = useRef(0);
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: "full" });
+  const timeFormat = new Intl.DateTimeFormat(locale, { timeStyle: "medium" });
+
+  /** Loads the newest events, or the next older page when `beforeId` is given. */
+  async function load(warnings: boolean, beforeId?: number) {
+    const current = ++request.current;
+    setLoading(true);
+    try {
+      const next = await invoke<Page>("list_remote_events", { warningsOnly: warnings, beforeId: beforeId ?? null });
+      if (current !== request.current) return;
+      setPage((previous) =>
+        beforeId !== undefined && previous ? { events: [...previous.events, ...next.events], more: next.more } : next,
+      );
+      setError(false);
+    } catch (reason) {
+      console.error("Failed to load remote events:", reason);
+      if (current === request.current) setError(true);
+    } finally {
+      if (current === request.current) setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void load(warningsOnly);
+  }, [warningsOnly]);
+
+  function title(event: RemoteEvent): string {
+    const action = text(event.detail?.action);
+    if (event.kind === "operation" && action) {
+      return actions.has(action) ? t(`remoteAdmin.auditLog.actions.${action}`) : action;
+    }
+    return kinds.has(event.kind) ? t(`remoteAdmin.auditLog.kinds.${event.kind}`) : event.kind;
+  }
+
+  function source(event: RemoteEvent): string {
+    const port = event.detail?.port;
+    if (event.kind === "stream_connected" && typeof port === "number") {
+      return t("remoteAdmin.auditLog.route", {
+        address: event.source,
+        port,
+        type: text(event.detail?.candidate_type) ?? "",
+        protocol: text(event.detail?.protocol) ?? "",
+      });
+    }
+    return sources.has(event.source) ? t(`remoteAdmin.auditLog.sources.${event.source}`) : event.source;
+  }
+
+  function details(event: RemoteEvent): string[] {
+    const items: string[] = [];
+    const gameId = text(event.detail?.game_id);
+    if (gameId) {
+      const game = games?.get(gameId);
+      items.push(t("remoteAdmin.auditLog.game", { title: game?.title ?? t("remoteAdmin.auditLog.unknownGame") }));
+    }
+    if (typeof event.detail?.enabled === "boolean") {
+      items.push(t(event.detail.enabled ? "remoteAdmin.auditLog.enabled" : "remoteAdmin.auditLog.disabled"));
+    }
+    const result = text(event.detail?.result);
+    if (result && result !== "ok") items.push(t("remoteAdmin.auditLog.failed", { reason: result }));
+    const reason = text(event.detail?.reason);
+    if (reason && event.kind === "stream_ended") {
+      items.push(streamEndReasons.has(reason) ? t(`remoteAdmin.auditLog.streamEndReasons.${reason}`) : reason);
+    } else if (reason) {
+      items.push(pairFailures.has(reason) ? t(`remoteAdmin.auditLog.pairFailures.${reason}`) : reason);
+    }
+    return items;
+  }
+
+  return (
+    <section className="space-y-3 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm">
+      <div className="flex items-start justify-between gap-4">
+        <div className="space-y-1">
+          <h3 className="text-base font-semibold">{t("remoteAdmin.auditLog.title")}</h3>
+          <p className="text-sm text-muted-foreground">{t("remoteAdmin.auditLog.description")}</p>
+        </div>
+        <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => void load(warningsOnly)}>
+          <RefreshCw aria-hidden="true" />
+          {t("remoteAdmin.auditLog.refresh")}
+        </Button>
+      </div>
+      <label htmlFor={warningsOnlyId} className="flex items-center gap-2 text-sm">
+        <input
+          id={warningsOnlyId}
+          type="checkbox"
+          checked={warningsOnly}
+          onChange={(event) => setWarningsOnly(event.target.checked)}
+        />
+        {t("remoteAdmin.auditLog.warningsOnly")}
+      </label>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {t("remoteAdmin.auditLog.loadError")}
+        </p>
+      )}
+      {page?.events.length === 0 && <p className="text-sm text-muted-foreground">{t("remoteAdmin.auditLog.empty")}</p>}
+      {page && page.events.length > 0 && (
+        <div className="max-h-96 overflow-y-auto rounded-md border">
+          {byDay(page.events).map((day) => (
+            <section key={day.key}>
+              <h4 className="sticky top-0 border-b bg-muted px-3 py-1 text-xs font-semibold">
+                {dateFormat.format(day.occurredAt * 1000)}
+              </h4>
+              <ul className="divide-y">
+                {day.events.map((event) => {
+                  const device = event.deviceId ? (event.deviceName ?? t("remoteAdmin.auditLog.unknownDevice")) : null;
+                  return (
+                    <li key={event.id} className="space-y-0.5 px-3 py-2 text-sm">
+                      <div className="flex flex-wrap items-center gap-x-2">
+                        <span className="text-muted-foreground tabular-nums">
+                          {timeFormat.format(event.occurredAt * 1000)}
+                        </span>
+                        {event.severity === "warning" && (
+                          <span className="rounded bg-destructive/10 px-1.5 text-xs font-medium text-destructive">
+                            {t("remoteAdmin.auditLog.warning")}
+                          </span>
+                        )}
+                        <span className="font-medium">{title(event)}</span>
+                        {event.count > 1 && (
+                          <span className="text-muted-foreground">
+                            {t("remoteAdmin.auditLog.repeated", { count: event.count })}
+                          </span>
+                        )}
+                      </div>
+                      <p className="break-all text-xs text-muted-foreground">
+                        {[device, source(event), ...details(event)].filter(Boolean).join(" · ")}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ))}
+          {page.more && (
+            <div className="border-t p-2 text-center">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={loading}
+                onClick={() => void load(warningsOnly, page.events[page.events.length - 1]?.id)}
+              >
+                {t("remoteAdmin.auditLog.loadMore")}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

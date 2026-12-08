@@ -1,3 +1,4 @@
+use crate::audit::{self, AuditLog, Event, RecentDevices, Severity};
 use crate::client_requests::{ClientAction, ClientRequests};
 use crate::pairing::{Device, PIN_LIFETIME, Pairing, PairingRejected};
 use crate::signalling_proxy::{self, Upstream, UpstreamRegistry};
@@ -78,6 +79,8 @@ impl StaticAssets {
 #[derive(Clone)]
 struct AppState {
     pairing: Arc<Mutex<Pairing>>,
+    audit: Arc<AuditLog>,
+    recent: Arc<RecentDevices>,
     origin: Arc<TailscaleOrigin>,
     upstream: Arc<UpstreamRegistry>,
     revoked: broadcast::Sender<String>,
@@ -89,9 +92,11 @@ struct AppState {
 }
 
 impl AppState {
-    fn new(pairing: Pairing, origin: &str) -> Result<Self, Box<dyn Error>> {
+    fn new(pairing: Pairing, audit: AuditLog, origin: &str) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             pairing: Arc::new(Mutex::new(pairing)),
+            audit: Arc::new(audit),
+            recent: Arc::default(),
             origin: Arc::new(TailscaleOrigin::parse(origin)?),
             upstream: Arc::new(UpstreamRegistry::default()),
             revoked: broadcast::channel(64).0,
@@ -119,7 +124,8 @@ mod tests {
         let first = crate::signalling::Signalling::start(0).unwrap();
         let second = crate::signalling::Signalling::start(0).unwrap();
         let pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
-        let state = AppState::new(pairing, "https://host.example.ts.net").unwrap();
+        let audit = AuditLog::new(Connection::open_in_memory().unwrap()).unwrap();
+        let state = AppState::new(pairing, audit, "https://host.example.ts.net").unwrap();
         let token = {
             let mut pairing = state.pairing.lock().unwrap();
             let pin = pairing.begin(Instant::now()).unwrap();
@@ -342,7 +348,11 @@ fn server_error(error: impl std::fmt::Display) -> Response {
         .into_response()
 }
 
-async fn pair(State(state): State<AppState>, Json(request): Json<PairRequest>) -> Response {
+async fn pair(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<PairRequest>,
+) -> Response {
     let available = match state.upstream.available() {
         Ok(available) => available,
         Err(error) => return server_error(error),
@@ -354,6 +364,29 @@ async fn pair(State(state): State<AppState>, Json(request): Json<PairRequest>) -
         };
         pairing.pair(&request.pin, &request.name, Instant::now())
     };
+    match &result {
+        Ok((device, _)) => {
+            // Pairing happens at the PC, so it does not count as a connection to notify.
+            state.recent.seen(&device.id, audit::unix_now());
+            record_request(
+                &state,
+                &headers,
+                Severity::Info,
+                "paired",
+                Some(device),
+                None,
+            );
+        }
+        Err(error) if error.is::<PairingRejected>() => record_request(
+            &state,
+            &headers,
+            Severity::Warning,
+            "pair_failed",
+            None,
+            Some(serde_json::json!({ "reason": error.to_string() })),
+        ),
+        Err(_) => {}
+    }
     match result {
         Ok((device, token)) => {
             let cookie = format!(
@@ -373,6 +406,114 @@ async fn pair(State(state): State<AppState>, Json(request): Json<PairRequest>) -
             (StatusCode::FORBIDDEN, "Pairing failed").into_response()
         }
         Err(error) => server_error(error),
+    }
+}
+
+/// The device's Tailscale address, from the `X-Forwarded-For` header that Tailscale Serve sets.
+///
+/// The server listens only on loopback, so only Tailscale Serve or a program on this PC can reach
+/// it, and a missing header means the request did not pass through Serve. If the server ever
+/// listens on another address, devices could connect directly and set this header themselves:
+/// record the connection's actual peer address instead.
+fn forwarded_source(headers: &HeaderMap) -> Option<String> {
+    // Serve appends the address it saw, so the last entry is the one a device cannot forge.
+    let value = headers.get_all("x-forwarded-for").iter().next_back()?;
+    let address = value.to_str().ok()?.rsplit(',').next()?.trim();
+    address
+        .parse::<std::net::IpAddr>()
+        .ok()
+        .map(|address| address.to_string())
+}
+
+/// Records an event for a request, as a warning when it did not pass through Tailscale Serve.
+fn record_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    severity: Severity,
+    kind: &'static str,
+    device: Option<&Device>,
+    detail: Option<serde_json::Value>,
+) {
+    let source = forwarded_source(headers);
+    state.audit.record_now(Event {
+        severity: if source.is_some() {
+            severity
+        } else {
+            Severity::Warning
+        },
+        kind,
+        device_id: device.map(|device| device.id.as_str()),
+        device_name: device.map(|device| device.name.as_str()),
+        source: source.as_deref().unwrap_or(audit::LOCAL_SOURCE),
+        detail,
+    });
+}
+
+/// Authenticates a device by its credential. A device connecting again after being away is
+/// recorded, and Primula is told so that the PC can notify the user.
+fn authenticate_device(
+    state: &AppState,
+    headers: &HeaderMap,
+    token: &str,
+) -> Result<Option<Device>, String> {
+    let device = state
+        .pairing
+        .lock()
+        .map_err(|error| error.to_string())?
+        .authenticate(token)
+        .map_err(|error| error.to_string())?;
+    let Some(device) = device else {
+        record_request(
+            state,
+            headers,
+            Severity::Warning,
+            "invalid_credential",
+            None,
+            None,
+        );
+        return Ok(None);
+    };
+    if state.recent.seen(&device.id, audit::unix_now()) {
+        record_request(
+            state,
+            headers,
+            Severity::Info,
+            "connected",
+            Some(&device),
+            None,
+        );
+        if matches!(state.lifetime, Lifetime::Managed)
+            && let Err(error) = emit_device_connected(&device.name)
+        {
+            eprintln!("Failed to report device connection: {error}");
+        }
+    }
+    Ok(Some(device))
+}
+
+/// Client actions that change the PC, which are recorded with their outcome. Reads, input and
+/// volume changes are left out to keep the log small.
+fn audited(action: &ClientAction) -> bool {
+    match action {
+        ClientAction::Launch { .. }
+        | ClientAction::TerminateGame { .. }
+        | ClientAction::StartStream { .. }
+        | ClientAction::StopStream {}
+        | ClientAction::Terminate { .. }
+        | ClientAction::CloseGame { .. }
+        | ClientAction::SetGameIsolation { .. }
+        | ClientAction::ContinueSandboxieReminder {} => true,
+        // Confirming a switch stops another device's stream.
+        ClientAction::PrepareStream { confirmation, .. } => confirmation.is_some(),
+        ClientAction::Games { .. }
+        | ClientAction::GameStatus {}
+        | ClientAction::Thumbnail { .. }
+        | ClientAction::CurrentGame {}
+        | ClientAction::PrepareTerminate {}
+        | ClientAction::GameVolume {}
+        | ClientAction::SetGameVolume { .. }
+        | ClientAction::ResetCaptureVolume {}
+        | ClientAction::SandboxieReminder {} => false,
     }
 }
 
@@ -401,11 +542,8 @@ async fn session(
     let Some(token) = cookie_token(&headers) else {
         return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response();
     };
-    let device: Option<Device> = match state.pairing.lock() {
-        Ok(pairing) => match pairing.authenticate(token) {
-            Ok(device) => device,
-            Err(error) => return server_error(error),
-        },
+    let device = match authenticate_device(&state, &headers, token) {
+        Ok(device) => device,
         Err(error) => return server_error(error),
     };
     match device {
@@ -431,14 +569,16 @@ async fn client_request(state: AppState, headers: HeaderMap, action: ClientActio
     let Some(token) = cookie_token(&headers) else {
         return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response();
     };
-    let device = match state.pairing.lock() {
-        Ok(pairing) => match pairing.authenticate(token) {
-            Ok(Some(device)) => device,
-            Ok(None) => return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response(),
-            Err(error) => return server_error(error),
-        },
+    let device = match authenticate_device(&state, &headers, token) {
+        Ok(Some(device)) => device,
+        Ok(None) => return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response(),
         Err(error) => return server_error(error),
     };
+    // The client retries until the game's window appears, which is not worth recording.
+    let starting_stream = matches!(action, ClientAction::StartStream { .. });
+    let audited_action = audited(&action)
+        .then(|| serde_json::to_value(&action).ok())
+        .flatten();
     if matches!(
         action,
         ClientAction::GameVolume {}
@@ -458,10 +598,30 @@ async fn client_request(state: AppState, headers: HeaderMap, action: ClientActio
             Err(error) => return server_error(error),
         }
     }
-    let (_guard, response) = match state.client_requests.submit(device.id, action) {
+    let record = |result: &str, response: Option<&serde_json::Value>| {
+        if let Some(mut detail) = audited_action.clone() {
+            detail["result"] = result.into();
+            // Exiting a game names only its target, so Primula reports which game it was.
+            if detail.get("game_id").is_none()
+                && let Some(game_id) = response.and_then(|response| response.get("gameId"))
+            {
+                detail["game_id"] = game_id.clone();
+            }
+            record_request(
+                &state,
+                &headers,
+                Severity::Info,
+                "operation",
+                Some(&device),
+                Some(detail),
+            );
+        }
+    };
+    let (_guard, response) = match state.client_requests.submit(device.id.clone(), action) {
         Ok(request) => request,
         Err(error) => {
             eprintln!("Failed to submit client request: {error}");
+            record("unavailable", None);
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Game management unavailable",
@@ -470,22 +630,36 @@ async fn client_request(state: AppState, headers: HeaderMap, action: ClientActio
         }
     };
     match tokio::time::timeout(Duration::from_secs(8), response).await {
-        Ok(Ok(Ok(result))) => Json(result).into_response(),
-        Ok(Ok(Err(error))) => (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({ "error": error })),
-        )
-            .into_response(),
-        Ok(Err(_)) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Game management unavailable",
-        )
-            .into_response(),
-        Err(_) => (
-            StatusCode::GATEWAY_TIMEOUT,
-            "Request timed out; result may be unknown",
-        )
-            .into_response(),
+        Ok(Ok(Ok(result))) => {
+            record("ok", Some(&result));
+            Json(result).into_response()
+        }
+        Ok(Ok(Err(error))) => {
+            if !(starting_stream && error == "window_not_found") {
+                record(&error, None);
+            }
+            (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": error })),
+            )
+                .into_response()
+        }
+        Ok(Err(_)) => {
+            record("unavailable", None);
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Game management unavailable",
+            )
+                .into_response()
+        }
+        Err(_) => {
+            record("timeout", None);
+            (
+                StatusCode::GATEWAY_TIMEOUT,
+                "Request timed out; result may be unknown",
+            )
+                .into_response()
+        }
     }
 }
 
@@ -513,17 +687,12 @@ async fn signalling_socket(
     let Some(token) = cookie_token(&headers) else {
         return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response();
     };
-    let (device_id, revoked) = {
-        let pairing = match state.pairing.lock() {
-            Ok(pairing) => pairing,
-            Err(error) => return server_error(error),
-        };
-        let device = match pairing.authenticate(token) {
-            Ok(Some(device)) => device,
-            Ok(None) => return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response(),
-            Err(error) => return server_error(error),
-        };
-        (device.id, state.revoked.subscribe())
+    // Subscribed before authenticating, so that a revocation in between is not missed.
+    let revoked = state.revoked.subscribe();
+    let device_id = match authenticate_device(&state, &headers, token) {
+        Ok(Some(device)) => device.id,
+        Ok(None) => return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response(),
+        Err(error) => return server_error(error),
     };
     let Ok(permit) = Arc::clone(&state.sockets).try_acquire_owned() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "Too many connections").into_response();
@@ -536,6 +705,7 @@ async fn signalling_socket(
         Err(error) => return server_error(error),
     };
     let lifetime = state.lifetime;
+    let recent = Arc::clone(&state.recent);
     let primula_protocol = headers
         .get(header::SEC_WEBSOCKET_PROTOCOL)
         .and_then(|value| value.to_str().ok())
@@ -550,8 +720,13 @@ async fn signalling_socket(
         .max_frame_size(65_536)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            let relay =
-                signalling_proxy::relay(socket, subscription, revoked, device_id, primula_protocol);
+            let relay = signalling_proxy::relay(
+                socket,
+                subscription,
+                revoked,
+                device_id.clone(),
+                primula_protocol,
+            );
             match lifetime {
                 Lifetime::Diagnostic => {
                     if tokio::time::timeout(Duration::from_secs(60), relay)
@@ -563,6 +738,8 @@ async fn signalling_socket(
                 }
                 Lifetime::Managed => relay.await,
             }
+            // A long stream should not count as being away when the device reconnects.
+            recent.seen(&device_id, audit::unix_now());
         })
 }
 
@@ -631,8 +808,10 @@ fn read_parent(
                     ParentCommand::Begin {} => {
                         let mut pairing =
                             state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
+                        let pin = pairing.begin(Instant::now())?;
+                        state.audit.record_now(pc_event("pin_issued", None));
                         Ok(serde_json::json!({
-                            "pin": pairing.begin(Instant::now())?,
+                            "pin": pin,
                             "expires_in_seconds": PIN_LIFETIME.as_secs(),
                         }))
                     }
@@ -643,9 +822,11 @@ fn read_parent(
                     ParentCommand::Revoke { id } => {
                         let mut pairing =
                             state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
+                        let device = pairing.list()?.into_iter().find(|device| device.id == id);
                         if !pairing.revoke(&id)? {
                             return Err("Device not found".into());
                         }
+                        state.audit.record_now(pc_event("revoked", device.as_ref()));
                         let _ = state.revoked.send(id);
                         Ok(serde_json::json!({}))
                     }
@@ -719,6 +900,27 @@ fn read_parent(
     let _ = events.send(result);
 }
 
+fn pc_event<'a>(kind: &'static str, device: Option<&'a Device>) -> Event<'a> {
+    Event {
+        severity: Severity::Info,
+        kind,
+        device_id: device.map(|device| device.id.as_str()),
+        device_name: device.map(|device| device.name.as_str()),
+        source: audit::PC_SOURCE,
+        detail: None,
+    }
+}
+
+fn emit_device_connected(name: &str) -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(
+        &mut output,
+        &serde_json::json!({ "event": "device_connected", "name": name }),
+    )?;
+    output.write_all(b"\n")?;
+    output.flush()
+}
+
 fn emit_stream_ended() -> io::Result<()> {
     let mut output = io::stdout().lock();
     serde_json::to_writer(&mut output, &serde_json::json!({ "event": "stream_ended" }))?;
@@ -730,6 +932,7 @@ pub(crate) struct AuthServer {
     runtime: Option<Runtime>,
     events: mpsc::Receiver<Result<(), String>>,
     upstream: Arc<UpstreamRegistry>,
+    audit: Arc<AuditLog>,
 }
 
 impl AuthServer {
@@ -742,11 +945,18 @@ impl AuthServer {
         lifetime: Lifetime,
         stream_commands: Option<mpsc::Sender<StreamRequest>>,
     ) -> Result<Self, Box<dyn Error>> {
-        let mut state = AppState::new(Pairing::new(Connection::open(path)?)?, origin)?;
+        let mut state = AppState::new(
+            Pairing::new(Connection::open(path)?)?,
+            AuditLog::new(Connection::open(path)?)?,
+            origin,
+        )?;
         state.assets = assets.map(StaticAssets::load).transpose()?.map(Arc::new);
         state.lifetime = lifetime;
         state.client_requests_enabled =
             matches!(lifetime, Lifetime::Managed) && stream_commands.is_some();
+        // Only loopback, so devices reach the server through Tailscale Serve. Listening on another
+        // address would let devices connect directly: record their actual peer address in the
+        // audit log then, since they could forge `X-Forwarded-For` (see `forwarded_source`).
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
@@ -759,6 +969,7 @@ impl AuthServer {
             runtime: Some(runtime),
             events,
             upstream: Arc::clone(&state.upstream),
+            audit: Arc::clone(&state.audit),
         };
         server.set_upstream(upstream)?;
         {
@@ -992,7 +1203,10 @@ fn serve_inner(
         lifetime,
         Some(commands_tx),
     )?;
-    let mut streams = crate::webrtc::StreamManager::new(Arc::clone(&server.upstream));
+    let mut streams = crate::webrtc::StreamManager::new(
+        Arc::clone(&server.upstream),
+        Some(Arc::clone(&server.audit)),
+    );
     while !server.check()? {
         while let Ok(request) = commands_rx.try_recv() {
             let was_active = streams.active();

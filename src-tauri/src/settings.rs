@@ -218,11 +218,28 @@ pub(crate) fn valid_sandboxie_box_name(name: &str) -> bool {
     !name.is_empty() && !name.contains('\0') && !name.eq_ignore_ascii_case("__ask__")
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteSettings {
     pub(crate) enabled: bool,
     pub(crate) origin: String,
+    /// Shows a notification on the PC when a paired device connects.
+    #[serde(default = "default_notify_connections")]
+    pub(crate) notify_connections: bool,
+}
+
+fn default_notify_connections() -> bool {
+    true
+}
+
+impl Default for RemoteSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            origin: String::new(),
+            notify_connections: default_notify_connections(),
+        }
+    }
 }
 
 /// Keeps the streamed game silent on the PC by routing it to a dedicated, muted output.
@@ -571,6 +588,17 @@ pub(crate) fn get_remote_settings(
 }
 
 #[tauri::command]
+pub(crate) fn set_remote_connection_notifications(
+    state: State<'_, SettingsState>,
+    enabled: bool,
+) -> Result<(), String> {
+    state.update(|current| {
+        current.remote.notify_connections = enabled;
+        Ok(())
+    })
+}
+
+#[tauri::command]
 pub(crate) fn set_remote_port(
     state: State<'_, SettingsState>,
     port: NonZeroU16,
@@ -743,6 +771,14 @@ mod tests {
         let loaded = load_settings(&path).unwrap();
         assert!(!loaded.remote.enabled);
         assert_eq!(loaded.remote.origin, "https://device.tailnet.ts.net");
+        assert!(loaded.remote.notify_connections);
+        state
+            .update(|settings| {
+                settings.remote.notify_connections = false;
+                Ok(())
+            })
+            .unwrap();
+        assert!(!load_settings(&path).unwrap().remote.notify_connections);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(directory).unwrap();
     }

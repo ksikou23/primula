@@ -1,3 +1,4 @@
+mod audit;
 mod capture;
 mod client_requests;
 #[cfg(windows)]

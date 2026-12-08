@@ -1,3 +1,4 @@
+use crate::audit::{self, AuditLog, Event, Severity};
 use crate::dialog_capture::Source;
 use crate::input::{MAX_COMMAND_BYTES, WindowController};
 use crate::signalling_proxy::UpstreamRegistry;
@@ -46,6 +47,7 @@ struct Peer {
 struct State {
     controller: WindowController,
     registry: Option<Arc<UpstreamRegistry>>,
+    audit: Option<Arc<AuditLog>>,
     peers: HashMap<u64, Peer>,
     owner: Option<u64>,
     reservation: Option<(String, Instant)>,
@@ -121,6 +123,82 @@ fn input_view_is_current(
         && (!matches!(displayed, Target::Dialog(_)) || image_ready)
 }
 
+/// The route a stream's media takes, as the PC sees it.
+#[derive(Debug, PartialEq)]
+struct Route {
+    address: String,
+    port: u32,
+    candidate_type: String,
+    protocol: String,
+    local_address: String,
+}
+
+/// Reads the selected ICE candidate pair from webrtcbin's statistics. The remote candidate is the
+/// device's address as packets actually arrive, not one the browser reported.
+fn selected_route(stats: &gst::StructureRef) -> Option<Route> {
+    let stat = |id: &str| stats.get::<gst::Structure>(id).ok();
+    let pair_id = stats.iter().find_map(|(_, value)| {
+        value
+            .get::<gst::Structure>()
+            .ok()?
+            .get::<String>("selected-candidate-pair-id")
+            .ok()
+    })?;
+    let pair = stat(&pair_id)?;
+    let remote = stat(&pair.get::<String>("remote-candidate-id").ok()?)?;
+    let local = stat(&pair.get::<String>("local-candidate-id").ok()?)?;
+    Some(Route {
+        address: remote.get("address").ok()?,
+        port: remote.get("port").ok()?,
+        candidate_type: remote.get("candidate-type").ok()?,
+        protocol: remote.get("protocol").ok()?,
+        local_address: local.get("address").ok()?,
+    })
+}
+
+/// Records the route of a device's stream once webrtcbin reports it.
+fn record_stream_route(audit: Arc<AuditLog>, webrtcbin: &gst::Element, device_id: String) {
+    let promise = gst::Promise::with_change_func(move |reply| {
+        let route = match reply {
+            Ok(Some(stats)) => selected_route(stats),
+            _ => None,
+        };
+        let detail = route.as_ref().map(|route| {
+            serde_json::json!({
+                "port": route.port,
+                "candidate_type": route.candidate_type,
+                "protocol": route.protocol,
+                "local_address": route.local_address,
+            })
+        });
+        audit.record_now(Event {
+            severity: Severity::Info,
+            kind: "stream_connected",
+            device_id: Some(&device_id),
+            device_name: None,
+            source: route
+                .as_ref()
+                .map_or(audit::UNKNOWN_SOURCE, |route| route.address.as_str()),
+            detail,
+        });
+    });
+    webrtcbin.emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
+}
+
+fn record_control(state: &State, id: u64, result: &str) {
+    let (Some(audit), Some(peer)) = (&state.audit, state.peers.get(&id)) else {
+        return;
+    };
+    audit.record_now(Event {
+        severity: Severity::Info,
+        kind: "operation",
+        device_id: peer.device_id.as_deref(),
+        device_name: None,
+        source: audit::DATA_CHANNEL_SOURCE,
+        detail: Some(serde_json::json!({ "action": "take_control", "result": result })),
+    });
+}
+
 fn notify_control(state: &State) {
     for (id, peer) in &state.peers {
         if peer.device_id.is_some()
@@ -167,6 +245,7 @@ impl DataInput {
         controller: WindowController,
         sink: &gst::Element,
         registry: Option<Arc<UpstreamRegistry>>,
+        audit: Option<Arc<AuditLog>>,
         preferred_device: Option<String>,
         game: usize,
         pid: u32,
@@ -174,6 +253,7 @@ impl DataInput {
         let state = Arc::new(Mutex::new(State {
             controller,
             registry: registry.clone(),
+            audit,
             peers: HashMap::new(),
             owner: None,
             reservation: preferred_device
@@ -309,6 +389,11 @@ impl DataInput {
                         let peer = state.peers.get_mut(&id).ok_or("Input peer is missing")?;
                         peer.device_id = Some(device_id.clone());
                         peer.viewer_token = Some(token.to_owned());
+                        // The data channel is open, so ICE has selected the route by now.
+                        if let Some(audit) = &state.audit {
+                            let webrtcbin = &state.peers[&id].webrtcbin;
+                            record_stream_route(Arc::clone(audit), webrtcbin, device_id.clone());
+                        }
                         let reserved = state
                             .reservation
                             .as_ref()
@@ -348,6 +433,7 @@ impl DataInput {
                             .as_ref()
                             .is_some_and(|(_, until)| *until > Instant::now())
                         {
+                            record_control(&state, id, "control_reserved");
                             return Ok(Some(
                                 serde_json::json!({ "ok": false, "error": "control_reserved" })
                                     .to_string(),
@@ -359,6 +445,7 @@ impl DataInput {
                                 .release()
                                 .map_err(|error| error.to_string())?;
                             state.owner = Some(id);
+                            record_control(&state, id, "ok");
                         }
                         state.reservation = None;
                         notify_control(&state);
@@ -668,6 +755,51 @@ impl DataInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_route_follows_the_transport_to_the_remote_candidate() {
+        gst::init().unwrap();
+        let candidate = |address: &str, port: u32, kind: &str| {
+            gst::Structure::builder("candidate")
+                .field("address", address)
+                .field("port", port)
+                .field("candidate-type", kind)
+                .field("protocol", "udp")
+                .build()
+        };
+        let stats = gst::Structure::builder("application/x-webrtc-stats")
+            .field(
+                "transport",
+                gst::Structure::builder("transport")
+                    .field("selected-candidate-pair-id", "pair")
+                    .build(),
+            )
+            .field(
+                "pair",
+                gst::Structure::builder("candidate-pair")
+                    .field("local-candidate-id", "local")
+                    .field("remote-candidate-id", "remote")
+                    .build(),
+            )
+            .field("local", candidate("192.0.2.1", 50000, "host"))
+            .field("remote", candidate("192.0.2.23", 50001, "prflx"))
+            .field("other", candidate("198.51.100.1", 50002, "host"))
+            .build();
+        assert_eq!(
+            selected_route(&stats),
+            Some(Route {
+                address: "192.0.2.23".to_owned(),
+                port: 50001,
+                candidate_type: "prflx".to_owned(),
+                protocol: "udp".to_owned(),
+                local_address: "192.0.2.1".to_owned(),
+            })
+        );
+        let unselected = gst::Structure::builder("application/x-webrtc-stats")
+            .field("remote", candidate("192.0.2.23", 50001, "prflx"))
+            .build();
+        assert_eq!(selected_route(&unselected), None);
+    }
 
     #[test]
     fn input_requires_the_current_visible_target() {

@@ -13,6 +13,10 @@ mod games;
 mod input_activity;
 mod playtime;
 #[cfg(target_os = "windows")]
+mod remote_audit;
+#[cfg(target_os = "windows")]
+mod remote_notification;
+#[cfg(target_os = "windows")]
 pub mod remote_process;
 mod running_games;
 #[cfg(target_os = "windows")]
@@ -211,6 +215,8 @@ pub fn run() {
             .build(),
     );
 
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(tauri_plugin_notification::init());
     let mut shutdown = Shutdown::default();
     builder
         .plugin(tauri_plugin_opener::init())
@@ -234,6 +240,8 @@ pub fn run() {
             startup_step!("audio notices", audio_notices::setup(app));
             #[cfg(target_os = "windows")]
             app.manage(remote_process::RemoteSupervisor::default());
+            #[cfg(target_os = "windows")]
+            app.manage(remote_notification::ConnectionNotificationText::default());
             app.manage(games::RemoteSearchTerms::default());
             #[cfg(target_os = "windows")]
             app.manage(games::sandboxie_monitor::SandboxieNotices::new(
@@ -285,6 +293,7 @@ pub fn run() {
             games::reset_running_game_output,
             settings::get_remote_port,
             settings::get_remote_settings,
+            settings::set_remote_connection_notifications,
             settings::set_remote_port,
             settings::get_sandboxie_settings,
             settings::set_sandboxie_settings,
@@ -398,7 +407,13 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             remote_process::list_remote_devices,
             #[cfg(target_os = "windows")]
-            remote_process::revoke_remote_device
+            remote_process::revoke_remote_device,
+            #[cfg(target_os = "windows")]
+            remote_notification::set_remote_notification_text,
+            #[cfg(target_os = "windows")]
+            remote_audit::list_remote_events,
+            #[cfg(target_os = "windows")]
+            remote_audit::get_remote_last_connected
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Switch } from "@base-ui/react/switch";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ExternalLink } from "lucide-react";
@@ -17,7 +18,7 @@ type Session = {
 };
 type Device = { id: string; name: string };
 type Pin = { pin: string; expires_in_seconds: number };
-type RemoteSettingsValue = { enabled: boolean; origin: string };
+type RemoteSettingsValue = { enabled: boolean; origin: string; notifyConnections: boolean };
 
 const requiredSoftware = [
   { name: "Tailscale", url: "https://tailscale.com/download", description: "remoteAdmin.tailscaleRequirement" },
@@ -51,7 +52,11 @@ function serveHttpsPort(origin: string): number | null {
 }
 
 export function RemoteSettings() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lastSeenFormat = new Intl.DateTimeFormat(i18n.resolvedLanguage ?? i18n.language, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
   const runningGames = useRunningGamesSnapshot();
   const games = runningGames.status === "loaded" ? runningGames.result.games : [];
   const [origin, setOrigin] = useState("");
@@ -62,6 +67,8 @@ export function RemoteSettings() {
   const [portLoadError, setPortLoadError] = useState("");
   const [session, setSession] = useState<Session | null>(null);
   const [devices, setDevices] = useState<Device[] | null>(null);
+  // Unix time in seconds, by device ID.
+  const [lastConnected, setLastConnected] = useState<Record<string, number>>({});
   const [pin, setPin] = useState<{ value: string; expiresAt: number } | null>(null);
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState(false);
@@ -119,6 +126,12 @@ export function RemoteSettings() {
         try {
           const currentDevices = await invoke<Device[]>("list_remote_devices");
           if (mounted.current) setDevices(currentDevices);
+          try {
+            const connected = await invoke<Record<string, number>>("get_remote_last_connected");
+            if (mounted.current) setLastConnected(connected);
+          } catch (reason) {
+            console.error("Failed to load remote device connections:", reason);
+          }
         } catch (reason) {
           console.error("Failed to load remote devices:", reason);
           if (mounted.current) {
@@ -303,7 +316,7 @@ export function RemoteSettings() {
               onClick={() =>
                 void run(async () => {
                   await invoke("start_remote", { gameId: null, origin });
-                  setRemoteSettings({ enabled: true, origin });
+                  setRemoteSettings((current) => current && { ...current, enabled: true, origin });
                 })
               }
             >
@@ -331,6 +344,28 @@ export function RemoteSettings() {
       <section className="space-y-3 border-t pt-4">
         <h3 className="text-sm font-semibold">{t("remoteAdmin.connectionSettings")}</h3>
         <p className="text-sm text-muted-foreground">{t("remoteAdmin.security")}</p>
+        <div className="flex items-center justify-between gap-4">
+          <div className="space-y-1">
+            <label htmlFor="remote-notify-connections" className="text-sm">
+              {t("remoteAdmin.notifyConnections")}
+            </label>
+            <p className="text-sm text-muted-foreground">{t("remoteAdmin.notifyConnectionsDescription")}</p>
+          </div>
+          <Switch.Root
+            id="remote-notify-connections"
+            checked={remoteSettings?.notifyConnections ?? false}
+            disabled={busy || !remoteSettings}
+            onCheckedChange={(enabled) =>
+              void run(async () => {
+                await invoke("set_remote_connection_notifications", { enabled });
+                setRemoteSettings((current) => current && { ...current, notifyConnections: enabled });
+              })
+            }
+            className="inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-input p-0.5 outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-primary disabled:opacity-50"
+          >
+            <Switch.Thumb className="size-4 rounded-full bg-white shadow-sm transition-transform data-checked:translate-x-4" />
+          </Switch.Root>
+        </div>
         {!session && (
           <div className="space-y-1">
             <label htmlFor="remote-origin" className="text-sm">
@@ -485,7 +520,14 @@ export function RemoteSettings() {
             {devices?.length === 0 && <p className="text-sm text-muted-foreground">{t("remoteAdmin.noDevices")}</p>}
             {devices?.map((device) => (
               <div key={device.id} className="flex items-center justify-between gap-2">
-                <span className="break-all text-sm">{device.name}</span>
+                <div className="min-w-0">
+                  <p className="break-all text-sm">{device.name}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {lastConnected[device.id] === undefined
+                      ? t("remoteAdmin.lastSeenUnknown")
+                      : t("remoteAdmin.lastSeen", { time: lastSeenFormat.format(lastConnected[device.id] * 1000) })}
+                  </p>
+                </div>
                 <Button
                   type="button"
                   variant="outline"

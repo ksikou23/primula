@@ -58,6 +58,9 @@ impl Signalling {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
             .into();
+        // Only loopback, so devices reach signalling through the relay in `remote_server`, which
+        // authenticates and audits them. Listening on another address would let devices bypass
+        // it: record their actual peer address in the audit log then.
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();

@@ -89,6 +89,11 @@ function App() {
     }).catch((error: unknown) => {
       console.error("Failed to update tray menu language:", error);
     });
+    invoke("set_remote_notification_text", { connected: t("remoteAdmin.connectionNotification") }).catch(
+      (error: unknown) => {
+        console.error("Failed to update remote notification language:", error);
+      },
+    );
   }, [t]);
 
   return (

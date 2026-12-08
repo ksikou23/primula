@@ -43,6 +43,7 @@ struct TestServer {
     output: BufReader<std::process::ChildStdout>,
     port: u16,
     stream_ends: usize,
+    connected_devices: Vec<String>,
 }
 
 impl TestServer {
@@ -77,6 +78,7 @@ impl TestServer {
             output,
             port,
             stream_ends: 0,
+            connected_devices: Vec::new(),
         }
     }
 
@@ -90,6 +92,11 @@ impl TestServer {
             let value: Value = serde_json::from_str(&line).unwrap();
             if value == json!({ "event": "stream_ended" }) {
                 self.stream_ends += 1;
+                continue;
+            }
+            if value["event"] == "device_connected" {
+                self.connected_devices
+                    .push(value["name"].as_str().unwrap().to_owned());
                 continue;
             }
             return value;
@@ -268,6 +275,7 @@ fn trusted_headers() -> Vec<(&'static str, &'static str)> {
         ("Host", HOST),
         ("Origin", ORIGIN),
         ("X-Forwarded-Proto", "https"),
+        ("X-Forwarded-For", "100.64.0.5"),
         ("Content-Type", "application/json"),
     ]
 }
@@ -506,7 +514,7 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
             "/api/game/exit/close",
             r#"{"targetId":"target"}"#,
             json!({"action":"close_game","target_id":"target"}),
-            json!({}),
+            json!({"gameId":"registered-id"}),
         ),
         (
             "/api/game/exit/terminate",
@@ -590,6 +598,25 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
         401
     );
     server.stop(&[&pin, cookie.split_once('=').unwrap().1]);
+    let db = rusqlite::Connection::open(directory.path().join("devices.sqlite3")).unwrap();
+    let mut query = db
+        .prepare("SELECT detail FROM device_events WHERE kind = 'operation' ORDER BY id")
+        .unwrap();
+    let operations: Vec<Value> = query
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|detail| serde_json::from_str(&detail.unwrap()).unwrap())
+        .collect();
+    // Reads are not recorded, nor is waiting for the game's window, which the client retries.
+    assert_eq!(
+        operations,
+        [
+            json!({"action":"launch","game_id":"registered-id","result":"ok"}),
+            json!({"action":"terminate_game","game_id":"registered-id","result":"ok"}),
+            json!({"action":"close_game","target_id":"target","game_id":"registered-id","result":"ok"}),
+            json!({"action":"terminate","target_id":"target","result":"ok"}),
+        ]
+    );
 }
 
 #[test]
@@ -696,7 +723,57 @@ fn pairing_server_works_without_a_game_and_keeps_registered_devices() {
         request(server.port, "/api/session", &headers, "{}").status,
         401
     );
+    // Only the visit after the restart is a new connection; pairing happens at the PC.
+    assert_eq!(server.connected_devices, ["Phone"]);
     server.stop(&[token]);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let mut query = db
+        .prepare("SELECT severity, kind, device_id, source FROM device_events ORDER BY id")
+        .unwrap();
+    let events: Vec<(String, String, Option<String>, String)> = query
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let device = Some(device_id.to_owned());
+    let tailnet = "100.64.0.5".to_owned();
+    assert_eq!(
+        events,
+        [
+            (
+                "info".to_owned(),
+                "pin_issued".to_owned(),
+                None,
+                "pc".to_owned()
+            ),
+            (
+                "info".to_owned(),
+                "paired".to_owned(),
+                device.clone(),
+                tailnet.clone()
+            ),
+            (
+                "info".to_owned(),
+                "connected".to_owned(),
+                device.clone(),
+                tailnet.clone()
+            ),
+            (
+                "info".to_owned(),
+                "revoked".to_owned(),
+                device,
+                "pc".to_owned()
+            ),
+            (
+                "warning".to_owned(),
+                "invalid_credential".to_owned(),
+                None,
+                tailnet
+            ),
+        ]
+    );
 }
 
 #[test]

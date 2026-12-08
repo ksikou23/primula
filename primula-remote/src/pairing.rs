@@ -28,9 +28,10 @@ pub(crate) struct Pairing {
 #[derive(Serialize)]
 pub(crate) struct Device {
     pub(crate) id: String,
-    name: String,
+    pub(crate) name: String,
 }
 
+/// Why pairing was refused, as a code recorded in the audit log.
 #[derive(Debug)]
 pub(crate) struct PairingRejected(&'static str);
 
@@ -107,13 +108,10 @@ impl Pairing {
         name: &str,
         now: Instant,
     ) -> Result<(Device, String), Box<dyn Error>> {
-        let pending = self
-            .pending
-            .as_mut()
-            .ok_or(PairingRejected("Pairing is not active"))?;
+        let pending = self.pending.as_mut().ok_or(PairingRejected("not_active"))?;
         if now >= pending.expires {
             self.pending = None;
-            return Err(PairingRejected("Pairing PIN expired").into());
+            return Err(PairingRejected("expired").into());
         }
         let valid = pin.len() == pending.pin.len()
             && bool::from(pin.as_bytes().ct_eq(pending.pin.as_bytes()));
@@ -121,13 +119,13 @@ impl Pairing {
             pending.failures += 1;
             if pending.failures >= MAX_ATTEMPTS {
                 self.pending = None;
-                return Err(PairingRejected("Too many incorrect PIN attempts").into());
+                return Err(PairingRejected("too_many_attempts").into());
             }
-            return Err(PairingRejected("Incorrect pairing PIN").into());
+            return Err(PairingRejected("incorrect_pin").into());
         }
         let name = name.trim();
         if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
-            return Err(PairingRejected("Invalid device name").into());
+            return Err(PairingRejected("invalid_name").into());
         }
         let device = Device {
             id: random_hex(16)?,

@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   openUrl: vi.fn(),
   getRemotePort: vi.fn().mockResolvedValue(10039),
-  getRemoteSettings: vi.fn().mockResolvedValue({ enabled: false, origin: "" }),
+  getRemoteSettings: vi.fn().mockResolvedValue({ enabled: false, origin: "", notifyConnections: true }),
   gamesError: false,
 }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -22,7 +22,12 @@ vi.mock("@tauri-apps/api/core", () => ({
           : mocks.invoke(command, args),
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mocks.openUrl }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (key: string, options?: Record<string, unknown>) => (options ? `${key} ${JSON.stringify(options)}` : key),
+    i18n: { language: "en" },
+  }),
+}));
 vi.mock("../../src/features/games/runningGames", () => ({
   useRunningGamesSnapshot: () =>
     mocks.gamesError
@@ -37,7 +42,7 @@ afterEach(() => {
   mocks.invoke.mockReset();
   mocks.openUrl.mockReset();
   mocks.getRemotePort.mockReset().mockResolvedValue(10039);
-  mocks.getRemoteSettings.mockReset().mockResolvedValue({ enabled: false, origin: "" });
+  mocks.getRemoteSettings.mockReset().mockResolvedValue({ enabled: false, origin: "", notifyConnections: true });
   mocks.gamesError = false;
   vi.restoreAllMocks();
 });
@@ -346,6 +351,7 @@ it("starts the service without a game, manages pairing, and disables it", async 
   mocks.invoke.mockImplementation(async (command: string, args?: Record<string, string>) => {
     if (command === "get_remote_status") return session;
     if (command === "list_remote_devices") return devices;
+    if (command === "get_remote_last_connected") return {};
     if (command === "start_remote") {
       session = { gameId: null, origin: args!.origin, port: 4321 };
       return 4321;
@@ -384,6 +390,7 @@ it("starts the service without a game, manages pairing, and disables it", async 
     });
     expect(container.textContent).toContain("127.0.0.1:4321");
     expect(container.textContent).toContain("Phone");
+    expect(container.textContent).toContain("remoteAdmin.lastSeenUnknown");
     expect(container.textContent).toContain("remoteAdmin.pairingDescription");
     await act(async () => button("remoteAdmin.createPin").click());
     expect(container.textContent).toContain("123456");
@@ -697,6 +704,34 @@ it("warns when automatic focus fails while keeping streaming active", async () =
       (item) => item.textContent === "remoteAdmin.stop",
     )!;
     expect(stop.disabled).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("shows when each device last connected and saves the connection notification setting", async () => {
+  const lastSeenAt = Date.UTC(2026, 0, 2, 3, 4) / 1000;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_remote_status") return { gameId: null, origin: "https://device.tailnet.ts.net", port: 4321 };
+    if (command === "list_remote_devices") return [{ id: "0123456789abcdef0123456789abcdef", name: "Phone" }];
+    if (command === "get_remote_last_connected") return { "0123456789abcdef0123456789abcdef": lastSeenAt };
+    if (command === "set_remote_connection_notifications") return;
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteSettings />));
+    const time = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(lastSeenAt * 1000);
+    expect(container.textContent).toContain(`remoteAdmin.lastSeen ${JSON.stringify({ time })}`);
+    const toggle = container.querySelector<HTMLElement>('[role="switch"]')!;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await act(async () => toggle.click());
+    expect(mocks.invoke).toHaveBeenCalledWith("set_remote_connection_notifications", { enabled: false });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
   } finally {
     await act(async () => root.unmount());
     container.remove();

@@ -376,8 +376,11 @@ impl Stream {
         port: u16,
         input_mode: InputMode,
         registry: Option<Arc<UpstreamRegistry>>,
+        audit: Option<Arc<crate::audit::AuditLog>>,
         preferred_device: Option<String>,
     ) -> Result<Self, Box<dyn Error>> {
+        #[cfg(not(windows))]
+        let _ = &audit;
         #[cfg(windows)]
         let mut controller = if input_mode != InputMode::None {
             match source {
@@ -458,6 +461,7 @@ impl Stream {
                 controller.take().ok_or("Input controller missing")?,
                 &sink,
                 registry,
+                audit,
                 preferred_device,
                 hwnd,
                 pid,
@@ -726,14 +730,19 @@ impl Drop for Stream {
 
 pub(crate) struct StreamManager {
     upstream: Arc<UpstreamRegistry>,
+    audit: Option<Arc<crate::audit::AuditLog>>,
     stream: Option<Stream>,
     error: Option<String>,
 }
 
 impl StreamManager {
-    pub(crate) fn new(upstream: Arc<UpstreamRegistry>) -> Self {
+    pub(crate) fn new(
+        upstream: Arc<UpstreamRegistry>,
+        audit: Option<Arc<crate::audit::AuditLog>>,
+    ) -> Self {
         Self {
             upstream,
+            audit,
             stream: None,
             error: None,
         }
@@ -753,6 +762,7 @@ impl StreamManager {
             0,
             mode,
             Some(Arc::clone(&self.upstream)),
+            self.audit.clone(),
             preferred_device,
         )
         .map_err(|error| {
@@ -807,6 +817,9 @@ impl StreamManager {
                 serde_json::json!({ "status": "confirmation_required", "confirmation": revision }),
             );
         }
+        if self.stream.is_some() {
+            self.record_end(StreamEndReason::Switched);
+        }
         if let Some(mut stream) = self.stream.take()
             && let Err(error) = stream.stop()
         {
@@ -817,7 +830,24 @@ impl StreamManager {
         Ok(serde_json::json!({ "status": "stopped" }))
     }
 
+    /// Records why the stream ended. The device that asked to stop it is recorded with its request.
+    fn record_end(&self, reason: StreamEndReason) {
+        if let Some(audit) = &self.audit {
+            audit.record_now(crate::audit::Event {
+                severity: crate::audit::Severity::Info,
+                kind: "stream_ended",
+                device_id: None,
+                device_name: None,
+                source: crate::audit::PC_SOURCE,
+                detail: Some(serde_json::json!({ "reason": reason })),
+            });
+        }
+    }
+
     fn stop_with_reason(&mut self, reason: StreamEndReason) -> Result<(), String> {
+        if self.stream.is_some() {
+            self.record_end(reason);
+        }
         let unpublished = if self.stream.is_some() {
             self.upstream.end(reason)
         } else {
@@ -900,7 +930,7 @@ fn run_with_lifetime(
             "WebRTC test requires stdout to be connected to a trusted parent process".into(),
         );
     }
-    let mut stream = Stream::start(source, port, input_mode, None, None)?;
+    let mut stream = Stream::start(source, port, input_mode, None, None, None)?;
     let auth_server = match auth_config {
         Some(config) => Some(AuthServer::start(
             config.origin,
@@ -1165,6 +1195,7 @@ mod tests {
             InputMode::None,
             None,
             None,
+            None,
         )
         .unwrap();
         let progress = Arc::clone(stream.capture_progress.as_ref().unwrap());
@@ -1221,7 +1252,10 @@ mod tests {
     #[test]
     fn managed_stream_unpublishes_on_stop_and_failure() {
         let upstream = Arc::new(UpstreamRegistry::default());
-        let mut manager = StreamManager::new(Arc::clone(&upstream));
+        let audit = Arc::new(
+            crate::audit::AuditLog::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap(),
+        );
+        let mut manager = StreamManager::new(Arc::clone(&upstream), Some(Arc::clone(&audit)));
         assert_eq!(
             manager.status(),
             serde_json::json!({ "active": false, "error": null })
@@ -1278,6 +1312,13 @@ mod tests {
             serde_json::json!({ "active": true, "error": null })
         );
         manager.stop().unwrap();
+        // Stopping without a stream records nothing.
+        manager.stop().unwrap();
+        let reason = |reason: &str| Some(serde_json::json!({ "reason": reason }));
+        assert_eq!(
+            audit.details("stream_ended"),
+            [reason("stopped"), reason("failed"), reason("stopped")]
+        );
     }
 
     #[cfg(windows)]
@@ -1307,7 +1348,7 @@ mod tests {
         };
         assert!(!hwnd.is_null());
         let upstream = Arc::new(UpstreamRegistry::default());
-        let mut manager = StreamManager::new(Arc::clone(&upstream));
+        let mut manager = StreamManager::new(Arc::clone(&upstream), None);
         manager.start_synthetic().unwrap();
         manager.stream.as_mut().unwrap().source = capture::CaptureSource::Window {
             hwnd: hwnd as usize,
@@ -1400,7 +1441,7 @@ mod tests {
         };
         assert!(!hwnd.is_null());
         let upstream = Arc::new(UpstreamRegistry::default());
-        let mut manager = StreamManager::new(Arc::clone(&upstream));
+        let mut manager = StreamManager::new(Arc::clone(&upstream), None);
         manager.start_synthetic().unwrap();
         let stream = manager.stream.as_mut().unwrap();
         stream.source = capture::CaptureSource::Window {
@@ -1441,7 +1482,7 @@ mod tests {
             WS_OVERLAPPEDWINDOW, WS_VISIBLE,
         };
         let upstream = Arc::new(UpstreamRegistry::default());
-        let mut manager = StreamManager::new(Arc::clone(&upstream));
+        let mut manager = StreamManager::new(Arc::clone(&upstream), None);
         manager.start_synthetic().unwrap();
         let bus = manager.stream.as_ref().unwrap().bus.clone();
         let (window_tx, window_rx) = mpsc::channel();
@@ -1835,6 +1876,7 @@ mod tests {
             InputMode::None,
             None,
             None,
+            None,
         )
         .unwrap();
         let upstream = first.upstream().unwrap();
@@ -1877,6 +1919,7 @@ mod tests {
             capture::CaptureSource::Synthetic,
             0,
             InputMode::None,
+            None,
             None,
             None,
         )

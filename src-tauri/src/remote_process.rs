@@ -52,6 +52,14 @@ pub struct Device {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DeviceConnectedEvent {
+    #[allow(dead_code)]
+    event: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DeviceList {
     devices: Vec<Device>,
 }
@@ -328,7 +336,7 @@ impl RemoteProcess {
         timeout: Duration,
         stop_timeout: Duration,
     ) -> Result<(Self, u16), String> {
-        Self::start_with_streaming(command, timeout, stop_timeout, Arc::default())
+        Self::start_with_streaming(command, timeout, stop_timeout, Arc::default(), None)
     }
 
     fn start_with_streaming(
@@ -336,6 +344,7 @@ impl RemoteProcess {
         timeout: Duration,
         stop_timeout: Duration,
         streaming: Arc<StreamingGame>,
+        app: Option<tauri::AppHandle>,
     ) -> Result<(Self, u16), String> {
         let instance = uuid::Uuid::new_v4();
         let mut child = command
@@ -380,6 +389,20 @@ impl RemoteProcess {
                                 return Err("Invalid stream end event".to_owned());
                             }
                             streaming.end(instance);
+                            Ok(None)
+                        } else if value.get("event").and_then(serde_json::Value::as_str)
+                            == Some("device_connected")
+                        {
+                            let event: DeviceConnectedEvent = serde_json::from_value(value)
+                                .map_err(|error| {
+                                    format!("Invalid device connection event: {error}")
+                                })?;
+                            if let Some(app) = &app {
+                                crate::remote_notification::notify_device_connected(
+                                    app,
+                                    &event.name,
+                                );
+                            }
                             Ok(None)
                         } else if value.get("event").and_then(serde_json::Value::as_str)
                             == Some("client_request")
@@ -775,6 +798,7 @@ impl RemoteSupervisor {
             timeout,
             stop_timeout,
             Arc::clone(&self.streaming),
+            app.cloned(),
         )?;
         let mut focus_failed = false;
         if let Some((hwnd, pid, focus)) = initial_stream {
@@ -1406,9 +1430,14 @@ fn exit_game(
     exit: fn(&TerminationTarget) -> Result<(), String>,
 ) -> Result<serde_json::Value, String> {
     let target_id = uuid::Uuid::parse_str(target_id).map_err(|_| "game_target_changed")?;
-    supervisor.with_game_exit_target(instance, Some(target_id), |target, _| exit(target))?;
+    let game_id =
+        supervisor.with_game_exit_target(instance, Some(target_id), |target, game_id| {
+            exit(target)?;
+            Ok(game_id.to_owned())
+        })?;
     crate::running_games::request_refresh(app);
-    Ok(serde_json::json!({}))
+    // The remote process records which game was exited in its audit log.
+    Ok(serde_json::json!({ "gameId": game_id }))
 }
 
 /// Reads or changes the game's volume, the remote service's capture volume, and whether the game is kept off the PC.
@@ -1452,6 +1481,9 @@ fn game_volume(
     }))
 }
 
+/// The remote process keeps paired devices and the audit log here, in the app data directory.
+pub(crate) const DEVICE_DATABASE: &str = "remote-devices.sqlite3";
+
 fn bundled_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf), String> {
     #[cfg(not(debug_assertions))]
     let executable = std::env::current_exe()
@@ -1488,7 +1520,7 @@ fn bundled_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf), 
         .map_err(|error| format!("Failed to resolve application data directory: {error}"))?;
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| format!("Failed to create application data directory: {error}"))?;
-    Ok((sidecar, assets, data_dir.join("remote-devices.sqlite3")))
+    Ok((sidecar, assets, data_dir.join(DEVICE_DATABASE)))
 }
 
 fn validate_origin(origin: &str) -> Result<(), String> {
