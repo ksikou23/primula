@@ -365,6 +365,8 @@ struct Stream {
     video_suspended: bool,
     #[cfg(windows)]
     placement: crate::window_placement::WindowPlacement,
+    #[cfg(windows)]
+    power_request: Option<crate::power_request::PowerRequest>,
     stopped: bool,
 }
 
@@ -495,6 +497,11 @@ impl Stream {
             }
             Some(false.to_value())
         });
+        // Sleep would end the stream, and a game being watched may receive no input for a while.
+        #[cfg(windows)]
+        let power_request = crate::power_request::PowerRequest::acquire()
+            .inspect_err(|error| eprintln!("{error}"))
+            .ok();
         let bus = pipeline.0.bus().ok_or("WebRTC pipeline has no bus")?;
         if let Err(error) = start_pipeline(&pipeline.0, &bus) {
             if let Err(cleanup) = pipeline.0.set_state(gst::State::Null) {
@@ -523,6 +530,8 @@ impl Stream {
             video_suspended: false,
             #[cfg(windows)]
             placement: Default::default(),
+            #[cfg(windows)]
+            power_request,
             stopped: false,
         })
     }
@@ -694,6 +703,10 @@ impl Stream {
             errors.push(format!("Failed to stop WebRTC pipeline: {error}"));
         }
         self.eligibility = None;
+        #[cfg(windows)]
+        {
+            self.power_request = None;
+        }
         self.signalling.stop();
         if errors.is_empty() {
             Ok(())

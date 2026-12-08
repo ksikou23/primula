@@ -9,6 +9,8 @@ mod input;
 #[cfg(windows)]
 mod menu_bar;
 mod pairing;
+#[cfg(windows)]
+mod power_request;
 mod remote_server;
 mod signalling;
 mod signalling_proxy;
