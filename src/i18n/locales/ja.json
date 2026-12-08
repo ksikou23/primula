@@ -357,6 +357,8 @@
         "connected": "接続",
         "invalid_credential": "無効な資格情報での接続",
         "outside_tailnet": "Tailscaleネットワーク外からの接続を拒否",
+        "node_mismatch": "登録した端末以外からの接続を拒否",
+        "node_lookup_failed": "接続元のTailscale端末を確認できず拒否",
         "stream_connected": "配信に接続",
         "stream_ended": "配信が終了",
         "operation": "操作"

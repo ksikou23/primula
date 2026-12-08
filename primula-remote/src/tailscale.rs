@@ -1,6 +1,114 @@
 use axum::http::{HeaderMap, header, uri::Authority};
-use std::{error::Error, net::IpAddr};
+use std::{
+    collections::HashMap,
+    error::Error,
+    io::Read,
+    net::IpAddr,
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::Mutex,
+    thread,
+    time::{Duration, Instant},
+};
 use url::Url;
+
+/// Overrides where the Tailscale CLI is, so that tests can stand in for it.
+const CLI_VARIABLE: &str = "PRIMULA_TAILSCALE_CLI";
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+/// Lookups take about 0.1 seconds, so a node found for an address is reused for a while.
+const CACHE_DURATION: Duration = Duration::from_secs(60);
+
+/// Finds the Tailscale node that has an address, with `tailscale whois`.
+pub(crate) struct NodeLookup {
+    cli: PathBuf,
+    cache: Mutex<HashMap<IpAddr, (String, Instant)>>,
+}
+
+impl NodeLookup {
+    pub(crate) fn new() -> Self {
+        let cli = std::env::var_os(CLI_VARIABLE)
+            .map(PathBuf::from)
+            .or_else(|| {
+                let installed = PathBuf::from(std::env::var_os("ProgramFiles")?)
+                    .join("Tailscale")
+                    .join("tailscale.exe");
+                installed.is_file().then_some(installed)
+            })
+            .unwrap_or_else(|| PathBuf::from("tailscale"));
+        Self {
+            cli,
+            cache: Mutex::default(),
+        }
+    }
+
+    /// The stable ID of the node that has the address.
+    pub(crate) fn stable_id(&self, address: IpAddr) -> Result<String, String> {
+        if let Some((id, found)) = self
+            .cache
+            .lock()
+            .map_err(|_| "Node cache lock poisoned")?
+            .get(&address)
+            && found.elapsed() < CACHE_DURATION
+        {
+            return Ok(id.clone());
+        }
+        let id = self.whois(address)?;
+        let mut cache = self.cache.lock().map_err(|_| "Node cache lock poisoned")?;
+        cache.retain(|_, (_, found)| found.elapsed() < CACHE_DURATION);
+        cache.insert(address, (id.clone(), Instant::now()));
+        Ok(id)
+    }
+
+    fn whois(&self, address: IpAddr) -> Result<String, String> {
+        let mut command = Command::new(&self.cli);
+        command
+            .args(["whois", "--json", &address.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("Failed to run the Tailscale CLI: {error}"))?;
+        let stdout = child.stdout.take().ok_or("Missing Tailscale CLI output")?;
+        let reader = thread::spawn(move || {
+            let mut output = Vec::new();
+            stdout
+                .take(1 << 20)
+                .read_to_end(&mut output)
+                .map(|_| output)
+        });
+        let deadline = Instant::now() + LOOKUP_TIMEOUT;
+        while child
+            .try_wait()
+            .map_err(|error| error.to_string())?
+            .is_none()
+        {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Tailscale CLI timed out".to_owned());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let output = reader
+            .join()
+            .map_err(|_| "Tailscale CLI output reader panicked")?
+            .map_err(|error| error.to_string())?;
+        stable_id(&output).ok_or_else(|| "Tailscale node not found".to_owned())
+    }
+}
+
+/// The node's stable ID in the output of `tailscale whois --json`.
+fn stable_id(output: &[u8]) -> Option<String> {
+    let value = serde_json::from_slice::<serde_json::Value>(output).ok()?;
+    let id = value.get("Node")?.get("StableID")?.as_str()?;
+    (!id.is_empty()).then(|| id.to_owned())
+}
 
 /// Whether an address is one Tailscale assigns to devices in a tailnet.
 pub(crate) fn is_tailnet_address(address: IpAddr) -> bool {
@@ -90,6 +198,23 @@ impl TailscaleOrigin {
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn stable_id_is_read_from_whois_output() {
+        assert_eq!(
+            stable_id(br#"{"Node":{"ID":1,"StableID":"nAbC123CNTRL"},"UserProfile":{}}"#)
+                .as_deref(),
+            Some("nAbC123CNTRL")
+        );
+        for output in [
+            &b"peer not found"[..],
+            br#"{"Node":{"StableID":""}}"#,
+            br#"{"Node":{}}"#,
+            br#"{"Node":{"StableID":1}}"#,
+        ] {
+            assert_eq!(stable_id(output), None);
+        }
+    }
 
     #[test]
     fn tailnet_addresses_are_only_tailscale_ranges() {

@@ -26,6 +26,8 @@ const kinds = new Set([
   "connected",
   "invalid_credential",
   "outside_tailnet",
+  "node_mismatch",
+  "node_lookup_failed",
   "stream_connected",
   "stream_ended",
   "operation",

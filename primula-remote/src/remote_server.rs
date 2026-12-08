@@ -2,7 +2,7 @@ use crate::audit::{self, AuditLog, Event, RecentDevices, Severity};
 use crate::client_requests::{ClientAction, ClientRequests};
 use crate::pairing::{Device, PIN_LIFETIME, Pairing, PairingRejected};
 use crate::signalling_proxy::{self, Upstream, UpstreamRegistry};
-use crate::tailscale::{self, TailscaleOrigin};
+use crate::tailscale::{self, NodeLookup, TailscaleOrigin};
 use crate::webrtc::StreamQuality;
 use axum::{
     Json, Router,
@@ -83,6 +83,7 @@ struct AppState {
     audit: Arc<AuditLog>,
     recent: Arc<RecentDevices>,
     origin: Arc<TailscaleOrigin>,
+    nodes: Arc<NodeLookup>,
     upstream: Arc<UpstreamRegistry>,
     revoked: broadcast::Sender<String>,
     sockets: Arc<Semaphore>,
@@ -99,6 +100,7 @@ impl AppState {
             audit: Arc::new(audit),
             recent: Arc::default(),
             origin: Arc::new(TailscaleOrigin::parse(origin)?),
+            nodes: Arc::new(NodeLookup::new()),
             upstream: Arc::new(UpstreamRegistry::default()),
             revoked: broadcast::channel(64).0,
             sockets: Arc::new(Semaphore::new(8)),
@@ -487,12 +489,25 @@ async fn pair(
         Ok(available) => available,
         Err(error) => return server_error(error),
     };
+    // Looked up first, so that a failed lookup does not use up the PIN.
+    let node = match request_node(&state, &headers).await {
+        Ok(node) => node,
+        Err(response) => return response,
+    };
     let result = {
         let mut pairing = match state.pairing.lock() {
             Ok(pairing) => pairing,
             Err(error) => return server_error(error),
         };
-        pairing.pair(&request.pin, &request.name, Instant::now())
+        pairing
+            .pair(&request.pin, &request.name, Instant::now())
+            .and_then(|(mut device, token)| {
+                if let Some(node) = node {
+                    pairing.bind_node(&device.id, &node)?;
+                    device.node_id = Some(node);
+                }
+                Ok((device, token))
+            })
     };
     match &result {
         Ok((device, _)) => {
@@ -549,6 +564,34 @@ fn forwarded_source(headers: &HeaderMap) -> Option<String> {
     forwarded_address(headers).map(|address| address.to_string())
 }
 
+/// The stable ID of the Tailscale node that sent a request through Tailscale Serve, or `None` for
+/// a request from this PC. A failed lookup is recorded and becomes the response.
+async fn request_node(state: &AppState, headers: &HeaderMap) -> Result<Option<String>, Response> {
+    let Some(address) = forwarded_address(headers) else {
+        return Ok(None);
+    };
+    let nodes = Arc::clone(&state.nodes);
+    let result = tokio::task::spawn_blocking(move || nodes.stable_id(address))
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()));
+    result.map(Some).map_err(|error| {
+        eprintln!("Tailscale node lookup failed: {error}");
+        record_request(
+            state,
+            headers,
+            Severity::Warning,
+            "node_lookup_failed",
+            None,
+            None,
+        );
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Tailscale node lookup failed",
+        )
+            .into_response()
+    })
+}
+
 fn forwarded_address(headers: &HeaderMap) -> Option<std::net::IpAddr> {
     // Serve appends the address it saw, so the last entry is the one a device cannot forge.
     let value = headers.get_all("x-forwarded-for").iter().next_back()?;
@@ -588,29 +631,73 @@ fn record_request(
     });
 }
 
-/// Authenticates a device by its credential. A device connecting again after being away is
-/// recorded, and Primula is told so that the PC can notify the user.
-fn authenticate_device(
+/// What a credential was found to be.
+enum Credential {
+    Valid(Device),
+    /// Not the credential of a paired device.
+    Invalid,
+    /// A paired device's credential, sent from a node other than the one it is bound to.
+    OtherNode(Device),
+}
+
+/// Checks a credential, and binds a device paired before credentials were bound to nodes to the
+/// node it connects from.
+fn check_credential(
+    pairing: &mut Pairing,
+    token: &str,
+    node: Option<String>,
+) -> Result<Credential, Box<dyn Error>> {
+    let Some(mut device) = pairing.authenticate(token)? else {
+        return Ok(Credential::Invalid);
+    };
+    match (&device.node_id, node) {
+        (Some(bound), Some(node)) if *bound != node => return Ok(Credential::OtherNode(device)),
+        (None, Some(node)) => {
+            pairing.bind_node(&device.id, &node)?;
+            device.node_id = Some(node);
+        }
+        _ => {}
+    }
+    Ok(Credential::Valid(device))
+}
+
+/// Authenticates a device by its credential, from the Tailscale node it is bound to. A device
+/// connecting again after being away is recorded, and Primula is told so that the PC can notify
+/// the user.
+async fn authenticate_device(
     state: &AppState,
     headers: &HeaderMap,
     token: &str,
-) -> Result<Option<Device>, String> {
-    let device = state
-        .pairing
-        .lock()
-        .map_err(|error| error.to_string())?
-        .authenticate(token)
-        .map_err(|error| error.to_string())?;
-    let Some(device) = device else {
-        record_request(
-            state,
-            headers,
-            Severity::Warning,
-            "invalid_credential",
-            None,
-            None,
-        );
-        return Ok(None);
+) -> Result<Option<Device>, Response> {
+    let node = request_node(state, headers).await?;
+    let credential = match state.pairing.lock() {
+        Ok(mut pairing) => check_credential(&mut pairing, token, node).map_err(server_error)?,
+        Err(error) => return Err(server_error(error)),
+    };
+    let device = match credential {
+        Credential::Valid(device) => device,
+        Credential::Invalid => {
+            record_request(
+                state,
+                headers,
+                Severity::Warning,
+                "invalid_credential",
+                None,
+                None,
+            );
+            return Ok(None);
+        }
+        Credential::OtherNode(device) => {
+            record_request(
+                state,
+                headers,
+                Severity::Warning,
+                "node_mismatch",
+                Some(&device),
+                None,
+            );
+            return Ok(None);
+        }
     };
     if state.recent.seen(&device.id, audit::unix_now()) {
         record_request(
@@ -681,9 +768,9 @@ async fn session(
     let Some(token) = cookie_token(&headers) else {
         return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response();
     };
-    let device = match authenticate_device(&state, &headers, token) {
+    let device = match authenticate_device(&state, &headers, token).await {
         Ok(device) => device,
-        Err(error) => return server_error(error),
+        Err(response) => return response,
     };
     match device {
         Some(device) => match state.upstream.session_info() {
@@ -708,10 +795,10 @@ async fn client_request(state: AppState, headers: HeaderMap, action: ClientActio
     let Some(token) = cookie_token(&headers) else {
         return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response();
     };
-    let device = match authenticate_device(&state, &headers, token) {
+    let device = match authenticate_device(&state, &headers, token).await {
         Ok(Some(device)) => device,
         Ok(None) => return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response(),
-        Err(error) => return server_error(error),
+        Err(response) => return response,
     };
     // The client retries until the game's window appears, which is not worth recording.
     let starting_stream = matches!(action, ClientAction::StartStream { .. });
@@ -828,10 +915,10 @@ async fn signalling_socket(
     };
     // Subscribed before authenticating, so that a revocation in between is not missed.
     let revoked = state.revoked.subscribe();
-    let device_id = match authenticate_device(&state, &headers, token) {
+    let device_id = match authenticate_device(&state, &headers, token).await {
         Ok(Some(device)) => device.id,
         Ok(None) => return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response(),
-        Err(error) => return server_error(error),
+        Err(response) => return response,
     };
     let Ok(permit) = Arc::clone(&state.sockets).try_acquire_owned() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "Too many connections").into_response();

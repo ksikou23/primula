@@ -29,6 +29,10 @@ pub(crate) struct Pairing {
 pub(crate) struct Device {
     pub(crate) id: String,
     pub(crate) name: String,
+    /// The stable ID of the Tailscale node the credential is bound to, once the device has
+    /// connected through Tailscale Serve.
+    #[serde(skip)]
+    pub(crate) node_id: Option<String>,
 }
 
 /// Why pairing was refused, as a code recorded in the audit log.
@@ -86,9 +90,17 @@ impl Pairing {
             "CREATE TABLE IF NOT EXISTS paired_devices (
                 id TEXT PRIMARY KEY NOT NULL,
                 name TEXT NOT NULL,
-                credential_hash BLOB UNIQUE NOT NULL
+                credential_hash BLOB UNIQUE NOT NULL,
+                node_id TEXT
             ) STRICT;",
         )?;
+        // Devices paired before credentials were bound to nodes.
+        let has_node = db
+            .prepare("SELECT 1 FROM pragma_table_info('paired_devices') WHERE name = 'node_id'")?
+            .exists([])?;
+        if !has_node {
+            db.execute_batch("ALTER TABLE paired_devices ADD COLUMN node_id TEXT")?;
+        }
         Ok(Self { db, pending: None })
     }
 
@@ -130,6 +142,7 @@ impl Pairing {
         let device = Device {
             id: random_hex(16)?,
             name: name.to_owned(),
+            node_id: None,
         };
         let token = random_hex(32)?;
         let hash = digest(&SHA256, token.as_bytes());
@@ -149,12 +162,13 @@ impl Pairing {
         Ok(self
             .db
             .query_row(
-                "SELECT id, name FROM paired_devices WHERE credential_hash = ?1",
+                "SELECT id, name, node_id FROM paired_devices WHERE credential_hash = ?1",
                 [hash.as_ref()],
                 |row| {
                     Ok(Device {
                         id: row.get(0)?,
                         name: row.get(1)?,
+                        node_id: row.get(2)?,
                     })
                 },
             )
@@ -164,16 +178,25 @@ impl Pairing {
     pub(crate) fn list(&self) -> Result<Vec<Device>, Box<dyn Error>> {
         let mut query = self
             .db
-            .prepare("SELECT id, name FROM paired_devices ORDER BY name, id")?;
+            .prepare("SELECT id, name, node_id FROM paired_devices ORDER BY name, id")?;
         let devices = query
             .query_map([], |row| {
                 Ok(Device {
                     id: row.get(0)?,
                     name: row.get(1)?,
+                    node_id: row.get(2)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(devices)
+    }
+
+    /// Binds a device that is not yet bound to a node. Returns whether it was bound.
+    pub(crate) fn bind_node(&mut self, id: &str, node_id: &str) -> Result<bool, Box<dyn Error>> {
+        Ok(self.db.execute(
+            "UPDATE paired_devices SET node_id = ?2 WHERE id = ?1 AND node_id IS NULL",
+            [id, node_id],
+        )? == 1)
     }
 
     pub(crate) fn revoke(&mut self, id: &str) -> Result<bool, Box<dyn Error>> {
@@ -267,6 +290,24 @@ mod tests {
     }
 
     #[test]
+    fn devices_paired_before_node_binding_gain_an_unbound_node() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE paired_devices (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                credential_hash BLOB UNIQUE NOT NULL
+            ) STRICT;
+            INSERT INTO paired_devices VALUES ('0123456789abcdef0123456789abcdef', 'Phone', x'00');",
+        )
+        .unwrap();
+        let pairing = Pairing::new(db).unwrap();
+        let devices = pairing.list().unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].node_id, None);
+    }
+
+    #[test]
     fn credentials_persist_as_hashes_and_can_be_revoked() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("devices.sqlite3");
@@ -291,7 +332,20 @@ mod tests {
 
         let mut pairing = Pairing::new(Connection::open(&path).unwrap()).unwrap();
         assert_eq!(pairing.list().unwrap().len(), 1);
-        assert_eq!(pairing.authenticate(&token).unwrap().unwrap().id, device.id);
+        let authenticated = pairing.authenticate(&token).unwrap().unwrap();
+        assert_eq!(authenticated.id, device.id);
+        assert_eq!(authenticated.node_id, None);
+        assert!(pairing.bind_node(&device.id, "node-a").unwrap());
+        assert!(!pairing.bind_node(&device.id, "node-b").unwrap());
+        assert_eq!(
+            pairing
+                .authenticate(&token)
+                .unwrap()
+                .unwrap()
+                .node_id
+                .as_deref(),
+            Some("node-a")
+        );
         assert!(pairing.revoke(&device.id).unwrap());
         assert!(!pairing.revoke(&device.id).unwrap());
         assert!(pairing.authenticate(&token).unwrap().is_none());

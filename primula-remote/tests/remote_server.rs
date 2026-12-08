@@ -37,6 +37,37 @@ fn add_pwa_assets(assets: &Path) {
     }
 }
 
+/// The address of a node that Tailscale does not know.
+const UNKNOWN_NODE: &str = "100.64.0.99";
+
+/// A stand-in for the Tailscale CLI's `whois`, where the phone's addresses, IPv4 and IPv6, share
+/// one node, every other address is a node of its own, and `UNKNOWN_NODE` is not found.
+fn fake_tailscale_cli() -> &'static Path {
+    static CLI: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    CLI.get_or_init(|| {
+        let path = std::env::temp_dir().join(format!(
+            "primula-remote-test-tailscale-{}.cmd",
+            std::process::id()
+        ));
+        let script = [
+            "@echo off",
+            &format!("if \"%3\"==\"{UNKNOWN_NODE}\" (echo peer not found& exit /b 0)"),
+            "if \"%3\"==\"100.64.0.5\" goto phone",
+            "if \"%3\"==\"100.127.0.1\" goto phone",
+            "if \"%3\"==\"fd7a:115c:a1e0::1\" goto phone",
+            "echo {\"Node\":{\"StableID\":\"node-%3\"}}",
+            "exit /b 0",
+            ":phone",
+            "echo {\"Node\":{\"StableID\":\"node-phone\"}}",
+            "",
+        ]
+        // Batch files need CRLF for their labels.
+        .join("\r\n");
+        std::fs::write(&path, script).unwrap();
+        path
+    })
+}
+
 struct TestServer {
     child: Child,
     input: Option<ChildStdin>,
@@ -59,6 +90,7 @@ impl TestServer {
             .arg("0")
             .args(extra_args)
             .env("GST_DEBUG", "webrtc-signaller:7")
+            .env("PRIMULA_TAILSCALE_CLI", fake_tailscale_cli())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -339,6 +371,112 @@ fn requests_from_outside_the_tailnet_are_rejected_and_recorded() {
     assert!(!events.is_empty());
     assert!(events.iter().all(|(severity, _)| severity == "warning"));
     assert!(events.iter().any(|(_, source)| source == "192.0.2.1"));
+}
+
+#[test]
+fn credentials_only_work_from_the_node_they_are_bound_to() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("devices.sqlite3");
+    let mut server = TestServer::start(&path);
+    let from = |address: &'static str, cookie: Option<&str>| {
+        let mut headers = trusted_headers();
+        headers.retain(|(name, _)| *name != "X-Forwarded-For");
+        headers.push(("X-Forwarded-For", address));
+        let cookie = cookie.map(str::to_owned);
+        move |port| {
+            let mut headers = headers.clone();
+            if let Some(cookie) = &cookie {
+                headers.push(("Cookie", cookie));
+            }
+            request(port, "/api/session", &headers, "{}").status
+        }
+    };
+
+    // A device paired through Serve is bound to its node, whichever of its addresses it uses.
+    let (pin, cookie, phone) = pair_test_device(&mut server);
+    for address in ["100.64.0.5", "fd7a:115c:a1e0::1"] {
+        assert_eq!(from(address, Some(&cookie))(server.port), 200);
+    }
+    assert_eq!(from("100.64.0.6", Some(&cookie))(server.port), 401);
+    assert_eq!(from(UNKNOWN_NODE, Some(&cookie))(server.port), 503);
+
+    // A device without a node, as one paired before binding, is bound to the next node it uses.
+    let begin = server.parent(json!({ "action": "begin" }));
+    let next_pin = begin["data"]["pin"].as_str().unwrap().to_owned();
+    let mut local = trusted_headers();
+    local.retain(|(name, _)| *name != "X-Forwarded-For");
+    let paired = request(
+        server.port,
+        "/api/pair",
+        &local,
+        &json!({ "pin": next_pin, "name": "Tablet" }).to_string(),
+    );
+    assert_eq!(paired.status, 200);
+    let tablet = serde_json::from_str::<Value>(&paired.body).unwrap()["device"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tablet_cookie = paired
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_eq!(from("100.64.0.7", Some(&tablet_cookie))(server.port), 200);
+    assert_eq!(from("100.64.0.8", Some(&tablet_cookie))(server.port), 401);
+    assert_eq!(from("100.64.0.7", Some(&tablet_cookie))(server.port), 200);
+
+    // A failed lookup does not use up the PIN.
+    let begin = server.parent(json!({ "action": "begin" }));
+    let last_pin = begin["data"]["pin"].as_str().unwrap().to_owned();
+    let body = json!({ "pin": last_pin, "name": "Laptop" }).to_string();
+    let mut unknown = local.clone();
+    unknown.push(("X-Forwarded-For", UNKNOWN_NODE));
+    assert_eq!(
+        request(server.port, "/api/pair", &unknown, &body).status,
+        503
+    );
+    assert_eq!(request(server.port, "/api/pair", &local, &body).status, 200);
+
+    server.stop(&[
+        &pin,
+        cookie.split_once('=').unwrap().1,
+        &next_pin,
+        tablet_cookie.split_once('=').unwrap().1,
+        &last_pin,
+    ]);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let mut query = db
+        .prepare(
+            "SELECT kind, device_id, source, count FROM device_events
+             WHERE kind IN ('node_mismatch', 'node_lookup_failed') ORDER BY id",
+        )
+        .unwrap();
+    let events: Vec<(String, Option<String>, String, i64)> = query
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let event = |kind: &str, device: Option<&str>, source: &str, count| {
+        (
+            kind.to_owned(),
+            device.map(str::to_owned),
+            source.to_owned(),
+            count,
+        )
+    };
+    // Both failed lookups came from one address within a minute, so they share a row.
+    assert_eq!(
+        events,
+        [
+            event("node_mismatch", Some(&phone), "100.64.0.6", 1),
+            event("node_lookup_failed", None, UNKNOWN_NODE, 2),
+            event("node_mismatch", Some(&tablet), "100.64.0.8", 1),
+        ]
+    );
 }
 
 fn trusted_headers() -> Vec<(&'static str, &'static str)> {
