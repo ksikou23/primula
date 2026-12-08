@@ -858,10 +858,7 @@ impl RemoteSupervisor {
         if child.session.is_none() {
             return Ok(None);
         }
-        let status: StreamStatus = Self::request_locked(
-            &mut process,
-            serde_json::json!({ "action": "stream_status" }),
-        )?;
+        let status = Self::stream_status(&mut process)?;
         if status.active && status.error.is_some() {
             return Err("Invalid remote stream status".to_owned());
         }
@@ -882,6 +879,25 @@ impl RemoteSupervisor {
     fn request<T: DeserializeOwned>(&self, command: serde_json::Value) -> Result<T, String> {
         let mut process = self.process.lock().map_err(|error| error.to_string())?;
         Self::request_locked(&mut process, command)
+    }
+
+    /// Locks the remote process, provided it is still the instance a client request came through.
+    fn lock_instance(
+        &self,
+        instance: uuid::Uuid,
+    ) -> Result<std::sync::MutexGuard<'_, Option<RemoteProcess>>, String> {
+        let process = self.process.lock().map_err(|error| error.to_string())?;
+        if process
+            .as_ref()
+            .is_none_or(|child| child.instance != instance)
+        {
+            return Err("Remote service was restarted".to_owned());
+        }
+        Ok(process)
+    }
+
+    fn stream_status(process: &mut Option<RemoteProcess>) -> Result<StreamStatus, String> {
+        Self::request_locked(process, serde_json::json!({ "action": "stream_status" }))
     }
 
     fn request_locked<T: DeserializeOwned>(
@@ -936,10 +952,7 @@ impl RemoteSupervisor {
         if child.session.is_none() {
             return Err("Remote session is missing".to_owned());
         }
-        let status: StreamStatus = Self::request_locked(
-            &mut process,
-            serde_json::json!({ "action": "stream_status" }),
-        )?;
+        let status = Self::stream_status(&mut process)?;
         if status.active {
             if expected.is_some()
                 && process
@@ -1002,17 +1015,8 @@ impl RemoteSupervisor {
         instance: uuid::Uuid,
         game_id: &str,
     ) -> Result<bool, String> {
-        let mut process = self.process.lock().map_err(|error| error.to_string())?;
-        if process
-            .as_ref()
-            .is_none_or(|child| child.instance != instance)
-        {
-            return Err("Remote service was restarted".to_owned());
-        }
-        let status: StreamStatus = Self::request_locked(
-            &mut process,
-            serde_json::json!({ "action": "stream_status" }),
-        )?;
+        let mut process = self.lock_instance(instance)?;
+        let status = Self::stream_status(&mut process)?;
         if !status.active {
             return Ok(false);
         }
@@ -1028,17 +1032,8 @@ impl RemoteSupervisor {
 
     /// Returns the registered game being streamed, or `None` when no stream is active or it has no game.
     fn client_stream_game(&self, instance: uuid::Uuid) -> Result<Option<String>, String> {
-        let mut process = self.process.lock().map_err(|error| error.to_string())?;
-        if process
-            .as_ref()
-            .is_none_or(|child| child.instance != instance)
-        {
-            return Err("Remote service was restarted".to_owned());
-        }
-        let status: StreamStatus = Self::request_locked(
-            &mut process,
-            serde_json::json!({ "action": "stream_status" }),
-        )?;
+        let mut process = self.lock_instance(instance)?;
+        let status = Self::stream_status(&mut process)?;
         if !status.active {
             return Ok(None);
         }
@@ -1055,17 +1050,8 @@ impl RemoteSupervisor {
         device_id: &str,
         confirmation: Option<&str>,
     ) -> Result<serde_json::Value, String> {
-        let mut process = self.process.lock().map_err(|error| error.to_string())?;
-        if process
-            .as_ref()
-            .is_none_or(|child| child.instance != instance)
-        {
-            return Err("Remote service was restarted".to_owned());
-        }
-        let status: StreamStatus = Self::request_locked(
-            &mut process,
-            serde_json::json!({ "action": "stream_status" }),
-        )?;
+        let mut process = self.lock_instance(instance)?;
+        let status = Self::stream_status(&mut process)?;
         if status.active && status.error.is_some() {
             return Err("Invalid remote stream status".to_owned());
         }
@@ -1137,17 +1123,8 @@ impl RemoteSupervisor {
 
     /// Returns the streamed game's process ID and the remote service's own process ID.
     fn stream_processes(&self, instance: uuid::Uuid) -> Result<(u32, u32), String> {
-        let mut process = self.process.lock().map_err(|error| error.to_string())?;
-        if process
-            .as_ref()
-            .is_none_or(|child| child.instance != instance)
-        {
-            return Err("Remote service was restarted".to_owned());
-        }
-        let status: StreamStatus = Self::request_locked(
-            &mut process,
-            serde_json::json!({ "action": "stream_status" }),
-        )?;
+        let mut process = self.lock_instance(instance)?;
+        let status = Self::stream_status(&mut process)?;
         if !status.active {
             return Err("game_not_running".to_owned());
         }
@@ -1166,17 +1143,8 @@ impl RemoteSupervisor {
         target_id: Option<uuid::Uuid>,
         action: impl FnOnce(&TerminationTarget, &str) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut process = self.process.lock().map_err(|error| error.to_string())?;
-        if process
-            .as_ref()
-            .is_none_or(|child| child.instance != instance)
-        {
-            return Err("Remote service was restarted".to_owned());
-        }
-        let status: StreamStatus = Self::request_locked(
-            &mut process,
-            serde_json::json!({ "action": "stream_status" }),
-        )?;
+        let mut process = self.lock_instance(instance)?;
+        let status = Self::stream_status(&mut process)?;
         if !status.active {
             return Err("game_not_running".to_owned());
         }
@@ -1203,13 +1171,7 @@ impl RemoteSupervisor {
         instance: uuid::Uuid,
         command: serde_json::Value,
     ) -> Result<T, String> {
-        let mut process = self.process.lock().map_err(|error| error.to_string())?;
-        if process
-            .as_ref()
-            .is_none_or(|child| child.instance != instance)
-        {
-            return Err("Remote service was restarted".to_owned());
-        }
+        let mut process = self.lock_instance(instance)?;
         Self::request_locked(&mut process, command)
     }
 
