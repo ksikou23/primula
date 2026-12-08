@@ -115,11 +115,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         [arg, origin, path, port, hwnd, pid, assets @ ..]
             if arg == "--tailscale-window-data-check" && assets.len() <= 1 =>
         {
-            let hwnd = hwnd.parse::<usize>()?;
-            let pid = pid.parse::<u32>()?;
-            if hwnd == 0 || pid == 0 {
-                return Err("Window handle and process ID must be nonzero".into());
-            }
+            let (hwnd, pid) = window_target(hwnd, pid)?;
             webrtc::run(
                 capture::CaptureSource::Window { hwnd, pid },
                 0,
@@ -134,11 +130,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         #[cfg(windows)]
         [arg, origin, path, port, hwnd, pid, assets] if arg == "--tailscale-window-server" => {
-            let hwnd = hwnd.parse::<usize>()?;
-            let pid = pid.parse::<u32>()?;
-            if hwnd == 0 || pid == 0 {
-                return Err("Window handle and process ID must be nonzero".into());
-            }
+            let (hwnd, pid) = window_target(hwnd, pid)?;
             webrtc::serve_window(
                 hwnd,
                 pid,
@@ -165,11 +157,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         [arg, port, hwnd, pid] if arg == "--webrtc-window-check" => {
             let port = port.parse::<u16>()?;
-            let hwnd = hwnd.parse::<usize>()?;
-            let pid = pid.parse::<u32>()?;
-            if hwnd == 0 || pid == 0 {
-                return Err("Window handle and process ID must be nonzero".into());
-            }
+            let (hwnd, pid) = window_target(hwnd, pid)?;
             webrtc::run(
                 capture::CaptureSource::Window { hwnd, pid },
                 port,
@@ -180,11 +168,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         #[cfg(windows)]
         [arg, port, hwnd, pid] if arg == "--webrtc-window-input-check" => {
             let port = port.parse::<u16>()?;
-            let hwnd = hwnd.parse::<usize>()?;
-            let pid = pid.parse::<u32>()?;
-            if hwnd == 0 || pid == 0 {
-                return Err("Window handle and process ID must be nonzero".into());
-            }
+            let (hwnd, pid) = window_target(hwnd, pid)?;
             webrtc::run(
                 capture::CaptureSource::Window { hwnd, pid },
                 port,
@@ -195,11 +179,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         #[cfg(windows)]
         [arg, port, hwnd, pid] if arg == "--webrtc-window-data-check" => {
             let port = port.parse::<u16>()?;
-            let hwnd = hwnd.parse::<usize>()?;
-            let pid = pid.parse::<u32>()?;
-            if hwnd == 0 || pid == 0 {
-                return Err("Window handle and process ID must be nonzero".into());
-            }
+            let (hwnd, pid) = window_target(hwnd, pid)?;
             webrtc::run(
                 capture::CaptureSource::Window { hwnd, pid },
                 port,
@@ -208,21 +188,13 @@ fn run() -> Result<(), Box<dyn Error>> {
             )?;
         }
         [arg, hwnd, pid] if arg == "--capture-check" => {
-            let hwnd = hwnd.parse::<usize>()?;
-            let pid = pid.parse::<u32>()?;
-            if hwnd == 0 || pid == 0 {
-                return Err("Window handle and process ID must be nonzero".into());
-            }
+            let (hwnd, pid) = window_target(hwnd, pid)?;
             let result = capture::check(capture::CaptureSource::Window { hwnd, pid })?;
             println!("{}", serde_json::to_string(&result)?);
         }
         #[cfg(windows)]
         [arg, hwnd, pid] if arg == "--input-stdio" => {
-            let hwnd = hwnd.parse::<usize>()?;
-            let pid = pid.parse::<u32>()?;
-            if hwnd == 0 || pid == 0 {
-                return Err("Window handle and process ID must be nonzero".into());
-            }
+            let (hwnd, pid) = window_target(hwnd, pid)?;
             input::run(hwnd, pid)?;
         }
         _ => {
@@ -233,6 +205,16 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
+}
+
+/// The window handle and process ID given on the command line, which must both be nonzero.
+fn window_target(hwnd: &str, pid: &str) -> Result<(usize, u32), Box<dyn Error>> {
+    let hwnd = hwnd.parse::<usize>()?;
+    let pid = pid.parse::<u32>()?;
+    if hwnd == 0 || pid == 0 {
+        return Err("Window handle and process ID must be nonzero".into());
+    }
+    Ok((hwnd, pid))
 }
 
 fn main() -> ExitCode {
