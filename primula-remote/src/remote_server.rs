@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{MethodRouter, get, post},
 };
 use hyper::server::conn::http1;
 use hyper_util::{
@@ -17,7 +17,7 @@ use hyper_util::{
     service::TowerToHyperService,
 };
 use rusqlite::Connection;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     error::Error,
     fs::File,
@@ -489,220 +489,16 @@ async fn client_request(state: AppState, headers: HeaderMap, action: ClientActio
     }
 }
 
-async fn client_games(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<GamesRequest>,
-) -> Response {
-    client_request(
-        state,
-        headers,
-        ClientAction::Games {
-            offset: request.offset,
+/// A POST route that forwards its request body to Primula as the client action it maps to.
+fn client_route<R>(action: fn(R) -> ClientAction) -> MethodRouter<AppState>
+where
+    R: DeserializeOwned + Send + 'static,
+{
+    post(
+        move |State(state): State<AppState>, headers: HeaderMap, Json(request): Json<R>| async move {
+            client_request(state, headers, action(request)).await
         },
     )
-    .await
-}
-
-async fn client_game_status(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(_request): Json<EmptyRequest>,
-) -> Response {
-    client_request(state, headers, ClientAction::GameStatus {}).await
-}
-
-async fn client_launch(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<GameRequest>,
-) -> Response {
-    client_request(
-        state,
-        headers,
-        ClientAction::Launch {
-            game_id: request.game_id,
-        },
-    )
-    .await
-}
-
-async fn client_terminate_registered_game(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<GameRequest>,
-) -> Response {
-    client_request(
-        state,
-        headers,
-        ClientAction::TerminateGame {
-            game_id: request.game_id,
-        },
-    )
-    .await
-}
-
-async fn client_thumbnail(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<GameRequest>,
-) -> Response {
-    client_request(
-        state,
-        headers,
-        ClientAction::Thumbnail {
-            game_id: request.game_id,
-        },
-    )
-    .await
-}
-
-async fn client_start_stream(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<GameRequest>,
-) -> Response {
-    client_request(
-        state,
-        headers,
-        ClientAction::StartStream {
-            game_id: request.game_id,
-        },
-    )
-    .await
-}
-
-async fn client_prepare_stream(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<PrepareStreamRequest>,
-) -> Response {
-    client_request(
-        state,
-        headers,
-        ClientAction::PrepareStream {
-            game_id: request.game_id,
-            confirmation: request.confirmation,
-        },
-    )
-    .await
-}
-
-async fn client_stop_stream(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(_request): Json<EmptyRequest>,
-) -> Response {
-    client_request(state, headers, ClientAction::StopStream {}).await
-}
-
-async fn client_current_game(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(_request): Json<EmptyRequest>,
-) -> Response {
-    client_request(state, headers, ClientAction::CurrentGame {}).await
-}
-
-async fn client_prepare_game_exit(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(_request): Json<EmptyRequest>,
-) -> Response {
-    client_request(state, headers, ClientAction::PrepareTerminate {}).await
-}
-
-async fn client_close_game(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<ExitGameRequest>,
-) -> Response {
-    client_request(
-        state,
-        headers,
-        ClientAction::CloseGame {
-            target_id: request.target_id,
-        },
-    )
-    .await
-}
-
-async fn client_terminate_game(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<ExitGameRequest>,
-) -> Response {
-    client_request(
-        state,
-        headers,
-        ClientAction::Terminate {
-            target_id: request.target_id,
-        },
-    )
-    .await
-}
-
-async fn client_game_volume(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(_request): Json<EmptyRequest>,
-) -> Response {
-    client_request(state, headers, ClientAction::GameVolume {}).await
-}
-
-async fn client_set_game_volume(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<GameVolumeRequest>,
-) -> Response {
-    client_request(
-        state,
-        headers,
-        ClientAction::SetGameVolume {
-            percent: request.percent,
-            muted: request.muted,
-        },
-    )
-    .await
-}
-
-async fn client_reset_capture_volume(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(_request): Json<EmptyRequest>,
-) -> Response {
-    client_request(state, headers, ClientAction::ResetCaptureVolume {}).await
-}
-
-async fn client_set_game_isolation(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<GameIsolationRequest>,
-) -> Response {
-    client_request(
-        state,
-        headers,
-        ClientAction::SetGameIsolation {
-            enabled: request.enabled,
-        },
-    )
-    .await
-}
-
-async fn client_sandboxie_reminder(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(_request): Json<EmptyRequest>,
-) -> Response {
-    client_request(state, headers, ClientAction::SandboxieReminder {}).await
-}
-
-async fn client_continue_sandboxie_reminder(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(_request): Json<EmptyRequest>,
-) -> Response {
-    client_request(state, headers, ClientAction::ContinueSandboxieReminder {}).await
 }
 
 async fn signalling_socket(
@@ -978,32 +774,103 @@ impl AuthServer {
                 .route("/remote-icon-512.png", get(client_asset))
                 .route("/api/pair", post(pair))
                 .route("/api/session", post(session))
-                .route("/api/games", post(client_games))
-                .route("/api/games/status", post(client_game_status))
-                .route("/api/games/thumbnail", post(client_thumbnail))
-                .route("/api/games/launch", post(client_launch))
+                .route(
+                    "/api/games",
+                    client_route(|request: GamesRequest| ClientAction::Games {
+                        offset: request.offset,
+                    }),
+                )
+                .route(
+                    "/api/games/status",
+                    client_route(|_: EmptyRequest| ClientAction::GameStatus {}),
+                )
+                .route(
+                    "/api/games/thumbnail",
+                    client_route(|request: GameRequest| ClientAction::Thumbnail {
+                        game_id: request.game_id,
+                    }),
+                )
+                .route(
+                    "/api/games/launch",
+                    client_route(|request: GameRequest| ClientAction::Launch {
+                        game_id: request.game_id,
+                    }),
+                )
                 .route(
                     "/api/games/terminate",
-                    post(client_terminate_registered_game),
+                    client_route(|request: GameRequest| ClientAction::TerminateGame {
+                        game_id: request.game_id,
+                    }),
                 )
-                .route("/api/stream/prepare", post(client_prepare_stream))
-                .route("/api/stream/start", post(client_start_stream))
-                .route("/api/stream/stop", post(client_stop_stream))
-                .route("/api/game/current", post(client_current_game))
-                .route("/api/game/exit/prepare", post(client_prepare_game_exit))
-                .route("/api/game/exit/close", post(client_close_game))
-                .route("/api/game/exit/terminate", post(client_terminate_game))
-                .route("/api/game/volume", post(client_game_volume))
-                .route("/api/game/volume/set", post(client_set_game_volume))
+                .route(
+                    "/api/stream/prepare",
+                    client_route(
+                        |request: PrepareStreamRequest| ClientAction::PrepareStream {
+                            game_id: request.game_id,
+                            confirmation: request.confirmation,
+                        },
+                    ),
+                )
+                .route(
+                    "/api/stream/start",
+                    client_route(|request: GameRequest| ClientAction::StartStream {
+                        game_id: request.game_id,
+                    }),
+                )
+                .route(
+                    "/api/stream/stop",
+                    client_route(|_: EmptyRequest| ClientAction::StopStream {}),
+                )
+                .route(
+                    "/api/game/current",
+                    client_route(|_: EmptyRequest| ClientAction::CurrentGame {}),
+                )
+                .route(
+                    "/api/game/exit/prepare",
+                    client_route(|_: EmptyRequest| ClientAction::PrepareTerminate {}),
+                )
+                .route(
+                    "/api/game/exit/close",
+                    client_route(|request: ExitGameRequest| ClientAction::CloseGame {
+                        target_id: request.target_id,
+                    }),
+                )
+                .route(
+                    "/api/game/exit/terminate",
+                    client_route(|request: ExitGameRequest| ClientAction::Terminate {
+                        target_id: request.target_id,
+                    }),
+                )
+                .route(
+                    "/api/game/volume",
+                    client_route(|_: EmptyRequest| ClientAction::GameVolume {}),
+                )
+                .route(
+                    "/api/game/volume/set",
+                    client_route(|request: GameVolumeRequest| ClientAction::SetGameVolume {
+                        percent: request.percent,
+                        muted: request.muted,
+                    }),
+                )
                 .route(
                     "/api/game/volume/capture/reset",
-                    post(client_reset_capture_volume),
+                    client_route(|_: EmptyRequest| ClientAction::ResetCaptureVolume {}),
                 )
-                .route("/api/game/isolation/set", post(client_set_game_isolation))
-                .route("/api/sandboxie/reminder", post(client_sandboxie_reminder))
+                .route(
+                    "/api/game/isolation/set",
+                    client_route(
+                        |request: GameIsolationRequest| ClientAction::SetGameIsolation {
+                            enabled: request.enabled,
+                        },
+                    ),
+                )
+                .route(
+                    "/api/sandboxie/reminder",
+                    client_route(|_: EmptyRequest| ClientAction::SandboxieReminder {}),
+                )
                 .route(
                     "/api/sandboxie/reminder/continue",
-                    post(client_continue_sandboxie_reminder),
+                    client_route(|_: EmptyRequest| ClientAction::ContinueSandboxieReminder {}),
                 )
                 .route("/ws", get(signalling_socket))
                 .layer(DefaultBodyLimit::max(2048))
