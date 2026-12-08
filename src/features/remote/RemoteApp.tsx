@@ -9,13 +9,7 @@ import {
   type PointerEvent,
 } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  connectRemote,
-  type RemoteConnection,
-  type RemoteDialog,
-  type RemoteEditKey,
-  type RemoteInput,
-} from "./remoteConnection";
+import { connectRemote, type RemoteConnection, type RemoteDialog, type RemoteInput } from "./remoteConnection";
 import { RemoteInputController, type PointerInput } from "./remoteInput";
 import {
   HostVolumePanel,
@@ -28,6 +22,7 @@ import { RemoteGames } from "./RemoteGames";
 import { StreamStats } from "./StreamStats";
 import { useDeviceSettings, type AutoDisplay } from "./deviceSettings";
 import { RemoteSettingsPanel } from "./RemoteSettingsPanel";
+import { AudioPromptDialog, MenuBarPanel, StreamHints, TextInputPanel } from "./StreamPanels";
 import { blackBarPosition, videoPosition } from "./videoGeometry";
 import {
   appleMobileHomeScreenApp,
@@ -39,17 +34,12 @@ import {
 } from "./browserSupport";
 import { useKeyboardFrame } from "./useKeyboardFrame";
 import { GameExitDialog, useGameExit } from "./GameExit";
-import { useModalDialog } from "./useModalDialog";
 import { useWakeLock } from "./useWakeLock";
 import { endNoticeKey, parseStreamGame, post, sessionStatus, streamAvailable, type StreamGame } from "./sessionApi";
 import {
   Activity,
   AppWindow,
-  ArrowDown,
   ArrowLeft,
-  ArrowRight,
-  ArrowUp,
-  Delete,
   Fullscreen,
   Hand,
   Keyboard,
@@ -69,19 +59,10 @@ import {
   Volume2,
   VolumeX,
   X,
-  type LucideIcon,
 } from "lucide-react";
 
 type Registration = "checking" | "pair" | "ready" | "error";
 type DisplayMode = "normal" | "expanded" | "fullscreen";
-const editKeys: { key: RemoteEditKey; Icon: LucideIcon | null }[] = [
-  { key: "backspace", Icon: Delete },
-  { key: "delete", Icon: null },
-  { key: "left", Icon: ArrowLeft },
-  { key: "up", Icon: ArrowUp },
-  { key: "down", Icon: ArrowDown },
-  { key: "right", Icon: ArrowRight },
-];
 const THREE_FINGER_HOLD_MS = 500;
 
 export function RemoteApp() {
@@ -157,8 +138,6 @@ export function RemoteApp() {
   const dialogImage = useRef<HTMLImageElement>(null);
   const dialogView = useRef<number | null>(0);
   const dialogState = useRef<RemoteDialog | null>(null);
-  const audioDialog = useRef<HTMLDialogElement>(null);
-  const textInputField = useRef<HTMLInputElement>(null);
   const stopPending = useRef(false);
   const connection = useRef<RemoteConnection | null>(null);
   const stream = useRef<MediaStream | null>(null);
@@ -384,12 +363,6 @@ export function RemoteApp() {
     }
   }, [dialog]);
 
-  useModalDialog(audioDialog, audioPrompt);
-
-  useLayoutEffect(() => {
-    if (textInputOpen) textInputField.current?.focus();
-  }, [textInputOpen]);
-
   useEffect(() => {
     if (!inputReady || screen !== "stream") setTextInputOpen(false);
   }, [inputReady, screen]);
@@ -454,16 +427,6 @@ export function RemoteApp() {
       cancelled = true;
     };
   }, [connected]);
-
-  // Keeps the iOS software keyboard open while editing keys or Send are pressed.
-  const keepTextFocus = (event: { preventDefault: () => void }) => event.preventDefault();
-
-  const submitTextInput = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const text = textInput.replace(/\p{Cc}/gu, "");
-    if (!text || !sendInput.current({ action: "text", text })) return;
-    setTextInput("");
-  };
 
   useEffect(() => {
     const element = video.current;
@@ -1612,43 +1575,13 @@ export function RemoteApp() {
                 <HostVolumePanel request={remoteActionRequest} onClose={() => setHostVolumeOpen(false)} />
               )}
               {menuBarOpen && menuBar && inputReady && (
-                <section
-                  className="remote-text-panel remote-volume-panel"
-                  aria-label={t("remote.menuBar.title")}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") {
-                      event.stopPropagation();
-                      setMenuBarOpen(false);
-                    }
+                <MenuBarPanel
+                  items={menuBar}
+                  onOpen={(index) => {
+                    if (sendInput.current({ action: "openmenu", index })) setMenuBarOpen(false);
                   }}
-                >
-                  <div className="remote-volume-header">
-                    <h2>{t("remote.menuBar.title")}</h2>
-                    <button
-                      type="button"
-                      className="remote-icon-button"
-                      aria-label={t("remote.menuBar.close")}
-                      title={t("remote.menuBar.close")}
-                      onClick={() => setMenuBarOpen(false)}
-                    >
-                      <X aria-hidden="true" />
-                    </button>
-                  </div>
-                  <div className="remote-menu-bar-items">
-                    {menuBar.map((item, index) => (
-                      <button
-                        key={index}
-                        type="button"
-                        disabled={!item.enabled}
-                        onClick={() => {
-                          if (sendInput.current({ action: "openmenu", index })) setMenuBarOpen(false);
-                        }}
-                      >
-                        {item.label || t("remote.menuBar.unnamed", { number: index + 1 })}
-                      </button>
-                    ))}
-                  </div>
-                </section>
+                  onClose={() => setMenuBarOpen(false)}
+                />
               )}
               {captureNotice && !hostVolumeOpen && (
                 <section
@@ -1659,34 +1592,13 @@ export function RemoteApp() {
                 </section>
               )}
               {available && (
-                <details className="remote-stream-hints">
-                  <summary>{t("remote.controlsHelp")}</summary>
-                  {!inputReady && (
-                    <p className="remote-stream-hints-note">
-                      {t(controlChannel ? "remote.noControlHint" : "remote.inputUnavailable")}
-                    </p>
-                  )}
-                  <h3>{t("remote.controlsGuide.inputTitle")}</h3>
-                  <ul>
-                    <li>{t("remote.controlsGuide.tap")}</li>
-                    <li>{t("remote.controlsGuide.hold")}</li>
-                    <li>{t("remote.controlsGuide.swipe")}</li>
-                    <li>{t("remote.controlsGuide.twoFingers")}</li>
-                  </ul>
-                  <h3>{t("remote.controlsGuide.textTitle")}</h3>
-                  <ul>
-                    <li>{t("remote.controlsGuide.textUsage")}</li>
-                    <li>{t("remote.controlsGuide.textPurpose")}</li>
-                  </ul>
-                  <h3>{t("remote.controlsGuide.displayTitle")}</h3>
-                  <ul>
-                    {threeFingerDisplay !== "none" && <li>{t("remote.controlsGuide.displayEnter")}</li>}
-                    {middleHoldDisplay !== "none" && <li>{t("remote.controlsGuide.displayEnterMiddle")}</li>}
-                    <li>{t("remote.controlsGuide.displayExit")}</li>
-                    <li>{t("remote.controlsGuide.displayCaution")}</li>
-                    {appleMobile && <li>{t("remote.controlsGuide.fullscreenUnsupported")}</li>}
-                  </ul>
-                </details>
+                <StreamHints
+                  inputReady={inputReady}
+                  controlChannel={controlChannel}
+                  threeFingerDisplay={threeFingerDisplay}
+                  middleHoldDisplay={middleHoldDisplay}
+                  appleMobile={appleMobile}
+                />
               )}
               {gameExit.target && (
                 <GameExitDialog
@@ -1822,99 +1734,24 @@ export function RemoteApp() {
             )}
           </div>
           {textInputOpen && (
-            <form
-              className="remote-text-panel"
-              aria-label={t("remote.textInputTitle")}
-              onSubmit={submitTextInput}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.stopPropagation();
-                  setTextInputOpen(false);
-                }
-              }}
-            >
-              <div className="remote-edit-keys" role="group" aria-label={t("remote.editKeys")}>
-                {editKeys.map(({ key, Icon }) => (
-                  <button
-                    key={key}
-                    type="button"
-                    aria-label={t(`remote.editKeyNames.${key}`)}
-                    title={t(`remote.editKeyNames.${key}`)}
-                    onPointerDown={keepTextFocus}
-                    onMouseDown={keepTextFocus}
-                    onClick={() => sendInput.current({ action: "key", key })}
-                  >
-                    {Icon ? <Icon aria-hidden="true" /> : <span aria-hidden="true">Del</span>}
-                  </button>
-                ))}
-              </div>
-              <div className="remote-text-row">
-                <input
-                  ref={textInputField}
-                  type="text"
-                  value={textInput}
-                  maxLength={200}
-                  enterKeyHint="send"
-                  aria-label={t("remote.textInputTitle")}
-                  autoComplete="off"
-                  onChange={(event) => setTextInput(event.target.value)}
-                />
-                <button
-                  type="submit"
-                  className="remote-confirm-primary"
-                  disabled={!textInput.replace(/\p{Cc}/gu, "")}
-                  onPointerDown={keepTextFocus}
-                  onMouseDown={keepTextFocus}
-                >
-                  {t("remote.sendText")}
-                </button>
-                <button
-                  type="button"
-                  className="remote-icon-button"
-                  aria-label={t("remote.closeTextInput")}
-                  title={t("remote.closeTextInput")}
-                  onClick={() => setTextInputOpen(false)}
-                >
-                  <X aria-hidden="true" />
-                </button>
-              </div>
-            </form>
+            <TextInputPanel
+              text={textInput}
+              onTextChange={setTextInput}
+              onSend={(input) => sendInput.current(input)}
+              onClose={() => setTextInputOpen(false)}
+            />
           )}
           {audioPrompt && (
-            <dialog
-              ref={audioDialog}
-              className="remote-confirm"
-              aria-labelledby="remote-audio-prompt-title"
-              aria-describedby="remote-audio-prompt-description"
-              onCancel={(event) => {
-                event.preventDefault();
+            <AudioPromptDialog
+              onContinueMuted={() => {
                 mutedByUser.current = true;
                 setAudioPrompt(false);
               }}
-            >
-              <h2 id="remote-audio-prompt-title">{t("remote.audioPrompt")}</h2>
-              <p id="remote-audio-prompt-description">{t("remote.audioPromptHint")}</p>
-              <div className="controls">
-                <button
-                  onClick={() => {
-                    mutedByUser.current = true;
-                    setAudioPrompt(false);
-                  }}
-                >
-                  {t("remote.continueMuted")}
-                </button>
-                <button
-                  data-autofocus
-                  className="remote-confirm-primary"
-                  onClick={() => {
-                    setAudioPrompt(false);
-                    play(true);
-                  }}
-                >
-                  {t("remote.enableAudio")}
-                </button>
-              </div>
-            </dialog>
+              onEnable={() => {
+                setAudioPrompt(false);
+                play(true);
+              }}
+            />
           )}
         </div>
       )}
