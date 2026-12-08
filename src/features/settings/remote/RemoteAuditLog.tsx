@@ -25,6 +25,7 @@ const kinds = new Set([
   "revoked",
   "connected",
   "invalid_credential",
+  "outside_tailnet",
   "stream_connected",
   "stream_ended",
   "operation",

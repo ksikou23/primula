@@ -356,6 +356,7 @@
         "revoked": "Removed a device",
         "connected": "Connected",
         "invalid_credential": "Connection with an invalid credential",
+        "outside_tailnet": "Rejected a connection from outside the tailnet",
         "stream_connected": "Connected to the stream",
         "stream_ended": "Stream ended",
         "operation": "Action"

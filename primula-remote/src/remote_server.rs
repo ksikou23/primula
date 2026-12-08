@@ -2,7 +2,7 @@ use crate::audit::{self, AuditLog, Event, RecentDevices, Severity};
 use crate::client_requests::{ClientAction, ClientRequests};
 use crate::pairing::{Device, PIN_LIFETIME, Pairing, PairingRejected};
 use crate::signalling_proxy::{self, Upstream, UpstreamRegistry};
-use crate::tailscale::TailscaleOrigin;
+use crate::tailscale::{self, TailscaleOrigin};
 use crate::webrtc::StreamQuality;
 use axum::{
     Json, Router,
@@ -248,7 +248,17 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
                 | "/remote-icon-192.png"
                 | "/remote-icon-512.png"
         );
-    let mut response = if state
+    let mut response = if outside_tailnet(request.headers()) {
+        record_request(
+            &state,
+            request.headers(),
+            Severity::Warning,
+            "outside_tailnet",
+            None,
+            None,
+        );
+        (StatusCode::FORBIDDEN, "Outside the tailnet").into_response()
+    } else if state
         .origin
         .accepts_headers(request.headers(), !static_request)
     {
@@ -426,13 +436,22 @@ async fn pair(
 /// listens on another address, devices could connect directly and set this header themselves:
 /// record the connection's actual peer address instead.
 fn forwarded_source(headers: &HeaderMap) -> Option<String> {
+    forwarded_address(headers).map(|address| address.to_string())
+}
+
+fn forwarded_address(headers: &HeaderMap) -> Option<std::net::IpAddr> {
     // Serve appends the address it saw, so the last entry is the one a device cannot forge.
     let value = headers.get_all("x-forwarded-for").iter().next_back()?;
-    let address = value.to_str().ok()?.rsplit(',').next()?.trim();
-    address
-        .parse::<std::net::IpAddr>()
-        .ok()
-        .map(|address| address.to_string())
+    value.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
+}
+
+/// Whether a request reached Tailscale Serve from outside the tailnet: through Tailscale Funnel,
+/// which marks the requests it forwards, or from an address Tailscale does not assign. Funnel
+/// would otherwise expose the server to the internet if it were turned on for its port by mistake.
+fn outside_tailnet(headers: &HeaderMap) -> bool {
+    headers.contains_key("tailscale-funnel-request")
+        || (headers.contains_key("x-forwarded-for")
+            && !forwarded_address(headers).is_some_and(tailscale::is_tailnet_address))
 }
 
 /// Records an event for a request, as a warning when it did not pass through Tailscale Serve.

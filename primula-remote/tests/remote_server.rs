@@ -270,6 +270,77 @@ fn client_assets_allow_navigation_without_origin_but_not_untrusted_requests() {
     server.stop(&[]);
 }
 
+#[test]
+fn requests_from_outside_the_tailnet_are_rejected_and_recorded() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("devices.sqlite3");
+    let mut server = TestServer::start(&path);
+    let begin = server.parent(json!({ "action": "begin" }));
+    let pin = begin["data"]["pin"].as_str().unwrap().to_owned();
+    let body = json!({ "pin": pin, "name": "Phone" }).to_string();
+    let funnel = || {
+        let mut headers = trusted_headers();
+        headers.push(("Tailscale-Funnel-Request", "?1"));
+        headers
+    };
+    let forwarded = |address| {
+        let mut headers = trusted_headers();
+        headers.retain(|(name, _)| *name != "X-Forwarded-For");
+        headers.push(("X-Forwarded-For", address));
+        headers
+    };
+    for headers in [
+        funnel(),
+        forwarded("192.0.2.1"),
+        forwarded("100.64.0.5, 192.0.2.1"),
+        forwarded("not-an-address"),
+    ] {
+        assert_eq!(
+            request(server.port, "/api/pair", &headers, &body).status,
+            403
+        );
+    }
+    // The rejected attempts did not count against the PIN.
+    let paired = request(server.port, "/api/pair", &trusted_headers(), &body);
+    assert_eq!(paired.status, 200);
+    let cookie = paired
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let mut headers = forwarded("192.0.2.1");
+    headers.push(("Cookie", &cookie));
+    assert_eq!(
+        request(server.port, "/api/session", &headers, "{}").status,
+        403
+    );
+    for address in ["100.127.0.1", "fd7a:115c:a1e0::1"] {
+        let mut headers = forwarded(address);
+        headers.push(("Cookie", &cookie));
+        assert_eq!(
+            request(server.port, "/api/session", &headers, "{}").status,
+            200
+        );
+    }
+    server.stop(&[&pin, cookie.split_once('=').unwrap().1]);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let mut query = db
+        .prepare(
+            "SELECT severity, source FROM device_events WHERE kind = 'outside_tailnet' ORDER BY id",
+        )
+        .unwrap();
+    let events: Vec<(String, String)> = query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(!events.is_empty());
+    assert!(events.iter().all(|(severity, _)| severity == "warning"));
+    assert!(events.iter().any(|(_, source)| source == "192.0.2.1"));
+}
+
 fn trusted_headers() -> Vec<(&'static str, &'static str)> {
     vec![
         ("Host", HOST),

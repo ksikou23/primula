@@ -1,6 +1,19 @@
 use axum::http::{HeaderMap, header, uri::Authority};
-use std::error::Error;
+use std::{error::Error, net::IpAddr};
 use url::Url;
+
+/// Whether an address is one Tailscale assigns to devices in a tailnet.
+pub(crate) fn is_tailnet_address(address: IpAddr) -> bool {
+    match address {
+        // 100.64.0.0/10
+        IpAddr::V4(address) => {
+            let [first, second, ..] = address.octets();
+            first == 100 && second & 0xc0 == 64
+        }
+        // fd7a:115c:a1e0::/48
+        IpAddr::V6(address) => address.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
+}
 
 /// The HTTPS origin that Tailscale Serve exposes for the loopback remote server.
 pub(crate) struct TailscaleOrigin {
@@ -77,6 +90,28 @@ impl TailscaleOrigin {
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn tailnet_addresses_are_only_tailscale_ranges() {
+        for address in [
+            "100.64.0.1",
+            "100.127.255.254",
+            "fd7a:115c:a1e0::1",
+            "fd7a:115c:a1e0:ffff::1",
+        ] {
+            assert!(is_tailnet_address(address.parse().unwrap()), "{address}");
+        }
+        for address in [
+            "100.63.255.255",
+            "100.128.0.1",
+            "192.0.2.1",
+            "127.0.0.1",
+            "fd7a:115c:a1e1::1",
+            "2001:db8::1",
+        ] {
+            assert!(!is_tailnet_address(address.parse().unwrap()), "{address}");
+        }
+    }
 
     #[test]
     fn origin_must_be_https_and_have_no_extra_components() {
