@@ -35,9 +35,25 @@ export async function streamAvailable(response: Response): Promise<boolean> {
   return result.streamAvailable;
 }
 
+export type StreamEndReason = "window_closed" | "stopped" | "switched" | "failed";
+
+/** The notice telling why a stream ended, or null when it failed or the reason is unknown. */
+export function endNoticeKey(reason: StreamEndReason | null): string | null {
+  switch (reason) {
+    case "window_closed":
+      return "remote.windowClosed";
+    case "switched":
+      return "remote.streamSwitched";
+    case "stopped":
+      return "remote.streamStopped";
+    default:
+      return null;
+  }
+}
+
 export async function sessionStatus(response: Response): Promise<{
   available: boolean;
-  endReason: "window_closed" | "stopped" | "switched" | "failed" | null;
+  endReason: StreamEndReason | null;
   switchedStreamIds: string[];
 }> {
   const result: unknown = await response.json();

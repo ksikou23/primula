@@ -48,7 +48,7 @@ import {
   type WebKitPresentationVideo,
 } from "./browserSupport";
 import { useModalDialog } from "./useModalDialog";
-import { parseStreamGame, post, sessionStatus, streamAvailable, type StreamGame } from "./sessionApi";
+import { endNoticeKey, parseStreamGame, post, sessionStatus, streamAvailable, type StreamGame } from "./sessionApi";
 import {
   Activity,
   AppWindow,
@@ -659,16 +659,9 @@ export function RemoteApp() {
         setAvailable(status.available);
       } else if (!status.available) {
         if (!wasAvailable) return;
-        if (status.endReason === "window_closed" || status.endReason === "stopped" || status.endReason === "switched") {
-          setEndNotice(
-            t(
-              status.endReason === "window_closed"
-                ? "remote.windowClosed"
-                : status.endReason === "switched"
-                  ? "remote.streamSwitched"
-                  : "remote.streamStopped",
-            ),
-          );
+        const notice = endNoticeKey(status.endReason);
+        if (notice) {
+          setEndNotice(t(notice));
           setScreen("library");
         } else {
           setConnectionError(t("remote.streamFailed"));
@@ -749,33 +742,14 @@ export function RemoteApp() {
         const { available: canStream, endReason } = await sessionStatus(response);
         if (controller.signal.aborted) return;
         if (revision === streamRevision.current) {
-          if (
-            !canStream &&
-            availableRef.current &&
-            (endReason === "window_closed" || endReason === "stopped" || endReason === "switched")
-          ) {
-            setEndNotice(
-              t(
-                endReason === "window_closed"
-                  ? "remote.windowClosed"
-                  : endReason === "switched"
-                    ? "remote.streamSwitched"
-                    : "remote.streamStopped",
-              ),
-            );
+          const notice = endNoticeKey(endReason);
+          if (!canStream && availableRef.current && notice) {
+            setEndNotice(t(notice));
             setConnectionError("");
             setScreen("library");
           }
           if (!canStream && connection.current) disconnect();
-          if (
-            !canStream &&
-            availableRef.current &&
-            endReason !== "window_closed" &&
-            endReason !== "stopped" &&
-            endReason !== "switched"
-          ) {
-            setConnectionError(t("remote.streamFailed"));
-          }
+          if (!canStream && availableRef.current && !notice) setConnectionError(t("remote.streamFailed"));
           setAvailable(canStream);
         }
         setSessionError("");
@@ -1114,22 +1088,11 @@ export function RemoteApp() {
             return;
           }
           if (!status.available) {
-            if (
-              status.endReason === "window_closed" ||
-              status.endReason === "stopped" ||
-              status.endReason === "switched"
-            ) {
+            const notice = endNoticeKey(status.endReason);
+            if (notice) {
               disconnect();
               setAvailable(false);
-              setEndNotice(
-                t(
-                  status.endReason === "window_closed"
-                    ? "remote.windowClosed"
-                    : status.endReason === "switched"
-                      ? "remote.streamSwitched"
-                      : "remote.streamStopped",
-                ),
-              );
+              setEndNotice(t(notice));
               setScreen("library");
               return;
             }
