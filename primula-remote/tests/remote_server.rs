@@ -559,10 +559,17 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
         );
     }
 
-    let waiting = send("/api/stream/start", r#"{"gameId":"registered-id"}"#);
+    let waiting = send(
+        "/api/stream/start",
+        r#"{"gameId":"registered-id","quality":"saver"}"#,
+    );
     let mut line = String::new();
     server.output.read_line(&mut line).unwrap();
     let event: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(
+        event["request"],
+        json!({"action":"start_stream","game_id":"registered-id","quality":"saver"})
+    );
     assert_eq!(
         server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"],
         true
@@ -640,7 +647,7 @@ fn pairing_server_works_without_a_game_and_keeps_registered_devices() {
     );
     assert_eq!(
         server.parent(json!({ "action": "stream_status" }))["data"],
-        json!({ "active": false, "error": null })
+        json!({ "active": false, "error": null, "quality": null })
     );
     assert_eq!(
         server.parent(json!({ "action": "start_stream", "hwnd": 0, "pid": 0 }))["ok"],
@@ -1027,7 +1034,7 @@ fn managed_stream_restarts_without_restarting_authenticated_server() {
         );
         assert_eq!(
             server.parent(json!({ "action": "stream_status" }))["data"],
-            json!({ "active": true, "error": null })
+            json!({ "active": true, "error": null, "quality": "standard" })
         );
         assert_eq!(
             server.parent(json!({ "action": "start_synthetic" }))["ok"],
@@ -1067,7 +1074,7 @@ fn managed_stream_restarts_without_restarting_authenticated_server() {
         drop(pipeline);
         assert_eq!(
             server.parent(json!({ "action": "stream_status" }))["data"],
-            json!({ "active": false, "error": null }),
+            json!({ "active": false, "error": null, "quality": null }),
             "iteration {iteration}"
         );
         assert_eq!(

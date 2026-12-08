@@ -6,6 +6,8 @@ export type AutoDisplay = "none" | "expanded" | "fullscreen";
 export type BlackBarTarget = "center" | "nearest";
 // A black-bar point saved for one game, with the title it had when saved so the list can name it.
 export type BlackBarPoint = Position & { title: string | null };
+// The limits of a stream this browser starts; the saver keeps data use down on metered connections.
+export type StreamQuality = "standard" | "saver";
 export type RemoteSettings = {
   blackBarClick: boolean;
   blackBarTarget: BlackBarTarget;
@@ -17,12 +19,14 @@ export type RemoteSettings = {
   autoDisplay: AutoDisplay;
   threeFingerDisplay: AutoDisplay;
   middleHoldDisplay: AutoDisplay;
+  streamQuality: StreamQuality;
 };
 export type DisplaySettingKey = "autoDisplay" | "threeFingerDisplay" | "middleHoldDisplay";
 
 const SETTINGS_STORAGE_KEY = "primula.remote.settings";
 export const AUTO_DISPLAYS: readonly AutoDisplay[] = ["none", "expanded", "fullscreen"];
 export const BLACK_BAR_TARGETS: readonly BlackBarTarget[] = ["center", "nearest"];
+export const STREAM_QUALITIES: readonly StreamQuality[] = ["standard", "saver"];
 export const DEFAULT_SETTINGS: RemoteSettings = {
   blackBarClick: true,
   blackBarTarget: "center",
@@ -34,6 +38,7 @@ export const DEFAULT_SETTINGS: RemoteSettings = {
   autoDisplay: "none",
   threeFingerDisplay: "none",
   middleHoldDisplay: "none",
+  streamQuality: "standard",
 };
 export const DISPLAY_SETTINGS: readonly DisplaySettingKey[] = [
   "autoDisplay",
@@ -65,8 +70,9 @@ function loadSettings(): RemoteSettings {
     const value: unknown = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) ?? "null");
     if (value && typeof value === "object") {
       const stored = value as Record<string, unknown>;
-      const flag = (key: Exclude<keyof RemoteSettings, DisplaySettingKey | "blackBarTarget" | "blackBarPoints">) =>
-        typeof stored[key] === "boolean" ? stored[key] : DEFAULT_SETTINGS[key];
+      const flag = (
+        key: Exclude<keyof RemoteSettings, DisplaySettingKey | "blackBarTarget" | "blackBarPoints" | "streamQuality">,
+      ) => (typeof stored[key] === "boolean" ? stored[key] : DEFAULT_SETTINGS[key]);
       const display = (key: DisplaySettingKey) =>
         AUTO_DISPLAYS.includes(stored[key] as AutoDisplay) ? (stored[key] as AutoDisplay) : DEFAULT_SETTINGS[key];
       return {
@@ -82,6 +88,9 @@ function loadSettings(): RemoteSettings {
         autoDisplay: display("autoDisplay"),
         threeFingerDisplay: display("threeFingerDisplay"),
         middleHoldDisplay: display("middleHoldDisplay"),
+        streamQuality: STREAM_QUALITIES.includes(stored.streamQuality as StreamQuality)
+          ? (stored.streamQuality as StreamQuality)
+          : DEFAULT_SETTINGS.streamQuality,
       };
     }
   } catch (reason) {

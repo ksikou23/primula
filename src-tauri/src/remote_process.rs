@@ -79,6 +79,16 @@ struct ClaimedClient {
 struct StreamStatus {
     active: bool,
     error: Option<String>,
+    #[serde(default)]
+    quality: Option<StreamQuality>,
+}
+
+/// The stream quality a remote device asks for. The remote service applies its limits.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum StreamQuality {
+    Standard,
+    Saver,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +138,7 @@ enum ClientAction {
     },
     StartStream {
         game_id: String,
+        quality: StreamQuality,
     },
     StopStream {},
     CurrentGame {},
@@ -1054,8 +1065,12 @@ impl RemoteSupervisor {
         Ok(true)
     }
 
-    /// Returns the registered game being streamed, or `None` when no stream is active or it has no game.
-    fn client_stream_game(&self, instance: uuid::Uuid) -> Result<Option<String>, String> {
+    /// Returns the registered game being streamed with the stream's quality, or `None` when no
+    /// stream is active or it has no game.
+    fn client_stream_game(
+        &self,
+        instance: uuid::Uuid,
+    ) -> Result<Option<(String, Option<StreamQuality>)>, String> {
         let mut process = self.lock_instance(instance)?;
         let status = Self::stream_status(&mut process)?;
         if !status.active {
@@ -1064,7 +1079,8 @@ impl RemoteSupervisor {
         Ok(process
             .as_ref()
             .and_then(|child| child.session.as_ref())
-            .and_then(|session| session.game_id.clone()))
+            .and_then(|session| session.game_id.clone())
+            .map(|game_id| (game_id, status.quality)))
     }
 
     fn prepare_client_stream(
@@ -1301,7 +1317,7 @@ fn run_client_action(
             }
             supervisor.prepare_client_stream(instance, &game_id, device_id, confirmation.as_deref())
         }
-        ClientAction::StartStream { game_id } => {
+        ClientAction::StartStream { game_id, quality } => {
             uuid::Uuid::parse_str(&game_id).map_err(|_| "not_found")?;
             if supervisor.client_stream_already_running(instance, &game_id)? {
                 return Ok(serde_json::json!({}));
@@ -1315,8 +1331,13 @@ fn run_client_action(
                 }
             })?;
             supervisor.start_stream(
-                serde_json::json!({ "action": "start_stream", "hwnd": hwnd, "pid": pid, "owner_device_id": device_id }),
-                &game_id, (hwnd, pid, crate::games::focus_remote_window), Some(instance),
+                serde_json::json!({
+                    "action": "start_stream", "hwnd": hwnd, "pid": pid,
+                    "owner_device_id": device_id, "quality": quality,
+                }),
+                &game_id,
+                (hwnd, pid, crate::games::focus_remote_window),
+                Some(instance),
             )?;
             Ok(serde_json::json!({}))
         }
@@ -1325,15 +1346,15 @@ fn run_client_action(
             Ok(serde_json::json!({}))
         }
         ClientAction::CurrentGame {} => {
-            let Some(game_id) = supervisor.client_stream_game(instance)? else {
-                return Ok(serde_json::json!({ "gameId": null, "title": null }));
+            let Some((game_id, quality)) = supervisor.client_stream_game(instance)? else {
+                return Ok(serde_json::json!({ "gameId": null, "title": null, "quality": null }));
             };
             let title = match crate::games::remote_game_title(app, &game_id) {
                 Ok(title) => title,
                 Err(error) if error == "not_found" => None,
                 Err(error) => return Err(error),
             };
-            Ok(serde_json::json!({ "gameId": game_id, "title": title }))
+            Ok(serde_json::json!({ "gameId": game_id, "title": title, "quality": quality }))
         }
         ClientAction::PrepareTerminate {} => {
             let (target_id, game_id) =
@@ -2247,6 +2268,31 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn parses_the_requested_quality_of_a_remote_stream_start() {
+        let parse = |quality: serde_json::Value| {
+            serde_json::from_value::<ClientAction>(serde_json::json!({
+                "action": "start_stream", "game_id": "game-1", "quality": quality,
+            }))
+        };
+        assert!(matches!(
+            parse(serde_json::json!("saver")),
+            Ok(ClientAction::StartStream {
+                quality: StreamQuality::Saver,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(serde_json::json!("standard")),
+            Ok(ClientAction::StartStream {
+                quality: StreamQuality::Standard,
+                ..
+            })
+        ));
+        assert!(parse(serde_json::json!("high")).is_err());
+        assert!(parse(serde_json::Value::Null).is_err());
     }
 
     #[test]

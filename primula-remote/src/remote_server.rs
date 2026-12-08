@@ -3,6 +3,7 @@ use crate::client_requests::{ClientAction, ClientRequests};
 use crate::pairing::{Device, PIN_LIFETIME, Pairing, PairingRejected};
 use crate::signalling_proxy::{self, Upstream, UpstreamRegistry};
 use crate::tailscale::TailscaleOrigin;
+use crate::webrtc::StreamQuality;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -311,6 +312,13 @@ struct GamesRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GameRequest {
     game_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StartStreamRequest {
+    game_id: String,
+    quality: StreamQuality,
 }
 
 #[derive(Deserialize)]
@@ -755,6 +763,9 @@ enum ParentCommand {
         hwnd: usize,
         pid: u32,
         owner_device_id: Option<String>,
+        /// Absent when the stream is started from the PC.
+        #[serde(default)]
+        quality: StreamQuality,
     },
     StartSynthetic {},
     StopStream {},
@@ -1024,8 +1035,9 @@ impl AuthServer {
                 )
                 .route(
                     "/api/stream/start",
-                    client_route(|request: GameRequest| ClientAction::StartStream {
+                    client_route(|request: StartStreamRequest| ClientAction::StartStream {
                         game_id: request.game_id,
+                        quality: request.quality,
                     }),
                 )
                 .route(
@@ -1215,16 +1227,17 @@ fn serve_inner(
                     hwnd,
                     pid,
                     owner_device_id,
+                    quality,
                 } => {
                     #[cfg(windows)]
                     {
                         streams
-                            .start_window(hwnd, pid, owner_device_id)
+                            .start_window(hwnd, pid, owner_device_id, quality)
                             .map(|()| serde_json::json!({}))
                     }
                     #[cfg(not(windows))]
                     {
-                        let _ = (hwnd, pid, owner_device_id);
+                        let _ = (hwnd, pid, owner_device_id, quality);
                         Err("Window streaming is only supported on Windows".to_owned())
                     }
                 }

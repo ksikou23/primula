@@ -448,6 +448,7 @@ it("opens remote settings over the stream and keeps input settings on this devic
       autoDisplay: "none",
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
+      streamQuality: "standard",
     });
     await act(async () => button(container, "remote.closeSettings").click());
     expect(settings.hidden).toBe(true);
@@ -472,6 +473,7 @@ it("resets every remote setting to its default after confirmation", async () => 
     autoDisplay: "expanded",
     threeFingerDisplay: "expanded",
     middleHoldDisplay: "expanded",
+    streamQuality: "saver",
   };
   localStorage.setItem("primula.remote.settings", JSON.stringify(saved));
   vi.stubGlobal(
@@ -507,6 +509,7 @@ it("resets every remote setting to its default after confirmation", async () => 
       autoDisplay: "none",
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
+      streamQuality: "standard",
     });
     expect(container.querySelector<HTMLInputElement>('input[name="remote-three-finger-display"]:checked')?.value).toBe(
       "none",
@@ -2033,7 +2036,7 @@ it("launches a registered game and starts and stops its stream from the browser"
     );
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/stream/start",
-      expect.objectContaining({ body: '{"gameId":"game-1"}' }),
+      expect.objectContaining({ body: '{"gameId":"game-1","quality":"standard"}' }),
     );
     const video = container.querySelector("video")!;
     expect(video.nextElementSibling).toBeNull();
@@ -2046,6 +2049,48 @@ it("launches a registered game and starts and stops its stream from the browser"
     expect(close).toHaveBeenCalledOnce();
     expect(container.querySelector(".remote-games")!.parentElement!.hidden).toBe(false);
     expect(container.querySelector("video")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("starts a stream with the quality chosen in this browser's settings", async () => {
+  const fetchMock = vi.fn(async (path: string) => {
+    if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+    if (path === "/api/session") return successResponse(false);
+    if (path === "/api/games")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          games: [{ gameId: "game-1", title: "Test game", running: true }],
+          more: false,
+          streamGameId: null,
+        }),
+      };
+    return { ok: true, status: 200, json: async () => ({}) };
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.settings").click());
+    const saver = container.querySelector<HTMLInputElement>('input[name="remote-stream-quality"][value="saver"]')!;
+    await act(async () => saver.click());
+    expect(JSON.parse(localStorage.getItem("primula.remote.settings")!).streamQuality).toBe("saver");
+    expect(container.textContent).toContain("remote.streamQualityHints.saver");
+    await act(async () => button(container, "remote.closeSettings").click());
+    await act(async () => gameCover(container).click());
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/stream/start",
+      expect.objectContaining({ body: '{"gameId":"game-1","quality":"saver"}' }),
+    );
   } finally {
     await act(async () => root.unmount());
     container.remove();

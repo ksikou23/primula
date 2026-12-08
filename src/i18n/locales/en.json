@@ -24,10 +24,21 @@
     "middleHoldDisplay": "Display opened by holding the middle mouse button",
     "resetSettings": "Reset all settings",
     "resetSettingsConfirmation": "Reset all remote settings?",
-    "resetSettingsHint": "All control and display settings saved on this device return to their defaults.",
+    "resetSettingsHint": "All control, display and quality settings saved on this device return to their defaults.",
     "resetSettingsAction": "Reset",
     "cancelResetSettings": "Cancel",
     "fullscreenNotSupported": "Fullscreen is not available in this device's browser.",
+    "streamQuality": "Stream quality",
+    "streamQualities": {
+      "standard": "Standard",
+      "saver": "Data saver"
+    },
+    "streamQualityHints": {
+      "standard": "Video uses up to 65 Mbps at 60 FPS. A fast connection can use a lot of data.",
+      "saver": "Video uses up to 3 Mbps at 30 FPS, at most about 1.4 GB per hour. Suited to mobile connections."
+    },
+    "streamQualityApplies": "Used when this device starts a stream. A change applies from the next stream. Streams started by another device keep their own quality.",
+    "streamQualityCurrent": "Current stream quality: {{quality}}",
     "connect": "Connect",
     "disconnect": "Disconnect",
     "retryPlayback": "Retry playback",

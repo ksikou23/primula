@@ -1,5 +1,6 @@
 import { useEffect, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
+import type { StreamQuality } from "./deviceSettings";
 import {
   calculateReceivedBitrates,
   type ReceivedBitrates,
@@ -9,15 +10,21 @@ import {
 
 type VideoInfo = { width: number; height: number; fps: number | null; fpsAvailable: boolean };
 
-/** The stream's resolution, presented frame rate, bitrates and remote address, measured while measuring is set. */
+/**
+ * The stream's quality, with its resolution, presented frame rate, bitrates and remote address measured while
+ * measuring is set.
+ */
 export function StreamStats({
   video,
   connection,
   measuring,
+  quality,
 }: {
   video: RefObject<HTMLVideoElement | null>;
   connection: RefObject<RemoteConnection | null>;
   measuring: boolean;
+  /** The quality the stream was started with, or null while it is unknown. */
+  quality: StreamQuality | null;
 }) {
   const { t } = useTranslation();
   const [videoInfo, setVideoInfo] = useState<VideoInfo | null>(null);
@@ -118,6 +125,10 @@ export function StreamStats({
         t("remote.videoInfoWaiting")
       ) : (
         <>
+          <div>
+            {t("remote.streamQuality")}:{" "}
+            {quality ? t(`remote.streamQualities.${quality}`) : t("remote.videoInfoWaiting")}
+          </div>
           <div>
             {t("remote.videoResolution")}:{" "}
             {videoInfo.width && videoInfo.height

@@ -1,4 +1,7 @@
-export type StreamGame = { gameId: string; title: string | null };
+import { STREAM_QUALITIES, type StreamQuality } from "./deviceSettings";
+
+// The quality is the one the stream was started with, which may differ from this browser's setting.
+export type StreamGame = { gameId: string; title: string | null; quality: StreamQuality | null };
 
 export function parseStreamGame(value: unknown): StreamGame | null {
   if (!value || typeof value !== "object" || !("gameId" in value) || !("title" in value)) {
@@ -9,7 +12,9 @@ export function parseStreamGame(value: unknown): StreamGame | null {
   if (typeof gameId !== "string" || (title !== null && typeof title !== "string")) {
     throw new Error("Invalid current game response");
   }
-  return { gameId, title };
+  const quality =
+    "quality" in value && STREAM_QUALITIES.includes(value.quality as StreamQuality) ? value.quality : null;
+  return { gameId, title, quality: quality as StreamQuality | null };
 }
 
 export async function post(path: string, body: object, signal?: AbortSignal): Promise<Response> {

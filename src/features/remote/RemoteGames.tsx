@@ -5,6 +5,7 @@ import type { GameSort, ThumbnailSource } from "../../settings";
 import { prioritizeRunningGames, sortGames } from "../games/gameSorting";
 import { thumbnailDisplay } from "../games/thumbnailDisplay";
 import { normalizeSearchText, searchIndex, type SearchTerm } from "../search/searchIndex";
+import type { StreamQuality } from "./deviceSettings";
 import { post } from "./sessionApi";
 import { useModalDialog } from "./useModalDialog";
 
@@ -270,9 +271,18 @@ type Props = {
   onStreamChanged: (available: boolean) => void;
   onStreamReady: () => void;
   onUnauthorized: () => void;
+  /** The quality of a stream this browser starts. */
+  streamQuality: StreamQuality;
 };
 
-export function RemoteGames({ visible, available, onStreamChanged, onStreamReady, onUnauthorized }: Props) {
+export function RemoteGames({
+  visible,
+  available,
+  onStreamChanged,
+  onStreamReady,
+  onUnauthorized,
+  streamQuality,
+}: Props) {
   const { t } = useTranslation();
   const [games, setGames] = useState<Game[] | null>(null);
   const [status, setStatus] = useState<GameStatus | null>(null);
@@ -723,7 +733,11 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
             launchCompleted = true;
           }
           setProgress(t("remote.startingStream"));
-          await workflowRequest("/api/stream/start", { gameId: game.gameId }, controller.signal);
+          await workflowRequest(
+            "/api/stream/start",
+            { gameId: game.gameId, quality: streamQuality },
+            controller.signal,
+          );
           break;
         } catch (reason) {
           if (!controller.signal.aborted && reason instanceof Error && reason.message === "sandboxie_reminder") {

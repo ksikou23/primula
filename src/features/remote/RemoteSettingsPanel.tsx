@@ -7,6 +7,7 @@ import {
   DEFAULT_SETTINGS,
   DISPLAY_SETTINGS,
   isDefaultSettings,
+  STREAM_QUALITIES,
   type RemoteSettings,
   type SettingsChange,
 } from "./deviceSettings";
@@ -249,6 +250,29 @@ export function RemoteSettingsPanel({
         ))}
       </div>
       {!canFullscreen && <p className="remote-settings-note">{t("remote.fullscreenNotSupported")}</p>}
+      <hr className="remote-settings-divider" />
+      <h3 id="remote-stream-quality-title">{t("remote.streamQuality")}</h3>
+      <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-stream-quality-title">
+        {STREAM_QUALITIES.map((quality) => (
+          <label key={quality} className="remote-choice">
+            <input
+              type="radio"
+              name="remote-stream-quality"
+              value={quality}
+              checked={settings.streamQuality === quality}
+              onChange={() => onChange({ streamQuality: quality })}
+            />
+            <span>{t(`remote.streamQualities.${quality}`)}</span>
+          </label>
+        ))}
+      </div>
+      <p className="remote-settings-note">{t(`remote.streamQualityHints.${settings.streamQuality}`)}</p>
+      <p className="remote-settings-note">{t("remote.streamQualityApplies")}</p>
+      {streamGame?.quality && (
+        <p className="remote-settings-note">
+          {t("remote.streamQualityCurrent", { quality: t(`remote.streamQualities.${streamGame.quality}`) })}
+        </p>
+      )}
       <button
         type="button"
         className="remote-settings-reset"

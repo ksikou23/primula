@@ -6,6 +6,7 @@ use crate::{
 };
 use gst::prelude::*;
 use gstreamer as gst;
+use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::io::BufRead;
 use std::{
@@ -21,6 +22,33 @@ const TEST_DURATION: Duration = Duration::from_secs(60);
 const WINDOW_UNAVAILABLE_GRACE: Duration = Duration::from_secs(3);
 const RESIZE_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 const RESIZE_RECOVERY_WINDOW: Duration = Duration::from_secs(30);
+
+/// The stream's limits, chosen by the device that starts it and shared by every viewer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum StreamQuality {
+    #[default]
+    Standard,
+    /// Limits data use on metered connections. Text stays readable, since the mitigation keeps
+    /// the full resolution until the bitrate drops below 2 Mbps.
+    Saver,
+}
+
+impl StreamQuality {
+    fn max_bitrate(self) -> u32 {
+        match self {
+            Self::Standard => 65_536_000,
+            Self::Saver => 3_000_000,
+        }
+    }
+
+    fn framerate(self) -> u32 {
+        match self {
+            Self::Standard => 60,
+            Self::Saver => 30,
+        }
+    }
+}
 
 #[derive(Default)]
 struct CaptureProgress {
@@ -367,7 +395,18 @@ struct Stream {
     placement: crate::window_placement::WindowPlacement,
     #[cfg(windows)]
     power_request: Option<crate::power_request::PowerRequest>,
+    quality: StreamQuality,
     stopped: bool,
+}
+
+fn stream_description(source: capture::CaptureSource, quality: StreamQuality) -> String {
+    let (video, audio) = capture::sources(source, quality.framerate());
+    let max_bitrate = quality.max_bitrate();
+    format!(
+        "webrtcsink name=s stun-server=\"\" video-caps=\"video/x-h264\" max-bitrate={max_bitrate} \
+         {video} ! queue ! videoconvert ! s. \
+         {audio} ! queue ! audioconvert ! audioresample ! s."
+    )
 }
 
 impl Stream {
@@ -378,6 +417,7 @@ impl Stream {
         registry: Option<Arc<UpstreamRegistry>>,
         audit: Option<Arc<crate::audit::AuditLog>>,
         preferred_device: Option<String>,
+        quality: StreamQuality,
     ) -> Result<Self, Box<dyn Error>> {
         #[cfg(not(windows))]
         let _ = &audit;
@@ -407,13 +447,7 @@ impl Stream {
         let signalling = Signalling::start(port)?;
         // Declared before the pipeline so a startup failure restores the style after capture stops.
         let eligibility = capture::CaptureEligibility::acquire(source)?;
-        let (video, audio) = capture::sources(source);
-        let description = format!(
-            "webrtcsink name=s stun-server=\"\" video-caps=\"video/x-h264\" max-bitrate=65536000 \
-         {video} ! queue ! videoconvert ! s. \
-         {audio} ! queue ! audioconvert ! audioresample ! s."
-        );
-        let pipeline = gst::parse::launch(&description)?
+        let pipeline = gst::parse::launch(&stream_description(source, quality))?
             .downcast::<gst::Pipeline>()
             .map_err(|_| "WebRTC pipeline could not be created")?;
         let pipeline = RunningPipeline(pipeline);
@@ -536,6 +570,7 @@ impl Stream {
             placement: Default::default(),
             #[cfg(windows)]
             power_request,
+            quality,
             stopped: false,
         })
     }
@@ -753,6 +788,7 @@ impl StreamManager {
         source: capture::CaptureSource,
         mode: InputMode,
         preferred_device: Option<String>,
+        quality: StreamQuality,
     ) -> Result<(), String> {
         if self.stream.is_some() {
             return Err("A stream is already running".to_owned());
@@ -764,6 +800,7 @@ impl StreamManager {
             Some(Arc::clone(&self.upstream)),
             self.audit.clone(),
             preferred_device,
+            quality,
         )
         .map_err(|error| {
             if error.is::<PipelineStartError>() {
@@ -785,6 +822,7 @@ impl StreamManager {
         hwnd: usize,
         pid: u32,
         preferred_device: Option<String>,
+        quality: StreamQuality,
     ) -> Result<(), String> {
         if hwnd == 0 || pid == 0 {
             return Err("Window handle and process ID must be nonzero".to_owned());
@@ -793,11 +831,17 @@ impl StreamManager {
             capture::CaptureSource::Window { hwnd, pid },
             InputMode::DataChannel,
             preferred_device,
+            quality,
         )
     }
 
     pub(crate) fn start_synthetic(&mut self) -> Result<(), String> {
-        self.start(capture::CaptureSource::Synthetic, InputMode::None, None)
+        self.start(
+            capture::CaptureSource::Synthetic,
+            InputMode::None,
+            None,
+            StreamQuality::Standard,
+        )
     }
 
     pub(crate) fn stop(&mut self) -> Result<(), String> {
@@ -906,7 +950,8 @@ impl StreamManager {
     }
 
     pub(crate) fn status(&self) -> serde_json::Value {
-        serde_json::json!({ "active": self.active(), "error": self.error })
+        let quality = self.stream.as_ref().map(|stream| stream.quality);
+        serde_json::json!({ "active": self.active(), "error": self.error, "quality": quality })
     }
 }
 
@@ -930,7 +975,15 @@ fn run_with_lifetime(
             "WebRTC test requires stdout to be connected to a trusted parent process".into(),
         );
     }
-    let mut stream = Stream::start(source, port, input_mode, None, None, None)?;
+    let mut stream = Stream::start(
+        source,
+        port,
+        input_mode,
+        None,
+        None,
+        None,
+        StreamQuality::Standard,
+    )?;
     let auth_server = match auth_config {
         Some(config) => Some(AuthServer::start(
             config.origin,
@@ -1030,6 +1083,35 @@ fn run_with_lifetime(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_quality_sets_the_sink_bitrate_limit() {
+        gst::init().unwrap();
+        for (quality, max_bitrate) in [
+            (StreamQuality::Standard, 65_536_000_u32),
+            (StreamQuality::Saver, 3_000_000),
+        ] {
+            let pipeline = gst::parse::launch(&stream_description(
+                capture::CaptureSource::Synthetic,
+                quality,
+            ))
+            .unwrap()
+            .downcast::<gst::Pipeline>()
+            .unwrap();
+            let sink = pipeline.by_name("s").unwrap();
+            assert_eq!(sink.property::<u32>("max-bitrate"), max_bitrate);
+        }
+    }
+
+    #[test]
+    fn stream_quality_is_read_in_lowercase_and_defaults_to_standard() {
+        assert_eq!(
+            serde_json::from_str::<StreamQuality>("\"saver\"").unwrap(),
+            StreamQuality::Saver
+        );
+        assert!(serde_json::from_str::<StreamQuality>("\"Saver\"").is_err());
+        assert_eq!(StreamQuality::default(), StreamQuality::Standard);
+    }
 
     #[test]
     fn mitigation_keeps_square_pixels_and_bitrate_limits() {
@@ -1196,6 +1278,7 @@ mod tests {
             None,
             None,
             None,
+            StreamQuality::Standard,
         )
         .unwrap();
         let progress = Arc::clone(stream.capture_progress.as_ref().unwrap());
@@ -1258,16 +1341,26 @@ mod tests {
         let mut manager = StreamManager::new(Arc::clone(&upstream), Some(Arc::clone(&audit)));
         assert_eq!(
             manager.status(),
-            serde_json::json!({ "active": false, "error": null })
+            serde_json::json!({ "active": false, "error": null, "quality": null })
         );
         manager
-            .start(capture::CaptureSource::Synthetic, InputMode::None, None)
+            .start(
+                capture::CaptureSource::Synthetic,
+                InputMode::None,
+                None,
+                StreamQuality::Standard,
+            )
             .unwrap();
         assert!(upstream.available().unwrap());
         let (_, stopped) = upstream.subscribe().unwrap().unwrap();
         assert!(
             manager
-                .start(capture::CaptureSource::Synthetic, InputMode::None, None)
+                .start(
+                    capture::CaptureSource::Synthetic,
+                    InputMode::None,
+                    None,
+                    StreamQuality::Standard,
+                )
                 .is_err()
         );
         manager.stop().unwrap();
@@ -1279,10 +1372,15 @@ mod tests {
         assert_eq!(*stopped.borrow(), Some(StreamEndReason::Stopped));
         assert_eq!(
             manager.status(),
-            serde_json::json!({ "active": false, "error": null })
+            serde_json::json!({ "active": false, "error": null, "quality": null })
         );
         manager
-            .start(capture::CaptureSource::Synthetic, InputMode::None, None)
+            .start(
+                capture::CaptureSource::Synthetic,
+                InputMode::None,
+                None,
+                StreamQuality::Standard,
+            )
             .unwrap();
         manager
             .stream
@@ -1305,11 +1403,16 @@ mod tests {
                 .contains("ended unexpectedly")
         );
         manager
-            .start(capture::CaptureSource::Synthetic, InputMode::None, None)
+            .start(
+                capture::CaptureSource::Synthetic,
+                InputMode::None,
+                None,
+                StreamQuality::Saver,
+            )
             .unwrap();
         assert_eq!(
             manager.status(),
-            serde_json::json!({ "active": true, "error": null })
+            serde_json::json!({ "active": true, "error": null, "quality": "saver" })
         );
         manager.stop().unwrap();
         // Stopping without a stream records nothing.
@@ -1359,7 +1462,7 @@ mod tests {
         assert_eq!(upstream.status().unwrap(), (true, None));
         assert_eq!(
             manager.status(),
-            serde_json::json!({ "active": true, "error": null })
+            serde_json::json!({ "active": true, "error": null, "quality": "standard" })
         );
         unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
         manager.check().unwrap();
@@ -1402,7 +1505,7 @@ mod tests {
         );
         assert_eq!(
             manager.status(),
-            serde_json::json!({ "active": false, "error": null })
+            serde_json::json!({ "active": false, "error": null, "quality": null })
         );
     }
 
@@ -1470,7 +1573,7 @@ mod tests {
         );
         assert_eq!(
             manager.status(),
-            serde_json::json!({ "active": false, "error": null })
+            serde_json::json!({ "active": false, "error": null, "quality": null })
         );
     }
 
@@ -1527,7 +1630,7 @@ mod tests {
         );
         assert_eq!(
             manager.status(),
-            serde_json::json!({ "active": false, "error": null })
+            serde_json::json!({ "active": false, "error": null, "quality": null })
         );
     }
 
@@ -1877,6 +1980,7 @@ mod tests {
             None,
             None,
             None,
+            StreamQuality::Standard,
         )
         .unwrap();
         let upstream = first.upstream().unwrap();
@@ -1922,6 +2026,7 @@ mod tests {
             None,
             None,
             None,
+            StreamQuality::Standard,
         )
         .unwrap();
         assert_ne!(second.upstream().unwrap().token, upstream.token);

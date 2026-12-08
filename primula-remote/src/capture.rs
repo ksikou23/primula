@@ -24,7 +24,8 @@ pub struct CaptureResult {
     pub audio_buffers: usize,
 }
 
-pub(crate) fn sources(source: CaptureSource) -> (String, String) {
+/// Pipeline sources for the video and audio. `framerate` is the frame rate requested from a window.
+pub(crate) fn sources(source: CaptureSource, framerate: u32) -> (String, String) {
     match source {
         CaptureSource::Synthetic => (
             "videotestsrc name=video_source is-live=true ! video/x-raw,width=640,height=360,framerate=30/1"
@@ -33,7 +34,7 @@ pub(crate) fn sources(source: CaptureSource) -> (String, String) {
         ),
         CaptureSource::Window { hwnd, pid } => (
             format!(
-                "d3d11screencapturesrc name=video_source capture-api=wgc window-handle={hwnd} window-capture-mode=client ! d3d11download ! video/x-raw,framerate=60/1"
+                "d3d11screencapturesrc name=video_source capture-api=wgc window-handle={hwnd} window-capture-mode=client ! d3d11download ! video/x-raw,framerate={framerate}/1"
             ),
             format!(
                 "wasapi2src loopback=true loopback-mode=include-process-tree loopback-target-pid={pid}"
@@ -43,7 +44,7 @@ pub(crate) fn sources(source: CaptureSource) -> (String, String) {
 }
 
 fn pipeline_description(source: CaptureSource) -> String {
-    let (video, audio) = sources(source);
+    let (video, audio) = sources(source, 60);
     format!(
         "{video} ! queue ! videoconvert ! fakesink name=video_check signal-handoffs=true sync=false \
          {audio} ! queue ! audioconvert ! audioresample ! fakesink name=audio_check signal-handoffs=true sync=false"
@@ -306,42 +307,44 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn window_capture_requests_sixty_frames_per_second() {
+    fn window_capture_requests_the_given_frame_rate() {
         gst::init().unwrap();
-        let (video, _) = sources(CaptureSource::Window { hwnd: 1, pid: 1 });
-        let pipeline = gst::parse::launch(&format!("{video} ! fakesink name=video_check"))
-            .unwrap()
-            .downcast::<gst::Pipeline>()
-            .unwrap();
-        let source = pipeline.by_name("video_source").unwrap();
-        let source_caps = source
-            .static_pad("src")
-            .unwrap()
-            .peer()
-            .unwrap()
-            .query_caps(None);
-        assert_eq!(
-            source_caps
-                .structure(0)
+        for framerate in [60, 30] {
+            let (video, _) = sources(CaptureSource::Window { hwnd: 1, pid: 1 }, framerate);
+            let pipeline = gst::parse::launch(&format!("{video} ! fakesink name=video_check"))
                 .unwrap()
-                .get::<gst::Fraction>("framerate")
-                .unwrap(),
-            gst::Fraction::new(60, 1)
-        );
-        let sink = pipeline.by_name("video_check").unwrap();
-        let caps = sink
-            .static_pad("sink")
-            .unwrap()
-            .peer()
-            .unwrap()
-            .query_caps(None);
-        assert_eq!(
-            caps.structure(0)
+                .downcast::<gst::Pipeline>()
+                .unwrap();
+            let source = pipeline.by_name("video_source").unwrap();
+            let source_caps = source
+                .static_pad("src")
                 .unwrap()
-                .get::<gst::Fraction>("framerate")
-                .unwrap(),
-            gst::Fraction::new(60, 1)
-        );
+                .peer()
+                .unwrap()
+                .query_caps(None);
+            assert_eq!(
+                source_caps
+                    .structure(0)
+                    .unwrap()
+                    .get::<gst::Fraction>("framerate")
+                    .unwrap(),
+                gst::Fraction::new(framerate as i32, 1)
+            );
+            let sink = pipeline.by_name("video_check").unwrap();
+            let caps = sink
+                .static_pad("sink")
+                .unwrap()
+                .peer()
+                .unwrap()
+                .query_caps(None);
+            assert_eq!(
+                caps.structure(0)
+                    .unwrap()
+                    .get::<gst::Fraction>("framerate")
+                    .unwrap(),
+                gst::Fraction::new(framerate as i32, 1)
+            );
+        }
     }
 
     #[test]

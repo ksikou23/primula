@@ -31,6 +31,7 @@ pub(crate) enum ClientAction {
     },
     StartStream {
         game_id: String,
+        quality: crate::webrtc::StreamQuality,
     },
     StopStream {},
     CurrentGame {},

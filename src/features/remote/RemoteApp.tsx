@@ -1402,6 +1402,7 @@ export function RemoteApp() {
                 onStreamChanged={streamChanged}
                 onStreamReady={streamReady}
                 onUnauthorized={unauthorized}
+                streamQuality={settings.streamQuality}
               />
             </div>
             <div hidden={settingsOpen || screen !== "stream"}>
@@ -1730,6 +1731,7 @@ export function RemoteApp() {
                 video={video}
                 connection={connection}
                 measuring={connected && screen === "stream" && available}
+                quality={streamGame?.quality ?? null}
               />
             )}
           </div>

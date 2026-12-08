@@ -24,10 +24,21 @@
     "middleHoldDisplay": "マウスの中ボタン長押しで切り替える表示",
     "resetSettings": "設定をすべて初期値に戻す",
     "resetSettingsConfirmation": "リモート設定をすべて初期値に戻しますか？",
-    "resetSettingsHint": "この端末に保存されている操作と表示の設定が、すべて初期値に戻ります。",
+    "resetSettingsHint": "この端末に保存されている操作・表示・画質の設定が、すべて初期値に戻ります。",
     "resetSettingsAction": "初期値に戻す",
     "cancelResetSettings": "キャンセル",
     "fullscreenNotSupported": "この端末のブラウザでは全画面表示を使用できません。",
+    "streamQuality": "配信の画質",
+    "streamQualities": {
+      "standard": "標準",
+      "saver": "節約"
+    },
+    "streamQualityHints": {
+      "standard": "映像は最大 65 Mbps・60 FPS です。回線が速いと通信量が多くなります。",
+      "saver": "映像は最大 3 Mbps・30 FPS です。通信量は 1 時間あたり最大で約 1.4 GB です。モバイル回線での利用に向いています。"
+    },
+    "streamQualityApplies": "この端末から配信を始めたときに使われます。設定を変えると次の配信から反映されます。ほかの端末が始めた配信を見るときは、その配信の画質になります。",
+    "streamQualityCurrent": "現在の配信の画質：{{quality}}",
     "connect": "接続",
     "disconnect": "切断",
     "retryPlayback": "再生を再試行",
