@@ -977,7 +977,7 @@
         "delay": "Delay before muting",
         "delayDescription": "Choose 0–60 seconds in 1-second steps. 0 seconds starts immediately.",
         "skipStreamingGames": "Do not mute games being streamed remotely",
-        "skipStreamingGamesDescription": "While streaming, the game is not muted even when it is inactive on this PC. Muting it would also silence the remote stream.",
+        "skipStreamingGamesDescription": "While streaming, the game is not muted even when it is inactive on this PC. Muting it would also silence the remote stream. If it is inactive when the stream ends, it is muted at once without the delay.",
         "seconds": "seconds",
         "invalidDelay": "Enter a whole number from 0 to 60 seconds.",
         "loadError": "Could not load the automatic mute settings.",

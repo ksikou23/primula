@@ -983,7 +983,7 @@
         "delay": "消音開始までのディレイ",
         "delayDescription": "0〜60秒を1秒刻みで指定します。0秒は即時です。",
         "skipStreamingGames": "リモート配信中のゲームは消音しない",
-        "skipStreamingGamesDescription": "配信中は本体で非アクティブになっても消音しません。消音するとリモートでも聞こえなくなります。",
+        "skipStreamingGamesDescription": "配信中は本体で非アクティブになっても消音しません。消音するとリモートでも聞こえなくなります。配信が終わったときに非アクティブなら、待ち時間を置かずにすぐ消音します。",
         "seconds": "秒",
         "invalidDelay": "ディレイは0〜60の整数で指定してください。",
         "loadError": "自動消音の設定を読み込めませんでした。",
