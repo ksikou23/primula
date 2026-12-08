@@ -1215,6 +1215,70 @@ fn wait_for_input_channel(
     channel
 }
 
+/// Opens signalling as the Primula client does and keeps it open in the background. Returns the
+/// viewer token that identifies an input data channel, and a receiver told when the server closes
+/// the signalling.
+#[cfg(windows)]
+fn viewer_session(
+    runtime: &tokio::runtime::Runtime,
+    port: u16,
+    cookie: &str,
+) -> (String, std::sync::mpsc::Receiver<()>) {
+    let mut request = websocket_request(port, cookie);
+    request.headers_mut().insert(
+        header::SEC_WEBSOCKET_PROTOCOL,
+        HeaderValue::from_static("primula-v1"),
+    );
+    let (mut socket, hello) = runtime.block_on(async {
+        let (mut socket, _) = connect_async(request).await.unwrap();
+        let hello = tokio::time::timeout(Duration::from_secs(5), socket.next()).await;
+        (socket, hello.unwrap().unwrap().unwrap())
+    });
+    let hello: Value = serde_json::from_str(hello.to_text().unwrap()).unwrap();
+    assert_eq!(hello["type"], "primulaSession");
+    let (closed_tx, closed) = std::sync::mpsc::channel();
+    runtime.spawn(async move {
+        while let Some(Ok(message)) = socket.next().await {
+            if matches!(message, Message::Close(_)) {
+                break;
+            }
+        }
+        let _ = closed_tx.send(());
+    });
+    (hello["token"].as_str().unwrap().to_owned(), closed)
+}
+
+/// Identifies the input data channel as the viewer. Returns the view that input must name, from
+/// the dialog state the server sends then, and a receiver of the responses to input.
+#[cfg(windows)]
+fn identify_input(
+    channel: &WebRTCDataChannel,
+    viewer: &str,
+) -> (u64, std::sync::mpsc::Receiver<Value>) {
+    let (response_tx, response_rx) = std::sync::mpsc::channel();
+    let (view_tx, view_rx) = std::sync::mpsc::channel();
+    channel.connect_on_message_string(move |_, message| {
+        let Some(message) = message.and_then(|message| serde_json::from_str::<Value>(message).ok())
+        else {
+            return;
+        };
+        if message["type"] == "dialog" {
+            let _ = view_tx.send(message["view"].as_u64().unwrap());
+        } else if message.get("ok").is_some() {
+            let _ = response_tx.send(message);
+        }
+    });
+    channel
+        .send_string_full(Some(
+            &json!({ "action": "identify", "token": viewer }).to_string(),
+        ))
+        .unwrap();
+    let view = view_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("dialog state was not received after identification");
+    (view, response_rx)
+}
+
 #[test]
 fn pairing_through_proxy_requires_origin_and_persists_until_revoked() {
     let directory = tempfile::tempdir().unwrap();
@@ -1645,7 +1709,15 @@ fn registered_device_receives_window_media_and_input_until_revoked() {
     let pid = std::env::var("PRIMULA_TEST_PID").unwrap();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("devices.sqlite3");
-    let mut server = TestServer::start_mode(&path, "--tailscale-window-data-check", &[&hwnd, &pid]);
+    // Streams as Primula does, so that input channels must identify their viewer.
+    let mut server = TestServer::start_mode(&path, "--tailscale-managed-synthetic-check", &[]);
+    let start = json!({
+        "action": "start_stream",
+        "hwnd": hwnd.parse::<usize>().unwrap(),
+        "pid": pid.parse::<u32>().unwrap(),
+        "owner_device_id": null,
+    });
+    assert_eq!(server.parent(start)["ok"], true);
     let begin = server.parent(json!({ "action": "begin" }));
     let pin = begin["data"]["pin"].as_str().unwrap();
     let paired = request(
@@ -1665,10 +1737,7 @@ fn registered_device_receives_window_media_and_input_until_revoked() {
     let device: Value = serde_json::from_str(&paired.body).unwrap();
     let id = device["device"]["id"].as_str().unwrap();
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(wait_for_producer(server.port, cookie));
 
     let (pipeline, video, audio) = receiver(server.port, cookie);
@@ -1676,20 +1745,12 @@ fn registered_device_receives_window_media_and_input_until_revoked() {
     pipeline.0.set_state(gst::State::Playing).unwrap();
     wait_for_media(&pipeline.0, &video, &audio);
     let channel = wait_for_input_channel(channel_rx);
-    let (response_tx, response_rx) = std::sync::mpsc::channel();
-    channel.connect_on_message_string(move |_, message| {
-        if let Some(message) = message {
-            let _ = response_tx.send(message.to_owned());
-        }
-    });
-    for (command, expected) in [
-        (r#"{"action":"up"}"#, true),
-        (r#"{"action":"unknown"}"#, false),
-        (r#"{"action":"up"}"#, true),
-    ] {
-        channel.send_string_full(Some(command)).unwrap();
+    let (viewer, viewer_closed) = viewer_session(&runtime, server.port, cookie);
+    let (view, response_rx) = identify_input(&channel, &viewer);
+    for (action, expected) in [("up", true), ("unknown", false), ("up", true)] {
+        let command = json!({ "action": action, "view": view }).to_string();
+        channel.send_string_full(Some(&command)).unwrap();
         let response = response_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let response: Value = serde_json::from_str(&response).unwrap();
         assert_eq!(response["ok"], expected);
     }
 
@@ -1697,6 +1758,9 @@ fn registered_device_receives_window_media_and_input_until_revoked() {
         server.parent(json!({ "action": "revoke", "id": id }))["ok"],
         true
     );
+    viewer_closed
+        .recv_timeout(Duration::from_secs(5))
+        .expect("revoked viewer's signalling stayed open");
     std::thread::sleep(Duration::from_secs(2));
     let before = (video.load(Ordering::Relaxed), audio.load(Ordering::Relaxed));
     std::thread::sleep(Duration::from_secs(2));
@@ -1705,7 +1769,8 @@ fn registered_device_receives_window_media_and_input_until_revoked() {
         (video.load(Ordering::Relaxed), audio.load(Ordering::Relaxed)),
         "media continued after revocation"
     );
-    if channel.send_string_full(Some(r#"{"action":"up"}"#)).is_ok() {
+    let command = json!({ "action": "up", "view": view }).to_string();
+    if channel.send_string_full(Some(&command)).is_ok() {
         assert!(
             response_rx.recv_timeout(Duration::from_secs(2)).is_err(),
             "revoked input channel received a response"
@@ -1735,17 +1800,12 @@ fn registered_device_receives_window_media_and_input_until_revoked() {
     next_pipeline.0.set_state(gst::State::Playing).unwrap();
     wait_for_media(&next_pipeline.0, &video, &audio);
     let channel = wait_for_input_channel(channel_rx);
-    let (response_tx, response_rx) = std::sync::mpsc::channel();
-    channel.connect_on_message_string(move |_, message| {
-        if let Some(message) = message {
-            let _ = response_tx.send(message.to_owned());
-        }
-    });
+    let (next_viewer, _next_viewer_closed) = viewer_session(&runtime, server.port, next_cookie);
+    let (view, response_rx) = identify_input(&channel, &next_viewer);
     channel
-        .send_string_full(Some(r#"{"action":"up"}"#))
+        .send_string_full(Some(&json!({ "action": "up", "view": view }).to_string()))
         .unwrap();
-    let response: Value =
-        serde_json::from_str(&response_rx.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
+    let response = response_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(response["ok"], true);
     next_pipeline.0.set_state(gst::State::Null).unwrap();
     server.stop(&[pin, token, next_pin, next_token]);

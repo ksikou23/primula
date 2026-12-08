@@ -236,6 +236,116 @@ mod tests {
             server.abort();
         });
     }
+
+    #[test]
+    fn revoking_a_device_ends_only_its_viewer_sessions_and_their_input() {
+        use futures_util::StreamExt;
+        use gst_plugin_webrtc_signalling::server::async_tungstenite::{
+            tokio::connect_async,
+            tungstenite::{Message, client::IntoClientRequest},
+        };
+
+        let signalling = crate::signalling::Signalling::start(0).unwrap();
+        let pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
+        let audit = AuditLog::new(Connection::open_in_memory().unwrap()).unwrap();
+        let state = AppState::new(pairing, audit, "https://host.example.ts.net").unwrap();
+        let pair = |name| {
+            let mut pairing = state.pairing.lock().unwrap();
+            let pin = pairing.begin(Instant::now()).unwrap();
+            pairing.pair(&pin, name, Instant::now()).unwrap()
+        };
+        let (revoked, revoked_token) = pair("Phone");
+        let (kept, kept_token) = pair("Tablet");
+        state
+            .upstream
+            .replace(Some(Upstream {
+                port: signalling.port,
+                token: signalling.token().to_owned(),
+            }))
+            .unwrap();
+        let runtime = Runtime::new().unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let router = Router::new()
+                .route("/ws", get(signalling_socket))
+                .layer(middleware::from_fn_with_state(state.clone(), guard))
+                .with_state(state.clone());
+            let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            // Opens signalling as the Primula client does, which gives the viewer token that
+            // identifies the device's input data channel.
+            let open = |credential: String| async move {
+                let mut request = format!("ws://{address}/ws").into_client_request().unwrap();
+                let headers = request.headers_mut();
+                headers.insert(
+                    header::HOST,
+                    HeaderValue::from_static("host.example.ts.net"),
+                );
+                headers.insert(
+                    header::ORIGIN,
+                    HeaderValue::from_static("https://host.example.ts.net"),
+                );
+                headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+                headers.insert(
+                    header::COOKIE,
+                    HeaderValue::from_str(&format!("{COOKIE_NAME}={credential}")).unwrap(),
+                );
+                headers.insert(
+                    header::SEC_WEBSOCKET_PROTOCOL,
+                    HeaderValue::from_static("primula-v1"),
+                );
+                let (mut socket, _) = connect_async(request).await.unwrap();
+                let hello = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                let hello: serde_json::Value =
+                    serde_json::from_str(hello.to_text().unwrap()).unwrap();
+                assert_eq!(hello["type"], "primulaSession");
+                let token = hello["token"].as_str().unwrap().to_owned();
+                (socket, token)
+            };
+            let (mut revoked_socket, revoked_viewer) = open(revoked_token).await;
+            let (mut kept_socket, kept_viewer) = open(kept_token).await;
+            for (viewer, device) in [(&revoked_viewer, &revoked), (&kept_viewer, &kept)] {
+                assert_eq!(
+                    state.upstream.identify_viewer(viewer).unwrap().as_deref(),
+                    Some(device.id.as_str())
+                );
+            }
+            assert!(state.upstream.device_viewing(&revoked.id).unwrap());
+
+            state.revoked.send(revoked.id.clone()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(Ok(message)) = revoked_socket.next().await {
+                    if matches!(message, Message::Close(_)) {
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            // The input data channel accepts a message only while its viewer is active, and
+            // drops its peer once the viewer is gone.
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while state.upstream.viewer_active(&revoked_viewer).unwrap() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(!state.upstream.device_viewing(&revoked.id).unwrap());
+            assert!(state.upstream.viewer_active(&kept_viewer).unwrap());
+            let next = tokio::time::timeout(Duration::from_millis(200), kept_socket.next()).await;
+            assert!(
+                !matches!(next, Ok(None | Some(Err(_)) | Some(Ok(Message::Close(_))))),
+                "the other device's signalling closed"
+            );
+            kept_socket.close(None).await.unwrap();
+            server.abort();
+        });
+    }
 }
 
 async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
