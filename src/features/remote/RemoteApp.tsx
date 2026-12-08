@@ -47,6 +47,7 @@ import {
   webkitPictureInPicture,
   type WebKitPresentationVideo,
 } from "./browserSupport";
+import { useModalDialog } from "./useModalDialog";
 import { parseStreamGame, post, sessionStatus, streamAvailable, type StreamGame } from "./sessionApi";
 import {
   Activity,
@@ -472,41 +473,9 @@ export function RemoteApp() {
     }
   }, [dialog]);
 
-  useLayoutEffect(() => {
-    const dialog = audioDialog.current;
-    if (!audioPrompt || !dialog) return;
-    if (typeof dialog.showModal === "function") dialog.showModal();
-    else dialog.setAttribute("open", "");
-    dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
-    return () => {
-      if (typeof dialog.close === "function") dialog.close();
-      else dialog.removeAttribute("open");
-    };
-  }, [audioPrompt]);
-
-  useLayoutEffect(() => {
-    const dialog = resetSettingsDialog.current;
-    if (!resetSettingsOpen || !dialog) return;
-    if (typeof dialog.showModal === "function") dialog.showModal();
-    else dialog.setAttribute("open", "");
-    dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
-    return () => {
-      if (typeof dialog.close === "function") dialog.close();
-      else dialog.removeAttribute("open");
-    };
-  }, [resetSettingsOpen]);
-
-  useLayoutEffect(() => {
-    const dialog = gameExitDialog.current;
-    if (!gameExitTarget || !dialog) return;
-    if (typeof dialog.showModal === "function") dialog.showModal();
-    else dialog.setAttribute("open", "");
-    dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
-    return () => {
-      if (typeof dialog.close === "function") dialog.close();
-      else dialog.removeAttribute("open");
-    };
-  }, [gameExitTarget]);
+  useModalDialog(audioDialog, audioPrompt);
+  useModalDialog(resetSettingsDialog, resetSettingsOpen);
+  useModalDialog(gameExitDialog, gameExitTarget !== null);
 
   useLayoutEffect(() => {
     if (textInputOpen) textInputField.current?.focus();
