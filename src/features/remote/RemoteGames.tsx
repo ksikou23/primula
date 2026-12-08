@@ -5,6 +5,8 @@ import type { GameSort, ThumbnailSource } from "../../settings";
 import { prioritizeRunningGames, sortGames } from "../games/gameSorting";
 import { thumbnailDisplay } from "../games/thumbnailDisplay";
 import { normalizeSearchText, searchIndex, type SearchTerm } from "../search/searchIndex";
+import { post } from "./sessionApi";
+import { useModalDialog } from "./useModalDialog";
 
 type Game = {
   gameId: string;
@@ -262,15 +264,6 @@ function runningState(game: Game, status: GameStatus | null): boolean | null {
   return status.incomplete || status.uncertainGameIds.has(game.gameId) ? null : false;
 }
 
-function showDialog(dialog: HTMLDialogElement) {
-  if (typeof dialog.showModal === "function") dialog.showModal();
-  else dialog.setAttribute("open", "");
-  return () => {
-    if (typeof dialog.close === "function") dialog.close();
-    else dialog.removeAttribute("open");
-  };
-}
-
 type Props = {
   visible: boolean;
   available: boolean;
@@ -335,27 +328,12 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
     };
   }, []);
 
-  useEffect(() => {
-    const dialog = switchDialog.current;
-    if (!switchConfirmation || !dialog) return;
-    return showDialog(dialog);
-  }, [switchConfirmation]);
-
-  useEffect(() => {
-    const dialog = terminateDialog.current;
-    if (!terminateConfirmation || !dialog) return;
-    return showDialog(dialog);
-  }, [terminateConfirmation]);
+  useModalDialog(switchDialog, switchConfirmation !== null);
+  useModalDialog(terminateDialog, terminateConfirmation !== null);
 
   const request = useCallback(
     async (path: string, body: object, signal?: AbortSignal): Promise<unknown> => {
-      const response = await fetch(path, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        signal,
-      });
+      const response = await post(path, body, signal);
       if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
       if (response.status === 401) {
         onUnauthorized();
@@ -982,7 +960,7 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
         >
           <p id="remote-switch-confirmation">{t("remote.switchConfirmation")}</p>
           <div className="controls">
-            <button autoFocus onClick={() => setSwitchConfirmation(null)}>
+            <button data-autofocus onClick={() => setSwitchConfirmation(null)}>
               {t("remote.cancelSwitch")}
             </button>
             <button
@@ -1017,7 +995,7 @@ export function RemoteGames({ visible, available, onStreamChanged, onStreamReady
             <p>{t("remote.listTerminateHint")}</p>
           </div>
           <div className="controls">
-            <button autoFocus onClick={() => setTerminateConfirmation(null)}>
+            <button data-autofocus onClick={() => setTerminateConfirmation(null)}>
               {t("remote.cancelExitGame")}
             </button>
             <button
