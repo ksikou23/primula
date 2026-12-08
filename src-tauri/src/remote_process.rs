@@ -635,15 +635,16 @@ pub(crate) struct StreamedGame {
     pub(crate) remote_process_id: u32,
 }
 
-/// How long a game whose stream is restarted for another quality is still reported as streamed.
-const RESTART_HOLD: Duration = Duration::from_secs(30);
+/// How long a game whose stream is about to start is reported as streamed before it starts.
+const PENDING_HOLD: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct StreamingState {
     game: Option<(uuid::Uuid, StreamedGame)>,
-    /// A game whose stream was stopped to restart it, reported as streamed until a stream starts or
-    /// the deadline passes, so its audio stays off the PC in between.
-    restarting: Option<(uuid::Uuid, StreamedGame, Instant)>,
+    /// A game whose stream is about to start, or to restart for another quality, reported as
+    /// streamed until a stream starts or the deadline passes. Its audio is then isolated before the
+    /// window is focused, which ends its background mute, and stays off the PC during a restart.
+    pending: Option<(uuid::Uuid, StreamedGame, Instant)>,
     ends: u64,
 }
 
@@ -665,7 +666,7 @@ impl StreamingGame {
     /// Records a started stream unless it already ended after `ends_before` was read.
     fn start(&self, instance: uuid::Uuid, game: StreamedGame, ends_before: u64) {
         let mut state = self.lock();
-        state.restarting = None;
+        state.pending = None;
         if state.ends == ends_before {
             state.game = Some((instance, game));
         }
@@ -683,26 +684,26 @@ impl StreamingGame {
         }
     }
 
-    /// Ends the stream of a remote service that has exited, which no restart follows.
+    /// Ends the stream of a remote service that has exited, which no stream start follows.
     fn end_process(&self, instance: uuid::Uuid) {
         self.end(instance);
         let mut state = self.lock();
         if state
-            .restarting
+            .pending
             .as_ref()
             .is_some_and(|(current, _, _)| *current == instance)
         {
-            state.restarting = None;
+            state.pending = None;
         }
     }
 
-    /// Keeps reporting `game` while its stream restarts, until a stream starts or `RESTART_HOLD` from `now`.
-    fn hold_restart(&self, instance: uuid::Uuid, game: StreamedGame, now: Instant) {
-        self.lock().restarting = Some((instance, game, now + RESTART_HOLD));
+    /// Reports `game` as streamed until a stream starts or `PENDING_HOLD` from `now`.
+    fn hold_pending(&self, instance: uuid::Uuid, game: StreamedGame, now: Instant) {
+        self.lock().pending = Some((instance, game, now + PENDING_HOLD));
     }
 
-    fn cancel_restart(&self) {
-        self.lock().restarting = None;
+    fn cancel_pending(&self) {
+        self.lock().pending = None;
     }
 
     pub(crate) fn game(&self) -> Option<StreamedGame> {
@@ -713,7 +714,7 @@ impl StreamingGame {
             .map(|(_, game)| game)
             .or_else(|| {
                 state
-                    .restarting
+                    .pending
                     .as_ref()
                     .filter(|(_, _, until)| Instant::now() < *until)
                     .map(|(_, game, _)| game)
@@ -1051,6 +1052,17 @@ impl RemoteSupervisor {
         session.stream_error = status.error;
         session.termination_target = None;
         session.stream_process_id = None;
+        let child = process.as_ref().ok_or("Remote process is not running")?;
+        let (instance, remote_process_id) = (child.instance, child.child.id());
+        let game = StreamedGame {
+            game_id: game_id.to_owned(),
+            process_id: pid,
+            remote_process_id,
+        };
+        // Focusing ends the game's background mute, so its audio is isolated first. A failed start
+        // keeps the hold until it expires, as the client may retry.
+        self.streaming
+            .hold_pending(instance, game.clone(), Instant::now());
         let focus_failed = try_focus_stream_window(hwnd, pid, focus, |command| {
             Self::request_locked::<Empty>(&mut process, command).map(|_| ())
         });
@@ -1074,17 +1086,7 @@ impl RemoteSupervisor {
         session.focus_failed = focus_failed;
         session.termination_target = termination_target;
         session.stream_process_id = Some(pid);
-        let child = process.as_ref().ok_or("Remote process is not running")?;
-        let (instance, remote_process_id) = (child.instance, child.child.id());
-        self.streaming.start(
-            instance,
-            StreamedGame {
-                game_id: game_id.to_owned(),
-                process_id: pid,
-                remote_process_id,
-            },
-            ends_before,
-        );
+        self.streaming.start(instance, game, ends_before);
         Ok(())
     }
 
@@ -1154,7 +1156,7 @@ impl RemoteSupervisor {
         // Held before stopping, as the stream end event may arrive before the reply.
         let restarting = status.active && session.game_id.as_deref() == Some(game_id);
         if restarting && let Some(game) = self.streaming.game() {
-            self.streaming.hold_restart(instance, game, Instant::now());
+            self.streaming.hold_pending(instance, game, Instant::now());
         }
         if status.active {
             let result = Self::request_locked::<serde_json::Value>(
@@ -1167,7 +1169,7 @@ impl RemoteSupervisor {
                 result.get("status").and_then(serde_json::Value::as_str) == Some("stopped")
             });
             if restarting && !stopped {
-                self.streaming.cancel_restart();
+                self.streaming.cancel_pending();
             }
             let result = result?;
             match result.get("status").and_then(serde_json::Value::as_str) {
@@ -1206,7 +1208,7 @@ impl RemoteSupervisor {
         }
         let _: Empty =
             Self::request_locked(&mut process, serde_json::json!({ "action": "stop_stream" }))?;
-        self.streaming.cancel_restart();
+        self.streaming.cancel_pending();
         let session = process
             .as_mut()
             .and_then(|child| child.session.as_mut())
@@ -2573,7 +2575,7 @@ mod tests {
         streaming.start(instance, game("game"), streaming.ends());
 
         // The hold covers the gap between the old stream's end and the new stream's start.
-        streaming.hold_restart(instance, game("game"), Instant::now());
+        streaming.hold_pending(instance, game("game"), Instant::now());
         streaming.end(instance);
         assert_eq!(streamed().as_deref(), Some("game"));
         streaming.start(instance, game("game"), streaming.ends());
@@ -2581,16 +2583,16 @@ mod tests {
         assert_eq!(streamed(), None);
 
         // A hold ends when it expires, when the stream is stopped, or when the service exits.
-        streaming.hold_restart(
+        streaming.hold_pending(
             instance,
             game("game"),
-            Instant::now().checked_sub(RESTART_HOLD).unwrap(),
+            Instant::now().checked_sub(PENDING_HOLD).unwrap(),
         );
         assert_eq!(streamed(), None);
-        streaming.hold_restart(instance, game("game"), Instant::now());
-        streaming.cancel_restart();
+        streaming.hold_pending(instance, game("game"), Instant::now());
+        streaming.cancel_pending();
         assert_eq!(streamed(), None);
-        streaming.hold_restart(instance, game("game"), Instant::now());
+        streaming.hold_pending(instance, game("game"), Instant::now());
         streaming.end_process(uuid::Uuid::new_v4());
         assert_eq!(streamed().as_deref(), Some("game"));
         streaming.end_process(instance);
@@ -2674,6 +2676,68 @@ mod tests {
         let session = supervisor.status().unwrap().unwrap();
         assert_eq!(session.game_id.as_deref(), Some("game-1"));
         assert!(session.focus_failed);
+        supervisor.stop().unwrap();
+    }
+
+    #[test]
+    fn reports_the_game_as_streamed_before_focusing_its_window() {
+        thread_local! {
+            // The supervisor's streamed game and what it was when the window was focused.
+            static FOCUSED: std::cell::RefCell<Option<(Arc<StreamingGame>, Option<String>)>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        fn focus(
+            _: usize,
+            _: u32,
+            _: &mut dyn FnMut(usize) -> Result<(), String>,
+        ) -> Result<(), String> {
+            FOCUSED.with_borrow_mut(|focused| {
+                let (streaming, seen) = focused.as_mut().unwrap();
+                *seen = streaming.game().map(|game| game.game_id);
+            });
+            Ok(())
+        }
+        let command = powershell(
+            r#"
+            [Console]::WriteLine('{"event":"ready","port":1234}')
+            while ($null -ne ($line = [Console]::ReadLine())) {
+                $request = $line | ConvertFrom-Json
+                switch ($request.action) {
+                    "stream_status" { [Console]::WriteLine('{"ok":true,"data":{"active":false,"error":null}}') }
+                    "start_stream" { [Console]::WriteLine('{"ok":false,"error":"stream_start_failed"}') }
+                    "stop_stream" { [Console]::WriteLine('{"ok":true,"data":{}}') }
+                }
+            }
+        "#,
+        );
+        let supervisor = RemoteSupervisor::default();
+        let timeout = Duration::from_secs(5);
+        supervisor
+            .start_command_with_session(
+                command,
+                timeout,
+                timeout,
+                Some((None, "https://example.ts.net")),
+            )
+            .unwrap();
+        FOCUSED.set(Some((Arc::clone(&supervisor.streaming), None)));
+        assert!(
+            supervisor
+                .start_stream_window(1, 2, "game-1", focus)
+                .is_err()
+        );
+        let seen = FOCUSED.with_borrow(|focused| focused.as_ref().unwrap().1.clone());
+        assert_eq!(seen.as_deref(), Some("game-1"));
+        // A failed start stays held, as the client may retry, until the stream is stopped.
+        assert_eq!(
+            supervisor
+                .streaming_game()
+                .map(|game| game.game_id)
+                .as_deref(),
+            Some("game-1")
+        );
+        supervisor.stop_stream().unwrap();
+        assert_eq!(supervisor.streaming_game(), None);
         supervisor.stop().unwrap();
     }
 

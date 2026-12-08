@@ -352,12 +352,7 @@ fn run_worker(
     let mut isolation = StreamIsolation::new(app.clone());
     let mut game_audio = game_audio::GameAudioControl::default();
     let mut stream_mute = stream_mute::StreamMuteGuard::default();
-    let stream = || {
-        streamed_game(&app).map(|game| stream_mute::Stream {
-            game: game.process_id,
-            remote: game.remote_process_id,
-        })
-    };
+    let stream = || streamed_game(&app).as_ref().map(mute_stream);
     let mut engine = AudioEngine::new(app.clone());
     engine.recover();
     if let Err(error) = ready.send(Ok(())) {
@@ -488,10 +483,13 @@ fn run_worker(
             }
         }
         if !shutdown_prepared && Instant::now() >= next_step {
-            isolation.tick(&mut engine);
-            engine.tick();
+            // Read once, so a stream starting during the step cannot end the game's background
+            // mute before its audio is isolated.
+            let streamed = streamed_game(&app);
+            isolation.tick(&mut engine, streamed.as_ref());
+            engine.tick(streamed.as_ref());
             stream_mute.tick(
-                stream(),
+                streamed.as_ref().map(mute_stream),
                 Instant::now(),
                 &|process_id| engine.controls_process(process_id),
                 &mut isolation.errors,
@@ -513,6 +511,13 @@ fn run_worker(
 fn streamed_game(app: &tauri::AppHandle) -> Option<StreamedGame> {
     app.try_state::<RemoteSupervisor>()
         .and_then(|supervisor| supervisor.streaming_game())
+}
+
+fn mute_stream(game: &StreamedGame) -> stream_mute::Stream {
+    stream_mute::Stream {
+        game: game.process_id,
+        remote: game.remote_process_id,
+    }
 }
 
 /// Applies the remote audio isolation setting to the game being streamed.
@@ -567,8 +572,9 @@ impl StreamIsolation {
         }
     }
 
-    /// `engine` restores a process's session volume before its output changes.
-    fn tick(&mut self, engine: &mut AudioEngine) {
+    /// `engine` restores a process's session volume before its output changes. `streamed` is read
+    /// once per step by the caller, so isolation and background muting agree on the streamed game.
+    fn tick(&mut self, engine: &mut AudioEngine, streamed: Option<&StreamedGame>) {
         let now = Instant::now();
         if now >= self.next_config_refresh {
             self.next_config_refresh = now + CONFIG_REFRESH_INTERVAL;
@@ -580,7 +586,7 @@ impl StreamIsolation {
         if change_watch::take_sessions_created() {
             self.isolation.sessions_created();
         }
-        let process_id = streamed_game(&self.app).map(|game| game.process_id);
+        let process_id = streamed.map(|game| game.process_id);
         // The remote client's choice lasts only for the stream it was made in.
         if self
             .override_enabled
@@ -615,7 +621,7 @@ impl StreamIsolation {
             self.override_enabled = Some((process_id, enabled));
             // Shutdown already restored everything; the choice applies if the app resumes.
             if apply {
-                self.tick(engine);
+                self.tick(engine, streamed_game(&self.app).as_ref());
             }
         }
         let enabled = self.enabled(process_id);
@@ -2245,7 +2251,8 @@ impl AudioEngine {
         self.report_notices();
     }
 
-    fn tick(&mut self) {
+    /// `streamed` is the game being streamed, which is exempt from background muting when set to be.
+    fn tick(&mut self, streamed: Option<&StreamedGame>) {
         let now = Instant::now();
         self.report_notices();
         if !self.startup_recovery_complete {
@@ -2362,10 +2369,7 @@ impl AudioEngine {
         let foreground_known = config_available && foreground.is_some();
         let information_available = foreground_known && self.visible_games.is_some();
         let streamed_game = if self.skip_streaming_games {
-            self.app
-                .try_state::<RemoteSupervisor>()
-                .and_then(|supervisor| supervisor.streaming_game())
-                .map(|game| game.game_id)
+            streamed.map(|game| game.game_id.clone())
         } else {
             None
         };
