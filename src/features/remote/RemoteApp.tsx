@@ -19,7 +19,7 @@ import {
   type RemoteEditKey,
   type RemoteInput,
 } from "./remoteConnection";
-import { RemoteInputController, type PointerInput, type Position } from "./remoteInput";
+import { RemoteInputController, type PointerInput } from "./remoteInput";
 import {
   HostVolumePanel,
   volumeNotice as findVolumeNotice,
@@ -28,6 +28,26 @@ import {
   type VolumeNotice,
 } from "./HostVolumePanel";
 import { RemoteGames } from "./RemoteGames";
+import {
+  AUTO_DISPLAYS,
+  BLACK_BAR_TARGETS,
+  DEFAULT_SETTINGS,
+  DISPLAY_SETTINGS,
+  loadSettings,
+  saveSettings,
+  type AutoDisplay,
+  type DisplaySettingKey,
+} from "./deviceSettings";
+import { blackBarPosition, videoPosition } from "./videoGeometry";
+import {
+  appleMobileHomeScreenApp,
+  fullscreenSupported,
+  isAppleMobile,
+  pictureInPictureSupported,
+  webkitPictureInPicture,
+  type WebKitPresentationVideo,
+} from "./browserSupport";
+import { parseStreamGame, post, sessionStatus, streamAvailable, type StreamGame } from "./sessionApi";
 import {
   Activity,
   AppWindow,
@@ -71,262 +91,10 @@ const editKeys: { key: RemoteEditKey; Icon: LucideIcon | null }[] = [
   { key: "right", Icon: ArrowRight },
 ];
 type VideoInfo = { width: number; height: number; fps: number | null; fpsAvailable: boolean };
-type AutoDisplay = "none" | "expanded" | "fullscreen";
-// Where black-bar input goes in a game without a saved point.
-type BlackBarTarget = "center" | "nearest";
-// A black-bar point saved for one game, with the title it had when saved so the list can name it.
-type BlackBarPoint = Position & { title: string | null };
-type StreamGame = { gameId: string; title: string | null };
-type RemoteSettings = {
-  blackBarClick: boolean;
-  blackBarTarget: BlackBarTarget;
-  blackBarPoints: Record<string, BlackBarPoint>;
-  mouseHover: boolean;
-  reverseWheel: boolean;
-  reverseSwipe: boolean;
-  hideUnavailableButtons: boolean;
-  autoDisplay: AutoDisplay;
-  threeFingerDisplay: AutoDisplay;
-  middleHoldDisplay: AutoDisplay;
-};
-type DisplaySettingKey = "autoDisplay" | "threeFingerDisplay" | "middleHoldDisplay";
-
-const SETTINGS_STORAGE_KEY = "primula.remote.settings";
 const THREE_FINGER_HOLD_MS = 500;
-const AUTO_DISPLAYS: readonly AutoDisplay[] = ["none", "expanded", "fullscreen"];
-const BLACK_BAR_TARGETS: readonly BlackBarTarget[] = ["center", "nearest"];
-const DEFAULT_SETTINGS: RemoteSettings = {
-  blackBarClick: true,
-  blackBarTarget: "center",
-  blackBarPoints: {},
-  mouseHover: true,
-  reverseWheel: false,
-  reverseSwipe: false,
-  hideUnavailableButtons: false,
-  autoDisplay: "none",
-  threeFingerDisplay: "none",
-  middleHoldDisplay: "none",
-};
-const DISPLAY_SETTINGS: readonly DisplaySettingKey[] = ["autoDisplay", "threeFingerDisplay", "middleHoldDisplay"];
 
 function kebab(value: string): string {
   return value.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
-}
-
-function storedPoints(value: unknown): Record<string, BlackBarPoint> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(
-    Object.entries(value).flatMap(([gameId, point]): [string, BlackBarPoint][] => {
-      if (!point || typeof point !== "object") return [];
-      const { x, y, title } = point as Record<string, unknown>;
-      return typeof x === "number" &&
-        typeof y === "number" &&
-        x >= 0 &&
-        x <= 1 &&
-        y >= 0 &&
-        y <= 1 &&
-        (title === null || typeof title === "string")
-        ? [[gameId, { x, y, title }]]
-        : [];
-    }),
-  );
-}
-
-function parseStreamGame(value: unknown): StreamGame | null {
-  if (!value || typeof value !== "object" || !("gameId" in value) || !("title" in value)) {
-    throw new Error("Invalid current game response");
-  }
-  const { gameId, title } = value;
-  if (gameId === null) return null;
-  if (typeof gameId !== "string" || (title !== null && typeof title !== "string")) {
-    throw new Error("Invalid current game response");
-  }
-  return { gameId, title };
-}
-
-function loadSettings(): RemoteSettings {
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) ?? "null");
-    if (value && typeof value === "object") {
-      const stored = value as Record<string, unknown>;
-      const flag = (key: Exclude<keyof RemoteSettings, DisplaySettingKey | "blackBarTarget" | "blackBarPoints">) =>
-        typeof stored[key] === "boolean" ? stored[key] : DEFAULT_SETTINGS[key];
-      const display = (key: DisplaySettingKey) =>
-        AUTO_DISPLAYS.includes(stored[key] as AutoDisplay) ? (stored[key] as AutoDisplay) : DEFAULT_SETTINGS[key];
-      return {
-        blackBarClick: flag("blackBarClick"),
-        blackBarTarget: BLACK_BAR_TARGETS.includes(stored.blackBarTarget as BlackBarTarget)
-          ? (stored.blackBarTarget as BlackBarTarget)
-          : DEFAULT_SETTINGS.blackBarTarget,
-        blackBarPoints: storedPoints(stored.blackBarPoints),
-        mouseHover: flag("mouseHover"),
-        reverseWheel: flag("reverseWheel"),
-        reverseSwipe: flag("reverseSwipe"),
-        hideUnavailableButtons: flag("hideUnavailableButtons"),
-        autoDisplay: display("autoDisplay"),
-        threeFingerDisplay: display("threeFingerDisplay"),
-        middleHoldDisplay: display("middleHoldDisplay"),
-      };
-    }
-  } catch (reason) {
-    console.error("Failed to read remote settings:", reason);
-  }
-  return DEFAULT_SETTINGS;
-}
-
-// iPadOS Safari reports a Mac user agent, so touch support distinguishes it from a Mac.
-function isAppleMobile(): boolean {
-  return (
-    /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
-  );
-}
-
-function fullscreenSupported(): boolean {
-  return (
-    !isAppleMobile() &&
-    document.fullscreenEnabled === true &&
-    typeof HTMLElement.prototype.requestFullscreen === "function"
-  );
-}
-
-type WebKitPresentationVideo = HTMLVideoElement & {
-  webkitSupportsPresentationMode?: (mode: string) => boolean;
-  webkitSetPresentationMode?: (mode: string) => void;
-  webkitPresentationMode?: string;
-};
-
-/** Safari on iOS offers picture-in-picture only through its own presentation mode. */
-function webkitPictureInPicture(video: HTMLVideoElement): boolean {
-  const element = video as WebKitPresentationVideo;
-  return (
-    typeof element.webkitSetPresentationMode === "function" &&
-    element.webkitSupportsPresentationMode?.("picture-in-picture") === true
-  );
-}
-
-/** Home Screen web apps on iOS report picture-in-picture as available, but requests fail (WebKit bug 303885). */
-function appleMobileHomeScreenApp(): boolean {
-  return (
-    isAppleMobile() &&
-    ((navigator as Navigator & { standalone?: boolean }).standalone === true ||
-      window.matchMedia?.("(display-mode: standalone)").matches === true)
-  );
-}
-
-function pictureInPictureSupported(): boolean {
-  return (
-    (document.pictureInPictureEnabled === true &&
-      typeof HTMLVideoElement.prototype.requestPictureInPicture === "function") ||
-    webkitPictureInPicture(document.createElement("video"))
-  );
-}
-
-function saveSettings(settings: RemoteSettings) {
-  try {
-    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
-  } catch (reason) {
-    console.error("Failed to save remote settings:", reason);
-  }
-}
-
-// Maps a client point to coordinates relative to the shown image, which may fall outside 0 to 1 on a black bar.
-function imagePoint(
-  video: HTMLVideoElement,
-  clientX: number,
-  clientY: number,
-  image?: HTMLImageElement | null,
-): Position | null {
-  const box = video.getBoundingClientRect();
-  const sourceWidth = image ? image.naturalWidth : video.videoWidth;
-  const sourceHeight = image ? image.naturalHeight : video.videoHeight;
-  if (!sourceWidth || !sourceHeight || !box.width || !box.height) return null;
-  const scale = Math.min(box.width / sourceWidth, box.height / sourceHeight);
-  const width = sourceWidth * scale;
-  const height = sourceHeight * scale;
-  return {
-    x: (clientX - box.left - (box.width - width) / 2) / width,
-    y: (clientY - box.top - (box.height - height) / 2) / height,
-  };
-}
-
-function videoPosition(
-  video: HTMLVideoElement,
-  clientX: number,
-  clientY: number,
-  image?: HTMLImageElement | null,
-): Position | null {
-  const point = imagePoint(video, clientX, clientY, image);
-  return point && point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1 ? point : null;
-}
-
-function blackBarPosition(
-  video: HTMLVideoElement,
-  clientX: number,
-  clientY: number,
-  target: BlackBarTarget,
-  savedPoint: Position | null,
-  image?: HTMLImageElement | null,
-): Position | null {
-  const box = video.getBoundingClientRect();
-  const point = imagePoint(video, clientX, clientY, image);
-  if (!point || clientX < box.left || clientX > box.right || clientY < box.top || clientY > box.bottom) return null;
-  if (savedPoint) return savedPoint;
-  if (target === "center") return { x: 0.5, y: 0.5 };
-  return { x: Math.min(Math.max(point.x, 0), 1), y: Math.min(Math.max(point.y, 0), 1) };
-}
-
-async function post(path: string, body: object, signal?: AbortSignal): Promise<Response> {
-  return fetch(path, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  });
-}
-
-async function streamAvailable(response: Response): Promise<boolean> {
-  const result: unknown = await response.json();
-  if (
-    !result ||
-    typeof result !== "object" ||
-    !("streamAvailable" in result) ||
-    typeof result.streamAvailable !== "boolean"
-  ) {
-    throw new Error("Invalid remote session response");
-  }
-  return result.streamAvailable;
-}
-
-async function sessionStatus(response: Response): Promise<{
-  available: boolean;
-  endReason: "window_closed" | "stopped" | "switched" | "failed" | null;
-  switchedStreamIds: string[];
-}> {
-  const result: unknown = await response.json();
-  if (
-    !result ||
-    typeof result !== "object" ||
-    !("streamAvailable" in result) ||
-    typeof result.streamAvailable !== "boolean" ||
-    !("streamEndReason" in result) ||
-    (result.streamEndReason !== null &&
-      result.streamEndReason !== "window_closed" &&
-      result.streamEndReason !== "stopped" &&
-      result.streamEndReason !== "switched" &&
-      result.streamEndReason !== "failed") ||
-    !("switchedStreamIds" in result) ||
-    !Array.isArray(result.switchedStreamIds) ||
-    !result.switchedStreamIds.every((id: unknown) => typeof id === "string") ||
-    (result.streamAvailable && result.streamEndReason !== null)
-  ) {
-    throw new Error("Invalid remote session response");
-  }
-  return {
-    available: result.streamAvailable,
-    endReason: result.streamEndReason,
-    switchedStreamIds: result.switchedStreamIds,
-  };
 }
 
 export function RemoteApp() {
