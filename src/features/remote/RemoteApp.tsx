@@ -26,16 +26,8 @@ import {
 } from "./HostVolumePanel";
 import { RemoteGames } from "./RemoteGames";
 import { StreamStats } from "./StreamStats";
-import {
-  AUTO_DISPLAYS,
-  BLACK_BAR_TARGETS,
-  DEFAULT_SETTINGS,
-  DISPLAY_SETTINGS,
-  loadSettings,
-  saveSettings,
-  type AutoDisplay,
-  type DisplaySettingKey,
-} from "./deviceSettings";
+import { useDeviceSettings, type AutoDisplay } from "./deviceSettings";
+import { RemoteSettingsPanel } from "./RemoteSettingsPanel";
 import { blackBarPosition, videoPosition } from "./videoGeometry";
 import {
   appleMobileHomeScreenApp,
@@ -56,7 +48,6 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
-  Crosshair,
   Delete,
   Fullscreen,
   Hand,
@@ -73,7 +64,6 @@ import {
   Settings,
   SlidersHorizontal,
   Square,
-  Trash2,
   Unplug,
   Volume2,
   VolumeX,
@@ -92,10 +82,6 @@ const editKeys: { key: RemoteEditKey; Icon: LucideIcon | null }[] = [
   { key: "right", Icon: ArrowRight },
 ];
 const THREE_FINGER_HOLD_MS = 500;
-
-function kebab(value: string): string {
-  return value.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
-}
 
 export function RemoteApp() {
   const { t } = useTranslation();
@@ -122,23 +108,10 @@ export function RemoteApp() {
   const [displayMode, setDisplayMode] = useState<DisplayMode>("normal");
   const [displayError, setDisplayError] = useState("");
   const [showStreamStats, setShowStreamStats] = useState(false);
-  const [initialSettings] = useState(loadSettings);
-  const [blackBarClick, setBlackBarClick] = useState(initialSettings.blackBarClick);
-  const [blackBarTarget, setBlackBarTarget] = useState(initialSettings.blackBarTarget);
-  const [blackBarPoints, setBlackBarPoints] = useState(initialSettings.blackBarPoints);
   // The registered game being streamed, whose saved point black-bar input uses.
   const [streamGame, setStreamGame] = useState<StreamGame | null>(null);
-  const savedGamePoint = streamGame ? blackBarPoints[streamGame.gameId] : undefined;
-  const savedPoint = useMemo(
-    () => (savedGamePoint ? { x: savedGamePoint.x, y: savedGamePoint.y } : null),
-    [savedGamePoint],
-  );
   // While set, the next press on the game screen chooses the black-bar point instead of reaching the game.
   const [pickingBlackBarPoint, setPickingBlackBarPoint] = useState(false);
-  const [mouseHover, setMouseHover] = useState(initialSettings.mouseHover);
-  const [reverseWheel, setReverseWheel] = useState(initialSettings.reverseWheel);
-  const [reverseSwipe, setReverseSwipe] = useState(initialSettings.reverseSwipe);
-  const [hideUnavailableButtons, setHideUnavailableButtons] = useState(initialSettings.hideUnavailableButtons);
   const [canFullscreen] = useState(fullscreenSupported);
   const [homeScreenApp] = useState(appleMobileHomeScreenApp);
   // Home Screen web apps keep the button to explain that Safari offers picture-in-picture instead.
@@ -149,17 +122,25 @@ export function RemoteApp() {
     ...(canPictureInPicture && !homeScreenApp ? [] : ["pictureInPicture"]),
   ];
   const [appleMobile] = useState(isAppleMobile);
-  const [displaySettings, setDisplaySettings] = useState<Record<DisplaySettingKey, AutoDisplay>>(() => {
-    const supported = (mode: AutoDisplay) => (mode === "fullscreen" && !canFullscreen ? "expanded" : mode);
-    return {
-      autoDisplay: supported(initialSettings.autoDisplay),
-      threeFingerDisplay: supported(initialSettings.threeFingerDisplay),
-      middleHoldDisplay: supported(initialSettings.middleHoldDisplay),
-    };
-  });
-  const { autoDisplay, threeFingerDisplay, middleHoldDisplay } = displaySettings;
+  const [settings, updateSettings] = useDeviceSettings(canFullscreen);
+  const {
+    blackBarClick,
+    blackBarTarget,
+    blackBarPoints,
+    mouseHover,
+    reverseWheel,
+    reverseSwipe,
+    hideUnavailableButtons,
+    autoDisplay,
+    threeFingerDisplay,
+    middleHoldDisplay,
+  } = settings;
+  const savedGamePoint = streamGame ? blackBarPoints[streamGame.gameId] : undefined;
+  const savedPoint = useMemo(
+    () => (savedGamePoint ? { x: savedGamePoint.x, y: savedGamePoint.y } : null),
+    [savedGamePoint],
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [resetSettingsOpen, setResetSettingsOpen] = useState(false);
   const [gameExitTarget, setGameExitTarget] = useState<{ targetId: string; title: string | null } | null>(null);
   const [textInputOpen, setTextInputOpen] = useState(false);
   const [hostVolumeOpen, setHostVolumeOpen] = useState(false);
@@ -184,7 +165,6 @@ export function RemoteApp() {
   const dialogState = useRef<RemoteDialog | null>(null);
   const audioDialog = useRef<HTMLDialogElement>(null);
   const gameExitDialog = useRef<HTMLDialogElement>(null);
-  const resetSettingsDialog = useRef<HTMLDialogElement>(null);
   const textInputField = useRef<HTMLInputElement>(null);
   const gameExitPending = useRef(false);
   const stopPending = useRef(false);
@@ -213,8 +193,8 @@ export function RemoteApp() {
   const openDisplayByMiddleHold = useRef<() => void>(() => {});
   const displayModeRef = useRef(displayMode);
   displayModeRef.current = displayMode;
-  const latestDisplaySettings = useRef(displaySettings);
-  latestDisplaySettings.current = displaySettings;
+  const latestSettings = useRef(settings);
+  latestSettings.current = settings;
   const pageMiddlePress = useRef<{ id: number; x: number; y: number; timer: number } | null>(null);
   const threeFingerGesture = useRef<{ fingers: number; ended: boolean; timer: number } | null>(null);
   const middlePress = useRef<{ id: number; x: number; y: number; timer: number } | null>(null);
@@ -315,28 +295,6 @@ export function RemoteApp() {
     setSettingsOpen(false);
   }, [disconnect]);
 
-  useEffect(() => {
-    saveSettings({
-      blackBarClick,
-      blackBarTarget,
-      blackBarPoints,
-      mouseHover,
-      reverseWheel,
-      reverseSwipe,
-      hideUnavailableButtons,
-      ...displaySettings,
-    });
-  }, [
-    blackBarClick,
-    blackBarTarget,
-    blackBarPoints,
-    mouseHover,
-    reverseWheel,
-    reverseSwipe,
-    hideUnavailableButtons,
-    displaySettings,
-  ]);
-
   const streamSwitched = useCallback(() => {
     streamRevision.current++;
     streamIdentity.current = null;
@@ -432,7 +390,6 @@ export function RemoteApp() {
   }, [dialog]);
 
   useModalDialog(audioDialog, audioPrompt);
-  useModalDialog(resetSettingsDialog, resetSettingsOpen);
   useModalDialog(gameExitDialog, gameExitTarget !== null);
 
   useLayoutEffect(() => {
@@ -489,11 +446,11 @@ export function RemoteApp() {
         setStreamGame(game);
         // Keep a saved point's title current when the game has been renamed since.
         if (game)
-          setBlackBarPoints((points) => {
+          updateSettings(({ blackBarPoints: points }) => {
             const point = points[game.gameId];
             return point && point.title !== game.title
-              ? { ...points, [game.gameId]: { ...point, title: game.title } }
-              : points;
+              ? { blackBarPoints: { ...points, [game.gameId]: { ...point, title: game.title } } }
+              : {};
           });
       })
       .catch((reason: unknown) => {
@@ -1186,7 +1143,9 @@ export function RemoteApp() {
       event.preventDefault();
       const point = videoPosition(event.currentTarget, event.clientX, event.clientY);
       if (!point || !streamGame) return;
-      setBlackBarPoints((points) => ({ ...points, [streamGame.gameId]: { ...point, title: streamGame.title } }));
+      updateSettings(({ blackBarPoints: points }) => ({
+        blackBarPoints: { ...points, [streamGame.gameId]: { ...point, title: streamGame.title } },
+      }));
       setPickingBlackBarPoint(false);
       // The settings are unreachable behind an expanded or fullscreen display, so stay on the stream then.
       if (displayMode === "normal") setSettingsOpen(true);
@@ -1343,7 +1302,7 @@ export function RemoteApp() {
       if (event.pointerType === "mouse" && event.button === 1) {
         clearPageMiddlePress();
         // In the expanded view or fullscreen the video's own long press exits instead.
-        if (displayModeRef.current !== "normal" || latestDisplaySettings.current.middleHoldDisplay === "none") return;
+        if (displayModeRef.current !== "normal" || latestSettings.current.middleHoldDisplay === "none") return;
         event.preventDefault();
         const { pointerId, clientX, clientY } = event;
         pageMiddlePress.current = {
@@ -1435,14 +1394,6 @@ export function RemoteApp() {
   });
 
   const canPickBlackBarPoint = screen === "stream" && available && connected && streamGame !== null;
-  const savedBlackBarPoints = Object.entries(blackBarPoints).sort(([, a], [, b]) =>
-    (a.title ?? "").localeCompare(b.title ?? ""),
-  );
-
-  function deleteBlackBarPoint(gameId: string) {
-    controls.current?.cancel();
-    setBlackBarPoints((points) => Object.fromEntries(Object.entries(points).filter(([id]) => id !== gameId)));
-  }
   useEffect(() => {
     if (!canPickBlackBarPoint || settingsOpen) setPickingBlackBarPoint(false);
   }, [canPickBlackBarPoint, settingsOpen]);
@@ -1451,34 +1402,6 @@ export function RemoteApp() {
     controls.current?.cancel();
     setSettingsOpen(false);
     setPickingBlackBarPoint(true);
-  }
-
-  const settingsAreDefault =
-    blackBarClick === DEFAULT_SETTINGS.blackBarClick &&
-    blackBarTarget === DEFAULT_SETTINGS.blackBarTarget &&
-    savedBlackBarPoints.length === 0 &&
-    mouseHover === DEFAULT_SETTINGS.mouseHover &&
-    reverseWheel === DEFAULT_SETTINGS.reverseWheel &&
-    reverseSwipe === DEFAULT_SETTINGS.reverseSwipe &&
-    hideUnavailableButtons === DEFAULT_SETTINGS.hideUnavailableButtons &&
-    DISPLAY_SETTINGS.every((key) => displaySettings[key] === DEFAULT_SETTINGS[key]);
-
-  function resetSettings() {
-    // Changing where clicks land must not leave a press that began under the old settings.
-    controls.current?.cancel();
-    setBlackBarClick(DEFAULT_SETTINGS.blackBarClick);
-    setBlackBarTarget(DEFAULT_SETTINGS.blackBarTarget);
-    setBlackBarPoints(DEFAULT_SETTINGS.blackBarPoints);
-    setMouseHover(DEFAULT_SETTINGS.mouseHover);
-    setReverseWheel(DEFAULT_SETTINGS.reverseWheel);
-    setReverseSwipe(DEFAULT_SETTINGS.reverseSwipe);
-    setHideUnavailableButtons(DEFAULT_SETTINGS.hideUnavailableButtons);
-    setDisplaySettings({
-      autoDisplay: DEFAULT_SETTINGS.autoDisplay,
-      threeFingerDisplay: DEFAULT_SETTINGS.threeFingerDisplay,
-      middleHoldDisplay: DEFAULT_SETTINGS.middleHoldDisplay,
-    });
-    setResetSettingsOpen(false);
   }
 
   return (
@@ -1566,218 +1489,18 @@ export function RemoteApp() {
         )}
         {registration === "ready" && (
           <>
-            <section className="remote-settings" hidden={!settingsOpen} aria-labelledby="remote-settings-title">
-              <div className="remote-settings-header">
-                <button
-                  type="button"
-                  className="remote-icon-button"
-                  onClick={() => setSettingsOpen(false)}
-                  aria-label={t("remote.closeSettings")}
-                  title={t("remote.closeSettings")}
-                >
-                  <ArrowLeft aria-hidden="true" />
-                </button>
-                <h2 id="remote-settings-title">{t("remote.settings")}</h2>
-              </div>
-              <h3>{t("remote.inputSettings")}</h3>
-              <label className="remote-switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={blackBarClick}
-                  onChange={(event) => {
-                    controls.current?.cancel();
-                    setBlackBarClick(event.target.checked);
-                  }}
-                />
-                <span>{t("remote.blackBarClick")}</span>
-              </label>
-              <div className="remote-black-bar-options">
-                <p className="remote-settings-note">{t("remote.blackBarPointHelp")}</p>
-                {streamGame && (
-                  <p>
-                    {savedGamePoint
-                      ? t("remote.blackBarPointCurrent", {
-                          title: streamGame.title || t("remote.untitledGame"),
-                          x: Math.round(savedGamePoint.x * 100),
-                          y: Math.round(savedGamePoint.y * 100),
-                        })
-                      : t("remote.blackBarPointCurrentUnset", {
-                          title: streamGame.title || t("remote.untitledGame"),
-                        })}
-                  </p>
-                )}
-                <button
-                  type="button"
-                  className="remote-black-bar-pick"
-                  disabled={!blackBarClick || !canPickBlackBarPoint}
-                  onClick={startPickingBlackBarPoint}
-                >
-                  <Crosshair aria-hidden="true" />
-                  {t("remote.pickBlackBarPoint")}
-                </button>
-                {!canPickBlackBarPoint && (
-                  <p className="remote-settings-note">{t("remote.pickBlackBarPointUnavailable")}</p>
-                )}
-                <h4 id="remote-black-bar-target-title">{t("remote.blackBarTarget")}</h4>
-                <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-black-bar-target-title">
-                  {BLACK_BAR_TARGETS.map((target) => (
-                    <label key={target} className="remote-choice" aria-disabled={!blackBarClick || undefined}>
-                      <input
-                        type="radio"
-                        name="remote-black-bar-target"
-                        value={target}
-                        disabled={!blackBarClick}
-                        checked={blackBarTarget === target}
-                        onChange={() => {
-                          controls.current?.cancel();
-                          setBlackBarTarget(target);
-                        }}
-                      />
-                      <span>{t(`remote.blackBarTargets.${target}`)}</span>
-                    </label>
-                  ))}
-                </div>
-                <h4 id="remote-black-bar-points-title">{t("remote.blackBarPoints")}</h4>
-                {savedBlackBarPoints.length === 0 ? (
-                  <p className="remote-settings-note">{t("remote.blackBarPointsEmpty")}</p>
-                ) : (
-                  <ul className="remote-black-bar-point-list" aria-labelledby="remote-black-bar-points-title">
-                    {savedBlackBarPoints.map(([gameId, point]) => {
-                      const title = point.title || t("remote.untitledGame");
-                      return (
-                        <li key={gameId}>
-                          <span className="remote-black-bar-point-title">{title}</span>
-                          <span>
-                            {t("remote.blackBarPointValue", {
-                              x: Math.round(point.x * 100),
-                              y: Math.round(point.y * 100),
-                            })}
-                          </span>
-                          <button
-                            type="button"
-                            className="remote-icon-button"
-                            aria-label={t("remote.deleteBlackBarPoint", { title })}
-                            title={t("remote.deleteBlackBarPoint", { title })}
-                            onClick={() => deleteBlackBarPoint(gameId)}
-                          >
-                            <Trash2 aria-hidden="true" />
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
-              <label className="remote-switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={mouseHover}
-                  onChange={(event) => setMouseHover(event.target.checked)}
-                />
-                <span>{t("remote.mouseHover")}</span>
-              </label>
-              <label className="remote-switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={reverseWheel}
-                  onChange={(event) => setReverseWheel(event.target.checked)}
-                />
-                <span>{t("remote.reverseWheel")}</span>
-              </label>
-              <label className="remote-switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={reverseSwipe}
-                  onChange={(event) => setReverseSwipe(event.target.checked)}
-                />
-                <span>{t("remote.reverseSwipe")}</span>
-              </label>
-              <label className="remote-switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={hideUnavailableButtons}
-                  aria-describedby="remote-hide-unavailable-buttons-targets"
-                  onChange={(event) => setHideUnavailableButtons(event.target.checked)}
-                />
-                <span>{t("remote.hideUnavailableButtons")}</span>
-              </label>
-              <p id="remote-hide-unavailable-buttons-targets" className="remote-settings-note">
-                {unavailableFeatures.length > 0
-                  ? t("remote.hideUnavailableButtonsTargets", {
-                      targets: unavailableFeatures
-                        .map((feature) => t(`remote.unavailableFeatures.${feature}`))
-                        .join(t("remote.listSeparator")),
-                    })
-                  : t("remote.hideUnavailableButtonsNoTargets")}
-              </p>
-              <hr className="remote-settings-divider" />
-              <div className="remote-display-settings">
-                {DISPLAY_SETTINGS.map((key) => (
-                  <div key={key}>
-                    <h3 id={`remote-${kebab(key)}-title`}>{t(`remote.${key}`)}</h3>
-                    <div
-                      className="remote-choice-group"
-                      role="radiogroup"
-                      aria-labelledby={`remote-${kebab(key)}-title`}
-                    >
-                      {AUTO_DISPLAYS.map((mode) => {
-                        const disabled = mode === "fullscreen" && !canFullscreen;
-                        return (
-                          <label key={mode} className="remote-choice" aria-disabled={disabled || undefined}>
-                            <input
-                              type="radio"
-                              name={`remote-${kebab(key)}`}
-                              value={mode}
-                              disabled={disabled}
-                              checked={displaySettings[key] === mode}
-                              onChange={() => setDisplaySettings((current) => ({ ...current, [key]: mode }))}
-                            />
-                            <span>{t(`remote.autoDisplayModes.${mode}`)}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-              {!canFullscreen && <p className="remote-settings-note">{t("remote.fullscreenNotSupported")}</p>}
-              <button
-                type="button"
-                className="remote-settings-reset"
-                disabled={settingsAreDefault}
-                onClick={() => setResetSettingsOpen(true)}
-              >
-                {t("remote.resetSettings")}
-              </button>
-              {resetSettingsOpen && (
-                <dialog
-                  ref={resetSettingsDialog}
-                  className="remote-confirm"
-                  aria-labelledby="remote-reset-settings-title"
-                  aria-describedby="remote-reset-settings-description"
-                  onCancel={(event) => {
-                    event.preventDefault();
-                    setResetSettingsOpen(false);
-                  }}
-                >
-                  <h2 id="remote-reset-settings-title">{t("remote.resetSettingsConfirmation")}</h2>
-                  <p id="remote-reset-settings-description">{t("remote.resetSettingsHint")}</p>
-                  <div className="controls">
-                    <button data-autofocus onClick={() => setResetSettingsOpen(false)}>
-                      {t("remote.cancelResetSettings")}
-                    </button>
-                    <button className="remote-confirm-danger" onClick={resetSettings}>
-                      {t("remote.resetSettingsAction")}
-                    </button>
-                  </div>
-                </dialog>
-              )}
-            </section>
+            <RemoteSettingsPanel
+              open={settingsOpen}
+              onClose={() => setSettingsOpen(false)}
+              settings={settings}
+              onChange={updateSettings}
+              cancelInput={() => controls.current?.cancel()}
+              canFullscreen={canFullscreen}
+              unavailableFeatures={unavailableFeatures}
+              streamGame={streamGame}
+              canPickBlackBarPoint={canPickBlackBarPoint}
+              onPickBlackBarPoint={startPickingBlackBarPoint}
+            />
             <div hidden={settingsOpen || screen !== "library"}>
               <RemoteGames
                 visible={!settingsOpen && screen === "library"}

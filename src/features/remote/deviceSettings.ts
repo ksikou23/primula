@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useState } from "react";
 import type { Position } from "./remoteInput";
 
 export type AutoDisplay = "none" | "expanded" | "fullscreen";
@@ -59,7 +60,7 @@ function storedPoints(value: unknown): Record<string, BlackBarPoint> {
   );
 }
 
-export function loadSettings(): RemoteSettings {
+function loadSettings(): RemoteSettings {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) ?? "null");
     if (value && typeof value === "object") {
@@ -89,10 +90,47 @@ export function loadSettings(): RemoteSettings {
   return DEFAULT_SETTINGS;
 }
 
-export function saveSettings(settings: RemoteSettings) {
+function saveSettings(settings: RemoteSettings) {
   try {
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
   } catch (reason) {
     console.error("Failed to save remote settings:", reason);
   }
+}
+
+export function isDefaultSettings(settings: RemoteSettings): boolean {
+  return (Object.keys(DEFAULT_SETTINGS) as (keyof RemoteSettings)[]).every((key) =>
+    key === "blackBarPoints"
+      ? Object.keys(settings.blackBarPoints).length === 0
+      : settings[key] === DEFAULT_SETTINGS[key],
+  );
+}
+
+export type SettingsChange = Partial<RemoteSettings> | ((current: RemoteSettings) => Partial<RemoteSettings>);
+
+/**
+ * The settings kept in this browser, saved whenever they change. A display this browser cannot use
+ * starts as the expanded view instead.
+ */
+export function useDeviceSettings(canFullscreen: boolean): [RemoteSettings, (change: SettingsChange) => void] {
+  const [settings, setSettings] = useState(() => {
+    const loaded = loadSettings();
+    const supported = (mode: AutoDisplay) => (mode === "fullscreen" && !canFullscreen ? "expanded" : mode);
+    return {
+      ...loaded,
+      autoDisplay: supported(loaded.autoDisplay),
+      threeFingerDisplay: supported(loaded.threeFingerDisplay),
+      middleHoldDisplay: supported(loaded.middleHoldDisplay),
+    };
+  });
+  useEffect(() => saveSettings(settings), [settings]);
+  const update = useCallback((change: SettingsChange) => {
+    setSettings((current) => {
+      const values = typeof change === "function" ? change(current) : change;
+      const keys = Object.keys(values) as (keyof RemoteSettings)[];
+      // Keep the same object when nothing changes, so nothing renders or saves again.
+      return keys.every((key) => values[key] === current[key]) ? current : { ...current, ...values };
+    });
+  }, []);
+  return [settings, update];
 }

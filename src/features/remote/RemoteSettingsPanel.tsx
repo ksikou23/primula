@@ -1,0 +1,285 @@
+import { useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { ArrowLeft, Crosshair, Trash2 } from "lucide-react";
+import {
+  AUTO_DISPLAYS,
+  BLACK_BAR_TARGETS,
+  DEFAULT_SETTINGS,
+  DISPLAY_SETTINGS,
+  isDefaultSettings,
+  type RemoteSettings,
+  type SettingsChange,
+} from "./deviceSettings";
+import type { StreamGame } from "./sessionApi";
+import { useModalDialog } from "./useModalDialog";
+
+function kebab(value: string): string {
+  return value.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+}
+
+/** The settings this browser keeps for the remote screen, with a confirmation before resetting them. */
+export function RemoteSettingsPanel({
+  open,
+  onClose,
+  settings,
+  onChange,
+  cancelInput,
+  canFullscreen,
+  unavailableFeatures,
+  streamGame,
+  canPickBlackBarPoint,
+  onPickBlackBarPoint,
+}: {
+  open: boolean;
+  onClose: () => void;
+  settings: RemoteSettings;
+  onChange: (change: SettingsChange) => void;
+  /** Ends a press in progress, for changes to where input lands. */
+  cancelInput: () => void;
+  canFullscreen: boolean;
+  unavailableFeatures: string[];
+  streamGame: StreamGame | null;
+  canPickBlackBarPoint: boolean;
+  onPickBlackBarPoint: () => void;
+}) {
+  const { t } = useTranslation();
+  const [resetSettingsOpen, setResetSettingsOpen] = useState(false);
+  const resetSettingsDialog = useRef<HTMLDialogElement>(null);
+  useModalDialog(resetSettingsDialog, resetSettingsOpen);
+  const {
+    blackBarClick,
+    blackBarTarget,
+    blackBarPoints,
+    mouseHover,
+    reverseWheel,
+    reverseSwipe,
+    hideUnavailableButtons,
+  } = settings;
+  const savedGamePoint = streamGame ? blackBarPoints[streamGame.gameId] : undefined;
+  const savedBlackBarPoints = Object.entries(blackBarPoints).sort(([, a], [, b]) =>
+    (a.title ?? "").localeCompare(b.title ?? ""),
+  );
+
+  function deleteBlackBarPoint(gameId: string) {
+    cancelInput();
+    onChange((current) => ({
+      blackBarPoints: Object.fromEntries(Object.entries(current.blackBarPoints).filter(([id]) => id !== gameId)),
+    }));
+  }
+
+  function resetSettings() {
+    // Changing where clicks land must not leave a press that began under the old settings.
+    cancelInput();
+    onChange(DEFAULT_SETTINGS);
+    setResetSettingsOpen(false);
+  }
+
+  return (
+    <section className="remote-settings" hidden={!open} aria-labelledby="remote-settings-title">
+      <div className="remote-settings-header">
+        <button
+          type="button"
+          className="remote-icon-button"
+          onClick={onClose}
+          aria-label={t("remote.closeSettings")}
+          title={t("remote.closeSettings")}
+        >
+          <ArrowLeft aria-hidden="true" />
+        </button>
+        <h2 id="remote-settings-title">{t("remote.settings")}</h2>
+      </div>
+      <h3>{t("remote.inputSettings")}</h3>
+      <label className="remote-switch">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={blackBarClick}
+          onChange={(event) => {
+            cancelInput();
+            onChange({ blackBarClick: event.target.checked });
+          }}
+        />
+        <span>{t("remote.blackBarClick")}</span>
+      </label>
+      <div className="remote-black-bar-options">
+        <p className="remote-settings-note">{t("remote.blackBarPointHelp")}</p>
+        {streamGame && (
+          <p>
+            {savedGamePoint
+              ? t("remote.blackBarPointCurrent", {
+                  title: streamGame.title || t("remote.untitledGame"),
+                  x: Math.round(savedGamePoint.x * 100),
+                  y: Math.round(savedGamePoint.y * 100),
+                })
+              : t("remote.blackBarPointCurrentUnset", {
+                  title: streamGame.title || t("remote.untitledGame"),
+                })}
+          </p>
+        )}
+        <button
+          type="button"
+          className="remote-black-bar-pick"
+          disabled={!blackBarClick || !canPickBlackBarPoint}
+          onClick={onPickBlackBarPoint}
+        >
+          <Crosshair aria-hidden="true" />
+          {t("remote.pickBlackBarPoint")}
+        </button>
+        {!canPickBlackBarPoint && <p className="remote-settings-note">{t("remote.pickBlackBarPointUnavailable")}</p>}
+        <h4 id="remote-black-bar-target-title">{t("remote.blackBarTarget")}</h4>
+        <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-black-bar-target-title">
+          {BLACK_BAR_TARGETS.map((target) => (
+            <label key={target} className="remote-choice" aria-disabled={!blackBarClick || undefined}>
+              <input
+                type="radio"
+                name="remote-black-bar-target"
+                value={target}
+                disabled={!blackBarClick}
+                checked={blackBarTarget === target}
+                onChange={() => {
+                  cancelInput();
+                  onChange({ blackBarTarget: target });
+                }}
+              />
+              <span>{t(`remote.blackBarTargets.${target}`)}</span>
+            </label>
+          ))}
+        </div>
+        <h4 id="remote-black-bar-points-title">{t("remote.blackBarPoints")}</h4>
+        {savedBlackBarPoints.length === 0 ? (
+          <p className="remote-settings-note">{t("remote.blackBarPointsEmpty")}</p>
+        ) : (
+          <ul className="remote-black-bar-point-list" aria-labelledby="remote-black-bar-points-title">
+            {savedBlackBarPoints.map(([gameId, point]) => {
+              const title = point.title || t("remote.untitledGame");
+              return (
+                <li key={gameId}>
+                  <span className="remote-black-bar-point-title">{title}</span>
+                  <span>
+                    {t("remote.blackBarPointValue", {
+                      x: Math.round(point.x * 100),
+                      y: Math.round(point.y * 100),
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    className="remote-icon-button"
+                    aria-label={t("remote.deleteBlackBarPoint", { title })}
+                    title={t("remote.deleteBlackBarPoint", { title })}
+                    onClick={() => deleteBlackBarPoint(gameId)}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+      <label className="remote-switch">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={mouseHover}
+          onChange={(event) => onChange({ mouseHover: event.target.checked })}
+        />
+        <span>{t("remote.mouseHover")}</span>
+      </label>
+      <label className="remote-switch">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={reverseWheel}
+          onChange={(event) => onChange({ reverseWheel: event.target.checked })}
+        />
+        <span>{t("remote.reverseWheel")}</span>
+      </label>
+      <label className="remote-switch">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={reverseSwipe}
+          onChange={(event) => onChange({ reverseSwipe: event.target.checked })}
+        />
+        <span>{t("remote.reverseSwipe")}</span>
+      </label>
+      <label className="remote-switch">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={hideUnavailableButtons}
+          aria-describedby="remote-hide-unavailable-buttons-targets"
+          onChange={(event) => onChange({ hideUnavailableButtons: event.target.checked })}
+        />
+        <span>{t("remote.hideUnavailableButtons")}</span>
+      </label>
+      <p id="remote-hide-unavailable-buttons-targets" className="remote-settings-note">
+        {unavailableFeatures.length > 0
+          ? t("remote.hideUnavailableButtonsTargets", {
+              targets: unavailableFeatures
+                .map((feature) => t(`remote.unavailableFeatures.${feature}`))
+                .join(t("remote.listSeparator")),
+            })
+          : t("remote.hideUnavailableButtonsNoTargets")}
+      </p>
+      <hr className="remote-settings-divider" />
+      <div className="remote-display-settings">
+        {DISPLAY_SETTINGS.map((key) => (
+          <div key={key}>
+            <h3 id={`remote-${kebab(key)}-title`}>{t(`remote.${key}`)}</h3>
+            <div className="remote-choice-group" role="radiogroup" aria-labelledby={`remote-${kebab(key)}-title`}>
+              {AUTO_DISPLAYS.map((mode) => {
+                const disabled = mode === "fullscreen" && !canFullscreen;
+                return (
+                  <label key={mode} className="remote-choice" aria-disabled={disabled || undefined}>
+                    <input
+                      type="radio"
+                      name={`remote-${kebab(key)}`}
+                      value={mode}
+                      disabled={disabled}
+                      checked={settings[key] === mode}
+                      onChange={() => onChange({ [key]: mode })}
+                    />
+                    <span>{t(`remote.autoDisplayModes.${mode}`)}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+      {!canFullscreen && <p className="remote-settings-note">{t("remote.fullscreenNotSupported")}</p>}
+      <button
+        type="button"
+        className="remote-settings-reset"
+        disabled={isDefaultSettings(settings)}
+        onClick={() => setResetSettingsOpen(true)}
+      >
+        {t("remote.resetSettings")}
+      </button>
+      {resetSettingsOpen && (
+        <dialog
+          ref={resetSettingsDialog}
+          className="remote-confirm"
+          aria-labelledby="remote-reset-settings-title"
+          aria-describedby="remote-reset-settings-description"
+          onCancel={(event) => {
+            event.preventDefault();
+            setResetSettingsOpen(false);
+          }}
+        >
+          <h2 id="remote-reset-settings-title">{t("remote.resetSettingsConfirmation")}</h2>
+          <p id="remote-reset-settings-description">{t("remote.resetSettingsHint")}</p>
+          <div className="controls">
+            <button data-autofocus onClick={() => setResetSettingsOpen(false)}>
+              {t("remote.cancelResetSettings")}
+            </button>
+            <button className="remote-confirm-danger" onClick={resetSettings}>
+              {t("remote.resetSettingsAction")}
+            </button>
+          </div>
+        </dialog>
+      )}
+    </section>
+  );
+}
