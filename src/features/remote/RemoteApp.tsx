@@ -47,7 +47,9 @@ import {
   webkitPictureInPicture,
   type WebKitPresentationVideo,
 } from "./browserSupport";
+import { useKeyboardFrame } from "./useKeyboardFrame";
 import { useModalDialog } from "./useModalDialog";
+import { useWakeLock } from "./useWakeLock";
 import { endNoticeKey, parseStreamGame, post, sessionStatus, streamAvailable, type StreamGame } from "./sessionApi";
 import {
   Activity,
@@ -171,12 +173,7 @@ export function RemoteApp() {
   const [menuBarOpen, setMenuBarOpen] = useState(false);
   const [captureNotice, setCaptureNotice] = useState<VolumeNotice | null>(null);
   const [textInput, setTextInput] = useState("");
-  const [keyboardFrame, setKeyboardFrame] = useState<{
-    top: number;
-    left: number;
-    width: number;
-    height: number;
-  } | null>(null);
+  const keyboardFrame = useKeyboardFrame(textInputOpen);
   const [gameExitBusy, setGameExitBusy] = useState(false);
   const [gameExitNotice, setGameExitNotice] = useState("");
   // The stream end notice already tells the outcome, so drop the exit request notice whichever arrives first.
@@ -384,39 +381,7 @@ export function RemoteApp() {
     };
   }, [disconnect]);
 
-  useEffect(() => {
-    if (!connected || !("wakeLock" in navigator)) return;
-    let lock: WakeLockSentinel | null = null;
-    let pending = false;
-    let disposed = false;
-    const request = () => {
-      if (pending || document.hidden || (lock && !lock.released)) return;
-      pending = true;
-      navigator.wakeLock
-        .request("screen")
-        .then((sentinel) => {
-          if (disposed) void sentinel.release();
-          else lock = sentinel;
-        })
-        .catch((reason: unknown) => {
-          console.warn("Failed to keep the screen awake:", reason);
-        })
-        .finally(() => {
-          pending = false;
-        });
-    };
-    // The browser releases the lock while the page is hidden, so request it again on return.
-    const visibility = () => {
-      if (!document.hidden) request();
-    };
-    request();
-    document.addEventListener("visibilitychange", visibility);
-    return () => {
-      disposed = true;
-      document.removeEventListener("visibilitychange", visibility);
-      if (lock && !lock.released) void lock.release();
-    };
-  }, [connected]);
+  useWakeLock(connected);
 
   useEffect(() => {
     const fullscreenChanged = () => {
@@ -479,45 +444,6 @@ export function RemoteApp() {
 
   useLayoutEffect(() => {
     if (textInputOpen) textInputField.current?.focus();
-  }, [textInputOpen]);
-
-  // iOS Safari does not reliably scroll the field above the software keyboard, especially in landscape,
-  // so pin the video and panel to the visible area while the keyboard covers the page.
-  useEffect(() => {
-    const viewport = window.visualViewport;
-    if (!textInputOpen || !viewport) return;
-    let timer: number | undefined;
-    const update = () => {
-      const covered = document.documentElement.clientHeight - viewport.height;
-      const next =
-        viewport.scale <= 1.05 && covered > 80
-          ? { top: viewport.offsetTop, left: viewport.offsetLeft, width: viewport.width, height: viewport.height }
-          : null;
-      setKeyboardFrame((current) =>
-        current &&
-        next &&
-        current.top === next.top &&
-        current.left === next.left &&
-        current.width === next.width &&
-        current.height === next.height
-          ? current
-          : next,
-      );
-    };
-    const changed = () => {
-      update();
-      window.clearTimeout(timer);
-      timer = window.setTimeout(update, 300);
-    };
-    update();
-    viewport.addEventListener("resize", changed);
-    viewport.addEventListener("scroll", changed);
-    return () => {
-      window.clearTimeout(timer);
-      viewport.removeEventListener("resize", changed);
-      viewport.removeEventListener("scroll", changed);
-      setKeyboardFrame(null);
-    };
   }, [textInputOpen]);
 
   useEffect(() => {
