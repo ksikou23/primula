@@ -38,6 +38,7 @@ import {
   type WebKitPresentationVideo,
 } from "./browserSupport";
 import { useKeyboardFrame } from "./useKeyboardFrame";
+import { GameExitDialog, useGameExit } from "./GameExit";
 import { useModalDialog } from "./useModalDialog";
 import { useWakeLock } from "./useWakeLock";
 import { endNoticeKey, parseStreamGame, post, sessionStatus, streamAvailable, type StreamGame } from "./sessionApi";
@@ -141,19 +142,12 @@ export function RemoteApp() {
     [savedGamePoint],
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [gameExitTarget, setGameExitTarget] = useState<{ targetId: string; title: string | null } | null>(null);
   const [textInputOpen, setTextInputOpen] = useState(false);
   const [hostVolumeOpen, setHostVolumeOpen] = useState(false);
   const [menuBarOpen, setMenuBarOpen] = useState(false);
   const [captureNotice, setCaptureNotice] = useState<VolumeNotice | null>(null);
   const [textInput, setTextInput] = useState("");
   const keyboardFrame = useKeyboardFrame(textInputOpen);
-  const [gameExitBusy, setGameExitBusy] = useState(false);
-  const [gameExitNotice, setGameExitNotice] = useState("");
-  // The stream end notice already tells the outcome, so drop the exit request notice whichever arrives first.
-  useEffect(() => {
-    if (endNotice && gameExitNotice) setGameExitNotice("");
-  }, [endNotice, gameExitNotice]);
   const [stopBusy, setStopBusy] = useState(false);
   const [dialog, setDialog] = useState<RemoteDialog | null>(null);
   // Menus open only from the game itself, not over a dialog or another menu.
@@ -164,9 +158,7 @@ export function RemoteApp() {
   const dialogView = useRef<number | null>(0);
   const dialogState = useRef<RemoteDialog | null>(null);
   const audioDialog = useRef<HTMLDialogElement>(null);
-  const gameExitDialog = useRef<HTMLDialogElement>(null);
   const textInputField = useRef<HTMLInputElement>(null);
-  const gameExitPending = useRef(false);
   const stopPending = useRef(false);
   const connection = useRef<RemoteConnection | null>(null);
   const stream = useRef<MediaStream | null>(null);
@@ -199,6 +191,9 @@ export function RemoteApp() {
   const threeFingerGesture = useRef<{ fingers: number; ended: boolean; timer: number } | null>(null);
   const middlePress = useRef<{ id: number; x: number; y: number; timer: number } | null>(null);
   if (!controls.current) controls.current = new RemoteInputController((input) => sendInput.current(input));
+
+  const gameExit = useGameExit({ request: remoteActionRequest, generation, setError, endNotice });
+  const cancelGameExit = gameExit.cancel;
 
   const clearMiddlePress = useCallback(() => {
     if (middlePress.current) window.clearTimeout(middlePress.current.timer);
@@ -246,7 +241,7 @@ export function RemoteApp() {
   const disconnect = useCallback(() => {
     resumeWatchUntil.current = 0;
     resumeAudio.current = null;
-    setGameExitTarget(null);
+    cancelGameExit();
     controls.current?.cancel();
     generation.current++;
     connection.current?.close();
@@ -261,7 +256,7 @@ export function RemoteApp() {
     setConnectionError("");
     setInputError("");
     void exitDisplay();
-  }, [clearMedia, exitDisplay]);
+  }, [cancelGameExit, clearMedia, exitDisplay]);
 
   const streamChanged = useCallback(
     (active: boolean) => {
@@ -390,7 +385,6 @@ export function RemoteApp() {
   }, [dialog]);
 
   useModalDialog(audioDialog, audioPrompt);
-  useModalDialog(gameExitDialog, gameExitTarget !== null);
 
   useLayoutEffect(() => {
     if (textInputOpen) textInputField.current?.focus();
@@ -733,69 +727,6 @@ export function RemoteApp() {
     } finally {
       stopPending.current = false;
       setStopBusy(false);
-    }
-  }
-
-  function reportGameExitError(reason: unknown) {
-    console.error("Remote game exit failed:", reason);
-    const code = reason instanceof Error ? reason.message : "";
-    if (code === "unauthorized") return;
-    const known = [
-      "game_not_running",
-      "game_exit_unavailable",
-      "game_target_changed",
-      "game_window_changed",
-      "game_terminate_timeout",
-      "unknown_outcome",
-    ];
-    setError(t(known.includes(code) ? `remote.gameErrors.${code}` : "remote.gameExitError"));
-  }
-
-  async function prepareGameExit() {
-    if (gameExitPending.current) return;
-    gameExitPending.current = true;
-    setGameExitBusy(true);
-    setGameExitNotice("");
-    setError("");
-    const current = generation.current;
-    try {
-      const value = await remoteActionRequest("/api/game/exit/prepare", {});
-      if (current !== generation.current) return;
-      if (
-        !value ||
-        typeof value !== "object" ||
-        !("targetId" in value) ||
-        typeof value.targetId !== "string" ||
-        !("title" in value) ||
-        (value.title !== null && typeof value.title !== "string")
-      ) {
-        throw new Error("Invalid game exit target");
-      }
-      setGameExitTarget({ targetId: value.targetId, title: value.title });
-    } catch (reason) {
-      if (current === generation.current) reportGameExitError(reason);
-    } finally {
-      gameExitPending.current = false;
-      setGameExitBusy(false);
-    }
-  }
-
-  async function exitGame(force: boolean) {
-    if (!gameExitTarget || gameExitPending.current) return;
-    const targetId = gameExitTarget.targetId;
-    gameExitPending.current = true;
-    setGameExitBusy(true);
-    setGameExitTarget(null);
-    setGameExitNotice("");
-    setError("");
-    try {
-      await remoteActionRequest(force ? "/api/game/exit/terminate" : "/api/game/exit/close", { targetId });
-      setGameExitNotice(t(force ? "remote.gameTerminated" : "remote.gameCloseRequested"));
-    } catch (reason) {
-      reportGameExitError(reason);
-    } finally {
-      gameExitPending.current = false;
-      setGameExitBusy(false);
     }
   }
 
@@ -1456,7 +1387,7 @@ export function RemoteApp() {
         {playbackError && <p role="alert">{t(`remote.${playbackError}`)}</p>}
         {sessionError && <p role="alert">{sessionError}</p>}
         {endNotice && <p role="status">{endNotice}</p>}
-        {gameExitNotice && <p role="status">{gameExitNotice}</p>}
+        {gameExit.notice && <p role="status">{gameExit.notice}</p>}
         {displayError && displayMode === "normal" && <p role="alert">{displayError}</p>}
         {registration === "checking" && <p>{t("remote.checking")}</p>}
         {registration === "error" && <button onClick={() => void checkSession()}>{t("remote.retry")}</button>}
@@ -1542,11 +1473,11 @@ export function RemoteApp() {
                 )}
                 {available && (
                   <div className="remote-stream-group remote-stream-danger">
-                    <button onClick={() => void stopStream()} disabled={stopBusy || gameExitBusy}>
+                    <button onClick={() => void stopStream()} disabled={stopBusy || gameExit.busy}>
                       <Square aria-hidden="true" />
                       <span>{t("remote.stopStream")}</span>
                     </button>
-                    <button disabled={gameExitBusy || stopBusy} onClick={() => void prepareGameExit()}>
+                    <button disabled={gameExit.busy || stopBusy} onClick={() => void gameExit.prepare()}>
                       <Power aria-hidden="true" />
                       <span>{t("remote.exitGame")}</span>
                     </button>
@@ -1757,35 +1688,12 @@ export function RemoteApp() {
                   </ul>
                 </details>
               )}
-              {gameExitTarget && (
-                <dialog
-                  ref={gameExitDialog}
-                  className="remote-confirm"
-                  aria-labelledby="remote-game-exit-title"
-                  onCancel={(event) => {
-                    event.preventDefault();
-                    setGameExitTarget(null);
-                  }}
-                >
-                  <h2 id="remote-game-exit-title">
-                    {t("remote.gameExitConfirmation", { title: gameExitTarget.title || t("remote.untitledGame") })}
-                  </h2>
-                  <dl>
-                    <dt>{t("remote.closeGame")}</dt>
-                    <dd>{t("remote.closeGameHint")}</dd>
-                    <dt>{t("remote.forceExitGame")}</dt>
-                    <dd>{t("remote.forceExitGameHint")}</dd>
-                  </dl>
-                  <div className="controls">
-                    <button data-autofocus onClick={() => setGameExitTarget(null)}>
-                      {t("remote.cancelExitGame")}
-                    </button>
-                    <button onClick={() => void exitGame(false)}>{t("remote.closeGame")}</button>
-                    <button className="remote-confirm-danger" onClick={() => void exitGame(true)}>
-                      {t("remote.forceExitGame")}
-                    </button>
-                  </div>
-                </dialog>
+              {gameExit.target && (
+                <GameExitDialog
+                  target={gameExit.target}
+                  onCancel={gameExit.cancel}
+                  onExit={(force) => void gameExit.exit(force)}
+                />
               )}
             </div>
           </>
