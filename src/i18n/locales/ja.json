@@ -30,15 +30,18 @@
     "fullscreenNotSupported": "この端末のブラウザでは全画面表示を使用できません。",
     "streamQuality": "配信の画質",
     "streamQualities": {
-      "standard": "標準",
-      "saver": "節約"
+      "standard": "標準画質",
+      "saver": "節約画質"
     },
     "streamQualityHints": {
       "standard": "映像は最大 65 Mbps・60 FPS です。回線が速いと通信量が多くなります。",
       "saver": "映像は最大 3 Mbps・30 FPS です。通信量は 1 時間あたり最大で約 1.4 GB です。モバイル回線での利用に向いています。"
     },
-    "streamQualityApplies": "この端末から配信を始めたときに使われます。設定を変えると次の配信から反映されます。ほかの端末が始めた配信を見るときは、その配信の画質になります。",
+    "streamQualityApplies": "この端末から配信を始めるときの初期値です。配信中は配信画面の画質ボタンで切り替えられます（配信を開始し直します）。ほかの端末が始めた配信を見るときは、その配信の画質になります。",
     "streamQualityCurrent": "現在の配信の画質：{{quality}}",
+    "streamQualityShort": "画質",
+    "switchStreamQuality": "「{{quality}}」に切り替えて配信を開始し直す",
+    "switchQualityConfirmation": "別の端末が視聴中です。画質を切り替えると配信を開始し直すため、その端末の配信が停止します。続行しますか？",
     "connect": "接続",
     "disconnect": "切断",
     "retryPlayback": "再生を再試行",

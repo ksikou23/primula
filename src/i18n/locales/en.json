@@ -30,15 +30,18 @@
     "fullscreenNotSupported": "Fullscreen is not available in this device's browser.",
     "streamQuality": "Stream quality",
     "streamQualities": {
-      "standard": "Standard",
-      "saver": "Data saver"
+      "standard": "Standard quality",
+      "saver": "Data saver quality"
     },
     "streamQualityHints": {
       "standard": "Video uses up to 65 Mbps at 60 FPS. A fast connection can use a lot of data.",
       "saver": "Video uses up to 3 Mbps at 30 FPS, at most about 1.4 GB per hour. Suited to mobile connections."
     },
-    "streamQualityApplies": "Used when this device starts a stream. A change applies from the next stream. Streams started by another device keep their own quality.",
+    "streamQualityApplies": "The default when this device starts a stream. During a stream, the quality button on the stream screen switches it by restarting the stream. Streams started by another device keep their own quality.",
     "streamQualityCurrent": "Current stream quality: {{quality}}",
+    "streamQualityShort": "Quality",
+    "switchStreamQuality": "Restart the stream in {{quality}}",
+    "switchQualityConfirmation": "Another device is watching. Switching the quality restarts the stream, which stops it on that device. Continue?",
     "connect": "Connect",
     "disconnect": "Disconnect",
     "retryPlayback": "Retry playback",

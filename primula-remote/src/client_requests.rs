@@ -28,6 +28,7 @@ pub(crate) enum ClientAction {
     PrepareStream {
         game_id: String,
         confirmation: Option<String>,
+        quality: Option<crate::webrtc::StreamQuality>,
     },
     StartStream {
         game_id: String,

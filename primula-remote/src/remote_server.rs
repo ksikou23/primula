@@ -326,6 +326,8 @@ struct StartStreamRequest {
 struct PrepareStreamRequest {
     game_id: String,
     confirmation: Option<String>,
+    /// Given to restart the game's active stream in this quality.
+    quality: Option<StreamQuality>,
 }
 
 #[derive(Deserialize)]
@@ -1030,6 +1032,7 @@ impl AuthServer {
                         |request: PrepareStreamRequest| ClientAction::PrepareStream {
                             game_id: request.game_id,
                             confirmation: request.confirmation,
+                            quality: request.quality,
                         },
                     ),
                 )

@@ -135,6 +135,8 @@ enum ClientAction {
     PrepareStream {
         game_id: String,
         confirmation: Option<String>,
+        /// Restarts the game's active stream when its quality differs.
+        quality: Option<StreamQuality>,
     },
     StartStream {
         game_id: String,
@@ -1083,12 +1085,15 @@ impl RemoteSupervisor {
             .map(|game_id| (game_id, status.quality)))
     }
 
+    /// Stops an active stream so that `game_id` can be started. The game's own stream is kept,
+    /// unless `quality` is given and differs from the stream's, which restarts it.
     fn prepare_client_stream(
         &self,
         instance: uuid::Uuid,
         game_id: &str,
         device_id: &str,
         confirmation: Option<&str>,
+        quality: Option<StreamQuality>,
     ) -> Result<serde_json::Value, String> {
         let mut process = self.lock_instance(instance)?;
         let status = Self::stream_status(&mut process)?;
@@ -1099,7 +1104,10 @@ impl RemoteSupervisor {
             .as_ref()
             .and_then(|child| child.session.as_ref())
             .ok_or("Remote session is missing")?;
-        if status.active && session.game_id.as_deref() == Some(game_id) {
+        if status.active
+            && session.game_id.as_deref() == Some(game_id)
+            && quality.is_none_or(|quality| status.quality == Some(quality))
+        {
             return Ok(serde_json::json!({ "status": "active" }));
         }
         if status.active {
@@ -1310,12 +1318,19 @@ fn run_client_action(
         ClientAction::PrepareStream {
             game_id,
             confirmation,
+            quality,
         } => {
             uuid::Uuid::parse_str(&game_id).map_err(|_| "not_found")?;
             if !crate::games::remote_game_exists(app, &game_id)? {
                 return Err("not_found".to_owned());
             }
-            supervisor.prepare_client_stream(instance, &game_id, device_id, confirmation.as_deref())
+            supervisor.prepare_client_stream(
+                instance,
+                &game_id,
+                device_id,
+                confirmation.as_deref(),
+                quality,
+            )
         }
         ClientAction::StartStream { game_id, quality } => {
             uuid::Uuid::parse_str(&game_id).map_err(|_| "not_found")?;
@@ -2193,7 +2208,7 @@ mod tests {
             .instance;
         assert_eq!(
             supervisor
-                .prepare_client_stream(instance, "game-1", "device-1", None)
+                .prepare_client_stream(instance, "game-1", "device-1", None, None)
                 .unwrap()["status"],
             "inactive"
         );
@@ -2210,7 +2225,7 @@ mod tests {
         );
         assert_eq!(
             supervisor
-                .prepare_client_stream(instance, "game-1", "device-1", None)
+                .prepare_client_stream(instance, "game-1", "device-1", None, None)
                 .unwrap()["status"],
             "active"
         );
@@ -2234,7 +2249,7 @@ mod tests {
         );
         assert_eq!(
             supervisor
-                .prepare_client_stream(instance, "game-2", "device-1", None)
+                .prepare_client_stream(instance, "game-2", "device-1", None, None)
                 .unwrap()["status"],
             "stopped"
         );
@@ -2253,6 +2268,59 @@ mod tests {
         let session = supervisor.status().unwrap().unwrap();
         assert_eq!(session.game_id.as_deref(), Some("game-2"));
         assert!(!session.focus_failed);
+        supervisor.stop().unwrap();
+    }
+
+    #[test]
+    fn restarts_the_same_game_only_for_a_different_quality() {
+        let command = powershell(
+            r#"
+            [Console]::WriteLine('{"event":"ready","port":1234}')
+            $active = $false
+            while ($null -ne ($line = [Console]::ReadLine())) {
+                $request = $line | ConvertFrom-Json
+                switch ($request.action) {
+                    "stream_status" {
+                        if ($active) { [Console]::WriteLine('{"ok":true,"data":{"active":true,"error":null,"quality":"standard"}}') }
+                        else { [Console]::WriteLine('{"ok":true,"data":{"active":false,"error":null,"quality":null}}') }
+                    }
+                    "start_stream" { $active = $true; [Console]::WriteLine('{"ok":true,"data":{}}') }
+                    "stop_stream" { $active = $false; [Console]::WriteLine('{"ok":true,"data":{}}') }
+                    "stop_stream_for_switch" { $active = $false; [Console]::WriteLine('{"ok":true,"data":{"status":"stopped"}}') }
+                }
+            }
+        "#,
+        );
+        let supervisor = RemoteSupervisor::default();
+        let timeout = Duration::from_secs(5);
+        supervisor
+            .start_command_with_session(
+                command,
+                timeout,
+                timeout,
+                Some((None, "https://example.ts.net")),
+            )
+            .unwrap();
+        let instance = supervisor
+            .process
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .instance;
+        supervisor
+            .start_stream_window(1, 2, "game-1", |_, _, _| Ok(()))
+            .unwrap();
+        let prepare = |quality| {
+            supervisor
+                .prepare_client_stream(instance, "game-1", "device-1", None, quality)
+                .unwrap()["status"]
+                .clone()
+        };
+        assert_eq!(prepare(None), "active");
+        assert_eq!(prepare(Some(StreamQuality::Standard)), "active");
+        assert_eq!(prepare(Some(StreamQuality::Saver)), "stopped");
+        assert_eq!(supervisor.status().unwrap().unwrap().game_id, None);
         supervisor.stop().unwrap();
     }
 
@@ -2462,7 +2530,7 @@ mod tests {
             .instance;
         assert_eq!(
             supervisor
-                .prepare_client_stream(instance, "game-2", "device-1", None)
+                .prepare_client_stream(instance, "game-2", "device-1", None, None)
                 .unwrap_err(),
             "stop failed"
         );

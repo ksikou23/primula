@@ -18,9 +18,9 @@ import {
   parseVolumeState,
   type VolumeNotice,
 } from "./HostVolumePanel";
-import { RemoteGames } from "./RemoteGames";
+import { RemoteGames, type RemoteGamesHandle } from "./RemoteGames";
 import { StreamStats } from "./StreamStats";
-import { useDeviceSettings, type AutoDisplay } from "./deviceSettings";
+import { useDeviceSettings, type AutoDisplay, type StreamQuality } from "./deviceSettings";
 import { RemoteSettingsPanel } from "./RemoteSettingsPanel";
 import { AudioPromptDialog, MenuBarPanel, StreamHints, TextInputPanel } from "./StreamPanels";
 import { blackBarPosition, videoPosition } from "./videoGeometry";
@@ -41,6 +41,7 @@ import {
   AppWindow,
   ArrowLeft,
   Fullscreen,
+  Gauge,
   Hand,
   Keyboard,
   Maximize2,
@@ -60,6 +61,10 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+
+function otherQuality(quality: StreamQuality): StreamQuality {
+  return quality === "standard" ? "saver" : "standard";
+}
 
 type Registration = "checking" | "pair" | "ready" | "error";
 type DisplayMode = "normal" | "expanded" | "fullscreen";
@@ -92,6 +97,7 @@ export function RemoteApp() {
   const [showStreamStats, setShowStreamStats] = useState(false);
   // The registered game being streamed, whose saved point black-bar input uses.
   const [streamGame, setStreamGame] = useState<StreamGame | null>(null);
+  const remoteGames = useRef<RemoteGamesHandle>(null);
   // While set, the next press on the game screen chooses the black-bar point instead of reaching the game.
   const [pickingBlackBarPoint, setPickingBlackBarPoint] = useState(false);
   const [canFullscreen] = useState(fullscreenSupported);
@@ -257,6 +263,16 @@ export function RemoteApp() {
     setScreen("stream");
     setConnectAfterStart(true);
   }, [streamChanged]);
+
+  // Leaves the stream first, like going back to the list, so its end is not reported as a switch by another
+  // device. The list then starts the game's stream again and shows the progress.
+  function restartWithOtherQuality() {
+    if (!streamGame?.quality) return;
+    const { gameId, quality } = streamGame;
+    disconnect();
+    setScreen("library");
+    remoteGames.current?.restartStream(gameId, otherQuality(quality));
+  }
 
   const unauthorized = useCallback(() => {
     streamRevision.current++;
@@ -1397,6 +1413,7 @@ export function RemoteApp() {
             />
             <div hidden={settingsOpen || screen !== "library"}>
               <RemoteGames
+                ref={remoteGames}
                 visible={!settingsOpen && screen === "library"}
                 available={available}
                 onStreamChanged={streamChanged}
@@ -1491,15 +1508,6 @@ export function RemoteApp() {
                       </button>
                     )}
                     <button
-                      aria-label={t(showStreamStats ? "remote.hideStreamStats" : "remote.showStreamStats")}
-                      title={t(showStreamStats ? "remote.hideStreamStats" : "remote.showStreamStats")}
-                      aria-pressed={showStreamStats}
-                      onClick={() => setShowStreamStats((show) => !show)}
-                    >
-                      <Activity aria-hidden="true" />
-                      <span>{t("remote.streamStatsShort")}</span>
-                    </button>
-                    <button
                       aria-label={t(muted ? "remote.unmute" : "remote.mute")}
                       title={t(muted ? "remote.unmute" : "remote.mute")}
                       className={muted ? "remote-stream-active" : undefined}
@@ -1569,6 +1577,47 @@ export function RemoteApp() {
                     <RefreshCw aria-hidden="true" />
                     <span>{t("remote.reconnect")}</span>
                   </button>
+                  {available && (
+                    <>
+                      <button
+                        aria-label={t(showStreamStats ? "remote.hideStreamStats" : "remote.showStreamStats")}
+                        title={t(showStreamStats ? "remote.hideStreamStats" : "remote.showStreamStats")}
+                        aria-pressed={showStreamStats}
+                        onClick={() => setShowStreamStats((show) => !show)}
+                      >
+                        <Activity aria-hidden="true" />
+                        <span>{t("remote.streamStatsShort")}</span>
+                      </button>
+                      <button
+                        aria-label={
+                          streamGame?.quality
+                            ? t("remote.switchStreamQuality", {
+                                quality: t(`remote.streamQualities.${otherQuality(streamGame.quality)}`),
+                              })
+                            : t("remote.streamQuality")
+                        }
+                        title={
+                          streamGame?.quality
+                            ? t("remote.switchStreamQuality", {
+                                quality: t(`remote.streamQualities.${otherQuality(streamGame.quality)}`),
+                              })
+                            : undefined
+                        }
+                        onClick={restartWithOtherQuality}
+                        disabled={!streamGame?.quality || stopBusy || gameExit.busy}
+                      >
+                        <Gauge
+                          aria-hidden="true"
+                          className={streamGame?.quality === "saver" ? "remote-gauge-low" : undefined}
+                        />
+                        <span aria-hidden="true">
+                          {streamGame?.quality
+                            ? t(`remote.streamQualities.${streamGame.quality}`)
+                            : t("remote.streamQualityShort")}
+                        </span>
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
               {/* Shown right below the toolbar so it stays visible in landscape, where the video fills the screen. */}

@@ -2097,6 +2097,51 @@ it("starts a stream with the quality chosen in this browser's settings", async (
   }
 });
 
+it("restarts the stream in the other quality from the stream screen", async () => {
+  const fetchMock = vi.fn(async (path: string) => {
+    if (path === "/api/game/current")
+      return { ok: true, status: 200, json: async () => ({ gameId: "game-1", title: "Game", quality: "standard" }) };
+    if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "stopped" }) };
+    return successResponse();
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  const close = vi.fn();
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    const quality = () => button(container, "remote.streamQualityShort");
+    expect(quality().disabled).toBe(true);
+    await act(async () => callbacks.onConnectionState("connected"));
+    const restart = button(container, "remote.switchStreamQuality");
+    expect(restart.textContent).toBe("remote.streamQualities.standard");
+    await act(async () => restart.click());
+    expect(close).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/stream/prepare",
+      expect.objectContaining({ body: '{"gameId":"game-1","confirmation":null,"quality":"saver"}' }),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/stream/start",
+      expect.objectContaining({ body: '{"gameId":"game-1","quality":"saver"}' }),
+    );
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    expect(container.querySelector("video")).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("waits for the stop request and prevents duplicate submissions", async () => {
   let resolveStop!: (value: ReturnType<typeof successResponse>) => void;
   const pendingStop = new Promise<ReturnType<typeof successResponse>>((resolve) => {
@@ -2523,11 +2568,11 @@ it("asks before switching another device's stream and rechecks after confirmatio
     expect(fetchMock).toHaveBeenCalledWith("/api/stream/start", expect.anything());
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/stream/prepare",
-      expect.objectContaining({ body: '{"gameId":"game-2","confirmation":"2"}' }),
+      expect.objectContaining({ body: '{"gameId":"game-2","confirmation":"2","quality":null}' }),
     );
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/stream/prepare",
-      expect.objectContaining({ body: '{"gameId":"game-2","confirmation":"3"}' }),
+      expect.objectContaining({ body: '{"gameId":"game-2","confirmation":"3","quality":null}' }),
     );
     expect(mocks.connect).toHaveBeenCalledOnce();
   } finally {

@@ -600,6 +600,10 @@ button svg {
   background: #3a4458;
   border-color: #6b7a99;
 }
+/* The gauge is symmetric apart from its needle, so mirroring points the needle low for the data saver. */
+.remote-gauge-low {
+  transform: scaleX(-1);
+}
 .remote-stream-danger {
   margin-left: auto;
 }

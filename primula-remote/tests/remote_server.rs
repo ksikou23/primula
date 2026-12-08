@@ -479,13 +479,16 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
         status_data
     );
 
-    let prepare = send("/api/stream/prepare", r#"{"gameId":"registered-id"}"#);
+    let prepare = send(
+        "/api/stream/prepare",
+        r#"{"gameId":"registered-id","quality":"saver"}"#,
+    );
     let mut line = String::new();
     server.output.read_line(&mut line).unwrap();
     let event: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(
         event["request"],
-        json!({"action":"prepare_stream","game_id":"registered-id","confirmation":null})
+        json!({"action":"prepare_stream","game_id":"registered-id","confirmation":null,"quality":"saver"})
     );
     assert_eq!(
         server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"],

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, Play, Power, RefreshCw, Search, X } from "lucide-react";
 import type { GameSort, ThumbnailSource } from "../../settings";
@@ -273,7 +273,16 @@ type Props = {
   onUnauthorized: () => void;
   /** The quality of a stream this browser starts. */
   streamQuality: StreamQuality;
+  ref?: Ref<RemoteGamesHandle>;
 };
+
+export type RemoteGamesHandle = {
+  /** Starts the game's active stream again in the quality, with the progress shown in the list. */
+  restartStream: (gameId: string, quality: StreamQuality) => void;
+};
+
+// The parts of a game that starting its stream needs.
+type StreamTarget = Pick<Game, "gameId" | "running">;
 
 export function RemoteGames({
   visible,
@@ -282,6 +291,7 @@ export function RemoteGames({
   onStreamReady,
   onUnauthorized,
   streamQuality,
+  ref,
 }: Props) {
   const { t } = useTranslation();
   const [games, setGames] = useState<Game[] | null>(null);
@@ -302,7 +312,11 @@ export function RemoteGames({
   } | null>(null);
   const reminderContinue = useRef<(() => void) | null>(null);
   const [images, setImages] = useState<Record<string, Thumbnail | null>>({});
-  const [switchConfirmation, setSwitchConfirmation] = useState<{ game: Game; confirmation: string } | null>(null);
+  const [switchConfirmation, setSwitchConfirmation] = useState<{
+    game: StreamTarget;
+    confirmation: string;
+    restartQuality?: StreamQuality;
+  } | null>(null);
   const switchDialog = useRef<HTMLDialogElement>(null);
   const [terminateConfirmation, setTerminateConfirmation] = useState<Game | null>(null);
   const terminateDialog = useRef<HTMLDialogElement>(null);
@@ -677,7 +691,14 @@ export function RemoteGames({
     }
   }
 
-  async function startGame(game: Game, confirmation?: string) {
+  // The game is being streamed, so it is running.
+  useImperativeHandle(ref, () => ({
+    restartStream: (gameId, quality) => void startGame({ gameId, running: true }, undefined, quality),
+  }));
+
+  // A restart quality restarts the game's active stream in it when the quality differs; otherwise an active stream
+  // of the game is reopened as it is, and a new one uses this browser's setting.
+  async function startGame(game: StreamTarget, confirmation?: string, restartQuality?: StreamQuality) {
     if (busyRef.current || (game.running === null && (!availableRef.current || streamGameId !== game.gameId))) return;
     busyRef.current = true;
     const controller = new AbortController();
@@ -689,7 +710,7 @@ export function RemoteGames({
       setProgress(t("remote.preparingStream"));
       const prepared = await workflowRequest(
         "/api/stream/prepare",
-        { gameId: game.gameId, confirmation: confirmation ?? null },
+        { gameId: game.gameId, confirmation: confirmation ?? null, quality: restartQuality ?? null },
         controller.signal,
       );
       if (
@@ -711,7 +732,7 @@ export function RemoteGames({
         "confirmation" in prepared &&
         typeof prepared.confirmation === "string"
       ) {
-        setSwitchConfirmation({ game, confirmation: prepared.confirmation });
+        setSwitchConfirmation({ game, confirmation: prepared.confirmation, restartQuality });
         return;
       }
       if (prepared.status === "active") {
@@ -735,7 +756,7 @@ export function RemoteGames({
           setProgress(t("remote.startingStream"));
           await workflowRequest(
             "/api/stream/start",
-            { gameId: game.gameId, quality: streamQuality },
+            { gameId: game.gameId, quality: restartQuality ?? streamQuality },
             controller.signal,
           );
           break;
@@ -972,16 +993,18 @@ export function RemoteGames({
             setSwitchConfirmation(null);
           }}
         >
-          <p id="remote-switch-confirmation">{t("remote.switchConfirmation")}</p>
+          <p id="remote-switch-confirmation">
+            {t(switchConfirmation.restartQuality ? "remote.switchQualityConfirmation" : "remote.switchConfirmation")}
+          </p>
           <div className="controls">
             <button data-autofocus onClick={() => setSwitchConfirmation(null)}>
               {t("remote.cancelSwitch")}
             </button>
             <button
               onClick={() => {
-                const { game, confirmation } = switchConfirmation;
+                const { game, confirmation, restartQuality } = switchConfirmation;
                 setSwitchConfirmation(null);
-                void startGame(game, confirmation);
+                void startGame(game, confirmation, restartQuality);
               }}
             >
               {t("remote.confirmSwitch")}
