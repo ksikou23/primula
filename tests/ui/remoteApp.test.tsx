@@ -795,6 +795,64 @@ it("reconnects a dropped stream after returning to the page", async () => {
   }
 });
 
+it("replaces a dropped connection that does not recover, and gives up on one that never connects", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(true)),
+  );
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  const close = vi.fn();
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    await act(async () => callbacks.onConnectionState("connected"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(mocks.connect).toHaveBeenCalledOnce();
+
+    // A drop that recovers in time keeps the connection.
+    await act(async () => callbacks.onConnectionState("disconnected"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    await act(async () => callbacks.onConnectionState("connected"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(mocks.connect).toHaveBeenCalledOnce();
+
+    await act(async () => callbacks.onConnectionState("disconnected"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(close).toHaveBeenCalledOnce();
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain("remote.connectionStalled");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("remote.connectionStalled");
+    expect(button(container, "remote.connect")).toBeDefined();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it.each([
   ["stopped", { streamAvailable: false, streamEndReason: "stopped", switchedStreamIds: [] }, "remote.streamStopped"],
   [

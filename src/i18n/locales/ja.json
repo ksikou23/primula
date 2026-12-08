@@ -218,6 +218,7 @@
       "foreground_input_failed": "前面化のためのマウス移動に失敗しました。PCのマウス状態を確認してください。"
     },
     "connectionError": "接続エラー",
+    "connectionStalled": "接続が完了しません。アプリを終了して開き直すと直ることがあります。",
     "windowClosed": "ゲーム画面が閉じられたため、配信を終了しました。",
     "streamStopped": "配信を停止しました。",
     "video": "ゲーム映像",

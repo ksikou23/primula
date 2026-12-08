@@ -218,6 +218,7 @@
       "foreground_input_failed": "The mouse movement for foreground activation failed. Check the PC cursor."
     },
     "connectionError": "Connection error",
+    "connectionStalled": "The connection did not complete. Closing and reopening the app may fix it.",
     "windowClosed": "Streaming ended because the game window was closed.",
     "streamStopped": "Streaming stopped.",
     "video": "Game video",

@@ -69,6 +69,11 @@ function otherQuality(quality: StreamQuality): StreamQuality {
 type Registration = "checking" | "pair" | "ready" | "error";
 type DisplayMode = "normal" | "expanded" | "fullscreen";
 const THREE_FINGER_HOLD_MS = 500;
+/**
+ * How long a connection may stay connecting. iOS may leave a home screen app's WebRTC unable to connect after a long
+ * time in the background, where it neither connects nor fails until the app is closed.
+ */
+const CONNECTION_STALL_MS = 15_000;
 
 export function RemoteApp() {
   const { t } = useTranslation();
@@ -158,6 +163,7 @@ export function RemoteApp() {
   const resumeStream = useRef(false);
   const resumeWatchUntil = useRef(0);
   const resumeAudio = useRef<"enabled" | "muted" | null>(null);
+  const stallTimer = useRef<number | undefined>(undefined);
   const lastAudio = useRef<"enabled" | "muted" | null>(null);
   const availableRef = useRef(available);
   availableRef.current = available;
@@ -224,6 +230,7 @@ export function RemoteApp() {
   }, [clearMiddlePress]);
 
   const disconnect = useCallback(() => {
+    window.clearTimeout(stallTimer.current);
     resumeWatchUntil.current = 0;
     resumeAudio.current = null;
     cancelGameExit();
@@ -911,6 +918,20 @@ export function RemoteApp() {
     const current = ++generation.current;
     const audio = resumeAudio.current;
     resumeAudio.current = null;
+    // A dropped connection that does not recover is replaced once; a new one that never connects is given up.
+    const watchStall = (dropped: boolean) => {
+      window.clearTimeout(stallTimer.current);
+      stallTimer.current = window.setTimeout(() => {
+        if (current !== generation.current) return;
+        if (dropped) {
+          void recheckStream();
+        } else {
+          disconnect();
+          setConnectionError(t("remote.connectionStalled"));
+        }
+      }, CONNECTION_STALL_MS);
+    };
+    watchStall(false);
     try {
       const media = new MediaStream();
       stream.current = media;
@@ -932,9 +953,11 @@ export function RemoteApp() {
         onConnectionState(state) {
           if (current !== generation.current) return;
           if (state === "connected") {
+            window.clearTimeout(stallTimer.current);
             setConnecting(false);
             setConnected(true);
           } else if (state === "closed") {
+            window.clearTimeout(stallTimer.current);
             connection.current = null;
             clearMedia();
             setConnecting(false);
@@ -944,6 +967,7 @@ export function RemoteApp() {
             setPlaybackError("");
             void exitDisplay();
           } else if (state === "disconnected") {
+            watchStall(true);
             setConnected(false);
             setConnecting(true);
           }
@@ -1016,13 +1040,14 @@ export function RemoteApp() {
         },
       });
     } catch (reason) {
+      window.clearTimeout(stallTimer.current);
       clearMedia();
       setConnecting(false);
       setConnectionError(
         `${t("remote.connectionError")}: ${reason instanceof Error ? reason.message : String(reason)}`,
       );
     }
-  }, [clearMedia, exitDisplay, play, reportConnectionError, streamSwitched, t]);
+  }, [clearMedia, disconnect, exitDisplay, play, recheckStream, reportConnectionError, streamSwitched, t]);
 
   useEffect(() => {
     if (!connectAfterStart || !available || registration !== "ready") return;
