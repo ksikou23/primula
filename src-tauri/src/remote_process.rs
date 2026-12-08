@@ -1418,24 +1418,35 @@ fn run_client_action(
                 None,
             )
         }
-        action @ (ClientAction::CloseGame { .. } | ClientAction::Terminate { .. }) => {
-            let (target_id, force) = match action {
-                ClientAction::CloseGame { target_id } => (target_id, false),
-                ClientAction::Terminate { target_id } => (target_id, true),
-                _ => unreachable!(),
-            };
-            let target_id = uuid::Uuid::parse_str(&target_id).map_err(|_| "game_target_changed")?;
-            supervisor.with_game_exit_target(instance, Some(target_id), |target, _| {
-                if force {
-                    target.terminate()
-                } else {
-                    target.close()
-                }
-            })?;
-            crate::running_games::request_refresh(app);
-            Ok(serde_json::json!({}))
-        }
+        ClientAction::CloseGame { target_id } => exit_game(
+            app,
+            &supervisor,
+            instance,
+            &target_id,
+            TerminationTarget::close,
+        ),
+        ClientAction::Terminate { target_id } => exit_game(
+            app,
+            &supervisor,
+            instance,
+            &target_id,
+            TerminationTarget::terminate,
+        ),
     }
+}
+
+/// Closes or terminates the game the client confirmed, provided it is still the one it was shown.
+fn exit_game(
+    app: &tauri::AppHandle,
+    supervisor: &RemoteSupervisor,
+    instance: uuid::Uuid,
+    target_id: &str,
+    exit: fn(&TerminationTarget) -> Result<(), String>,
+) -> Result<serde_json::Value, String> {
+    let target_id = uuid::Uuid::parse_str(target_id).map_err(|_| "game_target_changed")?;
+    supervisor.with_game_exit_target(instance, Some(target_id), |target, _| exit(target))?;
+    crate::running_games::request_refresh(app);
+    Ok(serde_json::json!({}))
 }
 
 /// Reads or changes the game's volume, the remote service's capture volume, and whether the game is kept off the PC.
@@ -1558,11 +1569,10 @@ fn start_service(
         port: port.get(),
     };
     let supervisor = app.state::<RemoteSupervisor>();
-    let result = match game_id {
+    match game_id {
         Some(game_id) => supervisor.start_game(app, game_id, config),
         None => supervisor.start_pairing_server(config, Some(app)),
-    };
-    result
+    }
 }
 
 fn start_if_enabled(
