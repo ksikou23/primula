@@ -35,6 +35,7 @@ import {
   type WebKitPresentationVideo,
 } from "./browserSupport";
 import { useKeyboardFrame } from "./useKeyboardFrame";
+import { useKeepTopOnRotate } from "./useKeepTopOnRotate";
 import { GameExitDialog, useGameExit } from "./GameExit";
 import { useWakeLock } from "./useWakeLock";
 import { endNoticeKey, parseStreamGame, post, sessionStatus, streamAvailable, type StreamGame } from "./sessionApi";
@@ -149,6 +150,7 @@ export function RemoteApp() {
   const [captureNotice, setCaptureNotice] = useState<VolumeNotice | null>(null);
   const [textInput, setTextInput] = useState("");
   const keyboardFrame = useKeyboardFrame(textInputOpen);
+  useKeepTopOnRotate();
   const [stopBusy, setStopBusy] = useState(false);
   const [dialog, setDialog] = useState<RemoteDialog | null>(null);
   // Menus open only from the game itself, not over a dialog or another menu.
