@@ -29,6 +29,7 @@ const kinds = new Set([
   "node_mismatch",
   "node_lookup_failed",
   "unlock_changed",
+  "background_lock_changed",
   "passkey_registration_opened",
   "passkey_registered",
   "passkey_registration_failed",
@@ -158,6 +159,14 @@ export function RemoteAuditLog() {
     const method = text(event.detail?.method);
     if (method && event.kind === "unlock_changed") {
       items.push(unlockMethods.has(method) ? t(`remoteAdmin.auditLog.unlockMethods.${method}`) : method);
+    }
+    if (typeof event.detail?.seconds === "number" && event.kind === "background_lock_changed") {
+      const seconds = event.detail.seconds;
+      items.push(
+        seconds === 0
+          ? t("remoteAdmin.backgroundLockNow")
+          : t("remoteAdmin.backgroundLockMinutes", { count: seconds / 60 }),
+      );
     }
     const reason = text(event.detail?.reason);
     if (reason && (event.kind === "unlock_failed" || event.kind === "passkey_registration_failed")) {

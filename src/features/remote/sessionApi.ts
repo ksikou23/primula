@@ -61,6 +61,8 @@ export type SessionStatus = {
   locked: boolean;
   /** Whether the device asks for a passkey, so that it can be locked. */
   lockable: boolean;
+  /** How long the app may stay in the background before it locks, as set on the PC. */
+  backgroundLockMs: number;
   /** Whether the PC accepts a passkey registration now. */
   passkeyRegistration: boolean;
   available: boolean;
@@ -85,9 +87,12 @@ export async function sessionStatus(response: Response): Promise<SessionStatus> 
   ) {
     throw new Error("Invalid remote session response");
   }
+  // A missing or invalid time locks on every return.
+  const seconds = "background_lock_seconds" in result.device ? result.device.background_lock_seconds : 0;
   const lock = {
     locked: result.locked,
     lockable: result.device.unlock === "passkey",
+    backgroundLockMs: typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0,
     passkeyRegistration: result.passkeyRegistration,
   };
   // A locked session tells nothing about the stream.

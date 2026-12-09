@@ -49,6 +49,8 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub unlock: UnlockMethod,
+    /// How long the device may stay in the background before it locks.
+    pub background_lock_seconds: u32,
 }
 
 /// What a device needs before it may use the remote.
@@ -1898,6 +1900,20 @@ pub(crate) async fn set_remote_device_unlock(
 }
 
 #[tauri::command]
+pub(crate) async fn set_remote_device_background_lock(
+    app: tauri::AppHandle,
+    id: String,
+    seconds: u32,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<RemoteSupervisor>()
+            .set_device_background_lock(&id, seconds)
+    })
+    .await
+    .map_err(|error| format!("Remote device background lock task failed: {error}"))?
+}
+
+#[tauri::command]
 pub(crate) async fn accept_remote_passkey(
     app: tauri::AppHandle,
 ) -> Result<PasskeyRegistration, String> {
@@ -1964,6 +1980,15 @@ impl RemoteSupervisor {
         validate_device_id(id)?;
         let _: Empty = self.request(serde_json::json!({
             "action": "set_unlock", "id": id, "method": method,
+        }))?;
+        Ok(())
+    }
+
+    /// Sets the device's background lock time; the remote accepts only its own choices.
+    pub fn set_device_background_lock(&self, id: &str, seconds: u32) -> Result<(), String> {
+        validate_device_id(id)?;
+        let _: Empty = self.request(serde_json::json!({
+            "action": "set_background_lock", "id": id, "seconds": seconds,
         }))?;
         Ok(())
     }

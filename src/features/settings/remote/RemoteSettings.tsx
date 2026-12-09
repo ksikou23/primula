@@ -16,7 +16,10 @@ type Session = {
   streamError: string | null;
   focusFailed: boolean;
 };
-type Device = { id: string; name: string; unlock: "none" | "passkey" };
+type Device = { id: string; name: string; unlock: "none" | "passkey"; background_lock_seconds: number };
+
+/** The times the remote accepts for locking a device that returns from the background. */
+const BACKGROUND_LOCK_CHOICES = [0, 60, 120, 300, 600];
 // Times are Unix seconds.
 type Passkey = { id: string; name: string; created_at: number; last_used_at: number | null };
 type Pin = { pin: string; expires_in_seconds: number };
@@ -55,6 +58,10 @@ function serveHttpsPort(origin: string): number | null {
 
 export function RemoteSettings() {
   const { t, i18n } = useTranslation();
+  const backgroundLockLabel = (seconds: number) =>
+    seconds === 0
+      ? t("remoteAdmin.backgroundLockNow")
+      : t("remoteAdmin.backgroundLockMinutes", { count: seconds / 60 });
   const lastSeenFormat = new Intl.DateTimeFormat(i18n.resolvedLanguage ?? i18n.language, {
     dateStyle: "medium",
     timeStyle: "short",
@@ -558,6 +565,28 @@ export function RemoteSettings() {
                     </Switch.Root>
                     {t("remoteAdmin.requirePasskey")}
                   </label>
+                  {device.unlock === "passkey" && (
+                    <label className="flex items-center gap-2 text-xs">
+                      {t("remoteAdmin.backgroundLock")}
+                      <select
+                        value={device.background_lock_seconds}
+                        disabled={busy}
+                        onChange={(event) => {
+                          const seconds = Number(event.target.value);
+                          void run(async () => {
+                            await invoke("set_remote_device_background_lock", { id: device.id, seconds });
+                          });
+                        }}
+                        className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+                      >
+                        {BACKGROUND_LOCK_CHOICES.map((seconds) => (
+                          <option key={seconds} value={seconds}>
+                            {backgroundLockLabel(seconds)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                 </div>
                 <Button
                   type="button"

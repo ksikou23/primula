@@ -2082,6 +2082,14 @@ fn passkey_devices_stay_locked_until_unlocked_with_a_registered_passkey() {
         |response: &HttpResponse| -> Value { serde_json::from_str(&response.body).unwrap() };
     let device = [device_cookie.as_str()];
     assert_eq!(session(&device)["locked"], false);
+    assert_eq!(session(&device)["device"]["background_lock_seconds"], 120);
+    let set_background_lock = |server: &mut TestServer, seconds: u32| {
+        server
+            .parent(json!({ "action": "set_background_lock", "id": device_id, "seconds": seconds }))
+    };
+    assert_eq!(set_background_lock(&mut server, 0)["ok"], true);
+    assert_eq!(set_background_lock(&mut server, 30)["ok"], false);
+    assert_eq!(session(&device)["device"]["background_lock_seconds"], 0);
     assert_eq!(
         call("/api/unlock/options", &device, "{}").status,
         409,
@@ -2193,6 +2201,14 @@ fn passkey_devices_stay_locked_until_unlocked_with_a_registered_passkey() {
     server.stop(&[&pin, device_cookie.split_once('=').unwrap().1]);
 
     let db = rusqlite::Connection::open(&path).unwrap();
+    let background_lock: Vec<Option<String>> = db
+        .prepare("SELECT detail FROM device_events WHERE kind = 'background_lock_changed'")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(background_lock, [Some(r#"{"seconds":0}"#.to_owned())]);
     let mut query = db
         .prepare(
             "SELECT kind, detail FROM device_events WHERE kind IN ('unlock_changed',

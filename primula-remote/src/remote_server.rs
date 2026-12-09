@@ -1369,6 +1369,10 @@ enum ParentCommand {
         id: String,
         method: UnlockMethod,
     },
+    SetBackgroundLock {
+        id: String,
+        seconds: u32,
+    },
     AcceptPasskey {},
     ListPasskeys {},
     DeletePasskey {
@@ -1482,6 +1486,21 @@ fn read_parent(
                         if method == UnlockMethod::Passkey {
                             let _ = state.revoked.send(id);
                         }
+                        Ok(serde_json::json!({}))
+                    }
+                    ParentCommand::SetBackgroundLock { id, seconds } => {
+                        let mut pairing =
+                            state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
+                        if !pairing.set_background_lock(&id, seconds)? {
+                            return Err("Device not found".into());
+                        }
+                        let device = pairing.list()?.into_iter().find(|device| device.id == id);
+                        drop(pairing);
+                        // The app reads the new time from its next session check; it stays unlocked.
+                        state.audit.record_now(Event {
+                            detail: Some(serde_json::json!({ "seconds": seconds })),
+                            ..pc_event("background_lock_changed", device.as_ref())
+                        });
                         Ok(serde_json::json!({}))
                     }
                     ParentCommand::AcceptPasskey {} => {

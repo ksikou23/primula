@@ -78,14 +78,13 @@ const THREE_FINGER_HOLD_MS = 500;
  * time in the background, where it neither connects nor fails until the app is closed.
  */
 const CONNECTION_STALL_MS = 15_000;
-/** How long the app may stay in the background before a device that asks for a passkey locks. */
-const BACKGROUND_LOCK_MS = 120_000;
 
 export function RemoteApp() {
   const { t } = useTranslation();
   const [registration, setRegistration] = useState<Registration>("checking");
   // Whether the device asks for a passkey, and whether the PC accepts registering one now.
   const [lockable, setLockable] = useState(false);
+  const [backgroundLockMs, setBackgroundLockMs] = useState(0);
   const [passkeyRegistration, setPasskeyRegistration] = useState(false);
   const [autoUnlock, setAutoUnlock] = useState(false);
   const [name, setName] = useState("");
@@ -172,7 +171,7 @@ export function RemoteApp() {
   const streamRevision = useRef(0);
   const streamIdentity = useRef<string | null>(null);
   const resumeStream = useRef(false);
-  // When the app went to the background, to lock it after BACKGROUND_LOCK_MS.
+  // When the app went to the background, to lock it after the time set on the PC.
   const hiddenAt = useRef<number | null>(null);
   const resumeWatchUntil = useRef(0);
   const resumeAudio = useRef<"enabled" | "muted" | null>(null);
@@ -520,6 +519,7 @@ export function RemoteApp() {
           const status = await sessionStatus(response);
           if (signal?.aborted) return null;
           setLockable(status.lockable);
+          setBackgroundLockMs(status.backgroundLockMs);
           setPasskeyRegistration(status.passkeyRegistration);
           if (status.locked) {
             showLock(autoUnlock);
@@ -596,7 +596,7 @@ export function RemoteApp() {
     const show = () => {
       const away = hiddenAt.current === null ? 0 : Date.now() - hiddenAt.current;
       hiddenAt.current = null;
-      if (lockable && registration === "ready" && away >= BACKGROUND_LOCK_MS) {
+      if (lockable && registration === "ready" && away >= backgroundLockMs) {
         resumeStream.current = false;
         lockNow(true);
         return;
@@ -615,7 +615,7 @@ export function RemoteApp() {
       window.removeEventListener("pagehide", hide);
       window.removeEventListener("pageshow", show);
     };
-  }, [available, connected, connecting, lockNow, lockable, recheckStream, registration, screen]);
+  }, [available, backgroundLockMs, connected, connecting, lockNow, lockable, recheckStream, registration, screen]);
 
   useEffect(() => {
     if (connected || Date.now() > resumeWatchUntil.current) return;
@@ -658,6 +658,7 @@ export function RemoteApp() {
         const status = await sessionStatus(response);
         if (controller.signal.aborted) return;
         setLockable(status.lockable);
+        setBackgroundLockMs(status.backgroundLockMs);
         setPasskeyRegistration(status.passkeyRegistration);
         const { available: canStream, endReason } = status;
         if (status.locked) {

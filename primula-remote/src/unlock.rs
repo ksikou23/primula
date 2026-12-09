@@ -192,6 +192,11 @@ impl Passkeys {
     }
 }
 
+/// How long a device may stay in the background, in seconds, before it locks on returning. The
+/// app enforces it, since only it knows when it is in the background; 0 locks on every return.
+pub(crate) const BACKGROUND_LOCK_CHOICES: [u32; 5] = [0, 60, 120, 300, 600];
+pub(crate) const DEFAULT_BACKGROUND_LOCK: u32 = 120;
+
 /// The most challenges a device can hold at once. A device may fetch new options while it still
 /// answers earlier ones, such as when iOS hides and shows the page around the passkey sheet.
 const MAX_CHALLENGES: usize = 4;

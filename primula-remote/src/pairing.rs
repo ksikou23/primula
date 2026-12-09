@@ -1,4 +1,4 @@
-use crate::unlock::UnlockMethod;
+use crate::unlock::{BACKGROUND_LOCK_CHOICES, DEFAULT_BACKGROUND_LOCK, UnlockMethod};
 use ring::digest::{SHA256, digest};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -35,17 +35,28 @@ pub(crate) struct Device {
     #[serde(skip)]
     pub(crate) node_id: Option<String>,
     pub(crate) unlock: UnlockMethod,
+    /// How long the device may stay in the background before it locks; see
+    /// `BACKGROUND_LOCK_CHOICES`.
+    pub(crate) background_lock_seconds: u32,
 }
 
-/// Reads a device from a row of `id, name, node_id, unlock`.
+const DEVICE_COLUMNS: &str = "id, name, node_id, unlock, background_lock";
+
+/// Reads a device from a row of `DEVICE_COLUMNS`.
 fn device_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Device> {
     let unlock: String = row.get(3)?;
+    let background_lock: i64 = row.get(4)?;
     Ok(Device {
         id: row.get(0)?,
         name: row.get(1)?,
         node_id: row.get(2)?,
         // An unknown method still locks the device.
         unlock: UnlockMethod::parse(&unlock).unwrap_or(UnlockMethod::Passkey),
+        // An unknown time locks on every return.
+        background_lock_seconds: u32::try_from(background_lock)
+            .ok()
+            .filter(|seconds| BACKGROUND_LOCK_CHOICES.contains(seconds))
+            .unwrap_or(0),
     })
 }
 
@@ -106,13 +117,18 @@ impl Pairing {
                 name TEXT NOT NULL,
                 credential_hash BLOB UNIQUE NOT NULL,
                 node_id TEXT,
-                unlock TEXT NOT NULL DEFAULT 'none'
+                unlock TEXT NOT NULL DEFAULT 'none',
+                background_lock INTEGER NOT NULL DEFAULT 120
             ) STRICT;",
         )?;
         // Columns added after devices may already have been paired.
         for (column, definition) in [
             ("node_id", "node_id TEXT"),
             ("unlock", "unlock TEXT NOT NULL DEFAULT 'none'"),
+            (
+                "background_lock",
+                "background_lock INTEGER NOT NULL DEFAULT 120",
+            ),
         ] {
             let exists = db
                 .prepare("SELECT 1 FROM pragma_table_info('paired_devices') WHERE name = ?1")?
@@ -166,6 +182,7 @@ impl Pairing {
             name: name.to_owned(),
             node_id: None,
             unlock: UnlockMethod::None,
+            background_lock_seconds: DEFAULT_BACKGROUND_LOCK,
         };
         let token = random_hex(32)?;
         let hash = digest(&SHA256, token.as_bytes());
@@ -185,7 +202,7 @@ impl Pairing {
         Ok(self
             .db
             .query_row(
-                "SELECT id, name, node_id, unlock FROM paired_devices WHERE credential_hash = ?1",
+                &format!("SELECT {DEVICE_COLUMNS} FROM paired_devices WHERE credential_hash = ?1"),
                 [hash.as_ref()],
                 device_row,
             )
@@ -193,9 +210,9 @@ impl Pairing {
     }
 
     pub(crate) fn list(&self) -> Result<Vec<Device>, Box<dyn Error>> {
-        let mut query = self
-            .db
-            .prepare("SELECT id, name, node_id, unlock FROM paired_devices ORDER BY name, id")?;
+        let mut query = self.db.prepare(&format!(
+            "SELECT {DEVICE_COLUMNS} FROM paired_devices ORDER BY name, id"
+        ))?;
         let devices = query
             .query_map([], device_row)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -219,6 +236,22 @@ impl Pairing {
         Ok(self.db.execute(
             "UPDATE paired_devices SET unlock = ?2 WHERE id = ?1",
             [id, unlock.as_str()],
+        )? == 1)
+    }
+
+    /// Sets how long a device may stay in the background before it locks. Returns whether the
+    /// device exists.
+    pub(crate) fn set_background_lock(
+        &mut self,
+        id: &str,
+        seconds: u32,
+    ) -> Result<bool, Box<dyn Error>> {
+        if !BACKGROUND_LOCK_CHOICES.contains(&seconds) {
+            return Err("Unsupported background lock time".into());
+        }
+        Ok(self.db.execute(
+            "UPDATE paired_devices SET background_lock = ?2 WHERE id = ?1",
+            params![id, seconds],
         )? == 1)
     }
 
@@ -329,6 +362,7 @@ mod tests {
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].node_id, None);
         assert_eq!(devices[0].unlock, UnlockMethod::None);
+        assert_eq!(devices[0].background_lock_seconds, DEFAULT_BACKGROUND_LOCK);
     }
 
     #[test]
@@ -384,6 +418,31 @@ mod tests {
                 .set_unlock("unknown", UnlockMethod::Passkey)
                 .unwrap()
         );
+        assert_eq!(
+            pairing
+                .authenticate(&token)
+                .unwrap()
+                .unwrap()
+                .background_lock_seconds,
+            DEFAULT_BACKGROUND_LOCK
+        );
+        assert!(pairing.set_background_lock(&device.id, 0).unwrap());
+        assert_eq!(
+            pairing
+                .authenticate(&token)
+                .unwrap()
+                .unwrap()
+                .background_lock_seconds,
+            0
+        );
+        assert!(pairing.set_background_lock(&device.id, 30).is_err());
+        assert!(!pairing.set_background_lock("unknown", 60).unwrap());
+        // A time that is not a choice, such as one written by a later version, locks at once.
+        pairing
+            .db
+            .execute("UPDATE paired_devices SET background_lock = 45", [])
+            .unwrap();
+        assert_eq!(pairing.list().unwrap()[0].background_lock_seconds, 0);
         assert!(pairing.revoke(&device.id).unwrap());
         assert!(!pairing.revoke(&device.id).unwrap());
         assert!(pairing.authenticate(&token).unwrap().is_none());

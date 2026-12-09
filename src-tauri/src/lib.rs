@@ -411,6 +411,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             remote_process::set_remote_device_unlock,
             #[cfg(target_os = "windows")]
+            remote_process::set_remote_device_background_lock,
+            #[cfg(target_os = "windows")]
             remote_process::accept_remote_passkey,
             #[cfg(target_os = "windows")]
             remote_process::list_remote_passkeys,
