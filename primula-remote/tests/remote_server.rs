@@ -885,6 +885,19 @@ fn hubs_pair_with_a_hub_pin_and_use_games_with_their_credential() {
     let (_, phone_cookie, _) = pair_test_device(&mut server);
     let phone_token = phone_cookie.split_once('=').unwrap().1.to_owned();
 
+    // Only a relay is managed from another PC: Primula manages its own remote.
+    let admin = server.parent(json!({ "action": "begin", "kind": "admin" }));
+    assert_eq!(admin["ok"], false);
+    for (path, body) in [
+        ("/api/admin/pair", json!({ "pin": "000000", "name": "PC" })),
+        ("/api/admin", json!({ "action": "list" })),
+    ] {
+        assert_eq!(
+            request(server.port, path, &hub_headers("1"), &body.to_string()).status,
+            404
+        );
+    }
+
     let begin = server.parent(json!({ "action": "begin", "kind": "hub" }));
     let pin = begin["data"]["pin"].as_str().unwrap().to_owned();
     let body = json!({ "pin": pin, "name": "PC" }).to_string();

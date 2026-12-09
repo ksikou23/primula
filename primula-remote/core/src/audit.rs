@@ -1,5 +1,5 @@
 use rusqlite::{Connection, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     error::Error,
@@ -17,6 +17,8 @@ const PRUNE_INTERVAL_SECONDS: i64 = 24 * 60 * 60;
 const AGGREGATE_WINDOW_SECONDS: i64 = 60;
 /// How long a device must be away before it counts as connecting again.
 const RECONNECT_INTERVAL_SECONDS: i64 = 10 * 60;
+/// How many events a page of the log holds, as in Primula's own view of it.
+const EVENT_PAGE: i64 = 200;
 
 /// A request that reached the server without passing through Tailscale Serve.
 pub(crate) const LOCAL_SOURCE: &str = "local";
@@ -134,6 +136,60 @@ impl AuditLog {
             state.pruned_at = Some(now);
         }
         Ok(())
+    }
+
+    /// A page of events newest first, starting below `before_id` when continuing an earlier page,
+    /// in the form Primula shows its own log in.
+    pub(crate) fn events(
+        &self,
+        warnings_only: bool,
+        before_id: Option<i64>,
+    ) -> Result<Value, Box<dyn Error>> {
+        let state = self.0.lock().map_err(|_| "Audit log lock poisoned")?;
+        let mut query = state.db.prepare(
+            "SELECT e.id, e.occurred_at, e.severity, e.kind, e.device_id,
+                    COALESCE(d.name, e.device_name), e.source, e.detail, e.count
+             FROM device_events e LEFT JOIN paired_devices d ON d.id = e.device_id
+             WHERE (NOT ?1 OR e.severity = 'warning') AND (?2 IS NULL OR e.id < ?2)
+             ORDER BY e.id DESC LIMIT ?3",
+        )?;
+        // One more than a page tells whether older events remain.
+        let mut events = query
+            .query_map(params![warnings_only, before_id, EVENT_PAGE + 1], |row| {
+                let detail: Option<String> = row.get(7)?;
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "occurredAt": row.get::<_, i64>(1)?,
+                    "severity": row.get::<_, String>(2)?,
+                    "kind": row.get::<_, String>(3)?,
+                    "deviceId": row.get::<_, Option<String>>(4)?,
+                    "deviceName": row.get::<_, Option<String>>(5)?,
+                    "source": row.get::<_, String>(6)?,
+                    "detail": detail.and_then(|detail| serde_json::from_str::<Value>(&detail).ok()),
+                    "count": row.get::<_, i64>(8)?,
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let more = events.len() > EVENT_PAGE as usize;
+        events.truncate(EVENT_PAGE as usize);
+        Ok(json!({ "events": events, "more": more }))
+    }
+
+    /// When each device last connected, by device ID. Pairing counts, since the visit that pairs
+    /// a device is not recorded as a connection.
+    pub(crate) fn last_connected(&self) -> Result<Value, Box<dyn Error>> {
+        let state = self.0.lock().map_err(|_| "Audit log lock poisoned")?;
+        let mut query = state.db.prepare(
+            "SELECT device_id, max(occurred_at) FROM device_events
+             WHERE kind IN ('paired', 'connected') AND device_id IS NOT NULL
+             GROUP BY device_id",
+        )?;
+        let times = query
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, Value::from(row.get::<_, i64>(1)?)))
+            })?
+            .collect::<Result<serde_json::Map<_, _>, _>>()?;
+        Ok(Value::Object(times))
     }
 
     /// Records an event now. A failure is logged rather than failing the action being recorded.

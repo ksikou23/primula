@@ -23,6 +23,7 @@ const CONTROL: &str = "control.json";
 const USAGE: &str = "Usage:
   primula-relay serve <https-origin> <data-directory> <loopback-port> <client-assets-directory>
   primula-relay [--data <data-directory>] pin
+  primula-relay [--data <data-directory>] admin-pin
   primula-relay [--data <data-directory>] devices
   primula-relay [--data <data-directory>] revoke <device-id>
   primula-relay [--data <data-directory>] pcs
@@ -92,6 +93,18 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 pin["expires_in_seconds"]
             );
             println!("Open the relay's address on the device and enter this PIN.");
+            Ok(())
+        }
+        ["admin-pin"] => {
+            let pin = send(&data, json!({ "action": "begin", "kind": "admin" }))?;
+            println!(
+                "Admin PIN: {} (valid for {} seconds)",
+                text(&pin["pin"]),
+                pin["expires_in_seconds"]
+            );
+            println!(
+                "Enter the relay's address and this PIN in Primula on the PC that manages it."
+            );
             Ok(())
         }
         ["devices"] => {

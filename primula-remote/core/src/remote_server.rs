@@ -563,6 +563,86 @@ async fn pair_hub(
     pair_kind(state, headers, request, DeviceKind::Hub).await
 }
 
+/// Pairs a PC that manages this relay with an admin PIN; see `admin`.
+async fn pair_admin(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<PairRequest>,
+) -> Response {
+    if !state.relay {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !same_protocol(&headers) {
+        return protocol_mismatch();
+    }
+    pair_kind(state, headers, request, DeviceKind::Admin).await
+}
+
+/// Carries out a command from a PC that manages this relay: the commands of the relay's command
+/// line, apart from those for streaming and for Primula's requests, which a relay has none of.
+async fn admin(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(command): Json<serde_json::Value>,
+) -> Response {
+    if !state.relay {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let device = match bearer_device(&state, &headers, DeviceKind::Admin).await {
+        Ok(device) => device,
+        Err(response) => return response,
+    };
+    let action = command["action"].as_str().unwrap_or_default().to_owned();
+    let command = match serde_json::from_value::<ParentCommand>(command) {
+        Ok(
+            command @ (ParentCommand::Begin { .. }
+            | ParentCommand::List {}
+            | ParentCommand::Revoke { .. }
+            | ParentCommand::SetUnlock { .. }
+            | ParentCommand::SetBackgroundLock { .. }
+            | ParentCommand::AcceptPasskey {}
+            | ParentCommand::ListPasskeys {}
+            | ParentCommand::DeletePasskey { .. }
+            | ParentCommand::AddPeer { .. }
+            | ParentCommand::ListPeers {}
+            | ParentCommand::RemovePeer { .. }
+            | ParentCommand::ListEvents { .. }
+            | ParentCommand::LastConnected {}),
+        ) => command,
+        _ => return (StatusCode::UNPROCESSABLE_ENTITY, "Invalid command").into_response(),
+    };
+    let reads = matches!(
+        command,
+        ParentCommand::List {}
+            | ParentCommand::ListPasskeys {}
+            | ParentCommand::ListPeers {}
+            | ParentCommand::ListEvents { .. }
+            | ParentCommand::LastConnected {}
+    );
+    let runtime = tokio::runtime::Handle::current();
+    let task_state = state.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        run_command(&task_state, &runtime, None, command).map_err(|error| error.to_string())
+    })
+    .await
+    .unwrap_or_else(|error| Err(error.to_string()));
+    // Which PC changed the relay, since the change itself is recorded as the relay's own.
+    if !reads {
+        record_request(
+            &state,
+            &headers,
+            Severity::Info,
+            "admin_command",
+            Some(&device),
+            Some(serde_json::json!({ "action": action, "ok": result.is_ok() })),
+        );
+    }
+    match result {
+        Ok(data) => Json(data).into_response(),
+        Err(error) => conflict(&error),
+    }
+}
+
 async fn pair_kind(
     state: AppState,
     headers: HeaderMap,
@@ -617,7 +697,7 @@ async fn pair_kind(
         Err(_) => {}
     }
     match result {
-        Ok((device, token)) if kind == DeviceKind::Hub => {
+        Ok((device, token)) if kind != DeviceKind::Device => {
             Json(serde_json::json!({ "device": device, "token": token })).into_response()
         }
         Ok((device, token)) => {
@@ -1097,6 +1177,15 @@ fn protocol_mismatch() -> Response {
 /// Authenticates a hub by the credential it sends as a bearer token. A hub has no lock: it is a
 /// PC that locks its own devices.
 async fn hub_device(state: &AppState, headers: &HeaderMap) -> Result<Device, Response> {
+    bearer_device(state, headers, DeviceKind::Hub).await
+}
+
+/// Authenticates a PC of a kind by the credential it sends as a bearer token.
+async fn bearer_device(
+    state: &AppState,
+    headers: &HeaderMap,
+    kind: DeviceKind,
+) -> Result<Device, Response> {
     if !same_protocol(headers) {
         return Err(protocol_mismatch());
     }
@@ -1109,7 +1198,7 @@ async fn hub_device(state: &AppState, headers: &HeaderMap) -> Result<Device, Res
     let Some(token) = token else {
         return Err((StatusCode::UNAUTHORIZED, "Not authenticated").into_response());
     };
-    authenticate_device(state, headers, token, DeviceKind::Hub)
+    authenticate_device(state, headers, token, kind)
         .await?
         .ok_or_else(|| (StatusCode::UNAUTHORIZED, "Not authenticated").into_response())
 }
@@ -1597,7 +1686,7 @@ async fn games(
             Ok(peers) => peers,
             Err(response) => return response,
         },
-        DeviceKind::Hub => Vec::new(),
+        DeviceKind::Hub | DeviceKind::Admin => Vec::new(),
     };
     let target = match stream_target(&state, &device) {
         Ok(target) => target.map(|(peer, _)| peer.id),
@@ -1655,7 +1744,7 @@ async fn game_status(
             Ok(peers) => peers,
             Err(response) => return response,
         },
-        DeviceKind::Hub => Vec::new(),
+        DeviceKind::Hub | DeviceKind::Admin => Vec::new(),
     };
     let target = match stream_target(&state, &device) {
         Ok(target) => target.map(|(peer, _)| peer.id),
@@ -1970,6 +2059,14 @@ pub enum ParentCommand {
     RemovePeer {
         id: String,
     },
+    /// A page of the audit log, for a PC that manages a relay; Primula reads its own log itself.
+    ListEvents {
+        #[serde(default)]
+        warnings_only: bool,
+        before_id: Option<i64>,
+    },
+    /// When each device last connected; see `ListEvents`.
+    LastConnected {},
     StartStream {
         hwnd: usize,
         pid: u32,
@@ -2067,10 +2164,14 @@ fn run_command(
 ) -> Result<serde_json::Value, Box<dyn Error>> {
     match command {
         ParentCommand::Begin { kind } => {
+            // Only a relay is managed from another PC.
+            if kind == DeviceKind::Admin && !state.relay {
+                return Err("Admin PINs are only for relays".into());
+            }
             let mut pairing = state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
             let pin = pairing.begin(Instant::now(), kind)?;
             state.audit.record_now(Event {
-                detail: (kind == DeviceKind::Hub).then(|| serde_json::json!({ "kind": kind })),
+                detail: (kind != DeviceKind::Device).then(|| serde_json::json!({ "kind": kind })),
                 ..pc_event("pin_issued", None)
             });
             Ok(serde_json::json!({
@@ -2219,6 +2320,11 @@ fn run_command(
             });
             Ok(serde_json::json!({}))
         }
+        ParentCommand::ListEvents {
+            warnings_only,
+            before_id,
+        } => state.audit.events(warnings_only, before_id),
+        ParentCommand::LastConnected {} => state.audit.last_connected(),
         ParentCommand::ClientClaim { id } => {
             let device_id = state.client_requests.claim(id, |device_id| {
                 let pairing = state.pairing.lock().map_err(|error| error.to_string())?;
@@ -2451,6 +2557,8 @@ impl AuthServer {
                 .route("/api/pair", post(pair))
                 .route("/api/peer/pair", post(pair_hub))
                 .route("/api/peer/stream", post(peer_stream))
+                .route("/api/admin/pair", post(pair_admin))
+                .route("/api/admin", post(admin))
                 .route("/api/session", post(session))
                 .route("/api/unlock/options", post(unlock_options))
                 .route("/api/unlock", post(unlock_device))

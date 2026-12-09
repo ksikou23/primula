@@ -36,6 +36,8 @@ pub enum DeviceKind {
     Device,
     /// A PC that shows this PC's games among its own, sending its credential with each request.
     Hub,
+    /// A PC that manages a relay, sending its credential with each request.
+    Admin,
 }
 
 impl DeviceKind {
@@ -43,6 +45,7 @@ impl DeviceKind {
         match self {
             Self::Device => "device",
             Self::Hub => "hub",
+            Self::Admin => "admin",
         }
     }
 }
@@ -73,11 +76,10 @@ fn device_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Device> {
         id: row.get(0)?,
         name: row.get(1)?,
         // An unknown kind is treated as a device, which has the fewest permissions.
-        kind: if kind == DeviceKind::Hub.as_str() {
-            DeviceKind::Hub
-        } else {
-            DeviceKind::Device
-        },
+        kind: [DeviceKind::Hub, DeviceKind::Admin]
+            .into_iter()
+            .find(|known| known.as_str() == kind)
+            .unwrap_or(DeviceKind::Device),
         node_id: row.get(2)?,
         // An unknown method still locks the device.
         unlock: UnlockMethod::parse(&unlock).unwrap_or(UnlockMethod::Passkey),
@@ -446,6 +448,14 @@ mod tests {
             .pair(&pin, "Phone", DeviceKind::Device, now)
             .unwrap();
         assert_eq!(device.kind, DeviceKind::Device);
+
+        let pin = pairing.begin(now, DeviceKind::Admin).unwrap();
+        assert!(pairing.pair(&pin, "PC", DeviceKind::Hub, now).is_err());
+        let (_, token) = pairing.pair(&pin, "PC", DeviceKind::Admin, now).unwrap();
+        assert_eq!(
+            pairing.authenticate(&token).unwrap().unwrap().kind,
+            DeviceKind::Admin
+        );
     }
 
     #[test]
