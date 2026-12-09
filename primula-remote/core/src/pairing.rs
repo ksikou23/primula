@@ -111,7 +111,7 @@ enum Command {
     Revoke { id: String },
 }
 
-fn random_hex(size: usize) -> Result<String, Box<dyn Error>> {
+pub(crate) fn random_hex(size: usize) -> Result<String, Box<dyn Error>> {
     let mut bytes = vec![0; size];
     getrandom::fill(&mut bytes).map_err(|error| format!("Random generation failed: {error}"))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())

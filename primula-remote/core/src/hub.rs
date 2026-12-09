@@ -2,6 +2,7 @@
 //! list continues from one PC to the next, their running states join this PC's, and the results
 //! of actions passed on to them name their games the same way.
 
+use crate::client_requests::ClientAction;
 use crate::peers::{Peer, PeerError};
 use serde_json::{Map, Value};
 
@@ -103,6 +104,41 @@ pub(crate) fn peer_result(mut result: Value, peer: &Peer) -> Value {
         result["gameId"] = peer_game_id(&peer.id, id).into();
     }
     result
+}
+
+/// What a relay, which has no games of its own, answers for an action on this PC's games: no
+/// games, nothing running, and nothing to exit.
+pub(crate) fn relay_result(action: &ClientAction) -> Result<Value, &'static str> {
+    match action {
+        ClientAction::Games { .. } => Ok(serde_json::json!({
+            "games": [], "more": false, "streamGameId": null
+        })),
+        ClientAction::GameStatus {} => Ok(serde_json::json!({
+            "runningGameIds": [], "uncertainGameIds": [], "incomplete": false, "streamGameId": null
+        })),
+        ClientAction::CurrentGame {} => Ok(serde_json::json!({
+            "gameId": null, "title": null, "quality": null
+        })),
+        ClientAction::StopStream {} => Ok(serde_json::json!({})),
+        ClientAction::SandboxieReminder {} => Ok(serde_json::json!({
+            "open": false, "image": null, "message": null, "continuable": false
+        })),
+        ClientAction::ContinueSandboxieReminder {} => {
+            Err("sandboxie_reminder_continue_unavailable")
+        }
+        ClientAction::PrepareTerminate {}
+        | ClientAction::CloseGame { .. }
+        | ClientAction::Terminate { .. } => Err("game_not_running"),
+        ClientAction::GameVolume {}
+        | ClientAction::SetGameVolume { .. }
+        | ClientAction::ResetCaptureVolume {}
+        | ClientAction::SetGameIsolation { .. } => Err("not_viewing"),
+        ClientAction::Thumbnail { .. }
+        | ClientAction::Launch { .. }
+        | ClientAction::TerminateGame { .. }
+        | ClientAction::PrepareStream { .. }
+        | ClientAction::StartStream { .. } => Err("not_found"),
+    }
 }
 
 #[cfg(test)]
@@ -235,6 +271,28 @@ mod tests {
         assert_eq!(
             peer_stream_game_id(&peer, &json!({ "streamGameId": null })),
             Value::Null
+        );
+    }
+
+    #[test]
+    fn a_relay_has_no_games_of_its_own() {
+        assert_eq!(
+            relay_result(&ClientAction::Games { offset: 0 }).unwrap()["games"],
+            json!([])
+        );
+        assert_eq!(
+            relay_result(&ClientAction::GameStatus {}).unwrap()["runningGameIds"],
+            json!([])
+        );
+        assert_eq!(
+            relay_result(&ClientAction::Launch {
+                game_id: "game-1".to_owned()
+            }),
+            Err("not_found")
+        );
+        assert_eq!(
+            relay_result(&ClientAction::PrepareTerminate {}),
+            Err("game_not_running")
         );
     }
 }

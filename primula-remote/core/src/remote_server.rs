@@ -1,7 +1,7 @@
 use crate::audit::{self, AuditLog, Event, RecentDevices, Severity};
 use crate::client_requests::{ClientAction, ClientRequests, StreamQuality};
 use crate::hub;
-use crate::pairing::{Device, DeviceKind, PIN_LIFETIME, Pairing, PairingRejected};
+use crate::pairing::{self, Device, DeviceKind, PIN_LIFETIME, Pairing, PairingRejected};
 use crate::peers::{self, Peer, PeerClient, PeerError, Peers};
 use crate::signalling_proxy::{self, SessionInfo, Upstream, UpstreamRegistry};
 use crate::tailscale::{self, NodeLookup, TailscaleOrigin};
@@ -23,7 +23,7 @@ use hyper_util::{
     service::TowerToHyperService,
 };
 use rusqlite::Connection;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -31,11 +31,12 @@ use std::{
     fs::File,
     io::{self, BufRead, Read, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpListener},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
+use subtle::ConstantTimeEq;
 use tokio::{
     runtime::Runtime,
     sync::{Semaphore, broadcast},
@@ -104,6 +105,8 @@ struct AppState {
     lifetime: Lifetime,
     client_requests: Arc<ClientRequests>,
     client_requests_enabled: bool,
+    /// A relay, which runs without Primula: it has no games of its own, only other PCs'.
+    relay: bool,
     /// The other PCs whose games this PC shows among its own, as their hub.
     peers: Arc<Mutex<Peers>>,
     peer_client: Arc<PeerClient>,
@@ -138,6 +141,7 @@ impl AppState {
             lifetime: Lifetime::Diagnostic,
             client_requests: Arc::new(ClientRequests::default()),
             client_requests_enabled: false,
+            relay: false,
             peers: Arc::new(Mutex::new(peers)),
             peer_client: Arc::new(PeerClient::new()?),
             stream_targets: Arc::default(),
@@ -1417,7 +1421,7 @@ async fn register_passkey(
 
 /// Authenticates a device that may manage this PC's games now.
 async fn game_client(state: &AppState, headers: &HeaderMap) -> Result<Device, Response> {
-    if !state.client_requests_enabled {
+    if !state.client_requests_enabled && !state.relay {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
             "Game management unavailable",
@@ -1728,6 +1732,9 @@ async fn client_value(
             Err(error) => return Err(server_error(error)),
         }
     }
+    if state.relay {
+        return hub::relay_result(&action).map_err(conflict);
+    }
     let record = |result: &str, response: Option<&serde_json::Value>| {
         if let Some(mut detail) = audited_action.clone() {
             detail["result"] = result.into();
@@ -2005,240 +2012,305 @@ fn read_parent(
     events: mpsc::Sender<Result<(), String>>,
     host_commands: Option<mpsc::Sender<HostRequest>>,
 ) {
-    let result = (|| -> Result<(), Box<dyn Error>> {
-        let stdin = io::stdin();
-        let mut input = stdin.lock();
-        loop {
-            let mut line = Vec::new();
-            let read = (&mut input)
-                .take(MAX_PARENT_COMMAND + 1)
-                .read_until(b'\n', &mut line)?;
-            if read == 0 {
-                return Ok(());
-            }
-            if read as u64 > MAX_PARENT_COMMAND {
-                return Err("Parent command exceeds size limit".into());
-            }
-            let result = serde_json::from_slice::<ParentCommand>(&line)
-                .map_err(|error| -> Box<dyn Error> { error.into() })
-                .and_then(|command| match command {
-                    ParentCommand::Begin { kind } => {
-                        let mut pairing =
-                            state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
-                        let pin = pairing.begin(Instant::now(), kind)?;
-                        state.audit.record_now(Event {
-                            detail: (kind == DeviceKind::Hub)
-                                .then(|| serde_json::json!({ "kind": kind })),
-                            ..pc_event("pin_issued", None)
-                        });
-                        Ok(serde_json::json!({
-                            "pin": pin,
-                            "expires_in_seconds": PIN_LIFETIME.as_secs(),
-                        }))
-                    }
-                    ParentCommand::List {} => {
-                        let pairing = state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
-                        Ok(serde_json::json!({ "devices": pairing.list()? }))
-                    }
-                    ParentCommand::Revoke { id } => {
-                        let mut pairing =
-                            state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
-                        let device = pairing.list()?.into_iter().find(|device| device.id == id);
-                        if !pairing.revoke(&id)? {
-                            return Err("Device not found".into());
-                        }
-                        state.audit.record_now(pc_event("revoked", device.as_ref()));
-                        state
-                            .unlocks
-                            .lock()
-                            .map_err(|_| "Unlock lock poisoned")?
-                            .lock(&id);
-                        let _ = state.revoked.send(id);
-                        Ok(serde_json::json!({}))
-                    }
-                    ParentCommand::SetUnlock { id, method } => {
-                        let mut pairing =
-                            state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
-                        if !pairing.set_unlock(&id, method)? {
-                            return Err("Device not found".into());
-                        }
-                        let device = pairing.list()?.into_iter().find(|device| device.id == id);
-                        drop(pairing);
-                        state.audit.record_now(Event {
-                            detail: Some(serde_json::json!({ "method": method })),
-                            ..pc_event("unlock_changed", device.as_ref())
-                        });
-                        state
-                            .unlocks
-                            .lock()
-                            .map_err(|_| "Unlock lock poisoned")?
-                            .lock(&id);
-                        // A device that now has to unlock stops using the remote until it does.
-                        if method == UnlockMethod::Passkey {
-                            let _ = state.revoked.send(id);
-                        }
-                        Ok(serde_json::json!({}))
-                    }
-                    ParentCommand::SetBackgroundLock { id, seconds } => {
-                        let mut pairing =
-                            state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
-                        if !pairing.set_background_lock(&id, seconds)? {
-                            return Err("Device not found".into());
-                        }
-                        let device = pairing.list()?.into_iter().find(|device| device.id == id);
-                        drop(pairing);
-                        // The app reads the new time from its next session check; it stays unlocked.
-                        state.audit.record_now(Event {
-                            detail: Some(serde_json::json!({ "seconds": seconds })),
-                            ..pc_event("background_lock_changed", device.as_ref())
-                        });
-                        Ok(serde_json::json!({}))
-                    }
-                    ParentCommand::AcceptPasskey {} => {
-                        state
-                            .unlocks
-                            .lock()
-                            .map_err(|_| "Unlock lock poisoned")?
-                            .open_registration(Instant::now());
-                        state
-                            .audit
-                            .record_now(pc_event("passkey_registration_opened", None));
-                        Ok(serde_json::json!({
-                            "expires_in_seconds": unlock::REGISTRATION_LIFETIME.as_secs(),
-                        }))
-                    }
-                    ParentCommand::ListPasskeys {} => {
-                        let passkeys =
-                            state.passkeys.lock().map_err(|_| "Passkey lock poisoned")?;
-                        Ok(serde_json::json!({ "passkeys": passkeys.list()? }))
-                    }
-                    ParentCommand::DeletePasskey { id } => {
-                        let mut passkeys =
-                            state.passkeys.lock().map_err(|_| "Passkey lock poisoned")?;
-                        if !passkeys.delete(&id)? {
-                            return Err("Passkey not found".into());
-                        }
-                        state.audit.record_now(pc_event("passkey_deleted", None));
-                        Ok(serde_json::json!({}))
-                    }
-                    ParentCommand::AddPeer { origin, pin } => {
-                        let origin = TailscaleOrigin::parse(&origin)
-                            .map_err(|_| "peer_invalid_origin")?
-                            .origin()
-                            .to_owned();
-                        if origin == state.origin.origin() {
-                            return Err("peer_is_self".into());
-                        }
-                        let name = peers::host_label(state.origin.origin())?;
-                        let token = runtime
-                            .block_on(state.peer_client.pair(&origin, &pin, &name))
-                            .map_err(|error| error.code().to_owned())?;
-                        let peer = state
-                            .peers
-                            .lock()
-                            .map_err(|_| "Peer lock poisoned")?
-                            .save(&origin, &token)?;
-                        state.audit.record_now(Event {
-                            device_name: Some(&peer.name),
-                            detail: Some(serde_json::json!({ "origin": peer.origin })),
-                            ..pc_event("peer_added", None)
-                        });
-                        Ok(serde_json::json!({ "peer": peer }))
-                    }
-                    ParentCommand::ListPeers {} => {
-                        let peers = state
-                            .peers
-                            .lock()
-                            .map_err(|_| "Peer lock poisoned")?
-                            .list()?;
-                        let checks = peers
-                            .iter()
-                            .map(|(peer, token)| state.peer_client.check(peer, token));
-                        let results = runtime.block_on(futures_util::future::join_all(checks));
-                        let peers: Vec<_> = peers
-                            .into_iter()
-                            .zip(results)
-                            .map(|((peer, _), result)| {
-                                serde_json::json!({
-                                    "id": peer.id,
-                                    "name": peer.name,
-                                    "origin": peer.origin,
-                                    "status": result.as_ref().err().map_or("ok", PeerError::code),
-                                })
-                            })
-                            .collect();
-                        Ok(serde_json::json!({ "peers": peers }))
-                    }
-                    ParentCommand::RemovePeer { id } => {
-                        let peers = state.peers.lock().map_err(|_| "Peer lock poisoned")?;
-                        let peer = peers.list()?.into_iter().find(|(peer, _)| peer.id == id);
-                        if !peers.remove(&id)? {
-                            return Err("Peer not found".into());
-                        }
-                        drop(peers);
-                        state.audit.record_now(Event {
-                            device_name: peer.as_ref().map(|(peer, _)| peer.name.as_str()),
-                            ..pc_event("peer_removed", None)
-                        });
-                        Ok(serde_json::json!({}))
-                    }
-                    ParentCommand::ClientClaim { id } => {
-                        let device_id = state.client_requests.claim(id, |device_id| {
-                            let pairing =
-                                state.pairing.lock().map_err(|error| error.to_string())?;
-                            pairing
-                                .list()
-                                .map(|devices| devices.iter().any(|device| device.id == device_id))
-                                .map_err(|error| error.to_string())
-                        })?;
-                        Ok(serde_json::json!({ "device_id": device_id }))
-                    }
-                    ParentCommand::ClientComplete {
-                        id,
-                        ok,
-                        data,
-                        error,
-                    } => {
-                        let result = match (ok, data, error) {
-                            (true, Some(data), None) => Ok(data),
-                            (false, None, Some(error)) if !error.is_empty() => Err(error),
-                            _ => return Err("Invalid client response".into()),
-                        };
-                        state.client_requests.complete(id, result)?;
-                        Ok(serde_json::json!({}))
-                    }
-                    command @ (ParentCommand::StartStream { .. }
-                    | ParentCommand::StartSynthetic {}
-                    | ParentCommand::StopStream {}
-                    | ParentCommand::StopStreamForSwitch { .. }
-                    | ParentCommand::StreamStatus {}
-                    | ParentCommand::Foreground { .. }) => {
-                        let sender = host_commands
-                            .as_ref()
-                            .ok_or("Stream management is unavailable")?;
-                        let (reply, response) = mpsc::channel();
-                        sender
-                            .send(HostRequest { command, reply })
-                            .map_err(|_| "Stream manager stopped")?;
-                        response
-                            .recv()
-                            .map_err(|_| "Stream manager stopped")?
-                            .map_err(Into::into)
-                    }
-                });
-            let response = match result {
-                Ok(data) => serde_json::json!({ "ok": true, "data": data }),
-                Err(error) => serde_json::json!({ "ok": false, "error": error.to_string() }),
-            };
-            let stdout = io::stdout();
-            let mut output = stdout.lock();
-            serde_json::to_writer(&mut output, &response)?;
+    let result = answer_commands(
+        &state,
+        &runtime,
+        host_commands.as_ref(),
+        io::stdin().lock(),
+        |response| {
+            let mut output = io::stdout().lock();
+            serde_json::to_writer(&mut output, response)?;
             output.write_all(b"\n")?;
-            output.flush()?;
-        }
-    })()
+            output.flush()
+        },
+    )
     .map_err(|error| error.to_string());
     let _ = events.send(result);
+}
+
+/// Answers commands, one JSON line each, until the input ends: from Primula, or on a relay, from
+/// its command line.
+fn answer_commands(
+    state: &AppState,
+    runtime: &tokio::runtime::Handle,
+    host_commands: Option<&mpsc::Sender<HostRequest>>,
+    mut input: impl BufRead,
+    mut write: impl FnMut(&serde_json::Value) -> io::Result<()>,
+) -> Result<(), Box<dyn Error>> {
+    loop {
+        let mut line = Vec::new();
+        let read = (&mut input)
+            .take(MAX_PARENT_COMMAND + 1)
+            .read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Ok(());
+        }
+        if read as u64 > MAX_PARENT_COMMAND {
+            return Err("Parent command exceeds size limit".into());
+        }
+        let result = serde_json::from_slice::<ParentCommand>(&line)
+            .map_err(|error| -> Box<dyn Error> { error.into() })
+            .and_then(|command| run_command(state, runtime, host_commands, command));
+        let response = match result {
+            Ok(data) => serde_json::json!({ "ok": true, "data": data }),
+            Err(error) => serde_json::json!({ "ok": false, "error": error.to_string() }),
+        };
+        write(&response)?;
+    }
+}
+
+fn run_command(
+    state: &AppState,
+    runtime: &tokio::runtime::Handle,
+    host_commands: Option<&mpsc::Sender<HostRequest>>,
+    command: ParentCommand,
+) -> Result<serde_json::Value, Box<dyn Error>> {
+    match command {
+        ParentCommand::Begin { kind } => {
+            let mut pairing = state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
+            let pin = pairing.begin(Instant::now(), kind)?;
+            state.audit.record_now(Event {
+                detail: (kind == DeviceKind::Hub).then(|| serde_json::json!({ "kind": kind })),
+                ..pc_event("pin_issued", None)
+            });
+            Ok(serde_json::json!({
+                "pin": pin,
+                "expires_in_seconds": PIN_LIFETIME.as_secs(),
+            }))
+        }
+        ParentCommand::List {} => {
+            let pairing = state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
+            Ok(serde_json::json!({ "devices": pairing.list()? }))
+        }
+        ParentCommand::Revoke { id } => {
+            let mut pairing = state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
+            let device = pairing.list()?.into_iter().find(|device| device.id == id);
+            if !pairing.revoke(&id)? {
+                return Err("Device not found".into());
+            }
+            state.audit.record_now(pc_event("revoked", device.as_ref()));
+            state
+                .unlocks
+                .lock()
+                .map_err(|_| "Unlock lock poisoned")?
+                .lock(&id);
+            let _ = state.revoked.send(id);
+            Ok(serde_json::json!({}))
+        }
+        ParentCommand::SetUnlock { id, method } => {
+            let mut pairing = state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
+            if !pairing.set_unlock(&id, method)? {
+                return Err("Device not found".into());
+            }
+            let device = pairing.list()?.into_iter().find(|device| device.id == id);
+            drop(pairing);
+            state.audit.record_now(Event {
+                detail: Some(serde_json::json!({ "method": method })),
+                ..pc_event("unlock_changed", device.as_ref())
+            });
+            state
+                .unlocks
+                .lock()
+                .map_err(|_| "Unlock lock poisoned")?
+                .lock(&id);
+            // A device that now has to unlock stops using the remote until it does.
+            if method == UnlockMethod::Passkey {
+                let _ = state.revoked.send(id);
+            }
+            Ok(serde_json::json!({}))
+        }
+        ParentCommand::SetBackgroundLock { id, seconds } => {
+            let mut pairing = state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
+            if !pairing.set_background_lock(&id, seconds)? {
+                return Err("Device not found".into());
+            }
+            let device = pairing.list()?.into_iter().find(|device| device.id == id);
+            drop(pairing);
+            // The app reads the new time from its next session check; it stays unlocked.
+            state.audit.record_now(Event {
+                detail: Some(serde_json::json!({ "seconds": seconds })),
+                ..pc_event("background_lock_changed", device.as_ref())
+            });
+            Ok(serde_json::json!({}))
+        }
+        ParentCommand::AcceptPasskey {} => {
+            state
+                .unlocks
+                .lock()
+                .map_err(|_| "Unlock lock poisoned")?
+                .open_registration(Instant::now());
+            state
+                .audit
+                .record_now(pc_event("passkey_registration_opened", None));
+            Ok(serde_json::json!({
+                "expires_in_seconds": unlock::REGISTRATION_LIFETIME.as_secs(),
+            }))
+        }
+        ParentCommand::ListPasskeys {} => {
+            let passkeys = state.passkeys.lock().map_err(|_| "Passkey lock poisoned")?;
+            Ok(serde_json::json!({ "passkeys": passkeys.list()? }))
+        }
+        ParentCommand::DeletePasskey { id } => {
+            let mut passkeys = state.passkeys.lock().map_err(|_| "Passkey lock poisoned")?;
+            if !passkeys.delete(&id)? {
+                return Err("Passkey not found".into());
+            }
+            state.audit.record_now(pc_event("passkey_deleted", None));
+            Ok(serde_json::json!({}))
+        }
+        ParentCommand::AddPeer { origin, pin } => {
+            let origin = TailscaleOrigin::parse(&origin)
+                .map_err(|_| "peer_invalid_origin")?
+                .origin()
+                .to_owned();
+            if origin == state.origin.origin() {
+                return Err("peer_is_self".into());
+            }
+            let name = peers::host_label(state.origin.origin())?;
+            let token = runtime
+                .block_on(state.peer_client.pair(&origin, &pin, &name))
+                .map_err(|error| error.code().to_owned())?;
+            let peer = state
+                .peers
+                .lock()
+                .map_err(|_| "Peer lock poisoned")?
+                .save(&origin, &token)?;
+            state.audit.record_now(Event {
+                device_name: Some(&peer.name),
+                detail: Some(serde_json::json!({ "origin": peer.origin })),
+                ..pc_event("peer_added", None)
+            });
+            Ok(serde_json::json!({ "peer": peer }))
+        }
+        ParentCommand::ListPeers {} => {
+            let peers = state
+                .peers
+                .lock()
+                .map_err(|_| "Peer lock poisoned")?
+                .list()?;
+            let checks = peers
+                .iter()
+                .map(|(peer, token)| state.peer_client.check(peer, token));
+            let results = runtime.block_on(futures_util::future::join_all(checks));
+            let peers: Vec<_> = peers
+                .into_iter()
+                .zip(results)
+                .map(|((peer, _), result)| {
+                    serde_json::json!({
+                        "id": peer.id,
+                        "name": peer.name,
+                        "origin": peer.origin,
+                        "status": result.as_ref().err().map_or("ok", PeerError::code),
+                    })
+                })
+                .collect();
+            Ok(serde_json::json!({ "peers": peers }))
+        }
+        ParentCommand::RemovePeer { id } => {
+            let peers = state.peers.lock().map_err(|_| "Peer lock poisoned")?;
+            let peer = peers.list()?.into_iter().find(|(peer, _)| peer.id == id);
+            if !peers.remove(&id)? {
+                return Err("Peer not found".into());
+            }
+            drop(peers);
+            state.audit.record_now(Event {
+                device_name: peer.as_ref().map(|(peer, _)| peer.name.as_str()),
+                ..pc_event("peer_removed", None)
+            });
+            Ok(serde_json::json!({}))
+        }
+        ParentCommand::ClientClaim { id } => {
+            let device_id = state.client_requests.claim(id, |device_id| {
+                let pairing = state.pairing.lock().map_err(|error| error.to_string())?;
+                pairing
+                    .list()
+                    .map(|devices| devices.iter().any(|device| device.id == device_id))
+                    .map_err(|error| error.to_string())
+            })?;
+            Ok(serde_json::json!({ "device_id": device_id }))
+        }
+        ParentCommand::ClientComplete {
+            id,
+            ok,
+            data,
+            error,
+        } => {
+            let result = match (ok, data, error) {
+                (true, Some(data), None) => Ok(data),
+                (false, None, Some(error)) if !error.is_empty() => Err(error),
+                _ => return Err("Invalid client response".into()),
+            };
+            state.client_requests.complete(id, result)?;
+            Ok(serde_json::json!({}))
+        }
+        command @ (ParentCommand::StartStream { .. }
+        | ParentCommand::StartSynthetic {}
+        | ParentCommand::StopStream {}
+        | ParentCommand::StopStreamForSwitch { .. }
+        | ParentCommand::StreamStatus {}
+        | ParentCommand::Foreground { .. }) => {
+            let sender = host_commands
+                .as_ref()
+                .ok_or("Stream management is unavailable")?;
+            let (reply, response) = mpsc::channel();
+            sender
+                .send(HostRequest { command, reply })
+                .map_err(|_| "Stream manager stopped")?;
+            response
+                .recv()
+                .map_err(|_| "Stream manager stopped")?
+                .map_err(Into::into)
+        }
+    }
+}
+
+/// Writes the control file so that only the relay's owner can read it.
+fn write_relay_control(path: &Path, control: &RelayControl) -> Result<(), Box<dyn Error>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    serde_json::to_writer(&mut file, control)?;
+    Ok(())
+}
+
+/// Answers the relay's command line, one connection at a time: the first line of each must be
+/// the token from the control file.
+fn control_relay(
+    state: &AppState,
+    runtime: &tokio::runtime::Handle,
+    listener: &TcpListener,
+    token: &str,
+) -> Box<dyn Error> {
+    loop {
+        let (stream, _) = match listener.accept() {
+            Ok(connection) => connection,
+            Err(error) => return format!("Relay control listener failed: {error}").into(),
+        };
+        let result = (|| -> Result<(), Box<dyn Error>> {
+            stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+            let mut input = io::BufReader::new(stream.try_clone()?);
+            let mut line = Vec::new();
+            (&mut input).take(256).read_until(b'\n', &mut line)?;
+            let sent = line.strip_suffix(b"\n").unwrap_or(&line);
+            if !bool::from(sent.ct_eq(token.as_bytes())) {
+                return Err("Invalid relay control token".into());
+            }
+            let mut output = &stream;
+            answer_commands(state, runtime, None, input, |response| {
+                serde_json::to_writer(&mut output, response)?;
+                output.write_all(b"\n")?;
+                output.flush()
+            })
+        })();
+        if let Err(error) = result {
+            eprintln!("Relay command failed: {error}");
+        }
+    }
 }
 
 fn pc_event<'a>(kind: &'static str, device: Option<&'a Device>) -> Event<'a> {
@@ -2269,6 +2341,22 @@ pub struct AuthServer {
     pub audit: Arc<AuditLog>,
 }
 
+/// Where the server takes its commands from.
+enum Commands {
+    /// From Primula on standard input; the stream commands are passed on to the sender.
+    Parent(Option<mpsc::Sender<HostRequest>>),
+    /// On a relay, from its command line, which reads how to reach the server from this file.
+    Relay(PathBuf),
+}
+
+/// How a relay's command line reaches the running relay: a loopback port, and a token that only
+/// those who can read the file know.
+#[derive(Serialize, Deserialize)]
+pub struct RelayControl {
+    pub port: u16,
+    pub token: String,
+}
+
 impl AuthServer {
     pub fn start(
         origin: &str,
@@ -2278,6 +2366,46 @@ impl AuthServer {
         assets: Option<&Path>,
         lifetime: Lifetime,
         host_commands: Option<mpsc::Sender<HostRequest>>,
+    ) -> Result<Self, Box<dyn Error>> {
+        Self::start_with(
+            origin,
+            path,
+            port,
+            upstream,
+            assets,
+            lifetime,
+            Commands::Parent(host_commands),
+        )
+    }
+
+    /// Starts a relay: the server without Primula, which has no games of its own and takes its
+    /// commands from its command line through `control`, a file that only its owner can read.
+    pub fn start_relay(
+        origin: &str,
+        path: &Path,
+        port: u16,
+        assets: &Path,
+        control: &Path,
+    ) -> Result<Self, Box<dyn Error>> {
+        Self::start_with(
+            origin,
+            path,
+            port,
+            None,
+            Some(assets),
+            Lifetime::Managed,
+            Commands::Relay(control.to_owned()),
+        )
+    }
+
+    fn start_with(
+        origin: &str,
+        path: &Path,
+        port: u16,
+        upstream: Option<Upstream>,
+        assets: Option<&Path>,
+        lifetime: Lifetime,
+        commands: Commands,
     ) -> Result<Self, Box<dyn Error>> {
         let mut state = AppState::new(
             Pairing::new(Connection::open(path)?)?,
@@ -2289,7 +2417,8 @@ impl AuthServer {
         state.assets = assets.map(StaticAssets::load).transpose()?.map(Arc::new);
         state.lifetime = lifetime;
         state.client_requests_enabled =
-            matches!(lifetime, Lifetime::Managed) && host_commands.is_some();
+            matches!(lifetime, Lifetime::Managed) && matches!(commands, Commands::Parent(Some(_)));
+        state.relay = matches!(commands, Commands::Relay(_));
         // Only loopback, so devices reach the server through Tailscale Serve. Listening on another
         // address would let devices connect directly: record their actual peer address in the
         // audit log then, since they could forge `X-Forwarded-For` (see `forwarded_source`).
@@ -2481,7 +2610,26 @@ impl AuthServer {
             .expect("authentication runtime")
             .handle()
             .clone();
-        thread::spawn(move || read_parent(state, runtime, events_tx, host_commands));
+        match commands {
+            Commands::Parent(host_commands) => {
+                thread::spawn(move || read_parent(state, runtime, events_tx, host_commands));
+            }
+            Commands::Relay(control) => {
+                let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
+                let token = pairing::random_hex(32)?;
+                write_relay_control(
+                    &control,
+                    &RelayControl {
+                        port: listener.local_addr()?.port(),
+                        token: token.clone(),
+                    },
+                )?;
+                thread::spawn(move || {
+                    let error = control_relay(&state, &runtime, &listener, &token);
+                    let _ = events_tx.send(Err(error.to_string()));
+                });
+            }
+        }
         Ok(server)
     }
 
