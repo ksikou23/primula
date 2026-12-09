@@ -29,7 +29,7 @@ jobs:
             target: aarch64-unknown-linux-musl
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal
@@ -46,7 +46,7 @@ jobs:
           export "CC_$(echo ${{ matrix.target }} | tr - _)=musl-gcc" &&
           cargo build --locked --release --manifest-path primula-remote/Cargo.toml
           -p primula-remote-core --bin primula-relay --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: primula-relay-${{ matrix.target }}
           path: primula-remote/target/${{ matrix.target }}/release/primula-relay

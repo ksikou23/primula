@@ -164,8 +164,8 @@ fn the_relay_is_managed_from_its_command_line_and_has_no_games_of_its_own() {
         serde_json::from_slice(&std::fs::read(data.join("control.json")).unwrap()).unwrap();
     let port = u16::try_from(control["port"].as_u64().unwrap()).unwrap();
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    // Send only the token: on Linux, closing a socket with unread data resets the connection.
     writeln!(stream, "{}", "0".repeat(64)).unwrap();
-    writeln!(stream, "{}", json!({ "action": "begin" })).unwrap();
     let mut answer = String::new();
     BufReader::new(&stream).read_line(&mut answer).unwrap();
     assert_eq!(answer, "");
