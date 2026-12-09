@@ -22,6 +22,7 @@
     },
     "threeFingerDisplay": "3本指タップで切り替える表示",
     "middleHoldDisplay": "マウスの中ボタン長押しで切り替える表示",
+    "threeFingerWindowsHint": "Windows 11 では、「設定 > Bluetooth とデバイス > タッチ」の「3 本指および 4 本指のタッチ ジェスチャ」をオフにしないと、3本指の操作が使用できません。",
     "resetSettings": "設定をすべて初期値に戻す",
     "resetSettingsConfirmation": "リモート設定をすべて初期値に戻しますか？",
     "resetSettingsHint": "この端末に保存されている操作・表示・画質の設定が、すべて初期値に戻ります。",

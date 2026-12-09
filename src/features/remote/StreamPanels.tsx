@@ -191,6 +191,7 @@ export function StreamHints({
         {middleHoldDisplay !== "none" && <li>{t("remote.controlsGuide.displayEnterMiddle")}</li>}
         <li>{t("remote.controlsGuide.displayExit")}</li>
         <li>{t("remote.controlsGuide.displayCaution")}</li>
+        <li>{t("remote.threeFingerWindowsHint")}</li>
         {appleMobile && <li>{t("remote.controlsGuide.fullscreenUnsupported")}</li>}
       </ul>
     </details>

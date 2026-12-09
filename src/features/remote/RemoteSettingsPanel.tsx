@@ -246,6 +246,9 @@ export function RemoteSettingsPanel({
                 );
               })}
             </div>
+            {key === "threeFingerDisplay" && (
+              <p className="remote-settings-note">{t("remote.threeFingerWindowsHint")}</p>
+            )}
           </div>
         ))}
       </div>

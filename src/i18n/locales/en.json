@@ -21,6 +21,7 @@
       "fullscreen": "Fullscreen (Fullscreen API)"
     },
     "threeFingerDisplay": "Display opened by a three-finger tap",
+    "threeFingerWindowsHint": "On Windows 11, three-finger touches work only after turning off \"Three- and four-finger touch gestures\" in Settings > Bluetooth & devices > Touch.",
     "middleHoldDisplay": "Display opened by holding the middle mouse button",
     "resetSettings": "Reset all settings",
     "resetSettingsConfirmation": "Reset all remote settings?",
