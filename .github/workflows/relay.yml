@@ -1,0 +1,52 @@
+# Builds and tests primula-relay, the hub that runs on Linux without Primula, on amd64 and arm64.
+name: Relay
+
+on:
+  push:
+    paths:
+      - "primula-remote/core/**"
+      - "primula-remote/Cargo.lock"
+      - ".github/workflows/relay.yml"
+  pull_request:
+    paths:
+      - "primula-remote/core/**"
+      - "primula-remote/Cargo.lock"
+      - ".github/workflows/relay.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  relay:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+      - name: Install musl tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Test
+        run: cargo test --locked --manifest-path primula-remote/Cargo.toml -p primula-remote-core
+      # A static build runs on any Linux distribution of the same architecture.
+      - name: Build
+        # ring and SQLite are compiled from C, so the target needs the musl C compiler.
+        run: >-
+          export "CC_$(echo ${{ matrix.target }} | tr - _)=musl-gcc" &&
+          cargo build --locked --release --manifest-path primula-remote/Cargo.toml
+          -p primula-remote-core --bin primula-relay --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: primula-relay-${{ matrix.target }}
+          path: primula-remote/target/${{ matrix.target }}/release/primula-relay
