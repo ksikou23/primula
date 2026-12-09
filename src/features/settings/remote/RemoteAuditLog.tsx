@@ -151,6 +151,8 @@ export function RemoteAuditLog() {
       const game = games?.get(gameId);
       items.push(t("remoteAdmin.auditLog.game", { title: game?.title ?? t("remoteAdmin.auditLog.unknownGame") }));
     }
+    const pc = text(event.detail?.pc);
+    if (pc) items.push(t("remoteAdmin.auditLog.pc", { name: pc }));
     if (typeof event.detail?.enabled === "boolean") {
       items.push(t(event.detail.enabled ? "remoteAdmin.auditLog.enabled" : "remoteAdmin.auditLog.disabled"));
     }

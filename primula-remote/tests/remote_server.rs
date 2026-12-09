@@ -83,14 +83,25 @@ impl TestServer {
     }
 
     fn start_mode(path: &Path, mode: &str, extra_args: &[&str]) -> Self {
+        Self::start_with(path, mode, ORIGIN, extra_args, &[])
+    }
+
+    fn start_with(
+        path: &Path,
+        mode: &str,
+        origin: &str,
+        extra_args: &[&str],
+        envs: &[(&str, &str)],
+    ) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_primula-remote"))
             .arg(mode)
-            .arg(ORIGIN)
+            .arg(origin)
             .arg(path)
             .arg("0")
             .args(extra_args)
             .env("GST_DEBUG", "webrtc-signaller:7")
             .env("PRIMULA_TAILSCALE_CLI", fake_tailscale_cli())
+            .envs(envs.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -854,7 +865,7 @@ fn hub_headers(protocol: &'static str) -> Vec<(&'static str, &'static str)> {
 }
 
 #[test]
-fn hubs_pair_with_a_hub_pin_and_only_read_games_with_their_credential() {
+fn hubs_pair_with_a_hub_pin_and_use_games_with_their_credential() {
     let directory = tempfile::tempdir().unwrap();
     let assets = directory.path().join("assets");
     std::fs::create_dir(&assets).unwrap();
@@ -907,7 +918,7 @@ fn hubs_pair_with_a_hub_pin_and_only_read_games_with_their_credential() {
     let hub = |protocol: &'static str, authorization: &str| {
         let mut headers = hub_headers(protocol);
         headers.push(("Authorization", authorization));
-        request(server.port, "/api/peer/games/status", &headers, "{}").status
+        request(server.port, "/api/games/status", &headers, "{}").status
     };
     assert_eq!(hub("2", &bearer), 409);
     assert_eq!(hub("1", "Bearer 0123"), 401);
@@ -925,15 +936,37 @@ fn hubs_pair_with_a_hub_pin_and_only_read_games_with_their_credential() {
     headers.push(("Primula-Protocol", "1"));
     headers.push(("Authorization", &bearer));
     assert_eq!(
-        request(server.port, "/api/peer/games/status", &headers, "{}").status,
+        request(server.port, "/api/games/status", &headers, "{}").status,
         401
     );
-    // Hubs read games, and nothing else.
     let mut headers = hub_headers("1");
     headers.push(("Authorization", &bearer));
-    for path in ["/api/peer/games/launch", "/api/peer/stream/start"] {
-        assert_eq!(request(server.port, path, &headers, "{}").status, 404);
-    }
+    // A hub's requests are for this PC's games, not passed on to the PCs this one is a hub of.
+    let peer_game = request(
+        server.port,
+        "/api/games/launch",
+        &headers,
+        r#"{"gameId":"peer:0123:game-1"}"#,
+    );
+    assert_eq!(peer_game.status, 409);
+    assert!(peer_game.body.contains("peer_game"));
+    // Only a hub reads the stream this way: a device has it with its session.
+    let stream = request(server.port, "/api/peer/stream", &headers, "{}");
+    assert_eq!(stream.status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&stream.body).unwrap(),
+        json!({
+            "streamAvailable": false, "streamEndReason": null,
+            "streamId": null, "switchedStreamIds": []
+        })
+    );
+    let mut headers = trusted_headers();
+    headers.push(("Primula-Protocol", "1"));
+    headers.push(("Cookie", &phone_cookie));
+    assert_eq!(
+        request(server.port, "/api/peer/stream", &headers, "{}").status,
+        401
+    );
 
     let port = server.port;
     let send = |path: &'static str, body: &'static str| {
@@ -946,22 +979,28 @@ fn hubs_pair_with_a_hub_pin_and_only_read_games_with_their_credential() {
     };
     for (path, body, expected, reply) in [
         (
-            "/api/peer/games",
+            "/api/games",
             r#"{"offset":20}"#,
             json!({"action":"games","offset":20}),
             json!({"games": [], "more": false, "streamGameId": null}),
         ),
         (
-            "/api/peer/games/status",
+            "/api/games/status",
             "{}",
             json!({"action":"game_status"}),
             json!({"runningGameIds":[],"uncertainGameIds":[],"incomplete":false,"streamGameId":null}),
         ),
         (
-            "/api/peer/games/thumbnail",
+            "/api/games/thumbnail",
             r#"{"gameId":"registered-id"}"#,
             json!({"action":"thumbnail","game_id":"registered-id"}),
             json!({"image":null}),
+        ),
+        (
+            "/api/games/launch",
+            r#"{"gameId":"registered-id"}"#,
+            json!({"action":"launch","game_id":"registered-id"}),
+            json!({"gameId":"registered-id"}),
         ),
     ] {
         let response = send(path, body);
@@ -1147,7 +1186,7 @@ fn the_game_list_goes_on_to_other_pcs_and_reports_those_that_do_not_answer() {
         )),
         (409, json!({ "error": "peer_not_found" }))
     );
-    // Games on other PCs are launched from those PCs, so these never reach Primula.
+    // Actions for games on other PCs go to those PCs, never to this PC's Primula.
     for (path, request) in [
         ("/api/games/launch", json!({ "gameId": peer_game })),
         ("/api/games/terminate", json!({ "gameId": peer_game })),
@@ -1159,7 +1198,7 @@ fn the_game_list_goes_on_to_other_pcs_and_reports_those_that_do_not_answer() {
     ] {
         assert_eq!(
             body(send(path, request.to_string())),
-            (409, json!({ "error": "peer_game" })),
+            (409, json!({ "error": "peer_unreachable" })),
             "{path}"
         );
     }
@@ -1175,6 +1214,219 @@ fn the_game_list_goes_on_to_other_pcs_and_reports_those_that_do_not_answer() {
     );
     assert_eq!(body(thumbnail), (200, json!({ "image": null })));
     server.stop(&[]);
+}
+
+/// Where the hub in `a_hub_passes_actions_and_signalling_on_to_the_pc_that_has_the_game` reaches
+/// the other PC, as Tailscale Serve would.
+const PEER_ORIGIN: &str = "https://pc-b.example.ts.net";
+
+#[test]
+fn a_hub_passes_actions_and_signalling_on_to_the_pc_that_has_the_game() {
+    let directory = tempfile::tempdir().unwrap();
+    let assets = directory.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    for (name, body) in [
+        ("remote.html", "client"),
+        ("remote.js", "script"),
+        ("remote.css", "style"),
+    ] {
+        std::fs::write(assets.join(name), body).unwrap();
+    }
+    add_pwa_assets(&assets);
+    let assets = assets.to_str().unwrap();
+    let mut peer = TestServer::start_with(
+        &directory.path().join("peer.sqlite3"),
+        "--tailscale-pairing-synthetic-check",
+        PEER_ORIGIN,
+        &[assets],
+        &[],
+    );
+    let peer_base = format!("http://127.0.0.1:{}", peer.port);
+    let mut hub = TestServer::start_with(
+        &directory.path().join("hub.sqlite3"),
+        "--tailscale-pairing-server",
+        ORIGIN,
+        &[assets],
+        &[("PRIMULA_PEER_BASE", &peer_base)],
+    );
+    let begin = peer.parent(json!({ "action": "begin", "kind": "hub" }));
+    let pin = begin["data"]["pin"].as_str().unwrap().to_owned();
+    let added = hub.parent(json!({ "action": "add_peer", "origin": PEER_ORIGIN, "pin": pin }));
+    assert_eq!(added["ok"], true, "{added}");
+    let peer_id = added["data"]["peer"]["id"].as_str().unwrap().to_owned();
+    let (_, cookie, phone) = pair_test_device(&mut hub);
+
+    let port = hub.port;
+    let send = |path: &'static str, body: Value| {
+        let cookie = cookie.clone();
+        std::thread::spawn(move || {
+            let mut headers = trusted_headers();
+            headers.push(("Cookie", &cookie));
+            let response = request(port, path, &headers, &body.to_string());
+            let body = serde_json::from_str::<Value>(&response.body).unwrap_or(Value::Null);
+            (response.status, body)
+        })
+    };
+    let session = || {
+        let mut headers = trusted_headers();
+        headers.push(("Cookie", &cookie));
+        serde_json::from_str::<Value>(&request(port, "/api/session", &headers, "{}").body).unwrap()
+    };
+    let game = format!("peer:{peer_id}:game-2");
+
+    // Preparing the stream of a game on the other PC makes it the PC the phone watches.
+    let prepared = send(
+        "/api/stream/prepare",
+        json!({ "gameId": game, "confirmation": null }),
+    );
+    answer_client_request(
+        &mut peer,
+        json!({ "action": "prepare_stream", "game_id": "game-2", "confirmation": null, "quality": null }),
+        json!({ "status": "ready" }),
+    );
+    assert_eq!(
+        prepared.join().unwrap(),
+        (200, json!({ "status": "ready" }))
+    );
+    assert_eq!(session()["streamAvailable"], false);
+    // The other PC refuses this before its Primula sees it: the phone does not watch yet.
+    assert_eq!(
+        send("/api/game/volume", json!({})).join().unwrap(),
+        (409, json!({ "error": "not_viewing" }))
+    );
+
+    assert_eq!(
+        peer.parent(json!({ "action": "start_synthetic" }))["ok"],
+        true
+    );
+    let stream = session();
+    assert_eq!(stream["streamAvailable"], true);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut viewer = runtime.block_on(async {
+        let mut socket_request = websocket_request(hub.port, &cookie);
+        socket_request.headers_mut().insert(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_static("primula-v1"),
+        );
+        let (mut viewer, response) = connect_async(socket_request).await.unwrap();
+        assert_eq!(
+            response.headers()[header::SEC_WEBSOCKET_PROTOCOL],
+            "primula-v1"
+        );
+        let identity: Value =
+            serde_json::from_str(viewer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(identity["type"], "primulaSession");
+        assert_eq!(identity["streamId"], stream["streamId"]);
+        viewer
+    });
+
+    // Watching through the hub, the phone controls the game on the other PC.
+    let volume = send("/api/game/volume", json!({}));
+    answer_client_request(
+        &mut peer,
+        json!({ "action": "game_volume" }),
+        json!({ "gameId": "game-2", "percent": 50, "muted": false }),
+    );
+    assert_eq!(
+        volume.join().unwrap(),
+        (
+            200,
+            json!({ "gameId": game, "percent": 50, "muted": false })
+        )
+    );
+    let status = send("/api/games/status", json!({}));
+    answer_client_request(
+        &mut hub,
+        json!({ "action": "game_status" }),
+        json!({"runningGameIds":["game-1"],"uncertainGameIds":[],"incomplete":false,"streamGameId":"game-1"}),
+    );
+    answer_client_request(
+        &mut peer,
+        json!({ "action": "game_status" }),
+        json!({"runningGameIds":["game-2"],"uncertainGameIds":[],"incomplete":false,"streamGameId":"game-2"}),
+    );
+    assert_eq!(
+        status.join().unwrap(),
+        (
+            200,
+            json!({
+                "runningGameIds": ["game-1", game],
+                "uncertainGameIds": [],
+                "incomplete": false,
+                "streamGameId": game,
+            })
+        )
+    );
+
+    // The list names the stream on the other PC's page, not this PC's.
+    let page = send("/api/games", json!({ "offset": 0 }));
+    answer_client_request(
+        &mut hub,
+        json!({ "action": "games", "offset": 0 }),
+        json!({ "games": [], "more": false, "streamGameId": "game-1" }),
+    );
+    assert_eq!(
+        page.join().unwrap(),
+        (
+            200,
+            json!({ "games": [], "more": true, "streamGameId": null, "nextSource": peer_id })
+        )
+    );
+    let page = send("/api/games", json!({ "offset": 0, "source": peer_id }));
+    answer_client_request(
+        &mut peer,
+        json!({ "action": "games", "offset": 0 }),
+        json!({ "games": [{ "gameId": "game-2", "running": true }], "more": false, "streamGameId": "game-2" }),
+    );
+    assert_eq!(
+        page.join().unwrap(),
+        (
+            200,
+            json!({
+                "games": [{ "gameId": game, "running": true, "pc": { "name": "pc-b" } }],
+                "more": false,
+                "streamGameId": game,
+            })
+        )
+    );
+
+    // Preparing a game on the hub itself turns the phone back to the hub's stream.
+    let prepared = send(
+        "/api/stream/prepare",
+        json!({ "gameId": "game-1", "confirmation": null }),
+    );
+    answer_client_request(
+        &mut hub,
+        json!({ "action": "prepare_stream", "game_id": "game-1", "confirmation": null, "quality": null }),
+        json!({ "status": "ready" }),
+    );
+    assert_eq!(
+        prepared.join().unwrap(),
+        (200, json!({ "status": "ready" }))
+    );
+    assert_eq!(session()["streamAvailable"], false);
+
+    // Removing the phone ends its signalling on the other PC too.
+    assert_eq!(
+        hub.parent(json!({ "action": "revoke", "id": phone }))["ok"],
+        true
+    );
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(message)) = viewer.next().await {
+                if message.is_close() {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+    });
+    hub.stop(&[&cookie]);
+    peer.stop(&[&pin]);
 }
 
 #[test]

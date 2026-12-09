@@ -31,7 +31,7 @@ const events: RemoteEvent[] = [
     deviceId: "a",
     deviceName: "Phone",
     source: "100.64.0.5",
-    detail: { action: "launch", game_id: "game-1", result: "game_not_running" },
+    detail: { action: "launch", game_id: "game-1", pc: "pc-b", result: "game_not_running" },
   },
   {
     ...base,
@@ -89,6 +89,7 @@ it("describes each event with its device, source and outcome", async () => {
     expect(rows[0]).toContain("remoteAdmin.auditLog.actions.launch");
     expect(rows[0]).toContain("Phone");
     expect(rows[0]).toContain('remoteAdmin.auditLog.game {"title":"Game A"}');
+    expect(rows[0]).toContain('remoteAdmin.auditLog.pc {"name":"pc-b"}');
     expect(rows[0]).toContain('remoteAdmin.auditLog.failed {"reason":"game_not_running"}');
     expect(rows[1]).toContain(
       'remoteAdmin.auditLog.route {"address":"192.0.2.23","port":50001,"type":"prflx","protocol":"udp"}',

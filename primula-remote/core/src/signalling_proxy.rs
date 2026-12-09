@@ -476,6 +476,87 @@ pub(crate) async fn relay(
     }
 }
 
+/// Relays a hub's device's signalling to the PC whose stream it watches, which checks the
+/// messages itself. The hub watches only that the device stays connected and paired.
+pub(crate) async fn relay_to_peer(
+    mut client: WebSocket,
+    mut server: crate::peers::PeerSocket,
+    mut revoked: broadcast::Receiver<String>,
+    device_id: String,
+) {
+    let mut heartbeat = tokio::time::interval_at(
+        tokio::time::Instant::now() + HEARTBEAT_INTERVAL,
+        HEARTBEAT_INTERVAL,
+    );
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut sequence = 0u64;
+    let mut pending_pong = None;
+    loop {
+        tokio::select! {
+            biased;
+            _ = heartbeat.tick() => {
+                if pending_pong.is_some() {
+                    eprintln!("Signalling heartbeat timed out");
+                    break;
+                }
+                sequence = sequence.wrapping_add(1);
+                let payload = sequence.to_be_bytes();
+                let result = tokio::time::timeout(Duration::from_secs(5), client.send(ClientMessage::Ping(payload.to_vec().into()))).await;
+                if !matches!(result, Ok(Ok(()))) {
+                    eprintln!("Failed to send signalling heartbeat");
+                    break;
+                }
+                pending_pong = Some(payload);
+            }
+            result = revoked.recv() => match result {
+                Ok(id) if id != device_id => {}
+                _ => break,
+            },
+            message = client.next() => {
+                match message {
+                    Some(Ok(ClientMessage::Text(text))) => {
+                        let result = tokio::time::timeout(Duration::from_secs(5), server.send(ServerMessage::text(text.as_str()))).await;
+                        if !matches!(result, Ok(Ok(()))) {
+                            eprintln!("Failed to forward consumer signalling to another PC");
+                            break;
+                        }
+                    }
+                    Some(Ok(ClientMessage::Ping(_))) => {}
+                    Some(Ok(ClientMessage::Pong(payload))) => {
+                        if pending_pong.as_ref().is_some_and(|expected| payload.as_ref() == expected) {
+                            pending_pong = None;
+                        }
+                    }
+                    Some(Ok(ClientMessage::Close(_))) | None => break,
+                    Some(Ok(ClientMessage::Binary(_))) | Some(Err(_)) => {
+                        eprintln!("Invalid consumer signalling frame");
+                        break;
+                    }
+                }
+            }
+            message = server.next() => {
+                match message {
+                    Some(Ok(ServerMessage::Text(text))) if text.len() <= MAX_SIGNAL_BYTES => {
+                        let result = tokio::time::timeout(Duration::from_secs(5), client.send(ClientMessage::Text(text.as_str().into()))).await;
+                        if !matches!(result, Ok(Ok(()))) {
+                            eprintln!("Failed to forward signalling from another PC");
+                            break;
+                        }
+                    }
+                    Some(Ok(ServerMessage::Ping(_) | ServerMessage::Pong(_))) => {}
+                    Some(Ok(ServerMessage::Close(_))) | None => break,
+                    _ => {
+                        eprintln!("Invalid signalling frame from another PC");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    // Closing ends the device's viewer session on the other PC now, not at its next heartbeat.
+    let _ = tokio::time::timeout(Duration::from_secs(2), server.close(None)).await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

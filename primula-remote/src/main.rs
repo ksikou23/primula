@@ -92,6 +92,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                 remote_server::Lifetime::Managed,
             )?;
         }
+        [arg, origin, path, port, assets] if arg == "--tailscale-pairing-synthetic-check" => {
+            server::serve_synthetic_pairing(
+                origin,
+                std::path::Path::new(path),
+                port.parse()?,
+                std::path::Path::new(assets),
+            )?;
+        }
         [arg, origin, path, port, assets @ ..]
             if arg == "--tailscale-synthetic-check" && assets.len() <= 1 =>
         {
@@ -195,7 +203,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         _ => {
             return Err(
-                "Usage: primula-remote --probe | --pairing-stdio <database-path> | --tailscale-auth-check <https-origin> <database-path> <loopback-port> | --tailscale-managed-synthetic-check <https-origin> <database-path> <loopback-port> | --tailscale-pairing-server <https-origin> <database-path> <loopback-port> <client-assets-directory> | --tailscale-synthetic-check <https-origin> <database-path> <loopback-port> [client-assets-directory] | --tailscale-window-data-check <https-origin> <database-path> <loopback-port> <window-handle> <process-id> [client-assets-directory] | --tailscale-window-server <https-origin> <database-path> <loopback-port> <window-handle> <process-id> <client-assets-directory> | --capture-check --synthetic | --capture-check <window-handle> <process-id> | --input-stdio <window-handle> <process-id> | --webrtc-synthetic <loopback-port> | --webrtc-window-check <loopback-port> <window-handle> <process-id> | --webrtc-window-input-check <loopback-port> <window-handle> <process-id> | --webrtc-window-data-check <loopback-port> <window-handle> <process-id>"
+                "Usage: primula-remote --probe | --pairing-stdio <database-path> | --tailscale-auth-check <https-origin> <database-path> <loopback-port> | --tailscale-managed-synthetic-check <https-origin> <database-path> <loopback-port> | --tailscale-pairing-server <https-origin> <database-path> <loopback-port> <client-assets-directory> | --tailscale-pairing-synthetic-check <https-origin> <database-path> <loopback-port> <client-assets-directory> | --tailscale-synthetic-check <https-origin> <database-path> <loopback-port> [client-assets-directory] | --tailscale-window-data-check <https-origin> <database-path> <loopback-port> <window-handle> <process-id> [client-assets-directory] | --tailscale-window-server <https-origin> <database-path> <loopback-port> <window-handle> <process-id> <client-assets-directory> | --capture-check --synthetic | --capture-check <window-handle> <process-id> | --input-stdio <window-handle> <process-id> | --webrtc-synthetic <loopback-port> | --webrtc-window-check <loopback-port> <window-handle> <process-id> | --webrtc-window-input-check <loopback-port> <window-handle> <process-id> | --webrtc-window-data-check <loopback-port> <window-handle> <process-id>"
                     .into(),
             );
         }

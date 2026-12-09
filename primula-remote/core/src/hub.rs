@@ -1,5 +1,6 @@
 //! How a hub shows other PCs' games among its own: their IDs carry the PC they are on, the game
-//! list continues from one PC to the next, and their running states join this PC's.
+//! list continues from one PC to the next, their running states join this PC's, and the results
+//! of actions passed on to them name their games the same way.
 
 use crate::peers::{Peer, PeerError};
 use serde_json::{Map, Value};
@@ -27,9 +28,9 @@ pub(crate) fn continue_with(page: &mut Value, next: Option<&Peer>) {
     }
 }
 
-/// A page of another PC's games as the hub lists them: with IDs that name the PC, and the PC
-/// shown on each game.
-pub(crate) fn peer_page(page: Value, peer: &Peer) -> Result<Value, PeerError> {
+/// A page of another PC's games as the hub lists them: with IDs that name the PC, the PC shown on
+/// each game, and the PC's stream when the device `watches` it.
+pub(crate) fn peer_page(page: Value, peer: &Peer, watches: bool) -> Result<Value, PeerError> {
     let more = page
         .get("more")
         .and_then(Value::as_bool)
@@ -50,15 +51,16 @@ pub(crate) fn peer_page(page: Value, peer: &Peer) -> Result<Value, PeerError> {
                 .ok_or(PeerError::InvalidResponse)?;
             let id = peer_game_id(&peer.id, id);
             game.insert("gameId".to_owned(), id.into());
-            game.insert(
-                "pc".to_owned(),
-                serde_json::json!({ "name": peer.name, "origin": peer.origin }),
-            );
+            game.insert("pc".to_owned(), serde_json::json!({ "name": peer.name }));
             Ok(Value::Object(game))
         })
         .collect::<Result<Vec<_>, PeerError>>()?;
-    // The other PC's stream is not this PC's.
-    Ok(serde_json::json!({ "games": games, "more": more, "streamGameId": null }))
+    let stream = if watches {
+        peer_stream_game_id(peer, &page)
+    } else {
+        Value::Null
+    };
+    Ok(serde_json::json!({ "games": games, "more": more, "streamGameId": stream }))
 }
 
 /// The page for a PC that did not answer, which tells the client which PC is missing.
@@ -85,6 +87,22 @@ pub(crate) fn add_peer_status(status: &mut Value, peer: &Peer, peer_status: &Val
             list.extend(ids);
         }
     }
+}
+
+/// The game that another PC streams, by its ID in the hub's list.
+pub(crate) fn peer_stream_game_id(peer: &Peer, peer_status: &Value) -> Value {
+    peer_status
+        .get("streamGameId")
+        .and_then(Value::as_str)
+        .map_or(Value::Null, |id| peer_game_id(&peer.id, id).into())
+}
+
+/// Another PC's result for an action passed on to it, naming its game as the hub's list does.
+pub(crate) fn peer_result(mut result: Value, peer: &Peer) -> Value {
+    if let Some(id) = result.get("gameId").and_then(Value::as_str) {
+        result["gameId"] = peer_game_id(&peer.id, id).into();
+    }
+    result
 }
 
 #[cfg(test)]
@@ -136,13 +154,18 @@ mod tests {
             "streamGameId": "game-1",
         });
         assert_eq!(
-            peer_page(page, &peer("b")).unwrap(),
+            peer_page(page.clone(), &peer("b"), true).unwrap()["streamGameId"],
+            "peer:b:game-1"
+        );
+        // A stream the device does not watch is not its stream.
+        assert_eq!(
+            peer_page(page, &peer("b"), false).unwrap(),
             json!({
                 "games": [{
                     "gameId": "peer:b:game-1",
                     "title": "Title",
                     "running": false,
-                    "pc": { "name": "pc-b", "origin": "https://pc-b.example.ts.net" },
+                    "pc": { "name": "pc-b" },
                 }],
                 "more": true,
                 "streamGameId": null,
@@ -155,7 +178,7 @@ mod tests {
             json!({ "games": [{ "title": "Title" }], "more": false }),
         ] {
             assert_eq!(
-                peer_page(invalid, &peer("b")),
+                peer_page(invalid, &peer("b"), false),
                 Err(PeerError::InvalidResponse)
             );
         }
@@ -187,6 +210,31 @@ mod tests {
                 "incomplete": false,
                 "streamGameId": null,
             })
+        );
+    }
+
+    #[test]
+    fn results_and_streams_of_other_pcs_name_their_games_as_the_hub_lists_them() {
+        let peer = peer("b");
+        assert_eq!(
+            peer_result(json!({ "gameId": "game-1", "percent": 50 }), &peer),
+            json!({ "gameId": "peer:b:game-1", "percent": 50 })
+        );
+        assert_eq!(
+            peer_result(json!({ "gameId": null }), &peer),
+            json!({ "gameId": null })
+        );
+        assert_eq!(
+            peer_result(json!({ "ok": true }), &peer),
+            json!({ "ok": true })
+        );
+        assert_eq!(
+            peer_stream_game_id(&peer, &json!({ "streamGameId": "game-1" })),
+            json!("peer:b:game-1")
+        );
+        assert_eq!(
+            peer_stream_game_id(&peer, &json!({ "streamGameId": null })),
+            Value::Null
         );
     }
 }

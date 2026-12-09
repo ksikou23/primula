@@ -3,6 +3,15 @@
 
 use crate::tailscale::TailscaleOrigin;
 use crate::{PROTOCOL_HEADER, PROTOCOL_VERSION};
+use gst_plugin_webrtc_signalling::server::async_tungstenite::{
+    self,
+    tokio::connect_async,
+    tungstenite::{
+        self,
+        client::IntoClientRequest,
+        http::{HeaderValue, header},
+    },
+};
 use reqwest::StatusCode;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -115,9 +124,8 @@ fn random_hex(size: usize) -> Result<String, Box<dyn Error>> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// Why a request to another PC failed, as a code that Primula shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+/// Why a request to another PC failed, as a code that Primula and the remote show.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PeerError {
     /// The PC did not answer: it is off, asleep or not on the tailnet, or its remote is stopped.
     Unreachable,
@@ -127,17 +135,23 @@ pub(crate) enum PeerError {
     ProtocolMismatch,
     /// The PC's remote is running, but Primula is not answering for its games.
     Unavailable,
+    /// The PC did not finish in time, so the result is unknown.
+    TimedOut,
+    /// The PC could not do what was asked, for the reason it gave, such as `game_not_running`.
+    Refused(String),
     /// The PC answered with something this hub does not understand.
     InvalidResponse,
 }
 
 impl PeerError {
-    pub(crate) fn code(self) -> &'static str {
+    pub(crate) fn code(&self) -> &str {
         match self {
             Self::Unreachable => "peer_unreachable",
             Self::Rejected => "peer_rejected",
             Self::ProtocolMismatch => "peer_protocol_mismatch",
             Self::Unavailable => "peer_unavailable",
+            Self::TimedOut => "peer_timed_out",
+            Self::Refused(code) => code,
             Self::InvalidResponse => "peer_invalid_response",
         }
     }
@@ -150,6 +164,21 @@ impl fmt::Display for PeerError {
 }
 
 impl Error for PeerError {}
+
+/// A failure as Primula's settings show it, which tell only whether the PC answers.
+fn settings_error(error: PeerError) -> PeerError {
+    match error {
+        PeerError::TimedOut => PeerError::Unreachable,
+        PeerError::Refused(_) => PeerError::InvalidResponse,
+        error => error,
+    }
+}
+
+/// Overrides where requests to other PCs go, so that tests can stand in for Tailscale Serve
+/// with a server on loopback: `http://127.0.0.1:1234` for every PC.
+const BASE_VARIABLE: &str = "PRIMULA_PEER_BASE";
+/// The address that stands in for the hub's own Tailscale address when `BASE_VARIABLE` is set.
+const TEST_SOURCE: &str = "100.64.0.9";
 
 /// Sends a hub's requests to other PCs through their Tailscale Serve addresses.
 pub(crate) struct PeerClient {
@@ -164,7 +193,7 @@ impl PeerClient {
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
-            base: None,
+            base: std::env::var(BASE_VARIABLE).ok(),
         })
     }
 
@@ -191,7 +220,8 @@ impl PeerClient {
                 serde_json::json!({ "pin": pin, "name": name }),
                 PAIR_TIMEOUT,
             )
-            .await?;
+            .await
+            .map_err(settings_error)?;
         response
             .get("token")
             .and_then(Value::as_str)
@@ -199,7 +229,7 @@ impl PeerClient {
             .ok_or(PeerError::InvalidResponse)
     }
 
-    /// Sends a request for a paired PC's games.
+    /// Sends a request to a paired PC's remote, as the device the hub acts for.
     pub(crate) async fn request(
         &self,
         peer: &Peer,
@@ -216,7 +246,19 @@ impl PeerClient {
         self.send(
             &peer.origin,
             Some(token),
-            "/api/peer/games/status",
+            "/api/games/status",
+            serde_json::json!({}),
+            CHECK_TIMEOUT,
+        )
+        .await
+    }
+
+    /// The stream on a paired PC, for a device of this hub that watches it.
+    pub(crate) async fn stream(&self, peer: &Peer, token: &str) -> Result<Value, PeerError> {
+        self.send(
+            &peer.origin,
+            Some(token),
+            "/api/peer/stream",
             serde_json::json!({}),
             CHECK_TIMEOUT,
         )
@@ -225,7 +267,71 @@ impl PeerClient {
 
     /// Whether a paired PC answers for its games now.
     pub(crate) async fn check(&self, peer: &Peer, token: &str) -> Result<(), PeerError> {
-        self.status(peer, token).await.map(|_| ())
+        self.status(peer, token)
+            .await
+            .map(|_| ())
+            .map_err(settings_error)
+    }
+
+    /// Opens a paired PC's signalling, to relay a device's to it.
+    pub(crate) async fn connect_signalling(
+        &self,
+        peer: &Peer,
+        token: &str,
+    ) -> Result<PeerSocket, PeerError> {
+        let base = self
+            .base
+            .clone()
+            .unwrap_or_else(|| peer.origin.clone())
+            .replacen("https://", "wss://", 1)
+            .replacen("http://", "ws://", 1);
+        let mut request = format!("{base}/ws")
+            .into_client_request()
+            .map_err(|_| PeerError::InvalidResponse)?;
+        let headers = request.headers_mut();
+        for (name, value) in self.headers(&peer.origin, Some(token)) {
+            let value = HeaderValue::from_str(&value).map_err(|_| PeerError::InvalidResponse)?;
+            headers.insert(name, value);
+        }
+        headers.insert(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_static("primula-v1"),
+        );
+        let connection = tokio::time::timeout(REQUEST_TIMEOUT, connect_async(request)).await;
+        match connection {
+            Ok(Ok((socket, _))) => Ok(socket),
+            Ok(Err(tungstenite::Error::Http(response))) => Err(match response.status().as_u16() {
+                401 | 403 => PeerError::Rejected,
+                409 => PeerError::ProtocolMismatch,
+                502 => PeerError::Unreachable,
+                503 => PeerError::Unavailable,
+                _ => PeerError::InvalidResponse,
+            }),
+            Ok(Err(error)) => {
+                eprintln!("Signalling connection to another PC failed: {error}");
+                Err(PeerError::Unreachable)
+            }
+            Err(_) => Err(PeerError::TimedOut),
+        }
+    }
+
+    /// The headers of a request to a PC, which accepts requests only from its own origin.
+    fn headers(&self, origin: &str, token: Option<&str>) -> Vec<(&'static str, String)> {
+        let mut headers = vec![
+            ("origin", origin.to_owned()),
+            (PROTOCOL_HEADER, PROTOCOL_VERSION.to_string()),
+        ];
+        if let Some(token) = token {
+            headers.push(("authorization", format!("Bearer {token}")));
+        }
+        // What Tailscale Serve adds in front of the PC, which a test's stand-in does not.
+        if self.base.is_some() {
+            let host = origin.trim_start_matches("https://").to_owned();
+            headers.push(("host", host));
+            headers.push(("x-forwarded-proto", "https".to_owned()));
+            headers.push(("x-forwarded-for", TEST_SOURCE.to_owned()));
+        }
+        headers
     }
 
     async fn send(
@@ -240,15 +346,15 @@ impl PeerClient {
         let mut request = self
             .http
             .post(format!("{base}{path}"))
-            // The PC accepts requests only from its own origin.
-            .header(reqwest::header::ORIGIN, origin)
-            .header(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())
             .timeout(timeout)
             .json(&body);
-        if let Some(token) = token {
-            request = request.bearer_auth(token);
+        for (name, value) in self.headers(origin, token) {
+            request = request.header(name, value);
         }
         let response = request.send().await.map_err(|error| {
+            if error.is_timeout() {
+                return PeerError::TimedOut;
+            }
             eprintln!("Request to another PC failed: {}", error.without_url());
             PeerError::Unreachable
         })?;
@@ -258,24 +364,31 @@ impl PeerClient {
             return Err(PeerError::InvalidResponse);
         }
         let value = serde_json::from_slice::<Value>(&bytes).ok();
+        let error = value
+            .as_ref()
+            .and_then(|value| value.get("error"))
+            .and_then(Value::as_str);
         match status {
             StatusCode::OK => value.ok_or(PeerError::InvalidResponse),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(PeerError::Rejected),
-            StatusCode::CONFLICT
-                if value.as_ref().and_then(|value| value.get("error"))
-                    == Some(&Value::from("protocol_mismatch")) =>
-            {
+            StatusCode::CONFLICT if error == Some("protocol_mismatch") => {
                 Err(PeerError::ProtocolMismatch)
             }
+            StatusCode::CONFLICT => Err(error
+                .map(|error| PeerError::Refused(error.to_owned()))
+                .unwrap_or(PeerError::InvalidResponse)),
             // Tailscale Serve answers 502 when nothing listens behind it: the remote is stopped.
             StatusCode::BAD_GATEWAY => Err(PeerError::Unreachable),
-            StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT => {
-                Err(PeerError::Unavailable)
-            }
+            StatusCode::SERVICE_UNAVAILABLE => Err(PeerError::Unavailable),
+            StatusCode::GATEWAY_TIMEOUT => Err(PeerError::TimedOut),
             _ => Err(PeerError::InvalidResponse),
         }
     }
 }
+
+/// The signalling connection to another PC.
+pub(crate) type PeerSocket =
+    async_tungstenite::WebSocketStream<async_tungstenite::tokio::ConnectStream>;
 
 #[cfg(test)]
 mod tests {
@@ -350,6 +463,12 @@ mod tests {
             )
                 .into_response(),
             Some("Bearer stopped") => StatusCode::BAD_GATEWAY.into_response(),
+            Some("Bearer refused") => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": "game_not_running" })),
+            )
+                .into_response(),
+            Some("Bearer slow") => StatusCode::GATEWAY_TIMEOUT.into_response(),
             Some("Bearer invalid") => "not json".into_response(),
             _ => (StatusCode::UNAUTHORIZED, "Not authenticated").into_response(),
         }
@@ -366,7 +485,7 @@ mod tests {
             let base = format!("http://{}", listener.local_addr().unwrap());
             let router = Router::new()
                 .route("/api/peer/pair", post(peer))
-                .route("/api/peer/games/status", post(peer));
+                .route("/api/games/status", post(peer));
             let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
             let client = PeerClient::with_base(&base);
 
@@ -388,7 +507,7 @@ mod tests {
             // An answer that is not JSON, here the router's own for a missing route.
             assert_eq!(
                 client
-                    .request(&peer, TOKEN, "/api/peer/games", serde_json::json!({}))
+                    .request(&peer, TOKEN, "/api/games", serde_json::json!({}))
                     .await,
                 Err(PeerError::InvalidResponse)
             );
@@ -399,6 +518,18 @@ mod tests {
                 ("invalid", PeerError::InvalidResponse),
             ] {
                 assert_eq!(client.check(&peer, token).await, Err(error), "{token}");
+            }
+            // A device's action passed on gets the PC's reason, which the settings do not show.
+            for (token, error, checked) in [
+                (
+                    "refused",
+                    PeerError::Refused("game_not_running".to_owned()),
+                    PeerError::InvalidResponse,
+                ),
+                ("slow", PeerError::TimedOut, PeerError::Unreachable),
+            ] {
+                assert_eq!(client.status(&peer, token).await, Err(error), "{token}");
+                assert_eq!(client.check(&peer, token).await, Err(checked), "{token}");
             }
             let other = Peer {
                 origin: "https://pc-c.example.ts.net".to_owned(),

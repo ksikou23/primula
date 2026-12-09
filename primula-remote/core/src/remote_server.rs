@@ -3,7 +3,7 @@ use crate::client_requests::{ClientAction, ClientRequests, StreamQuality};
 use crate::hub;
 use crate::pairing::{Device, DeviceKind, PIN_LIFETIME, Pairing, PairingRejected};
 use crate::peers::{self, Peer, PeerClient, PeerError, Peers};
-use crate::signalling_proxy::{self, Upstream, UpstreamRegistry};
+use crate::signalling_proxy::{self, SessionInfo, Upstream, UpstreamRegistry};
 use crate::tailscale::{self, NodeLookup, TailscaleOrigin};
 use crate::unlock::{self, Passkeys, Purpose, UnlockMethod, Unlocks};
 use crate::webauthn::{self, RelyingParty};
@@ -24,7 +24,9 @@ use hyper_util::{
 };
 use rusqlite::Connection;
 use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
 use std::{
+    collections::HashMap,
     error::Error,
     fs::File,
     io::{self, BufRead, Read, Write},
@@ -105,6 +107,12 @@ struct AppState {
     /// The other PCs whose games this PC shows among its own, as their hub.
     peers: Arc<Mutex<Peers>>,
     peer_client: Arc<PeerClient>,
+    /// The other PC whose stream each of this hub's devices watches, by device ID; a device not
+    /// listed watches this PC's.
+    stream_targets: Arc<Mutex<HashMap<String, String>>>,
+    /// How many signalling connections each device has to other PCs through this hub, which
+    /// count as watching a stream.
+    relayed_viewers: Arc<Mutex<HashMap<String, usize>>>,
 }
 
 impl AppState {
@@ -132,6 +140,8 @@ impl AppState {
             client_requests_enabled: false,
             peers: Arc::new(Mutex::new(peers)),
             peer_client: Arc::new(PeerClient::new()?),
+            stream_targets: Arc::default(),
+            relayed_viewers: Arc::default(),
         })
     }
 }
@@ -468,12 +478,6 @@ struct PairRequest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmptyRequest {}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GamesRequest {
-    offset: u32,
-}
 
 /// A page of the game list a device sees, which goes on from this PC's games to each other PC's.
 #[derive(Deserialize)]
@@ -878,14 +882,134 @@ async fn session(
         }))
         .into_response();
     }
-    match state.upstream.session_info() {
-        Ok(info) => Json(serde_json::json!({
-            "device": device, "locked": false, "passkeyRegistration": registration,
-            "streamAvailable": info.available, "streamEndReason": info.end_reason,
-            "streamId": info.stream_id, "switchedStreamIds": info.switched
+    let stream = match stream_target(&state, &device) {
+        Ok(Some((peer, token))) => peer_stream_info(&state, &peer, &token).await,
+        Ok(None) => match state.upstream.session_info() {
+            Ok(info) => stream_info(&info),
+            Err(error) => return server_error(error),
+        },
+        Err(response) => return response,
+    };
+    let mut body = serde_json::json!({
+        "device": device, "locked": false, "passkeyRegistration": registration
+    });
+    if let (Some(body), Value::Object(stream)) = (body.as_object_mut(), stream) {
+        body.extend(stream);
+    }
+    Json(body).into_response()
+}
+
+fn stream_info(info: &SessionInfo) -> Value {
+    serde_json::json!({
+        "streamAvailable": info.available, "streamEndReason": info.end_reason,
+        "streamId": info.stream_id, "switchedStreamIds": info.switched
+    })
+}
+
+/// The stream on another PC that a device watches through this hub. One that does not answer
+/// has no stream to watch for now.
+async fn peer_stream_info(state: &AppState, peer: &Peer, token: &str) -> Value {
+    let info = state.peer_client.stream(peer, token).await;
+    let info = info.ok().and_then(|info| {
+        let info = info.as_object()?;
+        let field = |key: &str| info.get(key).cloned().unwrap_or(Value::Null);
+        info.get("streamAvailable")?.as_bool()?;
+        Some(serde_json::json!({
+            "streamAvailable": field("streamAvailable"),
+            "streamEndReason": field("streamEndReason"),
+            "streamId": field("streamId"),
+            "switchedStreamIds": info.get("switchedStreamIds").filter(|ids| ids.is_array()).cloned().unwrap_or_default(),
         }))
-        .into_response(),
+    });
+    info.unwrap_or_else(|| {
+        serde_json::json!({
+            "streamAvailable": false, "streamEndReason": null,
+            "streamId": null, "switchedStreamIds": []
+        })
+    })
+}
+
+/// The stream on this PC, for a hub whose device watches it.
+async fn peer_stream(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(_request): Json<EmptyRequest>,
+) -> Response {
+    if let Err(response) = hub_device(&state, &headers).await {
+        return response;
+    }
+    match state.upstream.session_info() {
+        Ok(info) => Json(stream_info(&info)).into_response(),
         Err(error) => server_error(error),
+    }
+}
+
+/// The other PC whose stream a device of this hub watches, with the credential sent to it.
+fn stream_target(state: &AppState, device: &Device) -> Result<Option<(Peer, String)>, Response> {
+    if device.kind != DeviceKind::Device {
+        return Ok(None);
+    }
+    let target = state
+        .stream_targets
+        .lock()
+        .map_err(server_error)?
+        .get(&device.id)
+        .cloned();
+    let Some(target) = target else {
+        return Ok(None);
+    };
+    // A PC removed from the hub leaves its devices watching this PC's stream.
+    Ok(paired_peers(state)?
+        .into_iter()
+        .find(|(peer, _)| peer.id == target))
+}
+
+fn set_stream_target(
+    state: &AppState,
+    device: &Device,
+    peer: Option<&Peer>,
+) -> Result<(), Response> {
+    let mut targets = state.stream_targets.lock().map_err(server_error)?;
+    match peer {
+        Some(peer) => targets.insert(device.id.clone(), peer.id.clone()),
+        None => targets.remove(&device.id),
+    };
+    Ok(())
+}
+
+/// Counts a device as watching a stream on another PC while it lives.
+struct RelayedViewer {
+    viewers: Arc<Mutex<HashMap<String, usize>>>,
+    device_id: String,
+}
+
+impl RelayedViewer {
+    fn new(state: &AppState, device_id: &str) -> Result<Self, Response> {
+        *state
+            .relayed_viewers
+            .lock()
+            .map_err(server_error)?
+            .entry(device_id.to_owned())
+            .or_default() += 1;
+        Ok(Self {
+            viewers: Arc::clone(&state.relayed_viewers),
+            device_id: device_id.to_owned(),
+        })
+    }
+}
+
+impl Drop for RelayedViewer {
+    fn drop(&mut self) {
+        let Ok(mut viewers) = self.viewers.lock() else {
+            eprintln!("Failed to remove relayed viewer: lock poisoned");
+            return;
+        };
+        if let Some(count) = viewers.get_mut(&self.device_id) {
+            *count -= 1;
+            if *count == 0 {
+                viewers.remove(&self.device_id);
+            }
+        }
     }
 }
 
@@ -911,7 +1035,12 @@ fn unlocked(
     let viewing = state
         .upstream
         .device_viewing(&device.id)
-        .map_err(server_error)?;
+        .map_err(server_error)?
+        || state
+            .relayed_viewers
+            .lock()
+            .map_err(server_error)?
+            .contains_key(&device.id);
     let mut unlocks = state.unlocks.lock().map_err(server_error)?;
     Ok(unlocks.check(
         cookie_value(headers, UNLOCK_COOKIE),
@@ -931,8 +1060,12 @@ async fn paired_device(state: &AppState, headers: &HeaderMap) -> Result<Device, 
         .ok_or_else(|| (StatusCode::UNAUTHORIZED, "Not authenticated").into_response())
 }
 
-/// Authenticates a device that may use the remote now, which counts as use.
+/// Authenticates a device that may use the remote now, which counts as use: a device by its
+/// cookie, or a hub by its bearer token.
 async fn usable_device(state: &AppState, headers: &HeaderMap) -> Result<Device, Response> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return hub_device(state, headers).await;
+    }
     let device = paired_device(state, headers).await?;
     if !unlocked(state, headers, &device, true)? {
         return Err(locked_response());
@@ -1306,20 +1439,132 @@ fn action_game_id(action: &ClientAction) -> Option<&str> {
     }
 }
 
-async fn client_request(state: AppState, headers: HeaderMap, action: ClientAction) -> Response {
+/// A device's request for a client action as it came, which a hub passes on to the PC that the
+/// action is for.
+struct ClientRequest {
+    path: String,
+    body: Value,
+}
+
+async fn client_request(
+    state: AppState,
+    headers: HeaderMap,
+    request: ClientRequest,
+    action: ClientAction,
+) -> Response {
     let device = match game_client(&state, &headers).await {
         Ok(device) => device,
         Err(response) => return response,
     };
-    // Games on other PCs are only listed: they are launched from those PCs' own remotes.
-    if action_game_id(&action).is_some_and(|id| hub::split_peer_game_id(id).is_some()) {
-        return (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({ "error": "peer_game" })),
-        )
-            .into_response();
+    let peer_game = action_game_id(&action).and_then(hub::split_peer_game_id);
+    if device.kind == DeviceKind::Hub {
+        // A hub's requests are for this PC's own games: they are not passed on again.
+        if peer_game.is_some() {
+            return conflict("peer_game");
+        }
+        return submit_client_request(state, headers, device, action).await;
     }
-    submit_client_request(state, headers, device, action).await
+    // An action for a game goes to the PC it is on; one for the stream, to the PC streaming.
+    let target = match peer_game {
+        Some((peer_id, game_id)) => {
+            let peers = match paired_peers(&state) {
+                Ok(peers) => peers,
+                Err(response) => return response,
+            };
+            let Some(peer) = peers.into_iter().find(|(peer, _)| peer.id == peer_id) else {
+                return conflict("peer_not_found");
+            };
+            Some((peer, Some(game_id.to_owned())))
+        }
+        None if action_game_id(&action).is_some() => None,
+        None => match stream_target(&state, &device) {
+            Ok(target) => target.map(|peer| (peer, None)),
+            Err(response) => return response,
+        },
+    };
+    let preparing = matches!(action, ClientAction::PrepareStream { .. });
+    let Some(((peer, token), game_id)) = target else {
+        let result = client_value(&state, &headers, &device, action).await;
+        if preparing
+            && result.is_ok()
+            && let Err(response) = set_stream_target(&state, &device, None)
+        {
+            return response;
+        }
+        return match result {
+            Ok(result) => Json(result).into_response(),
+            Err(response) => response,
+        };
+    };
+    let ClientRequest { path, mut body } = request;
+    if let (Some(game_id), Some(body)) = (game_id, body.as_object_mut()) {
+        body.insert("gameId".to_owned(), game_id.into());
+    }
+    let result = state.peer_client.request(&peer, &token, &path, body).await;
+    record_peer_request(&state, &headers, &device, &action, &peer, &result);
+    match result {
+        Ok(result) => {
+            if preparing && let Err(response) = set_stream_target(&state, &device, Some(&peer)) {
+                return response;
+            }
+            Json(hub::peer_result(result, &peer)).into_response()
+        }
+        Err(error) => peer_failure(&error),
+    }
+}
+
+/// Records an action passed on to another PC, as `client_value` does this PC's.
+fn record_peer_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    device: &Device,
+    action: &ClientAction,
+    peer: &Peer,
+    result: &Result<Value, PeerError>,
+) {
+    if !audited(action) {
+        return;
+    }
+    let Ok(mut detail) = serde_json::to_value(action) else {
+        return;
+    };
+    let outcome = match result {
+        Ok(_) => "ok",
+        Err(error) => error.code(),
+    };
+    // The client retries until the game's window appears, which is not worth recording.
+    if matches!(action, ClientAction::StartStream { .. }) && outcome == "window_not_found" {
+        return;
+    }
+    detail["result"] = outcome.into();
+    detail["pc"] = peer.name.clone().into();
+    if detail.get("game_id").is_none()
+        && let Some(game_id) = result.as_ref().ok().and_then(|result| result.get("gameId"))
+        && let Some(game_id) = game_id.as_str()
+    {
+        detail["game_id"] = hub::peer_game_id(&peer.id, game_id).into();
+    }
+    record_request(
+        state,
+        headers,
+        Severity::Info,
+        "operation",
+        Some(device),
+        Some(detail),
+    );
+}
+
+/// The response to a device whose action another PC did not do. It is never 401, which would
+/// tell the device that it is not paired with this hub.
+fn peer_failure(error: &PeerError) -> Response {
+    match error {
+        PeerError::TimedOut => (
+            StatusCode::GATEWAY_TIMEOUT,
+            "Request timed out; result may be unknown",
+        )
+            .into_response(),
+        error => conflict(error.code()),
+    }
 }
 
 /// The PCs whose games this PC shows, with the credentials it sends them.
@@ -1342,8 +1587,16 @@ async fn games(
         Ok(device) => device,
         Err(response) => return response,
     };
-    let peers = match paired_peers(&state) {
-        Ok(peers) => peers,
+    // A hub lists its own PCs: this PC's games are all it gets.
+    let peers = match device.kind {
+        DeviceKind::Device => match paired_peers(&state) {
+            Ok(peers) => peers,
+            Err(response) => return response,
+        },
+        DeviceKind::Hub => Vec::new(),
+    };
+    let target = match stream_target(&state, &device) {
+        Ok(target) => target.map(|(peer, _)| peer.id),
         Err(response) => return response,
     };
     let Some(source) = request.source else {
@@ -1354,6 +1607,12 @@ async fn games(
             Ok(page) => page,
             Err(response) => return response,
         };
+        // The page of the other PC that the device watches names the game it streams.
+        if target.is_some()
+            && let Some(page) = page.as_object_mut()
+        {
+            page.insert("streamGameId".to_owned(), Value::Null);
+        }
         hub::continue_with(&mut page, peers.first().map(|(peer, _)| peer));
         return Json(page).into_response();
     };
@@ -1366,9 +1625,9 @@ async fn games(
     let body = serde_json::json!({ "offset": request.offset });
     let mut page = match state
         .peer_client
-        .request(peer, token, "/api/peer/games", body)
+        .request(peer, token, "/api/games", body)
         .await
-        .and_then(|page| hub::peer_page(page, peer))
+        .and_then(|page| hub::peer_page(page, peer, target.as_ref() == Some(&peer.id)))
     {
         Ok(page) => page,
         Err(error) => hub::failed_page(peer, error),
@@ -1387,8 +1646,15 @@ async fn game_status(
         Ok(device) => device,
         Err(response) => return response,
     };
-    let peers = match paired_peers(&state) {
-        Ok(peers) => peers,
+    let peers = match device.kind {
+        DeviceKind::Device => match paired_peers(&state) {
+            Ok(peers) => peers,
+            Err(response) => return response,
+        },
+        DeviceKind::Hub => Vec::new(),
+    };
+    let target = match stream_target(&state, &device) {
+        Ok(target) => target.map(|(peer, _)| peer.id),
         Err(response) => return response,
     };
     let checks = peers
@@ -1402,70 +1668,19 @@ async fn game_status(
         Ok(status) => status,
         Err(response) => return response,
     };
+    if target.is_some() {
+        status["streamGameId"] = Value::Null;
+    }
     // A PC that does not answer leaves its games as they were listed.
     for ((peer, _), other) in peers.iter().zip(others) {
         if let Ok(other) = other {
             hub::add_peer_status(&mut status, peer, &other);
+            if target.as_ref() == Some(&peer.id) {
+                status["streamGameId"] = hub::peer_stream_game_id(peer, &other);
+            }
         }
     }
     Json(status).into_response()
-}
-
-/// A game's thumbnail, from the PC the game is on.
-async fn thumbnail(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<GameRequest>,
-) -> Response {
-    let Some((peer_id, game_id)) = hub::split_peer_game_id(&request.game_id) else {
-        let action = ClientAction::Thumbnail {
-            game_id: request.game_id,
-        };
-        return client_request(state, headers, action).await;
-    };
-    if let Err(response) = game_client(&state, &headers).await {
-        return response;
-    }
-    let peers = match paired_peers(&state) {
-        Ok(peers) => peers,
-        Err(response) => return response,
-    };
-    let Some((peer, token)) = peers.iter().find(|(peer, _)| peer.id == peer_id) else {
-        return (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({ "error": "peer_not_found" })),
-        )
-            .into_response();
-    };
-    let body = serde_json::json!({ "gameId": game_id });
-    match state
-        .peer_client
-        .request(peer, token, "/api/peer/games/thumbnail", body)
-        .await
-    {
-        Ok(thumbnail) => Json(thumbnail).into_response(),
-        Err(error) => (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({ "error": error.code() })),
-        )
-            .into_response(),
-    }
-}
-
-/// A request from a hub, which reads this PC's games to show them among its own.
-async fn hub_request(state: AppState, headers: HeaderMap, action: ClientAction) -> Response {
-    if !state.client_requests_enabled {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Game management unavailable",
-        )
-            .into_response();
-    }
-    let device = match hub_device(&state, &headers).await {
-        Ok(device) => device,
-        Err(response) => return response,
-    };
-    submit_client_request(state, headers, device, action).await
 }
 
 /// Passes an authenticated device's action to Primula and returns its result.
@@ -1578,27 +1793,33 @@ async fn client_value(
     }
 }
 
-/// A POST route for hubs that forwards its request body to Primula as the client action it maps
-/// to.
-fn hub_route<R>(action: fn(R) -> ClientAction) -> MethodRouter<AppState>
-where
-    R: DeserializeOwned + Send + 'static,
-{
-    post(
-        move |State(state): State<AppState>, headers: HeaderMap, Json(request): Json<R>| async move {
-            hub_request(state, headers, action(request)).await
-        },
-    )
-}
-
 /// A POST route that forwards its request body to Primula as the client action it maps to.
 fn client_route<R>(action: fn(R) -> ClientAction) -> MethodRouter<AppState>
 where
     R: DeserializeOwned + Send + 'static,
 {
     post(
-        move |State(state): State<AppState>, headers: HeaderMap, Json(request): Json<R>| async move {
-            client_request(state, headers, action(request)).await
+        move |State(state): State<AppState>,
+              headers: HeaderMap,
+              uri: Uri,
+              Json(body): Json<Value>| async move {
+            let request = match R::deserialize(&body) {
+                Ok(request) => request,
+                Err(error) => {
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        format!(
+                            "Failed to deserialize the JSON body into the target type: {error}"
+                        ),
+                    )
+                        .into_response();
+                }
+            };
+            let request_as_sent = ClientRequest {
+                path: uri.path().to_owned(),
+                body,
+            };
+            client_request(state, headers, request_as_sent, action(request)).await
         },
     )
 }
@@ -1614,13 +1835,53 @@ async fn signalling_socket(
     }
     // Subscribed before authenticating, so that a revocation in between is not missed.
     let revoked = state.revoked.subscribe();
-    let device_id = match usable_device(&state, &headers).await {
-        Ok(device) => device.id,
+    let device = match usable_device(&state, &headers).await {
+        Ok(device) => device,
         Err(response) => return response,
     };
     let Ok(permit) = Arc::clone(&state.sockets).try_acquire_owned() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "Too many connections").into_response();
     };
+    match stream_target(&state, &device) {
+        Ok(Some((peer, token))) => {
+            let server = match state.peer_client.connect_signalling(&peer, &token).await {
+                Ok(server) => server,
+                Err(error) => {
+                    eprintln!("Signalling of another PC unavailable: {error}");
+                    return (StatusCode::SERVICE_UNAVAILABLE, "Signalling unavailable")
+                        .into_response();
+                }
+            };
+            let viewer = match RelayedViewer::new(&state, &device.id) {
+                Ok(viewer) => viewer,
+                Err(response) => return response,
+            };
+            let lifetime = state.lifetime;
+            return upgrade
+                .protocols(["primula-v1"])
+                .max_message_size(65_536)
+                .max_frame_size(65_536)
+                .on_upgrade(move |socket| async move {
+                    let _permit = permit;
+                    let _viewer = viewer;
+                    let relay = signalling_proxy::relay_to_peer(socket, server, revoked, device.id);
+                    match lifetime {
+                        Lifetime::Diagnostic => {
+                            if tokio::time::timeout(Duration::from_secs(60), relay)
+                                .await
+                                .is_err()
+                            {
+                                eprintln!("Signalling connection expired");
+                            }
+                        }
+                        Lifetime::Managed => relay.await,
+                    }
+                });
+        }
+        Ok(None) => {}
+        Err(response) => return response,
+    }
+    let device_id = device.id;
     let subscription = match state.upstream.subscribe_viewer(&device_id) {
         Ok(Some(upstream)) => upstream,
         Ok(None) => {
@@ -1871,7 +2132,7 @@ fn read_parent(
                         let name = peers::host_label(state.origin.origin())?;
                         let token = runtime
                             .block_on(state.peer_client.pair(&origin, &pin, &name))
-                            .map_err(PeerError::code)?;
+                            .map_err(|error| error.code().to_owned())?;
                         let peer = state
                             .peers
                             .lock()
@@ -1902,7 +2163,7 @@ fn read_parent(
                                     "id": peer.id,
                                     "name": peer.name,
                                     "origin": peer.origin,
-                                    "status": result.err().map_or("ok", PeerError::code),
+                                    "status": result.as_ref().err().map_or("ok", PeerError::code),
                                 })
                             })
                             .collect();
@@ -2060,22 +2321,7 @@ impl AuthServer {
                 .route("/remote-icon-512.png", get(client_asset))
                 .route("/api/pair", post(pair))
                 .route("/api/peer/pair", post(pair_hub))
-                .route(
-                    "/api/peer/games",
-                    hub_route(|request: GamesRequest| ClientAction::Games {
-                        offset: request.offset,
-                    }),
-                )
-                .route(
-                    "/api/peer/games/status",
-                    hub_route(|_: EmptyRequest| ClientAction::GameStatus {}),
-                )
-                .route(
-                    "/api/peer/games/thumbnail",
-                    hub_route(|request: GameRequest| ClientAction::Thumbnail {
-                        game_id: request.game_id,
-                    }),
-                )
+                .route("/api/peer/stream", post(peer_stream))
                 .route("/api/session", post(session))
                 .route("/api/unlock/options", post(unlock_options))
                 .route("/api/unlock", post(unlock_device))
@@ -2088,7 +2334,12 @@ impl AuthServer {
                 )
                 .route("/api/games", post(games))
                 .route("/api/games/status", post(game_status))
-                .route("/api/games/thumbnail", post(thumbnail))
+                .route(
+                    "/api/games/thumbnail",
+                    client_route(|request: GameRequest| ClientAction::Thumbnail {
+                        game_id: request.game_id,
+                    }),
+                )
                 .route(
                     "/api/games/launch",
                     client_route(|request: GameRequest| ClientAction::Launch {

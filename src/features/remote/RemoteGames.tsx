@@ -1,15 +1,6 @@
-import {
-  useCallback,
-  useEffect,
-  useImperativeHandle,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-  type Ref,
-} from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, ExternalLink, Play, Power, RefreshCw, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Play, Power, RefreshCw, Search, X } from "lucide-react";
 import type { GameSort, ThumbnailSource } from "../../settings";
 import { prioritizeRunningGames, sortGames } from "../games/gameSorting";
 import { thumbnailDisplay } from "../games/thumbnailDisplay";
@@ -28,7 +19,7 @@ type Game = {
   running: boolean | null;
   searchTerms: SearchTerm[] | null;
   /** The other PC the game is on, when this PC lists it as their hub. */
-  pc: { name: string; origin: string } | null;
+  pc: { name: string } | null;
 };
 type GamePage = {
   games: Game[];
@@ -202,17 +193,10 @@ function sandboxieReminder(value: unknown): SandboxieReminder {
 /** The other PC a listed game is on, from the hub's answer. */
 function gamePc(value: unknown): Game["pc"] {
   if (value === null || value === undefined) return null;
-  if (
-    typeof value !== "object" ||
-    !("name" in value) ||
-    typeof value.name !== "string" ||
-    !("origin" in value) ||
-    typeof value.origin !== "string" ||
-    !value.origin.startsWith("https://")
-  ) {
+  if (typeof value !== "object" || !("name" in value) || typeof value.name !== "string") {
     throw new Error("Invalid game list response");
   }
-  return { name: value.name, origin: value.origin };
+  return { name: value.name };
 }
 
 /** The name of the other PC that a page reports as not answering. */
@@ -317,39 +301,6 @@ function runningState(game: Game, status: GameStatus | null): boolean | null {
   if (!status) return game.running;
   if (status.runningGameIds.has(game.gameId)) return true;
   return status.incomplete || status.uncertainGameIds.has(game.gameId) ? null : false;
-}
-
-/**
- * The cover of a game, which launches it. A game on another PC is launched from that PC's own
- * remote, so its cover opens that remote instead.
- */
-function CoverAction({
-  pc,
-  className,
-  onClick,
-  disabled,
-  label,
-  children,
-}: {
-  pc: Game["pc"];
-  className: string;
-  onClick: () => void;
-  disabled: boolean;
-  label: string;
-  children: ReactNode;
-}) {
-  if (pc) {
-    return (
-      <a className={className} href={pc.origin} target="_blank" rel="noopener noreferrer" aria-label={label}>
-        {children}
-      </a>
-    );
-  }
-  return (
-    <button className={className} onClick={onClick} disabled={disabled} aria-label={label}>
-      {children}
-    </button>
-  );
 }
 
 type Props = {
@@ -490,8 +441,8 @@ export function RemoteGames({
         if (signal.aborted || !active.current) return;
         for (const game of result.games) loaded.set(game.gameId, game);
         if (result.failedPc) failed.push(result.failedPc);
-        // Only this PC streams to this device, so other PCs' pages do not change the stream.
-        if (!source) latestStream = result.streamGameId;
+        // The stream this device watches is on one PC, whose pages name it.
+        if (result.streamGameId !== null) latestStream = result.streamGameId;
         if (!result.more) break;
         if (result.nextSource) {
           source = result.nextSource;
@@ -567,12 +518,13 @@ export function RemoteGames({
   useEffect(() => {
     if (busy || !visible) return;
     const controller = new AbortController();
-    let timer: number;
+    let timer: number | undefined;
     const poll = async () => {
       if (document.visibilityState === "visible") await refreshStatus(controller.signal);
       if (!controller.signal.aborted) timer = window.setTimeout(() => void poll(), STATUS_INTERVAL_MS);
     };
-    timer = window.setTimeout(() => void poll(), STATUS_INTERVAL_MS);
+    // Checked at once, since the list shown until it reloads is from before the last game started.
+    void poll();
     return () => {
       controller.abort();
       window.clearTimeout(timer);
@@ -709,6 +661,11 @@ export function RemoteGames({
       "unknown_outcome",
       "game_terminate_timeout",
       "game_terminate_denied",
+      "peer_unreachable",
+      "peer_rejected",
+      "peer_protocol_mismatch",
+      "peer_unavailable",
+      "peer_not_found",
     ];
     setError(t(known.includes(code) ? `remote.gameErrors.${code}` : "remote.gameActionError"));
   }
@@ -1034,16 +991,11 @@ export function RemoteGames({
               const title = item.title || t("remote.untitledGame");
               return (
                 <li key={item.gameId} ref={observeCard} data-game-id={item.gameId} className="remote-game-card">
-                  <CoverAction
-                    pc={item.pc}
+                  <button
                     className="remote-game-cover"
                     onClick={() => void startGame(item)}
                     disabled={busy || (item.running === null && !streaming)}
-                    label={
-                      item.pc
-                        ? t("remote.openPcRemote", { title, name: item.pc.name })
-                        : t("remote.launchGameNamed", { title })
-                    }
+                    aria-label={t("remote.launchGameNamed", { title })}
                   >
                     {image ? (
                       <img src={image.data} alt="" loading="lazy" className={`remote-thumbnail-${display}`} />
@@ -1071,9 +1023,9 @@ export function RemoteGames({
                       )}
                     </span>
                     <span className="remote-game-play" aria-hidden="true">
-                      {item.pc ? <ExternalLink /> : <Play />}
+                      <Play />
                     </span>
-                  </CoverAction>
+                  </button>
                   <div className="remote-game-title">{title}</div>
                   {item.pc && <div className="remote-game-pc">{item.pc.name}</div>}
                   {item.running === null && !streaming && (
@@ -1081,7 +1033,7 @@ export function RemoteGames({
                       {t("remote.gameUnknown")}
                     </div>
                   )}
-                  {item.running === true && !item.pc && (
+                  {item.running === true && (
                     <button
                       type="button"
                       className="remote-game-terminate"

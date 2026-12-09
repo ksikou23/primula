@@ -2299,7 +2299,7 @@ it("loads every game page, sorts by the saved preference, and refreshes running 
         ok: true,
         status: 200,
         json: async () =>
-          statusCalls === 1
+          statusCalls <= 2
             ? { runningGameIds: ["c"], uncertainGameIds: [], incomplete: false, streamGameId: null }
             : { runningGameIds: [], uncertainGameIds: ["c"], incomplete: false, streamGameId: null },
       };
@@ -2320,6 +2320,8 @@ it("loads every game page, sorts by the saved preference, and refreshes running 
     ).toEqual([{ offset: 0 }, { offset: 2 }]);
     expect(order()).toEqual(["b", "a", "c"]);
     expect(container.textContent).not.toContain("remote.previousGames");
+    // Checked at once when the list is shown, but the list that loads after it is as recent.
+    expect(statusCalls).toBe(1);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5000);
@@ -2330,7 +2332,7 @@ it("loads every game page, sorts by the saved preference, and refreshes running 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5000);
     });
-    expect(statusCalls).toBe(2);
+    expect(statusCalls).toBe(3);
     expect(order()).toEqual(["c", "a", "b"]);
     expect(container.querySelector('[data-game-id="c"] .remote-game-badge')).toBeNull();
 
@@ -2339,7 +2341,7 @@ it("loads every game page, sorts by the saved preference, and refreshes running 
       await vi.advanceTimersByTimeAsync(10_000);
     });
     delete (document as { visibilityState?: unknown }).visibilityState;
-    expect(statusCalls).toBe(2);
+    expect(statusCalls).toBe(3);
 
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[aria-label="games.sort.switchToDescending"]')!.click(),
@@ -5173,7 +5175,7 @@ it("lists the games of other PCs after this PC's, and names the PCs that do not 
                     gameId: "peer:pc-b-id:game-2",
                     title: "Remote",
                     running: true,
-                    pc: { name: "pc-b", origin: "https://pc-b.tailnet.ts.net" },
+                    pc: { name: "pc-b" },
                   },
                 ],
                 more: true,
@@ -5202,12 +5204,11 @@ it("lists the games of other PCs after this PC's, and names the PCs that do not 
     expect(container.textContent).toContain("Remote");
     expect(container.querySelector(".remote-game-pc")?.textContent).toBe("pc-b");
     expect(container.textContent).toContain("remote.pcsUnavailable");
-    // A game on another PC opens that PC's remote, and is not exited from this one.
-    const link = container.querySelector<HTMLAnchorElement>("a.remote-game-cover");
-    expect(link?.href).toBe("https://pc-b.tailnet.ts.net/");
-    expect(link?.target).toBe("_blank");
-    expect(container.querySelectorAll("button.remote-game-cover")).toHaveLength(1);
-    expect(container.querySelector(".remote-game-terminate")).toBeNull();
+    // A game on another PC is launched and exited through this PC like its own.
+    expect(container.querySelectorAll("button.remote-game-cover")).toHaveLength(2);
+    expect(container.querySelector(".remote-game-terminate")?.getAttribute("aria-label")).toBe(
+      "remote.terminateGameNamed",
+    );
   } finally {
     await act(async () => root.unmount());
     container.remove();

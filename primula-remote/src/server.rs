@@ -40,6 +40,17 @@ pub fn serve_synthetic_diagnostic(
     serve_inner(origin, path, port, None, Lifetime::Diagnostic, true)
 }
 
+/// A pairing server that also streams a test pattern, for tests of a hub that relays another PC's
+/// game management and stream.
+pub fn serve_synthetic_pairing(
+    origin: &str,
+    path: &Path,
+    port: u16,
+    assets: &Path,
+) -> Result<(), Box<dyn Error>> {
+    serve_inner(origin, path, port, Some(assets), Lifetime::Managed, true)
+}
+
 fn serve_inner(
     origin: &str,
     path: &Path,
