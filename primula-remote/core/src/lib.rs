@@ -3,6 +3,7 @@
 
 pub mod audit;
 pub mod client_requests;
+mod hub;
 pub mod pairing;
 mod peers;
 pub mod remote_server;

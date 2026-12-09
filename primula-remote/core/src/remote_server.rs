@@ -1,7 +1,8 @@
 use crate::audit::{self, AuditLog, Event, RecentDevices, Severity};
 use crate::client_requests::{ClientAction, ClientRequests, StreamQuality};
+use crate::hub;
 use crate::pairing::{Device, DeviceKind, PIN_LIFETIME, Pairing, PairingRejected};
-use crate::peers::{self, PeerClient, PeerError, Peers};
+use crate::peers::{self, Peer, PeerClient, PeerError, Peers};
 use crate::signalling_proxy::{self, Upstream, UpstreamRegistry};
 use crate::tailscale::{self, NodeLookup, TailscaleOrigin};
 use crate::unlock::{self, Passkeys, Purpose, UnlockMethod, Unlocks};
@@ -472,6 +473,16 @@ struct EmptyRequest {}
 #[serde(deny_unknown_fields)]
 struct GamesRequest {
     offset: u32,
+}
+
+/// A page of the game list a device sees, which goes on from this PC's games to each other PC's.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GameListRequest {
+    offset: u32,
+    /// The ID of the other PC whose games the page is from, or none for this PC's.
+    #[serde(default)]
+    source: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1271,19 +1282,174 @@ async fn register_passkey(
     }
 }
 
-async fn client_request(state: AppState, headers: HeaderMap, action: ClientAction) -> Response {
+/// Authenticates a device that may manage this PC's games now.
+async fn game_client(state: &AppState, headers: &HeaderMap) -> Result<Device, Response> {
     if !state.client_requests_enabled {
-        return (
+        return Err((
             StatusCode::SERVICE_UNAVAILABLE,
             "Game management unavailable",
         )
-            .into_response();
+            .into_response());
     }
-    let device = match usable_device(&state, &headers).await {
+    usable_device(state, headers).await
+}
+
+/// The game an action is for, when it names one.
+fn action_game_id(action: &ClientAction) -> Option<&str> {
+    match action {
+        ClientAction::Thumbnail { game_id }
+        | ClientAction::Launch { game_id }
+        | ClientAction::TerminateGame { game_id }
+        | ClientAction::PrepareStream { game_id, .. }
+        | ClientAction::StartStream { game_id, .. } => Some(game_id),
+        _ => None,
+    }
+}
+
+async fn client_request(state: AppState, headers: HeaderMap, action: ClientAction) -> Response {
+    let device = match game_client(&state, &headers).await {
         Ok(device) => device,
         Err(response) => return response,
     };
+    // Games on other PCs are only listed: they are launched from those PCs' own remotes.
+    if action_game_id(&action).is_some_and(|id| hub::split_peer_game_id(id).is_some()) {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "peer_game" })),
+        )
+            .into_response();
+    }
     submit_client_request(state, headers, device, action).await
+}
+
+/// The PCs whose games this PC shows, with the credentials it sends them.
+fn paired_peers(state: &AppState) -> Result<Vec<(Peer, String)>, Response> {
+    state
+        .peers
+        .lock()
+        .map_err(server_error)?
+        .list()
+        .map_err(server_error)
+}
+
+/// A page of the game list: this PC's games first, then each other PC's in turn.
+async fn games(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<GameListRequest>,
+) -> Response {
+    let device = match game_client(&state, &headers).await {
+        Ok(device) => device,
+        Err(response) => return response,
+    };
+    let peers = match paired_peers(&state) {
+        Ok(peers) => peers,
+        Err(response) => return response,
+    };
+    let Some(source) = request.source else {
+        let action = ClientAction::Games {
+            offset: request.offset,
+        };
+        let mut page = match client_value(&state, &headers, &device, action).await {
+            Ok(page) => page,
+            Err(response) => return response,
+        };
+        hub::continue_with(&mut page, peers.first().map(|(peer, _)| peer));
+        return Json(page).into_response();
+    };
+    // A PC removed while the list loads has no games to add.
+    let Some(index) = peers.iter().position(|(peer, _)| peer.id == source) else {
+        return Json(serde_json::json!({ "games": [], "more": false, "streamGameId": null }))
+            .into_response();
+    };
+    let (peer, token) = &peers[index];
+    let body = serde_json::json!({ "offset": request.offset });
+    let mut page = match state
+        .peer_client
+        .request(peer, token, "/api/peer/games", body)
+        .await
+        .and_then(|page| hub::peer_page(page, peer))
+    {
+        Ok(page) => page,
+        Err(error) => hub::failed_page(peer, error),
+    };
+    hub::continue_with(&mut page, peers.get(index + 1).map(|(peer, _)| peer));
+    Json(page).into_response()
+}
+
+/// Which games are running, on this PC and on the other PCs that answer in time.
+async fn game_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(_request): Json<EmptyRequest>,
+) -> Response {
+    let device = match game_client(&state, &headers).await {
+        Ok(device) => device,
+        Err(response) => return response,
+    };
+    let peers = match paired_peers(&state) {
+        Ok(peers) => peers,
+        Err(response) => return response,
+    };
+    let checks = peers
+        .iter()
+        .map(|(peer, token)| state.peer_client.status(peer, token));
+    let (local, others) = tokio::join!(
+        client_value(&state, &headers, &device, ClientAction::GameStatus {}),
+        futures_util::future::join_all(checks),
+    );
+    let mut status = match local {
+        Ok(status) => status,
+        Err(response) => return response,
+    };
+    // A PC that does not answer leaves its games as they were listed.
+    for ((peer, _), other) in peers.iter().zip(others) {
+        if let Ok(other) = other {
+            hub::add_peer_status(&mut status, peer, &other);
+        }
+    }
+    Json(status).into_response()
+}
+
+/// A game's thumbnail, from the PC the game is on.
+async fn thumbnail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<GameRequest>,
+) -> Response {
+    let Some((peer_id, game_id)) = hub::split_peer_game_id(&request.game_id) else {
+        let action = ClientAction::Thumbnail {
+            game_id: request.game_id,
+        };
+        return client_request(state, headers, action).await;
+    };
+    if let Err(response) = game_client(&state, &headers).await {
+        return response;
+    }
+    let peers = match paired_peers(&state) {
+        Ok(peers) => peers,
+        Err(response) => return response,
+    };
+    let Some((peer, token)) = peers.iter().find(|(peer, _)| peer.id == peer_id) else {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "peer_not_found" })),
+        )
+            .into_response();
+    };
+    let body = serde_json::json!({ "gameId": game_id });
+    match state
+        .peer_client
+        .request(peer, token, "/api/peer/games/thumbnail", body)
+        .await
+    {
+        Ok(thumbnail) => Json(thumbnail).into_response(),
+        Err(error) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": error.code() })),
+        )
+            .into_response(),
+    }
 }
 
 /// A request from a hub, which reads this PC's games to show them among its own.
@@ -1309,6 +1475,20 @@ async fn submit_client_request(
     device: Device,
     action: ClientAction,
 ) -> Response {
+    match client_value(&state, &headers, &device, action).await {
+        Ok(result) => Json(result).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// Passes an authenticated device's action to Primula, and returns its result or the response
+/// that reports its failure.
+async fn client_value(
+    state: &AppState,
+    headers: &HeaderMap,
+    device: &Device,
+    action: ClientAction,
+) -> Result<serde_json::Value, Response> {
     // The client retries until the game's window appears, which is not worth recording.
     let starting_stream = matches!(action, ClientAction::StartStream { .. });
     let audited_action = audited(&action)
@@ -1324,13 +1504,13 @@ async fn submit_client_request(
         match state.upstream.device_viewing(&device.id) {
             Ok(true) => {}
             Ok(false) => {
-                return (
+                return Err((
                     StatusCode::CONFLICT,
                     Json(serde_json::json!({ "error": "not_viewing" })),
                 )
-                    .into_response();
+                    .into_response());
             }
-            Err(error) => return server_error(error),
+            Err(error) => return Err(server_error(error)),
         }
     }
     let record = |result: &str, response: Option<&serde_json::Value>| {
@@ -1343,11 +1523,11 @@ async fn submit_client_request(
                 detail["game_id"] = game_id.clone();
             }
             record_request(
-                &state,
-                &headers,
+                state,
+                headers,
                 Severity::Info,
                 "operation",
-                Some(&device),
+                Some(device),
                 Some(detail),
             );
         }
@@ -1357,43 +1537,43 @@ async fn submit_client_request(
         Err(error) => {
             eprintln!("Failed to submit client request: {error}");
             record("unavailable", None);
-            return (
+            return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Game management unavailable",
             )
-                .into_response();
+                .into_response());
         }
     };
     match tokio::time::timeout(Duration::from_secs(8), response).await {
         Ok(Ok(Ok(result))) => {
             record("ok", Some(&result));
-            Json(result).into_response()
+            Ok(result)
         }
         Ok(Ok(Err(error))) => {
             if !(starting_stream && error == "window_not_found") {
                 record(&error, None);
             }
-            (
+            Err((
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({ "error": error })),
             )
-                .into_response()
+                .into_response())
         }
         Ok(Err(_)) => {
             record("unavailable", None);
-            (
+            Err((
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Game management unavailable",
             )
-                .into_response()
+                .into_response())
         }
         Err(_) => {
             record("timeout", None);
-            (
+            Err((
                 StatusCode::GATEWAY_TIMEOUT,
                 "Request timed out; result may be unknown",
             )
-                .into_response()
+                .into_response())
         }
     }
 }
@@ -1906,22 +2086,9 @@ impl AuthServer {
                     "/api/passkeys/register",
                     post(register_passkey).layer(DefaultBodyLimit::max(16_384)),
                 )
-                .route(
-                    "/api/games",
-                    client_route(|request: GamesRequest| ClientAction::Games {
-                        offset: request.offset,
-                    }),
-                )
-                .route(
-                    "/api/games/status",
-                    client_route(|_: EmptyRequest| ClientAction::GameStatus {}),
-                )
-                .route(
-                    "/api/games/thumbnail",
-                    client_route(|request: GameRequest| ClientAction::Thumbnail {
-                        game_id: request.game_id,
-                    }),
-                )
+                .route("/api/games", post(games))
+                .route("/api/games/status", post(game_status))
+                .route("/api/games/thumbnail", post(thumbnail))
                 .route(
                     "/api/games/launch",
                     client_route(|request: GameRequest| ClientAction::Launch {

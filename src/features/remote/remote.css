@@ -93,7 +93,8 @@ button[aria-disabled="true"] {
   cursor: default;
   opacity: 0.5;
 }
-button:focus-visible {
+button:focus-visible,
+a.remote-game-cover:focus-visible {
   outline: 2px solid #aebeff;
   outline-offset: 3px;
 }
@@ -420,6 +421,10 @@ button svg {
   color: #a7b5d3;
   font-size: 2rem;
 }
+/* A game on another PC opens that PC's remote. */
+a.remote-game-cover {
+  text-decoration: none;
+}
 .remote-game-cover .remote-thumbnail-cover {
   width: 100%;
   height: 100%;
@@ -504,6 +509,12 @@ button svg {
   margin-top: 0.25rem;
   color: #c0c6d2;
   font-size: 0.8rem;
+}
+.remote-game-pc {
+  margin-top: 0.25rem;
+  color: #c0c6d2;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
 }
 .remote-game-terminate {
   display: inline-flex;

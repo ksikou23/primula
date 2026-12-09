@@ -1,6 +1,15 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, Play, Power, RefreshCw, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ExternalLink, Play, Power, RefreshCw, Search, X } from "lucide-react";
 import type { GameSort, ThumbnailSource } from "../../settings";
 import { prioritizeRunningGames, sortGames } from "../games/gameSorting";
 import { thumbnailDisplay } from "../games/thumbnailDisplay";
@@ -18,8 +27,18 @@ type Game = {
   totalPlaytimeSeconds: number;
   running: boolean | null;
   searchTerms: SearchTerm[] | null;
+  /** The other PC the game is on, when this PC lists it as their hub. */
+  pc: { name: string; origin: string } | null;
 };
-type GamePage = { games: Game[]; more: boolean; streamGameId: string | null };
+type GamePage = {
+  games: Game[];
+  more: boolean;
+  streamGameId: string | null;
+  /** The other PC whose games come next, once this page ends a PC's games. */
+  nextSource: string | null;
+  /** The name of the other PC this page is from, when it did not answer. */
+  failedPc: string | null;
+};
 type GameStatus = {
   runningGameIds: Set<string>;
   uncertainGameIds: Set<string>;
@@ -180,6 +199,31 @@ function sandboxieReminder(value: unknown): SandboxieReminder {
   return { open: true, image: value.image, message: value.message, continuable: value.continuable };
 }
 
+/** The other PC a listed game is on, from the hub's answer. */
+function gamePc(value: unknown): Game["pc"] {
+  if (value === null || value === undefined) return null;
+  if (
+    typeof value !== "object" ||
+    !("name" in value) ||
+    typeof value.name !== "string" ||
+    !("origin" in value) ||
+    typeof value.origin !== "string" ||
+    !value.origin.startsWith("https://")
+  ) {
+    throw new Error("Invalid game list response");
+  }
+  return { name: value.name, origin: value.origin };
+}
+
+/** The name of the other PC that a page reports as not answering. */
+function failedPcName(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object" || !("name" in value) || typeof value.name !== "string") {
+    throw new Error("Invalid game list response");
+  }
+  return value.name;
+}
+
 function gamePage(value: unknown): GamePage {
   if (
     !value ||
@@ -211,6 +255,7 @@ function gamePage(value: unknown): GamePage {
     const lastPlayedAt = "lastPlayedAt" in game ? game.lastPlayedAt : null;
     const playtime = "totalPlaytimeSeconds" in game ? game.totalPlaytimeSeconds : 0;
     const searchTerms = "searchTerms" in game ? game.searchTerms : null;
+    const pc = "pc" in game ? gamePc(game.pc) : null;
     if (
       !optionalString(furigana) ||
       !optionalString(releaseDate) ||
@@ -231,9 +276,18 @@ function gamePage(value: unknown): GamePage {
       lastPlayedAt: lastPlayedAt ?? null,
       totalPlaytimeSeconds: playtime,
       searchTerms: searchTerms ?? null,
+      pc,
     };
   });
-  return { games, more: value.more, streamGameId: value.streamGameId };
+  const nextSource = "nextSource" in value ? value.nextSource : null;
+  if (!optionalString(nextSource)) throw new Error("Invalid game list response");
+  return {
+    games,
+    more: value.more,
+    streamGameId: value.streamGameId,
+    nextSource: nextSource ?? null,
+    failedPc: "sourceError" in value ? failedPcName(value.sourceError) : null,
+  };
 }
 
 function gameStatus(value: unknown): GameStatus {
@@ -263,6 +317,39 @@ function runningState(game: Game, status: GameStatus | null): boolean | null {
   if (!status) return game.running;
   if (status.runningGameIds.has(game.gameId)) return true;
   return status.incomplete || status.uncertainGameIds.has(game.gameId) ? null : false;
+}
+
+/**
+ * The cover of a game, which launches it. A game on another PC is launched from that PC's own
+ * remote, so its cover opens that remote instead.
+ */
+function CoverAction({
+  pc,
+  className,
+  onClick,
+  disabled,
+  label,
+  children,
+}: {
+  pc: Game["pc"];
+  className: string;
+  onClick: () => void;
+  disabled: boolean;
+  label: string;
+  children: ReactNode;
+}) {
+  if (pc) {
+    return (
+      <a className={className} href={pc.origin} target="_blank" rel="noopener noreferrer" aria-label={label}>
+        {children}
+      </a>
+    );
+  }
+  return (
+    <button className={className} onClick={onClick} disabled={disabled} aria-label={label}>
+      {children}
+    </button>
+  );
 }
 
 type Props = {
@@ -305,6 +392,8 @@ export function RemoteGames({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [listError, setListError] = useState("");
+  // Other PCs that did not answer when the list loaded, so their games are missing.
+  const [failedPcs, setFailedPcs] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
   const [progress, setProgress] = useState("");
   const [reminder, setReminder] = useState<{
@@ -390,20 +479,32 @@ export function RemoteGames({
     const signal = controller.signal;
     try {
       const loaded = new Map<string, Game>();
+      const failed: string[] = [];
+      // This PC's games come first, then each other PC's, which the pages name in turn.
+      let source: string | null = null;
       let offset = 0;
       let latestStream: string | null = null;
       for (let page = 0; ; page++) {
         if (page >= MAX_GAME_PAGES) throw new Error("Too many game list pages");
-        const result = gamePage(await request("/api/games", { offset }, signal));
+        const result = gamePage(await request("/api/games", source ? { offset, source } : { offset }, signal));
         if (signal.aborted || !active.current) return;
         for (const game of result.games) loaded.set(game.gameId, game);
-        latestStream = result.streamGameId;
-        if (!result.more || result.games.length === 0) break;
-        offset += result.games.length;
+        if (result.failedPc) failed.push(result.failedPc);
+        // Only this PC streams to this device, so other PCs' pages do not change the stream.
+        if (!source) latestStream = result.streamGameId;
+        if (!result.more) break;
+        if (result.nextSource) {
+          source = result.nextSource;
+          offset = 0;
+        } else {
+          if (result.games.length === 0) break;
+          offset += result.games.length;
+        }
       }
       setGames([...loaded.values()]);
       setStatus(null);
       setStreamGameId(latestStream);
+      setFailedPcs(failed);
       setListError("");
     } catch (reason) {
       if (signal.aborted || !active.current) return;
@@ -835,6 +936,9 @@ export function RemoteGames({
       </div>
       {error && <p role="alert">{error}</p>}
       {listError && <p role="alert">{listError}</p>}
+      {failedPcs.length > 0 && (
+        <p role="status">{t("remote.pcsUnavailable", { names: failedPcs.join(t("remote.pcNameSeparator")) })}</p>
+      )}
       {notice && <p role="status">{notice}</p>}
       {progress && (
         <div className="remote-games-progress">
@@ -930,11 +1034,16 @@ export function RemoteGames({
               const title = item.title || t("remote.untitledGame");
               return (
                 <li key={item.gameId} ref={observeCard} data-game-id={item.gameId} className="remote-game-card">
-                  <button
+                  <CoverAction
+                    pc={item.pc}
                     className="remote-game-cover"
                     onClick={() => void startGame(item)}
                     disabled={busy || (item.running === null && !streaming)}
-                    aria-label={t("remote.launchGameNamed", { title })}
+                    label={
+                      item.pc
+                        ? t("remote.openPcRemote", { title, name: item.pc.name })
+                        : t("remote.launchGameNamed", { title })
+                    }
                   >
                     {image ? (
                       <img src={image.data} alt="" loading="lazy" className={`remote-thumbnail-${display}`} />
@@ -962,16 +1071,17 @@ export function RemoteGames({
                       )}
                     </span>
                     <span className="remote-game-play" aria-hidden="true">
-                      <Play />
+                      {item.pc ? <ExternalLink /> : <Play />}
                     </span>
-                  </button>
+                  </CoverAction>
                   <div className="remote-game-title">{title}</div>
+                  {item.pc && <div className="remote-game-pc">{item.pc.name}</div>}
                   {item.running === null && !streaming && (
                     <div role="status" className="remote-game-unknown">
                       {t("remote.gameUnknown")}
                     </div>
                   )}
-                  {item.running === true && (
+                  {item.running === true && !item.pc && (
                     <button
                       type="button"
                       className="remote-game-terminate"

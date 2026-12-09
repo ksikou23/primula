@@ -1020,6 +1020,163 @@ fn peers_are_validated_before_pairing_and_listed_with_their_status() {
     server.stop(&[]);
 }
 
+/// Answers the next request the server passes to Primula, checking what it asks for.
+fn answer_client_request(server: &mut TestServer, expected: Value, reply: Value) {
+    let mut line = String::new();
+    assert_ne!(server.output.read_line(&mut line).unwrap(), 0);
+    let event: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(event["event"], "client_request");
+    assert_eq!(event["request"], expected);
+    assert_eq!(
+        server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"],
+        true
+    );
+    assert_eq!(
+        server.parent(json!({"action":"client_complete","id":event["id"],"ok":true,"data":reply}))
+            ["ok"],
+        true
+    );
+}
+
+#[test]
+fn the_game_list_goes_on_to_other_pcs_and_reports_those_that_do_not_answer() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("devices.sqlite3");
+    let assets = directory.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    for (name, body) in [
+        ("remote.html", "client"),
+        ("remote.js", "script"),
+        ("remote.css", "style"),
+    ] {
+        std::fs::write(assets.join(name), body).unwrap();
+    }
+    add_pwa_assets(&assets);
+    let mut server = TestServer::start_mode(
+        &database,
+        "--tailscale-pairing-server",
+        &[assets.to_str().unwrap()],
+    );
+    let (_, cookie, _) = pair_test_device(&mut server);
+    // A PC paired earlier, which does not answer: nothing serves its address.
+    let peer_id = "0123456789abcdef0123456789abcdef";
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute(
+            "INSERT INTO remote_peers (id, name, origin, token) VALUES (?1, 'pc-b', 'https://pc-b.invalid.ts.net', 'token')",
+            [peer_id],
+        )
+        .unwrap();
+    let port = server.port;
+    let send = |path: &'static str, body: String| {
+        let cookie = cookie.clone();
+        std::thread::spawn(move || {
+            let mut headers = trusted_headers();
+            headers.push(("Cookie", &cookie));
+            request(port, path, &headers, &body)
+        })
+    };
+    let body = |response: std::thread::JoinHandle<HttpResponse>| {
+        let response = response.join().unwrap();
+        (
+            response.status,
+            serde_json::from_str::<Value>(&response.body).unwrap(),
+        )
+    };
+
+    let page = send("/api/games", json!({ "offset": 0 }).to_string());
+    answer_client_request(
+        &mut server,
+        json!({ "action": "games", "offset": 0 }),
+        json!({ "games": [], "more": false, "streamGameId": "game-1" }),
+    );
+    assert_eq!(
+        body(page),
+        (
+            200,
+            json!({ "games": [], "more": true, "streamGameId": "game-1", "nextSource": peer_id })
+        )
+    );
+    assert_eq!(
+        body(send(
+            "/api/games",
+            json!({ "offset": 0, "source": peer_id }).to_string()
+        )),
+        (
+            200,
+            json!({
+                "games": [],
+                "more": false,
+                "streamGameId": null,
+                "sourceError": { "name": "pc-b", "error": "peer_unreachable" },
+            })
+        )
+    );
+    assert_eq!(
+        body(send(
+            "/api/games",
+            json!({ "offset": 0, "source": "removed" }).to_string()
+        )),
+        (
+            200,
+            json!({ "games": [], "more": false, "streamGameId": null })
+        )
+    );
+
+    let status = send("/api/games/status", "{}".to_owned());
+    let local = json!({"runningGameIds":["game-1"],"uncertainGameIds":[],"incomplete":false,"streamGameId":null});
+    answer_client_request(
+        &mut server,
+        json!({ "action": "game_status" }),
+        local.clone(),
+    );
+    assert_eq!(body(status), (200, local));
+
+    let peer_game = format!("peer:{peer_id}:game-2");
+    assert_eq!(
+        body(send(
+            "/api/games/thumbnail",
+            json!({ "gameId": peer_game }).to_string()
+        )),
+        (409, json!({ "error": "peer_unreachable" }))
+    );
+    assert_eq!(
+        body(send(
+            "/api/games/thumbnail",
+            json!({ "gameId": "peer:fedcba9876543210fedcba9876543210:game-2" }).to_string()
+        )),
+        (409, json!({ "error": "peer_not_found" }))
+    );
+    // Games on other PCs are launched from those PCs, so these never reach Primula.
+    for (path, request) in [
+        ("/api/games/launch", json!({ "gameId": peer_game })),
+        ("/api/games/terminate", json!({ "gameId": peer_game })),
+        ("/api/stream/prepare", json!({ "gameId": peer_game })),
+        (
+            "/api/stream/start",
+            json!({ "gameId": peer_game, "quality": "standard" }),
+        ),
+    ] {
+        assert_eq!(
+            body(send(path, request.to_string())),
+            (409, json!({ "error": "peer_game" })),
+            "{path}"
+        );
+    }
+    // The next request Primula sees is this one, not one of the refused ones.
+    let thumbnail = send(
+        "/api/games/thumbnail",
+        json!({ "gameId": "game-1" }).to_string(),
+    );
+    answer_client_request(
+        &mut server,
+        json!({ "action": "thumbnail", "game_id": "game-1" }),
+        json!({ "image": null }),
+    );
+    assert_eq!(body(thumbnail), (200, json!({ "image": null })));
+    server.stop(&[]);
+}
+
 #[test]
 fn pairing_server_works_without_a_game_and_keeps_registered_devices() {
     let directory = tempfile::tempdir().unwrap();

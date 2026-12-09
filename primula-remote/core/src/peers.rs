@@ -10,7 +10,9 @@ use serde_json::Value;
 use std::{error::Error, fmt, time::Duration};
 
 const PAIR_TIMEOUT: Duration = Duration::from_secs(10);
-/// Checking every PC for the settings screen should not keep it waiting on one that is off.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Checking every PC, for the settings screen or the running games that the remote polls, should
+/// not keep it waiting on one that is off.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_RESPONSE_BYTES: usize = 1 << 20;
 
@@ -197,8 +199,20 @@ impl PeerClient {
             .ok_or(PeerError::InvalidResponse)
     }
 
-    /// Whether a paired PC answers for its games now.
-    pub(crate) async fn check(&self, peer: &Peer, token: &str) -> Result<(), PeerError> {
+    /// Sends a request for a paired PC's games.
+    pub(crate) async fn request(
+        &self,
+        peer: &Peer,
+        token: &str,
+        path: &str,
+        body: Value,
+    ) -> Result<Value, PeerError> {
+        self.send(&peer.origin, Some(token), path, body, REQUEST_TIMEOUT)
+            .await
+    }
+
+    /// Which of a paired PC's games are running.
+    pub(crate) async fn status(&self, peer: &Peer, token: &str) -> Result<Value, PeerError> {
         self.send(
             &peer.origin,
             Some(token),
@@ -207,7 +221,11 @@ impl PeerClient {
             CHECK_TIMEOUT,
         )
         .await
-        .map(|_| ())
+    }
+
+    /// Whether a paired PC answers for its games now.
+    pub(crate) async fn check(&self, peer: &Peer, token: &str) -> Result<(), PeerError> {
+        self.status(peer, token).await.map(|_| ())
     }
 
     async fn send(
@@ -363,6 +381,17 @@ mod tests {
                 origin: PEER.to_owned(),
             };
             assert_eq!(client.check(&peer, TOKEN).await, Ok(()));
+            assert_eq!(
+                client.status(&peer, TOKEN).await,
+                Ok(serde_json::json!({ "runningGameIds": [] }))
+            );
+            // An answer that is not JSON, here the router's own for a missing route.
+            assert_eq!(
+                client
+                    .request(&peer, TOKEN, "/api/peer/games", serde_json::json!({}))
+                    .await,
+                Err(PeerError::InvalidResponse)
+            );
             for (token, error) in [
                 ("revoked", PeerError::Rejected),
                 ("unavailable", PeerError::Unavailable),

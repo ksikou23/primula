@@ -5150,3 +5150,66 @@ it.each([true, false])(
     }
   },
 );
+
+it("lists the games of other PCs after this PC's, and names the PCs that do not answer", async () => {
+  const requests: object[] = [];
+  const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === "/api/session") return successResponse(false);
+    if (path === "/api/games") {
+      const body = JSON.parse(String(init?.body)) as { offset: number; source?: string };
+      requests.push(body);
+      const page =
+        body.source === undefined
+          ? {
+              games: [{ gameId: "game-1", title: "Local", running: false }],
+              more: true,
+              streamGameId: null,
+              nextSource: "pc-b-id",
+            }
+          : body.source === "pc-b-id"
+            ? {
+                games: [
+                  {
+                    gameId: "peer:pc-b-id:game-2",
+                    title: "Remote",
+                    running: true,
+                    pc: { name: "pc-b", origin: "https://pc-b.tailnet.ts.net" },
+                  },
+                ],
+                more: true,
+                streamGameId: null,
+                nextSource: "pc-c-id",
+              }
+            : {
+                games: [],
+                more: false,
+                streamGameId: null,
+                sourceError: { name: "pc-c", error: "peer_unreachable" },
+              };
+      return { ok: true, status: 200, json: async () => page };
+    }
+    return successResponse(false);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    expect(requests).toEqual([{ offset: 0 }, { offset: 0, source: "pc-b-id" }, { offset: 0, source: "pc-c-id" }]);
+    expect(container.textContent).toContain("Local");
+    expect(container.textContent).toContain("Remote");
+    expect(container.querySelector(".remote-game-pc")?.textContent).toBe("pc-b");
+    expect(container.textContent).toContain("remote.pcsUnavailable");
+    // A game on another PC opens that PC's remote, and is not exited from this one.
+    const link = container.querySelector<HTMLAnchorElement>("a.remote-game-cover");
+    expect(link?.href).toBe("https://pc-b.tailnet.ts.net/");
+    expect(link?.target).toBe("_blank");
+    expect(container.querySelectorAll("button.remote-game-cover")).toHaveLength(1);
+    expect(container.querySelector(".remote-game-terminate")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
