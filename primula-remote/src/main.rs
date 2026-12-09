@@ -1,6 +1,4 @@
-mod audit;
 mod capture;
-mod client_requests;
 #[cfg(windows)]
 mod data_input;
 #[cfg(windows)]
@@ -9,20 +7,17 @@ mod dialog_capture;
 mod input;
 #[cfg(windows)]
 mod menu_bar;
-mod pairing;
 #[cfg(windows)]
 mod power_request;
-mod remote_server;
-mod signalling;
-mod signalling_proxy;
-mod tailscale;
-mod unlock;
-mod webauthn;
+mod server;
 mod webrtc;
 #[cfg(windows)]
 mod window_placement;
 
 use gstreamer as gst;
+use primula_remote_core::{
+    audit, client_requests, pairing, remote_server, signalling, signalling_proxy, tailscale,
+};
 use serde::Serialize;
 use std::{env, error::Error, process::ExitCode};
 
@@ -83,17 +78,13 @@ fn run() -> Result<(), Box<dyn Error>> {
             pairing::run(std::path::Path::new(path))?;
         }
         [arg, origin, path, port] if arg == "--tailscale-auth-check" => {
-            remote_server::run(origin, std::path::Path::new(path), port.parse::<u16>()?)?;
+            server::run(origin, std::path::Path::new(path), port.parse::<u16>()?)?;
         }
         [arg, origin, path, port] if arg == "--tailscale-managed-synthetic-check" => {
-            remote_server::serve_synthetic_diagnostic(
-                origin,
-                std::path::Path::new(path),
-                port.parse()?,
-            )?;
+            server::serve_synthetic_diagnostic(origin, std::path::Path::new(path), port.parse()?)?;
         }
         [arg, origin, path, port, assets] if arg == "--tailscale-pairing-server" => {
-            remote_server::serve(
+            server::serve(
                 origin,
                 std::path::Path::new(path),
                 port.parse()?,

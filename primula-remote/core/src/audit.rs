@@ -21,14 +21,14 @@ const RECONNECT_INTERVAL_SECONDS: i64 = 10 * 60;
 /// A request that reached the server without passing through Tailscale Serve.
 pub(crate) const LOCAL_SOURCE: &str = "local";
 /// An action taken in Primula on the PC.
-pub(crate) const PC_SOURCE: &str = "pc";
+pub const PC_SOURCE: &str = "pc";
 /// A stream whose route could not be read from webrtcbin's statistics.
-pub(crate) const UNKNOWN_SOURCE: &str = "unknown";
+pub const UNKNOWN_SOURCE: &str = "unknown";
 /// A message on the stream's input data channel, whose route is recorded when the stream connects.
-pub(crate) const DATA_CHANNEL_SOURCE: &str = "webrtc";
+pub const DATA_CHANNEL_SOURCE: &str = "webrtc";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Severity {
+pub enum Severity {
     Info,
     Warning,
 }
@@ -42,13 +42,13 @@ impl Severity {
     }
 }
 
-pub(crate) struct Event<'a> {
-    pub(crate) severity: Severity,
-    pub(crate) kind: &'static str,
-    pub(crate) device_id: Option<&'a str>,
-    pub(crate) device_name: Option<&'a str>,
-    pub(crate) source: &'a str,
-    pub(crate) detail: Option<Value>,
+pub struct Event<'a> {
+    pub severity: Severity,
+    pub kind: &'static str,
+    pub device_id: Option<&'a str>,
+    pub device_name: Option<&'a str>,
+    pub source: &'a str,
+    pub detail: Option<Value>,
 }
 
 struct State {
@@ -57,7 +57,7 @@ struct State {
 }
 
 /// A simple audit log of remote access, kept in the device database.
-pub(crate) struct AuditLog(Mutex<State>);
+pub struct AuditLog(Mutex<State>);
 
 pub(crate) fn unix_now() -> i64 {
     SystemTime::now()
@@ -66,7 +66,7 @@ pub(crate) fn unix_now() -> i64 {
 }
 
 impl AuditLog {
-    pub(crate) fn new(db: Connection) -> Result<Self, Box<dyn Error>> {
+    pub fn new(db: Connection) -> Result<Self, Box<dyn Error>> {
         db.busy_timeout(Duration::from_secs(5))?;
         // Primula reads the log while this process writes it.
         db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
@@ -137,7 +137,7 @@ impl AuditLog {
     }
 
     /// Records an event now. A failure is logged rather than failing the action being recorded.
-    pub(crate) fn record_now(&self, event: Event<'_>) {
+    pub fn record_now(&self, event: Event<'_>) {
         if let Err(error) = self.record(event, unix_now()) {
             eprintln!("Failed to record audit event: {error}");
         }
@@ -165,10 +165,10 @@ fn prune(db: &Connection, now: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
 impl AuditLog {
-    /// The details of the recorded events of a kind, oldest first.
-    pub(crate) fn details(&self, kind: &str) -> Vec<Option<Value>> {
+    /// The details of the recorded events of a kind, oldest first. Tests of the streaming side
+    /// use it as well, so it is not limited to this crate's tests.
+    pub fn details(&self, kind: &str) -> Vec<Option<Value>> {
         let state = self.0.lock().unwrap();
         let mut query = state
             .db

@@ -1,11 +1,10 @@
 use crate::audit::{self, AuditLog, Event, RecentDevices, Severity};
-use crate::client_requests::{ClientAction, ClientRequests};
+use crate::client_requests::{ClientAction, ClientRequests, StreamQuality};
 use crate::pairing::{Device, PIN_LIFETIME, Pairing, PairingRejected};
 use crate::signalling_proxy::{self, Upstream, UpstreamRegistry};
 use crate::tailscale::{self, NodeLookup, TailscaleOrigin};
 use crate::unlock::{self, Passkeys, Purpose, UnlockMethod, Unlocks};
 use crate::webauthn::{self, RelyingParty};
-use crate::webrtc::StreamQuality;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -25,7 +24,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     error::Error,
     fs::File,
-    io::{self, BufRead, IsTerminal, Read, Write},
+    io::{self, BufRead, Read, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpListener},
     path::Path,
     sync::{Arc, Mutex, mpsc},
@@ -46,7 +45,7 @@ const MAX_PARENT_COMMAND: u64 = 65_536;
 const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
-pub(crate) enum Lifetime {
+pub enum Lifetime {
     Diagnostic,
     Managed,
 }
@@ -1359,7 +1358,7 @@ async fn signalling_socket(
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-enum ParentCommand {
+pub enum ParentCommand {
     Begin {},
     List {},
     Revoke {
@@ -1408,15 +1407,16 @@ enum ParentCommand {
     },
 }
 
-pub(crate) struct StreamRequest {
-    command: ParentCommand,
-    reply: mpsc::Sender<Result<serde_json::Value, String>>,
+/// A parent command that the program running the server carries out, such as streaming.
+pub struct HostRequest {
+    pub command: ParentCommand,
+    pub reply: mpsc::Sender<Result<serde_json::Value, String>>,
 }
 
 fn read_parent(
     state: AppState,
     events: mpsc::Sender<Result<(), String>>,
-    stream_commands: Option<mpsc::Sender<StreamRequest>>,
+    host_commands: Option<mpsc::Sender<HostRequest>>,
 ) {
     let result = (|| -> Result<(), Box<dyn Error>> {
         let stdin = io::stdin();
@@ -1530,18 +1530,6 @@ fn read_parent(
                         state.audit.record_now(pc_event("passkey_deleted", None));
                         Ok(serde_json::json!({}))
                     }
-                    ParentCommand::Foreground { hwnd, pid } => {
-                        #[cfg(windows)]
-                        {
-                            crate::input::activate_window(hwnd, pid)?;
-                            Ok(serde_json::json!({}))
-                        }
-                        #[cfg(not(windows))]
-                        {
-                            let _ = (hwnd, pid);
-                            Err("Foreground activation is only supported on Windows".into())
-                        }
-                    }
                     ParentCommand::ClientClaim { id } => {
                         let device_id = state.client_requests.claim(id, |device_id| {
                             let pairing =
@@ -1571,13 +1559,14 @@ fn read_parent(
                     | ParentCommand::StartSynthetic {}
                     | ParentCommand::StopStream {}
                     | ParentCommand::StopStreamForSwitch { .. }
-                    | ParentCommand::StreamStatus {}) => {
-                        let sender = stream_commands
+                    | ParentCommand::StreamStatus {}
+                    | ParentCommand::Foreground { .. }) => {
+                        let sender = host_commands
                             .as_ref()
                             .ok_or("Stream management is unavailable")?;
                         let (reply, response) = mpsc::channel();
                         sender
-                            .send(StreamRequest { command, reply })
+                            .send(HostRequest { command, reply })
                             .map_err(|_| "Stream manager stopped")?;
                         response
                             .recv()
@@ -1621,29 +1610,22 @@ fn emit_device_connected(name: &str) -> io::Result<()> {
     output.flush()
 }
 
-fn emit_stream_ended() -> io::Result<()> {
-    let mut output = io::stdout().lock();
-    serde_json::to_writer(&mut output, &serde_json::json!({ "event": "stream_ended" }))?;
-    output.write_all(b"\n")?;
-    output.flush()
-}
-
-pub(crate) struct AuthServer {
+pub struct AuthServer {
     runtime: Option<Runtime>,
     events: mpsc::Receiver<Result<(), String>>,
-    upstream: Arc<UpstreamRegistry>,
-    audit: Arc<AuditLog>,
+    pub upstream: Arc<UpstreamRegistry>,
+    pub audit: Arc<AuditLog>,
 }
 
 impl AuthServer {
-    pub(crate) fn start(
+    pub fn start(
         origin: &str,
         path: &Path,
         port: u16,
         upstream: Option<Upstream>,
         assets: Option<&Path>,
         lifetime: Lifetime,
-        stream_commands: Option<mpsc::Sender<StreamRequest>>,
+        host_commands: Option<mpsc::Sender<HostRequest>>,
     ) -> Result<Self, Box<dyn Error>> {
         let mut state = AppState::new(
             Pairing::new(Connection::open(path)?)?,
@@ -1654,7 +1636,7 @@ impl AuthServer {
         state.assets = assets.map(StaticAssets::load).transpose()?.map(Arc::new);
         state.lifetime = lifetime;
         state.client_requests_enabled =
-            matches!(lifetime, Lifetime::Managed) && stream_commands.is_some();
+            matches!(lifetime, Lifetime::Managed) && host_commands.is_some();
         // Only loopback, so devices reach the server through Tailscale Serve. Listening on another
         // address would let devices connect directly: record their actual peer address in the
         // audit log then, since they could forge `X-Forwarded-For` (see `forwarded_source`).
@@ -1846,15 +1828,15 @@ impl AuthServer {
             output.write_all(b"\n")?;
             output.flush()?;
         }
-        thread::spawn(move || read_parent(state, events_tx, stream_commands));
+        thread::spawn(move || read_parent(state, events_tx, host_commands));
         Ok(server)
     }
 
-    pub(crate) fn set_upstream(&self, upstream: Option<Upstream>) -> Result<(), String> {
+    pub fn set_upstream(&self, upstream: Option<Upstream>) -> Result<(), String> {
         self.upstream.replace(upstream)
     }
 
-    pub(crate) fn check(&self) -> Result<bool, Box<dyn Error>> {
+    pub fn check(&self) -> Result<bool, Box<dyn Error>> {
         match self.events.try_recv() {
             Ok(Ok(())) => Ok(true),
             Ok(Err(error)) => Err(error.into()),
@@ -1870,106 +1852,4 @@ impl Drop for AuthServer {
             runtime.shutdown_background();
         }
     }
-}
-
-pub fn run(origin: &str, path: &Path, port: u16) -> Result<(), Box<dyn Error>> {
-    serve(origin, path, port, None, Lifetime::Diagnostic)
-}
-
-pub fn serve(
-    origin: &str,
-    path: &Path,
-    port: u16,
-    assets: Option<&Path>,
-    lifetime: Lifetime,
-) -> Result<(), Box<dyn Error>> {
-    serve_inner(origin, path, port, assets, lifetime, false)
-}
-
-pub fn serve_synthetic_diagnostic(
-    origin: &str,
-    path: &Path,
-    port: u16,
-) -> Result<(), Box<dyn Error>> {
-    serve_inner(origin, path, port, None, Lifetime::Diagnostic, true)
-}
-
-fn serve_inner(
-    origin: &str,
-    path: &Path,
-    port: u16,
-    assets: Option<&Path>,
-    lifetime: Lifetime,
-    allow_synthetic: bool,
-) -> Result<(), Box<dyn Error>> {
-    if io::stdout().is_terminal() {
-        return Err("Remote server requires a trusted parent process".into());
-    }
-    let (commands_tx, commands_rx) = mpsc::channel();
-    let server = AuthServer::start(
-        origin,
-        path,
-        port,
-        None,
-        assets,
-        lifetime,
-        Some(commands_tx),
-    )?;
-    let mut streams = crate::webrtc::StreamManager::new(
-        Arc::clone(&server.upstream),
-        Some(Arc::clone(&server.audit)),
-    );
-    while !server.check()? {
-        while let Ok(request) = commands_rx.try_recv() {
-            let was_active = streams.active();
-            let result = match request.command {
-                ParentCommand::StartStream {
-                    hwnd,
-                    pid,
-                    owner_device_id,
-                    quality,
-                } => {
-                    #[cfg(windows)]
-                    {
-                        streams
-                            .start_window(hwnd, pid, owner_device_id, quality)
-                            .map(|()| serde_json::json!({}))
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        let _ = (hwnd, pid, owner_device_id, quality);
-                        Err("Window streaming is only supported on Windows".to_owned())
-                    }
-                }
-                ParentCommand::StopStream {} => streams.stop().map(|()| serde_json::json!({})),
-                ParentCommand::StopStreamForSwitch {
-                    device_id,
-                    confirmation,
-                } => streams.stop_for_switch(&device_id, confirmation.as_deref()),
-                ParentCommand::StreamStatus {} => Ok(streams.status()),
-                ParentCommand::StartSynthetic {} if allow_synthetic => {
-                    streams.start_synthetic().map(|()| serde_json::json!({}))
-                }
-                ParentCommand::StartSynthetic {} => {
-                    Err("Synthetic streaming is only available in diagnostic mode".to_owned())
-                }
-                _ => Err("Invalid stream command".to_owned()),
-            };
-            // Report the end before the reply so the parent never sees a stale active stream.
-            if was_active && !streams.active() {
-                emit_stream_ended()?;
-            }
-            if request.reply.send(result).is_err() {
-                return Err("Parent command response receiver stopped".into());
-            }
-        }
-        let was_active = streams.active();
-        let checked = streams.check();
-        if was_active && !streams.active() {
-            emit_stream_ended()?;
-        }
-        checked?;
-        thread::sleep(Duration::from_millis(20));
-    }
-    Ok(())
 }

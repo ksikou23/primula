@@ -1,12 +1,12 @@
 use crate::{
     H264_ENCODERS, capture,
+    client_requests::StreamQuality,
     remote_server::{AuthServer, Lifetime},
     signalling::Signalling,
     signalling_proxy::{StreamEndReason, Upstream, UpstreamRegistry},
 };
 use gst::prelude::*;
 use gstreamer as gst;
-use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::io::BufRead;
 use std::{
@@ -23,33 +23,6 @@ const TEST_DURATION: Duration = Duration::from_secs(60);
 const WINDOW_UNAVAILABLE_GRACE: Duration = Duration::from_secs(3);
 const RESIZE_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 const RESIZE_RECOVERY_WINDOW: Duration = Duration::from_secs(30);
-
-/// The stream's limits, chosen by the device that starts it and shared by every viewer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum StreamQuality {
-    #[default]
-    Standard,
-    /// Limits data use on metered connections. Text stays readable, since the mitigation keeps
-    /// the full resolution until the bitrate drops below 2 Mbps.
-    Saver,
-}
-
-impl StreamQuality {
-    fn max_bitrate(self) -> u32 {
-        match self {
-            Self::Standard => 65_536_000,
-            Self::Saver => 3_000_000,
-        }
-    }
-
-    fn framerate(self) -> u32 {
-        match self {
-            Self::Standard => 60,
-            Self::Saver => 30,
-        }
-    }
-}
 
 #[derive(Default)]
 struct CaptureProgress {

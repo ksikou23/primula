@@ -21,7 +21,7 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const SWITCH_HISTORY_DURATION: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
-pub(crate) struct Upstream {
+pub struct Upstream {
     pub port: u16,
     pub token: String,
 }
@@ -33,7 +33,7 @@ struct PublishedUpstream {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum StreamEndReason {
+pub enum StreamEndReason {
     WindowClosed,
     Stopped,
     Failed,
@@ -41,7 +41,7 @@ pub(crate) enum StreamEndReason {
 }
 
 #[derive(Default)]
-pub(crate) struct UpstreamRegistry {
+pub struct UpstreamRegistry {
     state: Mutex<UpstreamState>,
 }
 
@@ -65,7 +65,7 @@ pub(crate) struct ViewerGuard {
     token: String,
 }
 
-type StopReceiver = watch::Receiver<Option<StreamEndReason>>;
+pub type StopReceiver = watch::Receiver<Option<StreamEndReason>>;
 
 pub(crate) struct ViewerSubscription {
     upstream: Upstream,
@@ -95,11 +95,11 @@ impl Drop for ViewerGuard {
 }
 
 impl UpstreamRegistry {
-    pub(crate) fn replace(&self, upstream: Option<Upstream>) -> Result<(), String> {
+    pub fn replace(&self, upstream: Option<Upstream>) -> Result<(), String> {
         self.update(upstream, None)
     }
 
-    pub(crate) fn end(&self, reason: StreamEndReason) -> Result<(), String> {
+    pub fn end(&self, reason: StreamEndReason) -> Result<(), String> {
         self.update(None, Some(reason))
     }
 
@@ -141,17 +141,17 @@ impl UpstreamRegistry {
         Ok(())
     }
 
-    pub(crate) fn available(&self) -> Result<bool, String> {
+    pub fn available(&self) -> Result<bool, String> {
         Ok(self.status()?.0)
     }
 
-    pub(crate) fn status(&self) -> Result<(bool, Option<StreamEndReason>), String> {
+    pub fn status(&self) -> Result<(bool, Option<StreamEndReason>), String> {
         let state = self.state.lock().map_err(|_| "Upstream lock poisoned")?;
         Ok((state.current.is_some(), state.end_reason))
     }
 
-    #[cfg(test)]
-    pub(crate) fn subscribe(&self) -> Result<Option<(Upstream, StopReceiver)>, String> {
+    /// The current upstream and its stop signal. Tests of the streaming side use it as well.
+    pub fn subscribe(&self) -> Result<Option<(Upstream, StopReceiver)>, String> {
         let state = self.state.lock().map_err(|_| "Upstream lock poisoned")?;
         Ok(state
             .current
@@ -198,7 +198,7 @@ impl UpstreamRegistry {
         }))
     }
 
-    pub(crate) fn identify_viewer(&self, token: &str) -> Result<Option<String>, String> {
+    pub fn identify_viewer(&self, token: &str) -> Result<Option<String>, String> {
         let mut state = self.state.lock().map_err(|_| "Upstream lock poisoned")?;
         let Some(viewer) = state.viewers.get_mut(token) else {
             return Ok(None);
@@ -220,7 +220,7 @@ impl UpstreamRegistry {
                 .any(|viewer| viewer.device_id == device_id))
     }
 
-    pub(crate) fn viewer_active(&self, token: &str) -> Result<bool, String> {
+    pub fn viewer_active(&self, token: &str) -> Result<bool, String> {
         let state = self.state.lock().map_err(|_| "Upstream lock poisoned")?;
         Ok(state.viewers.contains_key(token))
     }
@@ -240,7 +240,7 @@ impl UpstreamRegistry {
         })
     }
 
-    pub(crate) fn prepare_switch(
+    pub fn prepare_switch(
         &self,
         device_id: &str,
         confirmation: Option<&str>,

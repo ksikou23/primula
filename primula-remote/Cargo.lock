@@ -1414,6 +1414,29 @@ dependencies = [
 name = "primula-remote"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "ciborium",
+ "futures-util",
+ "gst-plugin-webrtc-signalling",
+ "gstreamer",
+ "gstreamer-video",
+ "gstreamer-webrtc",
+ "if-addrs",
+ "png",
+ "primula-remote-core",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "primula-remote-core"
+version = "0.1.0"
+dependencies = [
  "axum",
  "base64",
  "ciborium",
@@ -1421,13 +1444,8 @@ dependencies = [
  "getrandom 0.3.4",
  "gst-plugin-webrtc-signalling",
  "gst-plugin-webrtc-signalling-protocol",
- "gstreamer",
- "gstreamer-video",
- "gstreamer-webrtc",
  "hyper",
  "hyper-util",
- "if-addrs",
- "png",
  "ring",
  "rusqlite",
  "serde",

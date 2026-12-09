@@ -111,7 +111,7 @@ fn stable_id(output: &[u8]) -> Option<String> {
 }
 
 /// Whether an address is one Tailscale assigns to devices in a tailnet.
-pub(crate) fn is_tailnet_address(address: IpAddr) -> bool {
+pub fn is_tailnet_address(address: IpAddr) -> bool {
     match address {
         // 100.64.0.0/10
         IpAddr::V4(address) => {

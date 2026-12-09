@@ -24,7 +24,7 @@ const MAX_PASSKEYS: i64 = 32;
 /// What a device needs before it may use the remote.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum UnlockMethod {
+pub enum UnlockMethod {
     #[default]
     None,
     Passkey,

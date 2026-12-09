@@ -4,30 +4,28 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
+[workspace]
+members = ["core"]
+default-members = [".", "core"]
+
 [dependencies]
-axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
-ciborium = "0.2"
-futures-util = "0.3"
 gstreamer = "0.24"
 gstreamer-video = "0.24"
 gstreamer-webrtc = { version = "0.24", features = ["v1_22"] }
-gst-plugin-webrtc-signalling = { version = "0.15.4", default-features = false, features = ["rustls-ring"] }
-gst-plugin-webrtc-signalling-protocol = "0.15"
-getrandom = "0.3"
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 if-addrs = "0.16"
-ring = "0.17"
-rusqlite = { version = "0.37", features = ["bundled"] }
+primula-remote-core = { path = "core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-subtle = "2"
-tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
-url = "2"
 
 [dev-dependencies]
+ciborium = "0.2"
+futures-util = "0.3"
+gst-plugin-webrtc-signalling = { version = "0.15.4", default-features = false, features = ["rustls-ring"] }
+ring = "0.17"
+rusqlite = { version = "0.37", features = ["bundled"] }
 tempfile = "3"
+tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]
 png = "0.18"

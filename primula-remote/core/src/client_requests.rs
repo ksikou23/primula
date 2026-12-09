@@ -9,6 +9,33 @@ use tokio::sync::oneshot;
 
 const MAX_PENDING: usize = 8;
 
+/// The stream's limits, chosen by the device that starts it and shared by every viewer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamQuality {
+    #[default]
+    Standard,
+    /// Limits data use on metered connections. Text stays readable, since the mitigation keeps
+    /// the full resolution until the bitrate drops below 2 Mbps.
+    Saver,
+}
+
+impl StreamQuality {
+    pub fn max_bitrate(self) -> u32 {
+        match self {
+            Self::Standard => 65_536_000,
+            Self::Saver => 3_000_000,
+        }
+    }
+
+    pub fn framerate(self) -> u32 {
+        match self {
+            Self::Standard => 60,
+            Self::Saver => 30,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ClientAction {
@@ -28,11 +55,11 @@ pub(crate) enum ClientAction {
     PrepareStream {
         game_id: String,
         confirmation: Option<String>,
-        quality: Option<crate::webrtc::StreamQuality>,
+        quality: Option<StreamQuality>,
     },
     StartStream {
         game_id: String,
-        quality: crate::webrtc::StreamQuality,
+        quality: StreamQuality,
     },
     StopStream {},
     CurrentGame {},
