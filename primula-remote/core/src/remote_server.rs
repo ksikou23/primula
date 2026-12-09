@@ -1,10 +1,11 @@
 use crate::audit::{self, AuditLog, Event, RecentDevices, Severity};
 use crate::client_requests::{ClientAction, ClientRequests, StreamQuality};
-use crate::pairing::{Device, PIN_LIFETIME, Pairing, PairingRejected};
+use crate::pairing::{Device, DeviceKind, PIN_LIFETIME, Pairing, PairingRejected};
 use crate::signalling_proxy::{self, Upstream, UpstreamRegistry};
 use crate::tailscale::{self, NodeLookup, TailscaleOrigin};
 use crate::unlock::{self, Passkeys, Purpose, UnlockMethod, Unlocks};
 use crate::webauthn::{self, RelyingParty};
+use crate::{PROTOCOL_HEADER, PROTOCOL_VERSION};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -147,8 +148,11 @@ mod tests {
         let state = AppState::new(pairing, passkeys, audit, "https://host.example.ts.net").unwrap();
         let token = {
             let mut pairing = state.pairing.lock().unwrap();
-            let pin = pairing.begin(Instant::now()).unwrap();
-            pairing.pair(&pin, "Phone", Instant::now()).unwrap().1
+            let pin = pairing.begin(Instant::now(), DeviceKind::Device).unwrap();
+            pairing
+                .pair(&pin, "Phone", DeviceKind::Device, Instant::now())
+                .unwrap()
+                .1
         };
         let upstream = |signalling: &crate::signalling::Signalling| Upstream {
             port: signalling.port,
@@ -270,8 +274,10 @@ mod tests {
         let state = AppState::new(pairing, passkeys, audit, "https://host.example.ts.net").unwrap();
         let pair = |name| {
             let mut pairing = state.pairing.lock().unwrap();
-            let pin = pairing.begin(Instant::now()).unwrap();
-            pairing.pair(&pin, name, Instant::now()).unwrap()
+            let pin = pairing.begin(Instant::now(), DeviceKind::Device).unwrap();
+            pairing
+                .pair(&pin, name, DeviceKind::Device, Instant::now())
+                .unwrap()
         };
         let (revoked, revoked_token) = pair("Phone");
         let (kept, kept_token) = pair("Tablet");
@@ -502,6 +508,27 @@ async fn pair(
     headers: HeaderMap,
     Json(request): Json<PairRequest>,
 ) -> Response {
+    pair_kind(state, headers, request, DeviceKind::Device).await
+}
+
+/// Pairs a hub, which keeps the credential itself rather than in a cookie.
+async fn pair_hub(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<PairRequest>,
+) -> Response {
+    if !same_protocol(&headers) {
+        return protocol_mismatch();
+    }
+    pair_kind(state, headers, request, DeviceKind::Hub).await
+}
+
+async fn pair_kind(
+    state: AppState,
+    headers: HeaderMap,
+    request: PairRequest,
+    kind: DeviceKind,
+) -> Response {
     let available = match state.upstream.available() {
         Ok(available) => available,
         Err(error) => return server_error(error),
@@ -517,7 +544,7 @@ async fn pair(
             Err(error) => return server_error(error),
         };
         pairing
-            .pair(&request.pin, &request.name, Instant::now())
+            .pair(&request.pin, &request.name, kind, Instant::now())
             .and_then(|(mut device, token)| {
                 if let Some(node) = node {
                     pairing.bind_node(&device.id, &node)?;
@@ -550,6 +577,9 @@ async fn pair(
         Err(_) => {}
     }
     match result {
+        Ok((device, token)) if kind == DeviceKind::Hub => {
+            Json(serde_json::json!({ "device": device, "token": token })).into_response()
+        }
         Ok((device, token)) => {
             let cookie = format!(
                 "{COOKIE_NAME}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000"
@@ -685,6 +715,7 @@ async fn authenticate_device(
     state: &AppState,
     headers: &HeaderMap,
     token: &str,
+    kind: DeviceKind,
 ) -> Result<Option<Device>, Response> {
     let node = request_node(state, headers).await?;
     let credential = match state.pairing.lock() {
@@ -692,8 +723,9 @@ async fn authenticate_device(
         Err(error) => return Err(server_error(error)),
     };
     let device = match credential {
-        Credential::Valid(device) => device,
-        Credential::Invalid => {
+        Credential::Valid(device) if device.kind == kind => device,
+        // A hub's credential is not a device's, and the other way around.
+        Credential::Valid(_) | Credential::Invalid => {
             record_request(
                 state,
                 headers,
@@ -725,7 +757,9 @@ async fn authenticate_device(
             Some(&device),
             None,
         );
+        // A hub connects on behalf of devices that the hub has already told its user about.
         if matches!(state.lifetime, Lifetime::Managed)
+            && device.kind == DeviceKind::Device
             && let Err(error) = emit_device_connected(&device.name)
         {
             eprintln!("Failed to report device connection: {error}");
@@ -790,7 +824,7 @@ async fn session(
     let Some(token) = cookie_token(&headers) else {
         return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response();
     };
-    let device = match authenticate_device(&state, &headers, token).await {
+    let device = match authenticate_device(&state, &headers, token, DeviceKind::Device).await {
         Ok(device) => device,
         Err(response) => return response,
     };
@@ -860,7 +894,7 @@ async fn paired_device(state: &AppState, headers: &HeaderMap) -> Result<Device, 
     let Some(token) = cookie_token(headers) else {
         return Err((StatusCode::UNAUTHORIZED, "Not authenticated").into_response());
     };
-    authenticate_device(state, headers, token)
+    authenticate_device(state, headers, token, DeviceKind::Device)
         .await?
         .ok_or_else(|| (StatusCode::UNAUTHORIZED, "Not authenticated").into_response())
 }
@@ -872,6 +906,43 @@ async fn usable_device(state: &AppState, headers: &HeaderMap) -> Result<Device, 
         return Err(locked_response());
     }
     Ok(device)
+}
+
+/// Whether a request names the protocol this PC speaks; see `PROTOCOL_VERSION`.
+fn same_protocol(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(PROTOCOL_HEADER).iter();
+    let version = values.next().and_then(|value| value.to_str().ok());
+    values.next().is_none() && version == Some(PROTOCOL_VERSION.to_string().as_str())
+}
+
+/// The response to a hub that speaks another protocol, naming the one this PC speaks so that the
+/// hub can tell which PC needs updating.
+fn protocol_mismatch() -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(serde_json::json!({ "error": "protocol_mismatch", "protocol": PROTOCOL_VERSION })),
+    )
+        .into_response()
+}
+
+/// Authenticates a hub by the credential it sends as a bearer token. A hub has no lock: it is a
+/// PC that locks its own devices.
+async fn hub_device(state: &AppState, headers: &HeaderMap) -> Result<Device, Response> {
+    if !same_protocol(headers) {
+        return Err(protocol_mismatch());
+    }
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let token = values
+        .next()
+        .filter(|_| values.next().is_none())
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    let Some(token) = token else {
+        return Err((StatusCode::UNAUTHORIZED, "Not authenticated").into_response());
+    };
+    authenticate_device(state, headers, token, DeviceKind::Hub)
+        .await?
+        .ok_or_else(|| (StatusCode::UNAUTHORIZED, "Not authenticated").into_response())
 }
 
 fn unlock_cookie(token: &str) -> Result<HeaderValue, Response> {
@@ -1191,6 +1262,32 @@ async fn client_request(state: AppState, headers: HeaderMap, action: ClientActio
         Ok(device) => device,
         Err(response) => return response,
     };
+    submit_client_request(state, headers, device, action).await
+}
+
+/// A request from a hub, which reads this PC's games to show them among its own.
+async fn hub_request(state: AppState, headers: HeaderMap, action: ClientAction) -> Response {
+    if !state.client_requests_enabled {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Game management unavailable",
+        )
+            .into_response();
+    }
+    let device = match hub_device(&state, &headers).await {
+        Ok(device) => device,
+        Err(response) => return response,
+    };
+    submit_client_request(state, headers, device, action).await
+}
+
+/// Passes an authenticated device's action to Primula and returns its result.
+async fn submit_client_request(
+    state: AppState,
+    headers: HeaderMap,
+    device: Device,
+    action: ClientAction,
+) -> Response {
     // The client retries until the game's window appears, which is not worth recording.
     let starting_stream = matches!(action, ClientAction::StartStream { .. });
     let audited_action = audited(&action)
@@ -1280,6 +1377,19 @@ async fn client_request(state: AppState, headers: HeaderMap, action: ClientActio
     }
 }
 
+/// A POST route for hubs that forwards its request body to Primula as the client action it maps
+/// to.
+fn hub_route<R>(action: fn(R) -> ClientAction) -> MethodRouter<AppState>
+where
+    R: DeserializeOwned + Send + 'static,
+{
+    post(
+        move |State(state): State<AppState>, headers: HeaderMap, Json(request): Json<R>| async move {
+            hub_request(state, headers, action(request)).await
+        },
+    )
+}
+
 /// A POST route that forwards its request body to Primula as the client action it maps to.
 fn client_route<R>(action: fn(R) -> ClientAction) -> MethodRouter<AppState>
 where
@@ -1359,7 +1469,11 @@ async fn signalling_socket(
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ParentCommand {
-    Begin {},
+    Begin {
+        /// What the PIN pairs: a device, unless a hub is named.
+        #[serde(default)]
+        kind: DeviceKind,
+    },
     List {},
     Revoke {
         id: String,
@@ -1435,11 +1549,15 @@ fn read_parent(
             let result = serde_json::from_slice::<ParentCommand>(&line)
                 .map_err(|error| -> Box<dyn Error> { error.into() })
                 .and_then(|command| match command {
-                    ParentCommand::Begin {} => {
+                    ParentCommand::Begin { kind } => {
                         let mut pairing =
                             state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
-                        let pin = pairing.begin(Instant::now())?;
-                        state.audit.record_now(pc_event("pin_issued", None));
+                        let pin = pairing.begin(Instant::now(), kind)?;
+                        state.audit.record_now(Event {
+                            detail: (kind == DeviceKind::Hub)
+                                .then(|| serde_json::json!({ "kind": kind })),
+                            ..pc_event("pin_issued", None)
+                        });
                         Ok(serde_json::json!({
                             "pin": pin,
                             "expires_in_seconds": PIN_LIFETIME.as_secs(),
@@ -1667,6 +1785,23 @@ impl AuthServer {
                 .route("/remote-icon-192.png", get(client_asset))
                 .route("/remote-icon-512.png", get(client_asset))
                 .route("/api/pair", post(pair))
+                .route("/api/peer/pair", post(pair_hub))
+                .route(
+                    "/api/peer/games",
+                    hub_route(|request: GamesRequest| ClientAction::Games {
+                        offset: request.offset,
+                    }),
+                )
+                .route(
+                    "/api/peer/games/status",
+                    hub_route(|_: EmptyRequest| ClientAction::GameStatus {}),
+                )
+                .route(
+                    "/api/peer/games/thumbnail",
+                    hub_route(|request: GameRequest| ClientAction::Thumbnail {
+                        game_id: request.game_id,
+                    }),
+                )
                 .route("/api/session", post(session))
                 .route("/api/unlock/options", post(unlock_options))
                 .route("/api/unlock", post(unlock_device))

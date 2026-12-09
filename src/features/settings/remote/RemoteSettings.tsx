@@ -16,7 +16,15 @@ type Session = {
   streamError: string | null;
   focusFailed: boolean;
 };
-type Device = { id: string; name: string; unlock: "none" | "passkey"; background_lock_seconds: number };
+/** A hub is another PC's Primula that shows this PC's games among its own. */
+type DeviceKind = "device" | "hub";
+type Device = {
+  id: string;
+  name: string;
+  kind: DeviceKind;
+  unlock: "none" | "passkey";
+  background_lock_seconds: number;
+};
 
 /** The times the remote accepts for locking a device that returns from the background. */
 const BACKGROUND_LOCK_CHOICES = [0, 60, 120, 300, 600];
@@ -78,7 +86,7 @@ export function RemoteSettings() {
   const [devices, setDevices] = useState<Device[] | null>(null);
   // Unix time in seconds, by device ID.
   const [lastConnected, setLastConnected] = useState<Record<string, number>>({});
-  const [pin, setPin] = useState<{ value: string; expiresAt: number } | null>(null);
+  const [pin, setPin] = useState<{ value: string; kind: DeviceKind; expiresAt: number } | null>(null);
   const [passkeys, setPasskeys] = useState<Passkey[] | null>(null);
   // The registration window, which closes once a passkey is added to the count it opened with.
   const [passkeyRegistration, setPasskeyRegistration] = useState<{ endsAt: number; count: number } | null>(null);
@@ -517,23 +525,31 @@ export function RemoteSettings() {
         <section className="space-y-2 border-t pt-4">
           <h3 className="text-sm font-semibold">{t("remoteAdmin.devices")}</h3>
           <p className="text-sm text-muted-foreground">{t("remoteAdmin.pairingDescription")}</p>
-          <Button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                const result = await invoke<Pin>("begin_remote_pairing");
-                const time = Date.now();
-                setNow(time);
-                setPin({ value: result.pin, expiresAt: time + result.expires_in_seconds * 1000 });
-              })
-            }
-          >
-            {t("remoteAdmin.createPin")}
-          </Button>
+          <p className="text-sm text-muted-foreground">{t("remoteAdmin.hubPinDescription")}</p>
+          <div className="flex flex-wrap gap-2">
+            {(["device", "hub"] as const).map((kind) => (
+              <Button
+                key={kind}
+                type="button"
+                variant={kind === "device" ? "default" : "outline"}
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    const result = await invoke<Pin>("begin_remote_pairing", { kind });
+                    const time = Date.now();
+                    setNow(time);
+                    setPin({ value: result.pin, kind, expiresAt: time + result.expires_in_seconds * 1000 });
+                  })
+                }
+              >
+                {t(kind === "device" ? "remoteAdmin.createPin" : "remoteAdmin.createHubPin")}
+              </Button>
+            ))}
+          </div>
           {pin && seconds > 0 && (
             <p className="text-sm">
-              {t("remoteAdmin.pin")}: <strong>{pin.value}</strong> ({t("remoteAdmin.expires", { seconds })})
+              {t(pin.kind === "device" ? "remoteAdmin.pin" : "remoteAdmin.hubPin")}: <strong>{pin.value}</strong> (
+              {t("remoteAdmin.expires", { seconds })})
             </p>
           )}
           <div className="space-y-2">
@@ -541,31 +557,40 @@ export function RemoteSettings() {
             {devices?.map((device) => (
               <div key={device.id} className="flex items-center justify-between gap-2">
                 <div className="min-w-0 space-y-1">
-                  <p className="break-all text-sm">{device.name}</p>
+                  <p className="break-all text-sm">
+                    {device.name}
+                    {device.kind === "hub" && (
+                      <span className="ml-2 rounded border px-1 text-xs text-muted-foreground">
+                        {t("remoteAdmin.hubDevice")}
+                      </span>
+                    )}
+                  </p>
                   <p className="text-xs text-muted-foreground">
                     {lastConnected[device.id] === undefined
                       ? t("remoteAdmin.lastSeenUnknown")
                       : t("remoteAdmin.lastSeen", { time: lastSeenFormat.format(lastConnected[device.id] * 1000) })}
                   </p>
-                  <label className="flex items-center gap-2 text-xs">
-                    <Switch.Root
-                      checked={device.unlock === "passkey"}
-                      disabled={busy}
-                      onCheckedChange={(enabled) =>
-                        void run(async () => {
-                          await invoke("set_remote_device_unlock", {
-                            id: device.id,
-                            method: enabled ? "passkey" : "none",
-                          });
-                        })
-                      }
-                      className="inline-flex h-4 w-7 shrink-0 items-center rounded-full bg-input p-0.5 outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-primary disabled:opacity-50"
-                    >
-                      <Switch.Thumb className="size-3 rounded-full bg-white shadow-sm transition-transform data-checked:translate-x-3" />
-                    </Switch.Root>
-                    {t("remoteAdmin.requirePasskey")}
-                  </label>
-                  {device.unlock === "passkey" && (
+                  {device.kind !== "hub" && (
+                    <label className="flex items-center gap-2 text-xs">
+                      <Switch.Root
+                        checked={device.unlock === "passkey"}
+                        disabled={busy}
+                        onCheckedChange={(enabled) =>
+                          void run(async () => {
+                            await invoke("set_remote_device_unlock", {
+                              id: device.id,
+                              method: enabled ? "passkey" : "none",
+                            });
+                          })
+                        }
+                        className="inline-flex h-4 w-7 shrink-0 items-center rounded-full bg-input p-0.5 outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-primary disabled:opacity-50"
+                      >
+                        <Switch.Thumb className="size-3 rounded-full bg-white shadow-sm transition-transform data-checked:translate-x-3" />
+                      </Switch.Root>
+                      {t("remoteAdmin.requirePasskey")}
+                    </label>
+                  )}
+                  {device.kind !== "hub" && device.unlock === "passkey" && (
                     <label className="flex items-center gap-2 text-xs">
                       {t("remoteAdmin.backgroundLock")}
                       <select

@@ -10,3 +10,9 @@ pub mod signalling_proxy;
 pub mod tailscale;
 pub mod unlock;
 pub mod webauthn;
+
+/// The version of what PCs send each other: the requests a hub sends to the PCs whose games it
+/// shows. Raise it whenever a change would make PCs on different versions misunderstand each other.
+pub const PROTOCOL_VERSION: u32 = 1;
+/// The request header that carries `PROTOCOL_VERSION`.
+pub const PROTOCOL_HEADER: &str = "primula-protocol";

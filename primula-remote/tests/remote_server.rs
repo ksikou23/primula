@@ -841,6 +841,157 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
     );
 }
 
+/// Headers of a request that a hub sends through Tailscale Serve from its own node.
+fn hub_headers(protocol: &'static str) -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("Host", HOST),
+        ("Origin", ORIGIN),
+        ("X-Forwarded-Proto", "https"),
+        ("X-Forwarded-For", "100.64.0.7"),
+        ("Content-Type", "application/json"),
+        ("Primula-Protocol", protocol),
+    ]
+}
+
+#[test]
+fn hubs_pair_with_a_hub_pin_and_only_read_games_with_their_credential() {
+    let directory = tempfile::tempdir().unwrap();
+    let assets = directory.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    for (name, body) in [
+        ("remote.html", "client"),
+        ("remote.js", "script"),
+        ("remote.css", "style"),
+    ] {
+        std::fs::write(assets.join(name), body).unwrap();
+    }
+    add_pwa_assets(&assets);
+    let mut server = TestServer::start_mode(
+        &directory.path().join("devices.sqlite3"),
+        "--tailscale-pairing-server",
+        &[assets.to_str().unwrap()],
+    );
+    let (_, phone_cookie, _) = pair_test_device(&mut server);
+    let phone_token = phone_cookie.split_once('=').unwrap().1.to_owned();
+
+    let begin = server.parent(json!({ "action": "begin", "kind": "hub" }));
+    let pin = begin["data"]["pin"].as_str().unwrap().to_owned();
+    let body = json!({ "pin": pin, "name": "PC" }).to_string();
+    let mismatch = request(server.port, "/api/peer/pair", &hub_headers("0"), &body);
+    assert_eq!(mismatch.status, 409);
+    assert_eq!(
+        serde_json::from_str::<Value>(&mismatch.body).unwrap(),
+        json!({ "error": "protocol_mismatch", "protocol": 1 })
+    );
+    // A phone cannot use a hub's PIN.
+    assert_eq!(
+        request(server.port, "/api/pair", &trusted_headers(), &body).status,
+        403
+    );
+    let paired = request(server.port, "/api/peer/pair", &hub_headers("1"), &body);
+    assert_eq!(paired.status, 200);
+    assert!(paired.header("set-cookie").is_none());
+    let paired: Value = serde_json::from_str(&paired.body).unwrap();
+    assert_eq!(paired["device"]["kind"], "hub");
+    let token = paired["token"].as_str().unwrap().to_owned();
+    let devices = server.parent(json!({ "action": "list" }));
+    let kinds: Vec<&str> = devices["data"]["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|device| device["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["hub", "device"]);
+
+    let bearer = format!("Bearer {token}");
+    let hub = |protocol: &'static str, authorization: &str| {
+        let mut headers = hub_headers(protocol);
+        headers.push(("Authorization", authorization));
+        request(server.port, "/api/peer/games/status", &headers, "{}").status
+    };
+    assert_eq!(hub("2", &bearer), 409);
+    assert_eq!(hub("1", "Bearer 0123"), 401);
+    // A phone's credential does not work as a hub's, nor a hub's as a phone's.
+    assert_eq!(hub("1", &format!("Bearer {phone_token}")), 401);
+    let mut headers = trusted_headers();
+    let hub_cookie = format!("__Host-primula_device={token}");
+    headers.push(("Cookie", &hub_cookie));
+    assert_eq!(
+        request(server.port, "/api/games/status", &headers, "{}").status,
+        401
+    );
+    // The credential is bound to the hub's node.
+    let mut headers = trusted_headers();
+    headers.push(("Primula-Protocol", "1"));
+    headers.push(("Authorization", &bearer));
+    assert_eq!(
+        request(server.port, "/api/peer/games/status", &headers, "{}").status,
+        401
+    );
+    // Hubs read games, and nothing else.
+    let mut headers = hub_headers("1");
+    headers.push(("Authorization", &bearer));
+    for path in ["/api/peer/games/launch", "/api/peer/stream/start"] {
+        assert_eq!(request(server.port, path, &headers, "{}").status, 404);
+    }
+
+    let port = server.port;
+    let send = |path: &'static str, body: &'static str| {
+        let bearer = bearer.clone();
+        std::thread::spawn(move || {
+            let mut headers = hub_headers("1");
+            headers.push(("Authorization", &bearer));
+            request(port, path, &headers, body)
+        })
+    };
+    for (path, body, expected, reply) in [
+        (
+            "/api/peer/games",
+            r#"{"offset":20}"#,
+            json!({"action":"games","offset":20}),
+            json!({"games": [], "more": false, "streamGameId": null}),
+        ),
+        (
+            "/api/peer/games/status",
+            "{}",
+            json!({"action":"game_status"}),
+            json!({"runningGameIds":[],"uncertainGameIds":[],"incomplete":false,"streamGameId":null}),
+        ),
+        (
+            "/api/peer/games/thumbnail",
+            r#"{"gameId":"registered-id"}"#,
+            json!({"action":"thumbnail","game_id":"registered-id"}),
+            json!({"image":null}),
+        ),
+    ] {
+        let response = send(path, body);
+        let mut line = String::new();
+        assert_ne!(server.output.read_line(&mut line).unwrap(), 0);
+        let event: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(event["event"], "client_request");
+        assert_eq!(event["request"], expected);
+        assert_eq!(
+            server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"],
+            true
+        );
+        assert_eq!(
+            server.parent(
+                json!({"action":"client_complete","id":event["id"],"ok":true,"data":reply.clone()})
+            )["ok"],
+            true
+        );
+        let response = response.join().unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            serde_json::from_str::<Value>(&response.body).unwrap(),
+            reply
+        );
+    }
+    // A hub does not show up as a device connecting to the PC.
+    assert!(server.connected_devices.iter().all(|name| name != "PC"));
+    server.stop(&[&token, &pin]);
+}
+
 #[test]
 fn pairing_server_works_without_a_game_and_keeps_registered_devices() {
     let directory = tempfile::tempdir().unwrap();

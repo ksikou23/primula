@@ -48,9 +48,19 @@ pub struct PairingPin {
 pub struct Device {
     pub id: String,
     pub name: String,
+    pub kind: DeviceKind,
     pub unlock: UnlockMethod,
     /// How long the device may stay in the background before it locks.
     pub background_lock_seconds: u32,
+}
+
+/// What a paired device is: one that a person uses the remote from, or another PC's Primula that
+/// shows this PC's games among its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceKind {
+    Device,
+    Hub,
 }
 
 /// What a device needs before it may use the remote.
@@ -1872,10 +1882,15 @@ pub(crate) async fn stop_remote_stream(app: tauri::AppHandle) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub(crate) async fn begin_remote_pairing(app: tauri::AppHandle) -> Result<PairingPin, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<RemoteSupervisor>().begin_pairing())
-        .await
-        .map_err(|error| format!("Remote pairing task failed: {error}"))?
+pub(crate) async fn begin_remote_pairing(
+    app: tauri::AppHandle,
+    kind: DeviceKind,
+) -> Result<PairingPin, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<RemoteSupervisor>().begin_pairing(kind)
+    })
+    .await
+    .map_err(|error| format!("Remote pairing task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -1961,8 +1976,8 @@ impl RemoteSupervisor {
         self.streaming.game()
     }
 
-    pub fn begin_pairing(&self) -> Result<PairingPin, String> {
-        self.request(serde_json::json!({ "action": "begin" }))
+    pub fn begin_pairing(&self, kind: DeviceKind) -> Result<PairingPin, String> {
+        self.request(serde_json::json!({ "action": "begin", "kind": kind }))
     }
 
     pub fn list_devices(&self) -> Result<Vec<Device>, String> {
@@ -2304,7 +2319,10 @@ mod tests {
                 .start_command(responsive_child(), timeout, timeout)
                 .is_err()
         );
-        assert_eq!(supervisor.begin_pairing().unwrap().pin, "123456");
+        assert_eq!(
+            supervisor.begin_pairing(DeviceKind::Device).unwrap().pin,
+            "123456"
+        );
         assert!(supervisor.list_devices().unwrap().is_empty());
         assert_eq!(
             supervisor
@@ -2315,7 +2333,7 @@ mod tests {
         assert!(supervisor.revoke_device("invalid").is_err());
         assert!(supervisor.list_devices().unwrap().is_empty());
         supervisor.stop().unwrap();
-        assert!(supervisor.begin_pairing().is_err());
+        assert!(supervisor.begin_pairing(DeviceKind::Device).is_err());
         assert_eq!(
             supervisor
                 .start_command(responsive_child(), timeout, timeout)
@@ -2339,7 +2357,10 @@ mod tests {
         let supervisor = RemoteSupervisor::default();
         let timeout = Duration::from_secs(5);
         supervisor.start_command(command, timeout, timeout).unwrap();
-        assert_eq!(supervisor.begin_pairing().unwrap().pin, "123456");
+        assert_eq!(
+            supervisor.begin_pairing(DeviceKind::Device).unwrap().pin,
+            "123456"
+        );
         let mut process = supervisor.process.lock().unwrap();
         let event = process
             .as_mut()
@@ -2952,7 +2973,9 @@ mod tests {
             let mut process = supervisor.process.lock().unwrap();
             process.as_mut().unwrap().timeout = Duration::from_millis(100);
         }
-        assert!(matches!(supervisor.begin_pairing(), Err(error) if error.contains("timed out")));
+        assert!(
+            matches!(supervisor.begin_pairing(DeviceKind::Device), Err(error) if error.contains("timed out"))
+        );
         assert!(supervisor.process.lock().unwrap().is_none());
     }
 
@@ -3009,7 +3032,7 @@ mod tests {
         let timeout = Duration::from_secs(5);
         supervisor.start_command(command, timeout, timeout).unwrap();
         assert!(
-            matches!(supervisor.begin_pairing(), Err(error) if error.contains("Invalid remote response data"))
+            matches!(supervisor.begin_pairing(DeviceKind::Device), Err(error) if error.contains("Invalid remote response data"))
         );
         assert!(supervisor.process.lock().unwrap().is_none());
     }
@@ -3043,7 +3066,7 @@ mod tests {
             supervisor.start_command(command, timeout, timeout).unwrap(),
             0
         );
-        let pin = supervisor.begin_pairing().unwrap();
+        let pin = supervisor.begin_pairing(DeviceKind::Device).unwrap();
         assert_eq!(pin.pin.len(), 6);
         assert_eq!(pin.expires_in_seconds, 300);
         assert!(supervisor.list_devices().unwrap().is_empty());
@@ -3086,7 +3109,14 @@ mod tests {
             supervisor.stop_stream().unwrap();
             assert_eq!(supervisor.status().unwrap().unwrap().game_id, None);
         }
-        assert_eq!(supervisor.begin_pairing().unwrap().pin.len(), 6);
+        assert_eq!(
+            supervisor
+                .begin_pairing(DeviceKind::Device)
+                .unwrap()
+                .pin
+                .len(),
+            6
+        );
         supervisor.stop().unwrap();
     }
 
@@ -3116,7 +3146,14 @@ mod tests {
                 .unwrap(),
             0
         );
-        assert_eq!(supervisor.begin_pairing().unwrap().pin.len(), 6);
+        assert_eq!(
+            supervisor
+                .begin_pairing(DeviceKind::Device)
+                .unwrap()
+                .pin
+                .len(),
+            6
+        );
         assert!(supervisor.list_devices().unwrap().is_empty());
         supervisor.stop().unwrap();
     }
@@ -3143,7 +3180,14 @@ mod tests {
         let session = supervisor.status().unwrap().unwrap();
         assert_eq!(session.port, port);
         assert_eq!(session.game_id, None);
-        assert_eq!(supervisor.begin_pairing().unwrap().pin.len(), 6);
+        assert_eq!(
+            supervisor
+                .begin_pairing(DeviceKind::Device)
+                .unwrap()
+                .pin
+                .len(),
+            6
+        );
         assert!(supervisor.list_devices().unwrap().is_empty());
         supervisor.stop().unwrap();
         assert!(supervisor.status().unwrap().is_none());

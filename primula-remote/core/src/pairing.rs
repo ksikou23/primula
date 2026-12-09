@@ -17,6 +17,7 @@ const MAX_MESSAGE_BYTES: u64 = 65_536;
 
 struct PendingPairing {
     pin: String,
+    kind: DeviceKind,
     expires: Instant,
     failures: u8,
 }
@@ -26,10 +27,31 @@ pub(crate) struct Pairing {
     pending: Option<PendingPairing>,
 }
 
+/// What a paired device is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceKind {
+    /// A phone or another device that a person uses the remote from, with a cookie.
+    #[default]
+    Device,
+    /// A PC that shows this PC's games among its own, sending its credential with each request.
+    Hub,
+}
+
+impl DeviceKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Device => "device",
+            Self::Hub => "hub",
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub(crate) struct Device {
     pub(crate) id: String,
     pub(crate) name: String,
+    pub(crate) kind: DeviceKind,
     /// The stable ID of the Tailscale node the credential is bound to, once the device has
     /// connected through Tailscale Serve.
     #[serde(skip)]
@@ -40,15 +62,22 @@ pub(crate) struct Device {
     pub(crate) background_lock_seconds: u32,
 }
 
-const DEVICE_COLUMNS: &str = "id, name, node_id, unlock, background_lock";
+const DEVICE_COLUMNS: &str = "id, name, node_id, unlock, background_lock, kind";
 
 /// Reads a device from a row of `DEVICE_COLUMNS`.
 fn device_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Device> {
     let unlock: String = row.get(3)?;
     let background_lock: i64 = row.get(4)?;
+    let kind: String = row.get(5)?;
     Ok(Device {
         id: row.get(0)?,
         name: row.get(1)?,
+        // An unknown kind is treated as a device, which has the fewest permissions.
+        kind: if kind == DeviceKind::Hub.as_str() {
+            DeviceKind::Hub
+        } else {
+            DeviceKind::Device
+        },
         node_id: row.get(2)?,
         // An unknown method still locks the device.
         unlock: UnlockMethod::parse(&unlock).unwrap_or(UnlockMethod::Passkey),
@@ -118,7 +147,8 @@ impl Pairing {
                 credential_hash BLOB UNIQUE NOT NULL,
                 node_id TEXT,
                 unlock TEXT NOT NULL DEFAULT 'none',
-                background_lock INTEGER NOT NULL DEFAULT 120
+                background_lock INTEGER NOT NULL DEFAULT 120,
+                kind TEXT NOT NULL DEFAULT 'device'
             ) STRICT;",
         )?;
         // Columns added after devices may already have been paired.
@@ -129,6 +159,7 @@ impl Pairing {
                 "background_lock",
                 "background_lock INTEGER NOT NULL DEFAULT 120",
             ),
+            ("kind", "kind TEXT NOT NULL DEFAULT 'device'"),
         ] {
             let exists = db
                 .prepare("SELECT 1 FROM pragma_table_info('paired_devices') WHERE name = ?1")?
@@ -142,10 +173,16 @@ impl Pairing {
         Ok(Self { db, pending: None })
     }
 
-    pub(crate) fn begin(&mut self, now: Instant) -> Result<String, Box<dyn Error>> {
+    /// Issues a PIN that pairs one device of a kind.
+    pub(crate) fn begin(
+        &mut self,
+        now: Instant,
+        kind: DeviceKind,
+    ) -> Result<String, Box<dyn Error>> {
         let pin = random_pin()?;
         self.pending = Some(PendingPairing {
             pin: pin.clone(),
+            kind,
             expires: now + PIN_LIFETIME,
             failures: 0,
         });
@@ -156,6 +193,7 @@ impl Pairing {
         &mut self,
         pin: &str,
         name: &str,
+        kind: DeviceKind,
         now: Instant,
     ) -> Result<(Device, String), Box<dyn Error>> {
         let pending = self.pending.as_mut().ok_or(PairingRejected("not_active"))?;
@@ -163,8 +201,10 @@ impl Pairing {
             self.pending = None;
             return Err(PairingRejected("expired").into());
         }
+        // A PIN for the other kind counts as incorrect, so that a phone cannot pair as a hub.
         let valid = pin.len() == pending.pin.len()
-            && bool::from(pin.as_bytes().ct_eq(pending.pin.as_bytes()));
+            && bool::from(pin.as_bytes().ct_eq(pending.pin.as_bytes()))
+            && kind == pending.kind;
         if !valid {
             pending.failures += 1;
             if pending.failures >= MAX_ATTEMPTS {
@@ -180,6 +220,7 @@ impl Pairing {
         let device = Device {
             id: random_hex(16)?,
             name: name.to_owned(),
+            kind,
             node_id: None,
             unlock: UnlockMethod::None,
             background_lock_seconds: DEFAULT_BACKGROUND_LOCK,
@@ -187,8 +228,8 @@ impl Pairing {
         let token = random_hex(32)?;
         let hash = digest(&SHA256, token.as_bytes());
         self.db.execute(
-            "INSERT INTO paired_devices (id, name, credential_hash) VALUES (?1, ?2, ?3)",
-            params![device.id, device.name, hash.as_ref()],
+            "INSERT INTO paired_devices (id, name, credential_hash, kind) VALUES (?1, ?2, ?3, ?4)",
+            params![device.id, device.name, hash.as_ref(), kind.as_str()],
         )?;
         self.pending = None;
         Ok((device, token))
@@ -268,11 +309,11 @@ impl Pairing {
     fn handle(&mut self, command: Command) -> Result<serde_json::Value, Box<dyn Error>> {
         match command {
             Command::Begin {} => Ok(serde_json::json!({
-                "pin": self.begin(Instant::now())?,
+                "pin": self.begin(Instant::now(), DeviceKind::Device)?,
                 "expires_in_seconds": PIN_LIFETIME.as_secs(),
             })),
             Command::Pair { pin, name } => {
-                let (device, token) = self.pair(&pin, &name, Instant::now())?;
+                let (device, token) = self.pair(&pin, &name, DeviceKind::Device, Instant::now())?;
                 Ok(serde_json::json!({ "device": device, "token": token }))
             }
             Command::Authenticate { token } => {
@@ -331,18 +372,34 @@ mod tests {
     fn pairing_pin_expires_and_is_invalidated_after_failed_attempts() {
         let mut pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
         let now = Instant::now();
-        let pin = pairing.begin(now).unwrap();
+        let pin = pairing.begin(now, DeviceKind::Device).unwrap();
         assert_eq!(pin.len(), 6);
         assert!(pin.bytes().all(|byte| byte.is_ascii_digit()));
-        assert!(pairing.pair(&pin, "phone", now + PIN_LIFETIME).is_err());
-        let pin = pairing.begin(now).unwrap();
+        assert!(
+            pairing
+                .pair(&pin, "phone", DeviceKind::Device, now + PIN_LIFETIME)
+                .is_err()
+        );
+        let pin = pairing.begin(now, DeviceKind::Device).unwrap();
         for _ in 0..MAX_ATTEMPTS {
-            assert!(pairing.pair("incorrect", "phone", now).is_err());
+            assert!(
+                pairing
+                    .pair("incorrect", "phone", DeviceKind::Device, now)
+                    .is_err()
+            );
         }
-        assert!(pairing.pair(&pin, "phone", now).is_err());
-        let pin = pairing.begin(now).unwrap();
-        assert!(pairing.pair(&pin, "phone", now).is_ok());
-        assert!(pairing.pair(&pin, "phone", now).is_err());
+        assert!(
+            pairing
+                .pair(&pin, "phone", DeviceKind::Device, now)
+                .is_err()
+        );
+        let pin = pairing.begin(now, DeviceKind::Device).unwrap();
+        assert!(pairing.pair(&pin, "phone", DeviceKind::Device, now).is_ok());
+        assert!(
+            pairing
+                .pair(&pin, "phone", DeviceKind::Device, now)
+                .is_err()
+        );
     }
 
     #[test]
@@ -363,6 +420,32 @@ mod tests {
         assert_eq!(devices[0].node_id, None);
         assert_eq!(devices[0].unlock, UnlockMethod::None);
         assert_eq!(devices[0].background_lock_seconds, DEFAULT_BACKGROUND_LOCK);
+        assert_eq!(devices[0].kind, DeviceKind::Device);
+    }
+
+    #[test]
+    fn a_pin_pairs_only_the_kind_it_was_issued_for() {
+        let now = Instant::now();
+        let mut pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
+        let pin = pairing.begin(now, DeviceKind::Hub).unwrap();
+        assert!(
+            pairing
+                .pair(&pin, "Phone", DeviceKind::Device, now)
+                .is_err()
+        );
+        let (hub, token) = pairing.pair(&pin, "PC", DeviceKind::Hub, now).unwrap();
+        assert_eq!(hub.kind, DeviceKind::Hub);
+        assert_eq!(
+            pairing.authenticate(&token).unwrap().unwrap().kind,
+            DeviceKind::Hub
+        );
+
+        let pin = pairing.begin(now, DeviceKind::Device).unwrap();
+        assert!(pairing.pair(&pin, "PC", DeviceKind::Hub, now).is_err());
+        let (device, _) = pairing
+            .pair(&pin, "Phone", DeviceKind::Device, now)
+            .unwrap();
+        assert_eq!(device.kind, DeviceKind::Device);
     }
 
     #[test]
@@ -371,11 +454,21 @@ mod tests {
         let path = directory.path().join("devices.sqlite3");
         let now = Instant::now();
         let mut pairing = Pairing::new(Connection::open(&path).unwrap()).unwrap();
-        let pin = pairing.begin(now).unwrap();
-        assert!(pairing.pair(&pin, " ", now).is_err());
-        assert!(pairing.pair(&pin, "phone\nother", now).is_err());
-        assert!(pairing.pair(&pin, &"x".repeat(129), now).is_err());
-        let (device, token) = pairing.pair(&pin, " Phone ", now).unwrap();
+        let pin = pairing.begin(now, DeviceKind::Device).unwrap();
+        assert!(pairing.pair(&pin, " ", DeviceKind::Device, now).is_err());
+        assert!(
+            pairing
+                .pair(&pin, "phone\nother", DeviceKind::Device, now)
+                .is_err()
+        );
+        assert!(
+            pairing
+                .pair(&pin, &"x".repeat(129), DeviceKind::Device, now)
+                .is_err()
+        );
+        let (device, token) = pairing
+            .pair(&pin, " Phone ", DeviceKind::Device, now)
+            .unwrap();
         assert_eq!(device.name, "Phone");
         assert!(pairing.authenticate("not-a-token").unwrap().is_none());
         let stored: Vec<u8> = pairing

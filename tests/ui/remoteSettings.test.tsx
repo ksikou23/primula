@@ -347,7 +347,10 @@ it("uses the active session address and port for the Serve command", async () =>
 
 it("starts the service without a game, manages pairing, and disables it", async () => {
   let session: { gameId: null; origin: string; port: number } | null = null;
-  let devices = [{ id: "0123456789abcdef0123456789abcdef", name: "Phone" }];
+  let devices = [
+    { id: "0123456789abcdef0123456789abcdef", name: "Phone", kind: "device", unlock: "none" },
+    { id: "fedcba9876543210fedcba9876543210", name: "PC", kind: "hub", unlock: "none" },
+  ];
   mocks.invoke.mockImplementation(async (command: string, args?: Record<string, string>) => {
     if (command === "get_remote_status") return session;
     if (command === "list_remote_devices") return devices;
@@ -357,9 +360,10 @@ it("starts the service without a game, manages pairing, and disables it", async 
       session = { gameId: null, origin: args!.origin, port: 4321 };
       return 4321;
     }
-    if (command === "begin_remote_pairing") return { pin: "123456", expires_in_seconds: 300 };
+    if (command === "begin_remote_pairing")
+      return { pin: args!.kind === "hub" ? "654321" : "123456", expires_in_seconds: 300 };
     if (command === "revoke_remote_device") {
-      devices = [];
+      devices = devices.filter((device) => device.id !== args!.id);
       return;
     }
     if (command === "stop_remote") {
@@ -393,8 +397,22 @@ it("starts the service without a game, manages pairing, and disables it", async 
     expect(container.textContent).toContain("Phone");
     expect(container.textContent).toContain("remoteAdmin.lastSeenUnknown");
     expect(container.textContent).toContain("remoteAdmin.pairingDescription");
+    // A hub has no lock of its own, so it has no passkey setting.
+    expect(container.textContent).toContain("remoteAdmin.hubDevice");
+    expect(container.textContent.match(/remoteAdmin\.requirePasskey/g)).toHaveLength(1);
+    await act(async () => button("remoteAdmin.createHubPin").click());
+    expect(mocks.invoke).toHaveBeenCalledWith("begin_remote_pairing", { kind: "hub" });
+    expect(container.textContent).toContain("remoteAdmin.hubPin: 654321");
     await act(async () => button("remoteAdmin.createPin").click());
-    expect(container.textContent).toContain("123456");
+    expect(mocks.invoke).toHaveBeenCalledWith("begin_remote_pairing", { kind: "device" });
+    expect(container.textContent).toContain("remoteAdmin.pin: 123456");
+    await act(async () =>
+      Array.from(container.querySelectorAll("button"))
+        .filter((item) => item.textContent === "remoteAdmin.revoke")[1]
+        .click(),
+    );
+    expect(mocks.invoke).toHaveBeenCalledWith("revoke_remote_device", { id: "fedcba9876543210fedcba9876543210" });
+    expect(container.textContent).not.toContain("remoteAdmin.hubDevice");
     await act(async () => button("remoteAdmin.revoke").click());
     expect(mocks.invoke).toHaveBeenCalledWith("revoke_remote_device", { id: "0123456789abcdef0123456789abcdef" });
     expect(container.textContent).not.toContain("Phone");
