@@ -16,6 +16,8 @@ mod remote_server;
 mod signalling;
 mod signalling_proxy;
 mod tailscale;
+mod unlock;
+mod webauthn;
 mod webrtc;
 #[cfg(windows)]
 mod window_placement;

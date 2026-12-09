@@ -271,6 +271,8 @@ type Props = {
   onStreamChanged: (available: boolean) => void;
   onStreamReady: () => void;
   onUnauthorized: () => void;
+  /** Called when the device must unlock with a passkey first. */
+  onLocked: () => void;
   /** The quality of a stream this browser starts. */
   streamQuality: StreamQuality;
   ref?: Ref<RemoteGamesHandle>;
@@ -290,6 +292,7 @@ export function RemoteGames({
   onStreamChanged,
   onStreamReady,
   onUnauthorized,
+  onLocked,
   streamQuality,
   ref,
 }: Props) {
@@ -359,8 +362,10 @@ export function RemoteGames({
     async (path: string, body: object, signal?: AbortSignal): Promise<unknown> => {
       const response = await post(path, body, signal);
       if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-      if (response.status === 401) {
-        onUnauthorized();
+      // Either way the app leaves for another screen, so callers treat both alike.
+      if (response.status === 401 || response.status === 423) {
+        if (response.status === 401) onUnauthorized();
+        else onLocked();
         throw new Error("unauthorized");
       }
       if (response.status === 504) throw new Error("timeout");
@@ -375,7 +380,7 @@ export function RemoteGames({
       }
       return response.json();
     },
-    [onUnauthorized],
+    [onLocked, onUnauthorized],
   );
 
   const refresh = useCallback(async () => {

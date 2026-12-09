@@ -351,6 +351,7 @@ it("starts the service without a game, manages pairing, and disables it", async 
   mocks.invoke.mockImplementation(async (command: string, args?: Record<string, string>) => {
     if (command === "get_remote_status") return session;
     if (command === "list_remote_devices") return devices;
+    if (command === "list_remote_passkeys") return [];
     if (command === "get_remote_last_connected") return {};
     if (command === "start_remote") {
       session = { gameId: null, origin: args!.origin, port: 4321 };
@@ -625,6 +626,7 @@ it("shows stream changes as information without stream controls", async () => {
     if (command === "get_remote_status")
       return { gameId, origin: "https://device.tailnet.ts.net", port: 4321, streamError: null };
     if (command === "list_remote_devices") return [{ id: "0123456789abcdef0123456789abcdef", name: "Phone" }];
+    if (command === "list_remote_passkeys") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
   vi.useFakeTimers();
@@ -715,6 +717,7 @@ it("shows when each device last connected and saves the connection notification 
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "get_remote_status") return { gameId: null, origin: "https://device.tailnet.ts.net", port: 4321 };
     if (command === "list_remote_devices") return [{ id: "0123456789abcdef0123456789abcdef", name: "Phone" }];
+    if (command === "list_remote_passkeys") return [];
     if (command === "get_remote_last_connected") return { "0123456789abcdef0123456789abcdef": lastSeenAt };
     if (command === "set_remote_connection_notifications") return;
     throw new Error(`Unexpected command: ${command}`);

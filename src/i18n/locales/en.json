@@ -275,7 +275,21 @@
       "game_window_changed": "The game window changed, so the close request was not sent.",
       "game_terminate_timeout": "Force exit was requested, but the game did not exit in time. Check the PC.",
       "game_terminate_denied": "Some or all game processes could not be force exited. The game may be running as administrator, so exit it on the PC."
-    }
+    },
+    "lock": "Lock",
+    "lockTitle": "Locked",
+    "lockDescription": "Confirm with your passkey to keep using the remote.",
+    "noPasskeys": "No passkey is registered. Click \"Accept a passkey registration\" in Primula on the PC, then tap \"Register passkey\" here.",
+    "unlock": "Unlock",
+    "registerPasskey": "Register passkey",
+    "registerPasskeyTitle": "Passkey registration",
+    "registerPasskeyDescription": "The PC accepts a passkey registration. Register the passkey to use on this device.",
+    "passkeyCancelled": "The check was canceled. Please try again.",
+    "passkeyAlreadyRegistered": "A passkey on this device is already registered. Tap \"Unlock\".",
+    "unlockUnavailable": "Unlocking could not be prepared. Reload the page.",
+    "unlockRejected": "The passkey could not be confirmed. Check that it is a registered passkey.",
+    "unlockError": "The remote could not be unlocked. Please try again.",
+    "registerPasskeyError": "The passkey could not be registered. Check that the PC accepts a registration."
   },
   "remoteAdmin": {
     "title": "Remote",
@@ -332,6 +346,16 @@
     "lastSeen": "Last connected: {{time}}",
     "lastSeenUnknown": "Last connected: no record",
     "revoke": "Remove",
+    "requirePasskey": "Confirm with a passkey when opened",
+    "passkeys": "Passkeys",
+    "passkeysDescription": "Devices with \"Confirm with a passkey when opened\" turned on ask for Face ID or a similar check each time the remote is opened. Any registered passkey works on every device. A passkey synced through iCloud Keychain or a similar service also works on the devices it syncs to.",
+    "acceptPasskey": "Accept a passkey registration",
+    "passkeyRegistrationOpen": "Tap \"Register passkey\" in the remote on the device ({{seconds}} seconds left).",
+    "noPasskeys": "No passkeys are registered.",
+    "passkeyName": "Registered from {{name}}",
+    "passkeyDates": "Registered {{created}} · Last used {{used}}",
+    "passkeyNeverUsed": "never",
+    "deletePasskey": "Delete",
     "auditLog": {
       "title": "Connection history",
       "description": "A record of device registration, connections, and the main actions that change the PC. Regular entries are deleted after 90 days and warnings after a year.",
@@ -359,6 +383,13 @@
         "outside_tailnet": "Rejected a connection from outside the tailnet",
         "node_mismatch": "Rejected a connection from a device other than the registered one",
         "node_lookup_failed": "Rejected a connection whose Tailscale device could not be identified",
+        "unlock_changed": "Changed the passkey check",
+        "passkey_registration_opened": "Accepted a passkey registration",
+        "passkey_registered": "Registered a passkey",
+        "passkey_registration_failed": "Passkey registration failed",
+        "passkey_deleted": "Deleted a passkey",
+        "unlocked": "Confirmed with a passkey",
+        "unlock_failed": "Passkey check failed",
         "stream_connected": "Connected to the stream",
         "stream_ended": "Stream ended",
         "operation": "Action"
@@ -381,6 +412,18 @@
         "too_many_attempts": "Too many incorrect PINs",
         "incorrect_pin": "Incorrect PIN",
         "invalid_name": "Invalid device name"
+      },
+      "passkeyFailures": {
+        "challenge_expired": "Check expired",
+        "unknown_passkey": "Passkey not registered",
+        "invalid_signature": "Invalid signature",
+        "user_not_verified": "User not verified",
+        "already_registered": "Passkey already registered",
+        "unsupported_algorithm": "Unsupported passkey type"
+      },
+      "unlockMethods": {
+        "none": "No check",
+        "passkey": "Passkey check"
       },
       "streamEndReasons": {
         "window_closed": "The game window closed",

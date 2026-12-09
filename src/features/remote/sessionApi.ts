@@ -56,15 +56,43 @@ export function endNoticeKey(reason: StreamEndReason | null): string | null {
   }
 }
 
-export async function sessionStatus(response: Response): Promise<{
+export type SessionStatus = {
+  /** Whether the device must unlock with a passkey before using the remote. */
+  locked: boolean;
+  /** Whether the device asks for a passkey, so that it can be locked. */
+  lockable: boolean;
+  /** Whether the PC accepts a passkey registration now. */
+  passkeyRegistration: boolean;
   available: boolean;
   endReason: StreamEndReason | null;
   switchedStreamIds: string[];
-}> {
+};
+
+export async function sessionStatus(response: Response): Promise<SessionStatus> {
   const result: unknown = await response.json();
   if (
     !result ||
     typeof result !== "object" ||
+    !("locked" in result) ||
+    typeof result.locked !== "boolean" ||
+    !("passkeyRegistration" in result) ||
+    typeof result.passkeyRegistration !== "boolean" ||
+    !("device" in result) ||
+    !result.device ||
+    typeof result.device !== "object" ||
+    !("unlock" in result.device) ||
+    (result.device.unlock !== "none" && result.device.unlock !== "passkey")
+  ) {
+    throw new Error("Invalid remote session response");
+  }
+  const lock = {
+    locked: result.locked,
+    lockable: result.device.unlock === "passkey",
+    passkeyRegistration: result.passkeyRegistration,
+  };
+  // A locked session tells nothing about the stream.
+  if (result.locked) return { ...lock, available: false, endReason: null, switchedStreamIds: [] };
+  if (
     !("streamAvailable" in result) ||
     typeof result.streamAvailable !== "boolean" ||
     !("streamEndReason" in result) ||
@@ -81,6 +109,7 @@ export async function sessionStatus(response: Response): Promise<{
     throw new Error("Invalid remote session response");
   }
   return {
+    ...lock,
     available: result.streamAvailable,
     endReason: result.streamEndReason,
     switchedStreamIds: result.switchedStreamIds,

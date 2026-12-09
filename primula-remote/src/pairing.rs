@@ -1,3 +1,4 @@
+use crate::unlock::UnlockMethod;
 use ring::digest::{SHA256, digest};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,19 @@ pub(crate) struct Device {
     /// connected through Tailscale Serve.
     #[serde(skip)]
     pub(crate) node_id: Option<String>,
+    pub(crate) unlock: UnlockMethod,
+}
+
+/// Reads a device from a row of `id, name, node_id, unlock`.
+fn device_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Device> {
+    let unlock: String = row.get(3)?;
+    Ok(Device {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        node_id: row.get(2)?,
+        // An unknown method still locks the device.
+        unlock: UnlockMethod::parse(&unlock).unwrap_or(UnlockMethod::Passkey),
+    })
 }
 
 /// Why pairing was refused, as a code recorded in the audit log.
@@ -91,15 +105,23 @@ impl Pairing {
                 id TEXT PRIMARY KEY NOT NULL,
                 name TEXT NOT NULL,
                 credential_hash BLOB UNIQUE NOT NULL,
-                node_id TEXT
+                node_id TEXT,
+                unlock TEXT NOT NULL DEFAULT 'none'
             ) STRICT;",
         )?;
-        // Devices paired before credentials were bound to nodes.
-        let has_node = db
-            .prepare("SELECT 1 FROM pragma_table_info('paired_devices') WHERE name = 'node_id'")?
-            .exists([])?;
-        if !has_node {
-            db.execute_batch("ALTER TABLE paired_devices ADD COLUMN node_id TEXT")?;
+        // Columns added after devices may already have been paired.
+        for (column, definition) in [
+            ("node_id", "node_id TEXT"),
+            ("unlock", "unlock TEXT NOT NULL DEFAULT 'none'"),
+        ] {
+            let exists = db
+                .prepare("SELECT 1 FROM pragma_table_info('paired_devices') WHERE name = ?1")?
+                .exists([column])?;
+            if !exists {
+                db.execute_batch(&format!(
+                    "ALTER TABLE paired_devices ADD COLUMN {definition}"
+                ))?;
+            }
         }
         Ok(Self { db, pending: None })
     }
@@ -143,6 +165,7 @@ impl Pairing {
             id: random_hex(16)?,
             name: name.to_owned(),
             node_id: None,
+            unlock: UnlockMethod::None,
         };
         let token = random_hex(32)?;
         let hash = digest(&SHA256, token.as_bytes());
@@ -162,15 +185,9 @@ impl Pairing {
         Ok(self
             .db
             .query_row(
-                "SELECT id, name, node_id FROM paired_devices WHERE credential_hash = ?1",
+                "SELECT id, name, node_id, unlock FROM paired_devices WHERE credential_hash = ?1",
                 [hash.as_ref()],
-                |row| {
-                    Ok(Device {
-                        id: row.get(0)?,
-                        name: row.get(1)?,
-                        node_id: row.get(2)?,
-                    })
-                },
+                device_row,
             )
             .optional()?)
     }
@@ -178,15 +195,9 @@ impl Pairing {
     pub(crate) fn list(&self) -> Result<Vec<Device>, Box<dyn Error>> {
         let mut query = self
             .db
-            .prepare("SELECT id, name, node_id FROM paired_devices ORDER BY name, id")?;
+            .prepare("SELECT id, name, node_id, unlock FROM paired_devices ORDER BY name, id")?;
         let devices = query
-            .query_map([], |row| {
-                Ok(Device {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    node_id: row.get(2)?,
-                })
-            })?
+            .query_map([], device_row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(devices)
     }
@@ -196,6 +207,18 @@ impl Pairing {
         Ok(self.db.execute(
             "UPDATE paired_devices SET node_id = ?2 WHERE id = ?1 AND node_id IS NULL",
             [id, node_id],
+        )? == 1)
+    }
+
+    /// Sets what a device needs before it may use the remote. Returns whether the device exists.
+    pub(crate) fn set_unlock(
+        &mut self,
+        id: &str,
+        unlock: UnlockMethod,
+    ) -> Result<bool, Box<dyn Error>> {
+        Ok(self.db.execute(
+            "UPDATE paired_devices SET unlock = ?2 WHERE id = ?1",
+            [id, unlock.as_str()],
         )? == 1)
     }
 
@@ -290,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn devices_paired_before_node_binding_gain_an_unbound_node() {
+    fn devices_paired_before_node_binding_and_unlocking_gain_their_columns() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE paired_devices (
@@ -305,6 +328,7 @@ mod tests {
         let devices = pairing.list().unwrap();
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].node_id, None);
+        assert_eq!(devices[0].unlock, UnlockMethod::None);
     }
 
     #[test]
@@ -345,6 +369,20 @@ mod tests {
                 .node_id
                 .as_deref(),
             Some("node-a")
+        );
+        assert!(
+            pairing
+                .set_unlock(&device.id, UnlockMethod::Passkey)
+                .unwrap()
+        );
+        assert_eq!(
+            pairing.authenticate(&token).unwrap().unwrap().unlock,
+            UnlockMethod::Passkey
+        );
+        assert!(
+            !pairing
+                .set_unlock("unknown", UnlockMethod::Passkey)
+                .unwrap()
         );
         assert!(pairing.revoke(&device.id).unwrap());
         assert!(!pairing.revoke(&device.id).unwrap());

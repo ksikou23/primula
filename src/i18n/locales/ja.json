@@ -275,7 +275,21 @@
       "game_window_changed": "ゲームのウィンドウが変わったため、終了を要求できませんでした。",
       "game_terminate_timeout": "強制終了を要求しましたが、終了を確認できませんでした。PC側の状態を確認してください。",
       "game_terminate_denied": "ゲームの一部または全部を強制終了できませんでした。管理者権限で動作している可能性があるため、PC側で終了してください。"
-    }
+    },
+    "lock": "ロック",
+    "lockTitle": "ロック中",
+    "lockDescription": "使い続けるには、パスキーで確認してください。",
+    "noPasskeys": "パスキーが登録されていません。PCのPrimulaで「パスキーの登録を受け付ける」を押してから、この画面で「パスキーを登録」を押してください。",
+    "unlock": "ロックを解除",
+    "registerPasskey": "パスキーを登録",
+    "registerPasskeyTitle": "パスキーの登録",
+    "registerPasskeyDescription": "PCでパスキーの登録を受け付けています。この端末で使うパスキーを登録してください。",
+    "passkeyCancelled": "確認がキャンセルされました。もう一度お試しください。",
+    "passkeyAlreadyRegistered": "この端末のパスキーはすでに登録されています。「ロックを解除」を押してください。",
+    "unlockUnavailable": "ロックの解除を準備できませんでした。ページを再読み込みしてください。",
+    "unlockRejected": "パスキーを確認できませんでした。登録されているパスキーか確かめてください。",
+    "unlockError": "ロックを解除できませんでした。もう一度お試しください。",
+    "registerPasskeyError": "パスキーを登録できませんでした。PCで登録を受け付けているか確かめてください。"
   },
   "remoteAdmin": {
     "title": "リモート",
@@ -332,6 +346,16 @@
     "lastSeen": "最終接続：{{time}}",
     "lastSeenUnknown": "最終接続：記録なし",
     "revoke": "登録解除",
+    "requirePasskey": "開くときにパスキーで確認",
+    "passkeys": "パスキー",
+    "passkeysDescription": "「開くときにパスキーで確認」をオンにした端末は、リモートを開くたびに、Face IDなどでの確認が必要になります。登録したパスキーは、どの端末の確認にも使えます。iCloudキーチェーンなどで同期されたパスキーは、同期先の端末でも使えます。",
+    "acceptPasskey": "パスキーの登録を受け付ける",
+    "passkeyRegistrationOpen": "端末のリモート画面で「パスキーを登録」を押してください（残り{{seconds}}秒）",
+    "noPasskeys": "登録されたパスキーはありません。",
+    "passkeyName": "{{name}}で登録",
+    "passkeyDates": "登録: {{created}}・最終使用: {{used}}",
+    "passkeyNeverUsed": "未使用",
+    "deletePasskey": "削除",
     "auditLog": {
       "title": "接続履歴",
       "description": "端末の登録・接続と、PCの状態を変える主な操作の記録です。通常の記録は90日、警告は1年たつと削除されます。",
@@ -359,6 +383,13 @@
         "outside_tailnet": "Tailscaleネットワーク外からの接続を拒否",
         "node_mismatch": "登録した端末以外からの接続を拒否",
         "node_lookup_failed": "接続元のTailscale端末を確認できず拒否",
+        "unlock_changed": "パスキーでの確認の設定を変更",
+        "passkey_registration_opened": "パスキーの登録を受付",
+        "passkey_registered": "パスキーを登録",
+        "passkey_registration_failed": "パスキーの登録に失敗",
+        "passkey_deleted": "パスキーを削除",
+        "unlocked": "パスキーで確認",
+        "unlock_failed": "パスキーでの確認に失敗",
         "stream_connected": "配信に接続",
         "stream_ended": "配信が終了",
         "operation": "操作"
@@ -381,6 +412,18 @@
         "too_many_attempts": "PINの誤りが多すぎます",
         "incorrect_pin": "PINの誤り",
         "invalid_name": "端末名が不正"
+      },
+      "passkeyFailures": {
+        "challenge_expired": "確認の有効期限切れ",
+        "unknown_passkey": "登録されていないパスキー",
+        "invalid_signature": "署名が正しくない",
+        "user_not_verified": "本人確認なし",
+        "already_registered": "登録済みのパスキー",
+        "unsupported_algorithm": "対応していない方式のパスキー"
+      },
+      "unlockMethods": {
+        "none": "確認しない",
+        "passkey": "パスキーで確認"
       },
       "streamEndReasons": {
         "window_closed": "ゲーム画面が閉じた",

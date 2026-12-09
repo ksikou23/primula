@@ -48,6 +48,37 @@ pub struct PairingPin {
 pub struct Device {
     pub id: String,
     pub name: String,
+    pub unlock: UnlockMethod,
+}
+
+/// What a device needs before it may use the remote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnlockMethod {
+    None,
+    Passkey,
+}
+
+/// A passkey registered for unlocking devices, with its times in Unix seconds.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Passkey {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasskeyList {
+    passkeys: Vec<Passkey>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasskeyRegistration {
+    pub expires_in_seconds: u64,
 }
 
 #[derive(Deserialize)]
@@ -1853,10 +1884,60 @@ pub(crate) async fn list_remote_devices(app: tauri::AppHandle) -> Result<Vec<Dev
 }
 
 #[tauri::command]
+pub(crate) async fn set_remote_device_unlock(
+    app: tauri::AppHandle,
+    id: String,
+    method: UnlockMethod,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<RemoteSupervisor>()
+            .set_device_unlock(&id, method)
+    })
+    .await
+    .map_err(|error| format!("Remote device unlock task failed: {error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn accept_remote_passkey(
+    app: tauri::AppHandle,
+) -> Result<PasskeyRegistration, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<RemoteSupervisor>().accept_passkey())
+        .await
+        .map_err(|error| format!("Remote passkey task failed: {error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn list_remote_passkeys(app: tauri::AppHandle) -> Result<Vec<Passkey>, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<RemoteSupervisor>().list_passkeys())
+        .await
+        .map_err(|error| format!("Remote passkey list task failed: {error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn delete_remote_passkey(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<RemoteSupervisor>().delete_passkey(&id)
+    })
+    .await
+    .map_err(|error| format!("Remote passkey deletion task failed: {error}"))?
+}
+
+#[tauri::command]
 pub(crate) async fn revoke_remote_device(app: tauri::AppHandle, id: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || app.state::<RemoteSupervisor>().revoke_device(&id))
         .await
         .map_err(|error| format!("Remote device revocation task failed: {error}"))?
+}
+
+fn validate_device_id(id: &str) -> Result<(), String> {
+    if id.len() != 32
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err("Invalid device ID".to_owned());
+    }
+    Ok(())
 }
 
 impl RemoteSupervisor {
@@ -1874,14 +1955,39 @@ impl RemoteSupervisor {
     }
 
     pub fn revoke_device(&self, id: &str) -> Result<(), String> {
-        if id.len() != 32
+        validate_device_id(id)?;
+        let _: Empty = self.request(serde_json::json!({ "action": "revoke", "id": id }))?;
+        Ok(())
+    }
+
+    pub fn set_device_unlock(&self, id: &str, method: UnlockMethod) -> Result<(), String> {
+        validate_device_id(id)?;
+        let _: Empty = self.request(serde_json::json!({
+            "action": "set_unlock", "id": id, "method": method,
+        }))?;
+        Ok(())
+    }
+
+    pub fn accept_passkey(&self) -> Result<PasskeyRegistration, String> {
+        self.request(serde_json::json!({ "action": "accept_passkey" }))
+    }
+
+    pub fn list_passkeys(&self) -> Result<Vec<Passkey>, String> {
+        let response: PasskeyList =
+            self.request(serde_json::json!({ "action": "list_passkeys" }))?;
+        Ok(response.passkeys)
+    }
+
+    pub fn delete_passkey(&self, id: &str) -> Result<(), String> {
+        if id.is_empty()
+            || id.len() > 1400
             || !id
                 .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
         {
-            return Err("Invalid device ID".to_owned());
+            return Err("Invalid passkey ID".to_owned());
         }
-        let _: Empty = self.request(serde_json::json!({ "action": "revoke", "id": id }))?;
+        let _: Empty = self.request(serde_json::json!({ "action": "delete_passkey", "id": id }))?;
         Ok(())
     }
 

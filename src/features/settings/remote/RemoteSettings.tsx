@@ -16,7 +16,9 @@ type Session = {
   streamError: string | null;
   focusFailed: boolean;
 };
-type Device = { id: string; name: string };
+type Device = { id: string; name: string; unlock: "none" | "passkey" };
+// Times are Unix seconds.
+type Passkey = { id: string; name: string; created_at: number; last_used_at: number | null };
 type Pin = { pin: string; expires_in_seconds: number };
 type RemoteSettingsValue = { enabled: boolean; origin: string; notifyConnections: boolean };
 
@@ -70,6 +72,9 @@ export function RemoteSettings() {
   // Unix time in seconds, by device ID.
   const [lastConnected, setLastConnected] = useState<Record<string, number>>({});
   const [pin, setPin] = useState<{ value: string; expiresAt: number } | null>(null);
+  const [passkeys, setPasskeys] = useState<Passkey[] | null>(null);
+  // The registration window, which closes once a passkey is added to the count it opened with.
+  const [passkeyRegistration, setPasskeyRegistration] = useState<{ endsAt: number; count: number } | null>(null);
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -120,12 +125,16 @@ export function RemoteSettings() {
         setLoaded(true);
         if (!current) {
           setDevices(null);
+          setPasskeys(null);
           setPin(null);
+          setPasskeyRegistration(null);
           return;
         }
         try {
           const currentDevices = await invoke<Device[]>("list_remote_devices");
           if (mounted.current) setDevices(currentDevices);
+          const currentPasskeys = await invoke<Passkey[]>("list_remote_passkeys");
+          if (mounted.current) setPasskeys(currentPasskeys);
           try {
             const connected = await invoke<Record<string, number>>("get_remote_last_connected");
             if (mounted.current) setLastConnected(connected);
@@ -191,6 +200,10 @@ export function RemoteSettings() {
   }
 
   const seconds = pin ? Math.max(0, Math.ceil((pin.expiresAt - now) / 1000)) : 0;
+  const passkeySeconds =
+    passkeyRegistration && passkeys?.length === passkeyRegistration.count
+      ? Math.max(0, Math.ceil((passkeyRegistration.endsAt - now) / 1000))
+      : 0;
   const validPort = /^[0-9]+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
   const parsedPort = Number(port);
   const portChanged = savedPort !== undefined && validPort && parsedPort !== savedPort;
@@ -520,13 +533,31 @@ export function RemoteSettings() {
             {devices?.length === 0 && <p className="text-sm text-muted-foreground">{t("remoteAdmin.noDevices")}</p>}
             {devices?.map((device) => (
               <div key={device.id} className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
+                <div className="min-w-0 space-y-1">
                   <p className="break-all text-sm">{device.name}</p>
                   <p className="text-xs text-muted-foreground">
                     {lastConnected[device.id] === undefined
                       ? t("remoteAdmin.lastSeenUnknown")
                       : t("remoteAdmin.lastSeen", { time: lastSeenFormat.format(lastConnected[device.id] * 1000) })}
                   </p>
+                  <label className="flex items-center gap-2 text-xs">
+                    <Switch.Root
+                      checked={device.unlock === "passkey"}
+                      disabled={busy}
+                      onCheckedChange={(enabled) =>
+                        void run(async () => {
+                          await invoke("set_remote_device_unlock", {
+                            id: device.id,
+                            method: enabled ? "passkey" : "none",
+                          });
+                        })
+                      }
+                      className="inline-flex h-4 w-7 shrink-0 items-center rounded-full bg-input p-0.5 outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-primary disabled:opacity-50"
+                    >
+                      <Switch.Thumb className="size-3 rounded-full bg-white shadow-sm transition-transform data-checked:translate-x-3" />
+                    </Switch.Root>
+                    {t("remoteAdmin.requirePasskey")}
+                  </label>
                 </div>
                 <Button
                   type="button"
@@ -540,6 +571,63 @@ export function RemoteSettings() {
                   }
                 >
                   {t("remoteAdmin.revoke")}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      {session && loaded && (
+        <section className="space-y-2 border-t pt-4">
+          <h3 className="text-sm font-semibold">{t("remoteAdmin.passkeys")}</h3>
+          <p className="text-sm text-muted-foreground">{t("remoteAdmin.passkeysDescription")}</p>
+          <Button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                const result = await invoke<{ expires_in_seconds: number }>("accept_remote_passkey");
+                const current = await invoke<Passkey[]>("list_remote_passkeys");
+                const time = Date.now();
+                setNow(time);
+                setPasskeys(current);
+                setPasskeyRegistration({ endsAt: time + result.expires_in_seconds * 1000, count: current.length });
+              })
+            }
+          >
+            {t("remoteAdmin.acceptPasskey")}
+          </Button>
+          {passkeySeconds > 0 && (
+            <p className="text-sm">{t("remoteAdmin.passkeyRegistrationOpen", { seconds: passkeySeconds })}</p>
+          )}
+          <div className="space-y-2">
+            {passkeys?.length === 0 && <p className="text-sm text-muted-foreground">{t("remoteAdmin.noPasskeys")}</p>}
+            {passkeys?.map((passkey) => (
+              <div key={passkey.id} className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="break-all text-sm">{t("remoteAdmin.passkeyName", { name: passkey.name })}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {t("remoteAdmin.passkeyDates", {
+                      created: lastSeenFormat.format(passkey.created_at * 1000),
+                      used:
+                        passkey.last_used_at === null
+                          ? t("remoteAdmin.passkeyNeverUsed")
+                          : lastSeenFormat.format(passkey.last_used_at * 1000),
+                    })}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      await invoke("delete_remote_passkey", { id: passkey.id });
+                    })
+                  }
+                >
+                  {t("remoteAdmin.deletePasskey")}
                 </Button>
               </div>
             ))}

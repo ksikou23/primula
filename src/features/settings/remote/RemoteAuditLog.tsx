@@ -28,6 +28,13 @@ const kinds = new Set([
   "outside_tailnet",
   "node_mismatch",
   "node_lookup_failed",
+  "unlock_changed",
+  "passkey_registration_opened",
+  "passkey_registered",
+  "passkey_registration_failed",
+  "passkey_deleted",
+  "unlocked",
+  "unlock_failed",
   "stream_connected",
   "stream_ended",
   "operation",
@@ -45,6 +52,15 @@ const actions = new Set([
   "take_control",
 ]);
 const pairFailures = new Set(["not_active", "expired", "too_many_attempts", "incorrect_pin", "invalid_name"]);
+const passkeyFailures = new Set([
+  "challenge_expired",
+  "unknown_passkey",
+  "invalid_signature",
+  "user_not_verified",
+  "already_registered",
+  "unsupported_algorithm",
+]);
+const unlockMethods = new Set(["none", "passkey"]);
 const streamEndReasons = new Set(["window_closed", "stopped", "failed", "switched"]);
 const sources = new Set(["pc", "local", "webrtc", "unknown"]);
 
@@ -139,8 +155,14 @@ export function RemoteAuditLog() {
     }
     const result = text(event.detail?.result);
     if (result && result !== "ok") items.push(t("remoteAdmin.auditLog.failed", { reason: result }));
+    const method = text(event.detail?.method);
+    if (method && event.kind === "unlock_changed") {
+      items.push(unlockMethods.has(method) ? t(`remoteAdmin.auditLog.unlockMethods.${method}`) : method);
+    }
     const reason = text(event.detail?.reason);
-    if (reason && event.kind === "stream_ended") {
+    if (reason && (event.kind === "unlock_failed" || event.kind === "passkey_registration_failed")) {
+      items.push(passkeyFailures.has(reason) ? t(`remoteAdmin.auditLog.passkeyFailures.${reason}`) : reason);
+    } else if (reason && event.kind === "stream_ended") {
       items.push(streamEndReasons.has(reason) ? t(`remoteAdmin.auditLog.streamEndReasons.${reason}`) : reason);
     } else if (reason) {
       items.push(pairFailures.has(reason) ? t(`remoteAdmin.auditLog.pairFailures.${reason}`) : reason);

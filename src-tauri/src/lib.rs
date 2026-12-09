@@ -409,6 +409,14 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             remote_process::revoke_remote_device,
             #[cfg(target_os = "windows")]
+            remote_process::set_remote_device_unlock,
+            #[cfg(target_os = "windows")]
+            remote_process::accept_remote_passkey,
+            #[cfg(target_os = "windows")]
+            remote_process::list_remote_passkeys,
+            #[cfg(target_os = "windows")]
+            remote_process::delete_remote_passkey,
+            #[cfg(target_os = "windows")]
             remote_notification::set_remote_notification_text,
             #[cfg(target_os = "windows")]
             remote_audit::list_remote_events,

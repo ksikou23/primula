@@ -26,6 +26,9 @@ class FakeMediaStream {
   }
 }
 
+/** The session fields of a device that does not ask for a passkey. */
+const unlocked = { locked: false, passkeyRegistration: false, device: { unlock: "none" } };
+
 function successResponse(
   streamAvailable = true,
   streamEndReason: "window_closed" | "stopped" | "failed" | null = null,
@@ -34,6 +37,7 @@ function successResponse(
     ok: true,
     status: 200,
     json: async () => ({
+      ...unlocked,
       streamAvailable,
       streamEndReason,
       switchedStreamIds: [],
@@ -869,7 +873,7 @@ it.each([
       vi.fn(async () => ({
         ok: true,
         status: 200,
-        json: async () => ({ ...session, games: [], more: false, streamGameId: null }),
+        json: async () => ({ ...unlocked, ...session, games: [], more: false, streamGameId: null }),
       })),
     );
     vi.stubGlobal("MediaStream", FakeMediaStream);
@@ -2707,6 +2711,7 @@ it.each(["notice", "status"])("reports a switched stream using %s", async (metho
         ok: true,
         status: 200,
         json: async () => ({
+          ...unlocked,
           streamAvailable: true,
           streamEndReason: null,
           switchedStreamIds: ["old", "newer"],

@@ -3,6 +3,8 @@ use crate::client_requests::{ClientAction, ClientRequests};
 use crate::pairing::{Device, PIN_LIFETIME, Pairing, PairingRejected};
 use crate::signalling_proxy::{self, Upstream, UpstreamRegistry};
 use crate::tailscale::{self, NodeLookup, TailscaleOrigin};
+use crate::unlock::{self, Passkeys, Purpose, UnlockMethod, Unlocks};
+use crate::webauthn::{self, RelyingParty};
 use crate::webrtc::StreamQuality;
 use axum::{
     Json, Router,
@@ -36,6 +38,10 @@ use tokio::{
 };
 
 const COOKIE_NAME: &str = "__Host-primula_device";
+/// Holds the token of an unlocked session, and ends with the browser session.
+const UNLOCK_COOKIE: &str = "__Host-primula_unlock";
+/// The user handle of every passkey, which belong to the PC's owner rather than to one device.
+const PASSKEY_USER_ID: &[u8] = b"primula-owner";
 const MAX_PARENT_COMMAND: u64 = 65_536;
 const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -80,11 +86,14 @@ impl StaticAssets {
 #[derive(Clone)]
 struct AppState {
     pairing: Arc<Mutex<Pairing>>,
+    passkeys: Arc<Mutex<Passkeys>>,
+    unlocks: Arc<Mutex<Unlocks>>,
     audit: Arc<AuditLog>,
     recent: Arc<RecentDevices>,
     origin: Arc<TailscaleOrigin>,
     nodes: Arc<NodeLookup>,
     upstream: Arc<UpstreamRegistry>,
+    /// Ends the viewer sessions of the device whose ID is sent: when it is revoked or locked.
     revoked: broadcast::Sender<String>,
     sockets: Arc<Semaphore>,
     assets: Option<Arc<StaticAssets>>,
@@ -94,9 +103,16 @@ struct AppState {
 }
 
 impl AppState {
-    fn new(pairing: Pairing, audit: AuditLog, origin: &str) -> Result<Self, Box<dyn Error>> {
+    fn new(
+        pairing: Pairing,
+        passkeys: Passkeys,
+        audit: AuditLog,
+        origin: &str,
+    ) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             pairing: Arc::new(Mutex::new(pairing)),
+            passkeys: Arc::new(Mutex::new(passkeys)),
+            unlocks: Arc::default(),
             audit: Arc::new(audit),
             recent: Arc::default(),
             origin: Arc::new(TailscaleOrigin::parse(origin)?),
@@ -128,7 +144,8 @@ mod tests {
         let second = crate::signalling::Signalling::start(0).unwrap();
         let pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
         let audit = AuditLog::new(Connection::open_in_memory().unwrap()).unwrap();
-        let state = AppState::new(pairing, audit, "https://host.example.ts.net").unwrap();
+        let passkeys = Passkeys::new(Connection::open_in_memory().unwrap()).unwrap();
+        let state = AppState::new(pairing, passkeys, audit, "https://host.example.ts.net").unwrap();
         let token = {
             let mut pairing = state.pairing.lock().unwrap();
             let pin = pairing.begin(Instant::now()).unwrap();
@@ -250,7 +267,8 @@ mod tests {
         let signalling = crate::signalling::Signalling::start(0).unwrap();
         let pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
         let audit = AuditLog::new(Connection::open_in_memory().unwrap()).unwrap();
-        let state = AppState::new(pairing, audit, "https://host.example.ts.net").unwrap();
+        let passkeys = Passkeys::new(Connection::open_in_memory().unwrap()).unwrap();
+        let state = AppState::new(pairing, passkeys, audit, "https://host.example.ts.net").unwrap();
         let pair = |name| {
             let mut pairing = state.pairing.lock().unwrap();
             let pin = pairing.begin(Instant::now()).unwrap();
@@ -744,14 +762,19 @@ fn audited(action: &ClientAction) -> bool {
 }
 
 fn cookie_token(headers: &HeaderMap) -> Option<&str> {
+    cookie_value(headers, COOKIE_NAME)
+}
+
+/// The value of the cookie `name`, when the request sends it once.
+fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut headers = headers.get_all(header::COOKIE).iter();
     let cookie = headers.next()?.to_str().ok()?;
     if headers.next().is_some() {
         return None;
     }
     let mut matching = cookie.split(';').filter_map(|part| {
-        let (name, value) = part.trim().split_once('=')?;
-        (name == COOKIE_NAME).then_some(value)
+        let (key, value) = part.trim().split_once('=')?;
+        (key == name).then_some(value)
     });
     let token = matching.next()?;
     if matching.next().is_some() {
@@ -772,15 +795,388 @@ async fn session(
         Ok(device) => device,
         Err(response) => return response,
     };
-    match device {
-        Some(device) => match state.upstream.session_info() {
-                Ok(info) => Json(serde_json::json!({
-                    "device": device, "streamAvailable": info.available, "streamEndReason": info.end_reason,
-                    "streamId": info.stream_id, "switchedStreamIds": info.switched
-                })).into_response(),
-                Err(error) => server_error(error),
-        },
-        None => (StatusCode::UNAUTHORIZED, "Not authenticated").into_response(),
+    let Some(device) = device else {
+        return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response();
+    };
+    // Checking the session is not use: the client checks it periodically on its own.
+    let unlocked = match unlocked(&state, &headers, &device, false) {
+        Ok(unlocked) => unlocked,
+        Err(response) => return response,
+    };
+    let registration = match state.unlocks.lock() {
+        Ok(unlocks) => unlocks.registration_open(Instant::now()),
+        Err(error) => return server_error(error),
+    };
+    if !unlocked {
+        return Json(serde_json::json!({
+            "device": device, "locked": true, "passkeyRegistration": registration
+        }))
+        .into_response();
+    }
+    match state.upstream.session_info() {
+        Ok(info) => Json(serde_json::json!({
+            "device": device, "locked": false, "passkeyRegistration": registration,
+            "streamAvailable": info.available, "streamEndReason": info.end_reason,
+            "streamId": info.stream_id, "switchedStreamIds": info.switched
+        }))
+        .into_response(),
+        Err(error) => server_error(error),
+    }
+}
+
+fn locked_response() -> Response {
+    (
+        StatusCode::LOCKED,
+        Json(serde_json::json!({ "error": "locked" })),
+    )
+        .into_response()
+}
+
+/// Whether a device may use the remote now: it needs no unlocking, or its unlocked session goes
+/// on. Being `active` extends the session, and so does watching a stream.
+fn unlocked(
+    state: &AppState,
+    headers: &HeaderMap,
+    device: &Device,
+    active: bool,
+) -> Result<bool, Response> {
+    if device.unlock == UnlockMethod::None {
+        return Ok(true);
+    }
+    let viewing = state
+        .upstream
+        .device_viewing(&device.id)
+        .map_err(server_error)?;
+    let mut unlocks = state.unlocks.lock().map_err(server_error)?;
+    Ok(unlocks.check(
+        cookie_value(headers, UNLOCK_COOKIE),
+        &device.id,
+        active || viewing,
+        Instant::now(),
+    ))
+}
+
+/// Authenticates a device by its credential, whatever its lock.
+async fn paired_device(state: &AppState, headers: &HeaderMap) -> Result<Device, Response> {
+    let Some(token) = cookie_token(headers) else {
+        return Err((StatusCode::UNAUTHORIZED, "Not authenticated").into_response());
+    };
+    authenticate_device(state, headers, token)
+        .await?
+        .ok_or_else(|| (StatusCode::UNAUTHORIZED, "Not authenticated").into_response())
+}
+
+/// Authenticates a device that may use the remote now, which counts as use.
+async fn usable_device(state: &AppState, headers: &HeaderMap) -> Result<Device, Response> {
+    let device = paired_device(state, headers).await?;
+    if !unlocked(state, headers, &device, true)? {
+        return Err(locked_response());
+    }
+    Ok(device)
+}
+
+fn unlock_cookie(token: &str) -> Result<HeaderValue, Response> {
+    HeaderValue::from_str(&format!(
+        "{UNLOCK_COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict"
+    ))
+    .map_err(|_| server_error("Invalid unlock cookie"))
+}
+
+fn relying_party(state: &AppState) -> RelyingParty<'_> {
+    RelyingParty {
+        origin: state.origin.origin(),
+        id: state.origin.host(),
+    }
+}
+
+fn decode(value: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(value)
+        .ok()
+}
+
+fn conflict(error: &str) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(serde_json::json!({ "error": error })),
+    )
+        .into_response()
+}
+
+async fn unlock_options(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(_request): Json<EmptyRequest>,
+) -> Response {
+    let device = match paired_device(&state, &headers).await {
+        Ok(device) => device,
+        Err(response) => return response,
+    };
+    if device.unlock != UnlockMethod::Passkey {
+        return conflict("not_required");
+    }
+    let challenge = match state.unlocks.lock() {
+        Ok(mut unlocks) => unlocks.challenge(&device.id, Purpose::Unlock, Instant::now()),
+        Err(error) => return server_error(error),
+    };
+    let ids = match state.passkeys.lock() {
+        Ok(passkeys) => passkeys.ids(),
+        Err(error) => return server_error(error),
+    };
+    match (challenge, ids) {
+        (Ok(challenge), Ok(ids)) => Json(serde_json::json!({
+            "challenge": unlock::encode_id(&challenge),
+            "rpId": state.origin.host(),
+            "credentialIds": ids.iter().map(|id| unlock::encode_id(id)).collect::<Vec<_>>(),
+        }))
+        .into_response(),
+        (Err(error), _) | (_, Err(error)) => server_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UnlockRequest {
+    credential_id: String,
+    client_data_json: String,
+    authenticator_data: String,
+    signature: String,
+}
+
+async fn unlock_device(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<UnlockRequest>,
+) -> Response {
+    let device = match paired_device(&state, &headers).await {
+        Ok(device) => device,
+        Err(response) => return response,
+    };
+    if device.unlock != UnlockMethod::Passkey {
+        return conflict("not_required");
+    }
+    let (Some(id), Some(client_data), Some(auth_data), Some(signature)) = (
+        unlock::decode_id(&request.credential_id),
+        decode(&request.client_data_json),
+        decode(&request.authenticator_data),
+        decode(&request.signature),
+    ) else {
+        return (StatusCode::BAD_REQUEST, "Invalid assertion").into_response();
+    };
+    let now = Instant::now();
+    let challenge = match state.unlocks.lock() {
+        Ok(mut unlocks) => webauthn::answered_challenge(&client_data).and_then(|answered| {
+            unlocks.take_challenge(&device.id, Purpose::Unlock, &answered, now)
+        }),
+        Err(error) => return server_error(error),
+    };
+    let result = (|| -> Result<Result<String, &'static str>, Box<dyn Error>> {
+        let Some(challenge) = challenge else {
+            return Ok(Err("challenge_expired"));
+        };
+        let mut passkeys = state.passkeys.lock().map_err(|error| error.to_string())?;
+        let Some(key) = passkeys.key(&id)? else {
+            return Ok(Err("unknown_passkey"));
+        };
+        match webauthn::authenticate(
+            &relying_party(&state),
+            &challenge,
+            &key.public_key,
+            key.sign_count,
+            &client_data,
+            &auth_data,
+            &signature,
+        ) {
+            Ok(sign_count) => passkeys.used(&id, sign_count, audit::unix_now())?,
+            Err(rejected) => return Ok(Err(rejected.0)),
+        }
+        drop(passkeys);
+        let mut unlocks = state.unlocks.lock().map_err(|error| error.to_string())?;
+        Ok(Ok(unlocks.unlock(&device.id, now)?))
+    })();
+    match result {
+        Ok(Ok(token)) => {
+            record_request(
+                &state,
+                &headers,
+                Severity::Info,
+                "unlocked",
+                Some(&device),
+                None,
+            );
+            let cookie = match unlock_cookie(&token) {
+                Ok(cookie) => cookie,
+                Err(response) => return response,
+            };
+            let mut response = Json(serde_json::json!({})).into_response();
+            response.headers_mut().insert(header::SET_COOKIE, cookie);
+            response
+        }
+        Ok(Err(reason)) => {
+            record_request(
+                &state,
+                &headers,
+                Severity::Warning,
+                "unlock_failed",
+                Some(&device),
+                Some(serde_json::json!({ "reason": reason })),
+            );
+            (StatusCode::FORBIDDEN, "Unlock failed").into_response()
+        }
+        Err(error) => server_error(error),
+    }
+}
+
+async fn lock_device(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(_request): Json<EmptyRequest>,
+) -> Response {
+    let device = match paired_device(&state, &headers).await {
+        Ok(device) => device,
+        Err(response) => return response,
+    };
+    match state.unlocks.lock() {
+        Ok(mut unlocks) => unlocks.lock(&device.id),
+        Err(error) => return server_error(error),
+    }
+    if device.unlock == UnlockMethod::Passkey {
+        let _ = state.revoked.send(device.id);
+    }
+    let mut response = Json(serde_json::json!({})).into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_static(
+            "__Host-primula_unlock=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0",
+        ),
+    );
+    response
+}
+
+async fn passkey_options(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(_request): Json<EmptyRequest>,
+) -> Response {
+    let device = match paired_device(&state, &headers).await {
+        Ok(device) => device,
+        Err(response) => return response,
+    };
+    let challenge = match state.unlocks.lock() {
+        Ok(mut unlocks) => {
+            let now = Instant::now();
+            if !unlocks.registration_open(now) {
+                return conflict("registration_closed");
+            }
+            unlocks.challenge(&device.id, Purpose::Register, now)
+        }
+        Err(error) => return server_error(error),
+    };
+    let ids = match state.passkeys.lock() {
+        Ok(passkeys) => passkeys.ids(),
+        Err(error) => return server_error(error),
+    };
+    match (challenge, ids) {
+        (Ok(challenge), Ok(ids)) => Json(serde_json::json!({
+            "challenge": unlock::encode_id(&challenge),
+            "rpId": state.origin.host(),
+            "userId": unlock::encode_id(PASSKEY_USER_ID),
+            "excludeCredentialIds": ids.iter().map(|id| unlock::encode_id(id)).collect::<Vec<_>>(),
+        }))
+        .into_response(),
+        (Err(error), _) | (_, Err(error)) => server_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RegisterPasskeyRequest {
+    client_data_json: String,
+    attestation_object: String,
+}
+
+async fn register_passkey(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<RegisterPasskeyRequest>,
+) -> Response {
+    let device = match paired_device(&state, &headers).await {
+        Ok(device) => device,
+        Err(response) => return response,
+    };
+    let (Some(client_data), Some(attestation)) = (
+        decode(&request.client_data_json),
+        decode(&request.attestation_object),
+    ) else {
+        return (StatusCode::BAD_REQUEST, "Invalid registration").into_response();
+    };
+    let now = Instant::now();
+    let challenge = match state.unlocks.lock() {
+        Ok(mut unlocks) => {
+            if !unlocks.registration_open(now) {
+                return conflict("registration_closed");
+            }
+            webauthn::answered_challenge(&client_data).and_then(|answered| {
+                unlocks.take_challenge(&device.id, Purpose::Register, &answered, now)
+            })
+        }
+        Err(error) => return server_error(error),
+    };
+    let result = (|| -> Result<Result<String, &'static str>, Box<dyn Error>> {
+        let Some(challenge) = challenge else {
+            return Ok(Err("challenge_expired"));
+        };
+        let passkey = match webauthn::register(
+            &relying_party(&state),
+            &challenge,
+            &client_data,
+            &attestation,
+        ) {
+            Ok(passkey) => passkey,
+            Err(rejected) => return Ok(Err(rejected.0)),
+        };
+        let mut passkeys = state.passkeys.lock().map_err(|error| error.to_string())?;
+        if passkeys.key(&passkey.id)?.is_some() {
+            return Ok(Err("already_registered"));
+        }
+        passkeys.add(&passkey, &device.name, audit::unix_now())?;
+        drop(passkeys);
+        let mut unlocks = state.unlocks.lock().map_err(|error| error.to_string())?;
+        unlocks.close_registration();
+        // Registering verified the user as an unlock would.
+        Ok(Ok(unlocks.unlock(&device.id, now)?))
+    })();
+    match result {
+        Ok(Ok(token)) => {
+            record_request(
+                &state,
+                &headers,
+                Severity::Info,
+                "passkey_registered",
+                Some(&device),
+                None,
+            );
+            let cookie = match unlock_cookie(&token) {
+                Ok(cookie) => cookie,
+                Err(response) => return response,
+            };
+            let mut response = Json(serde_json::json!({})).into_response();
+            response.headers_mut().insert(header::SET_COOKIE, cookie);
+            response
+        }
+        Ok(Err(reason)) => {
+            record_request(
+                &state,
+                &headers,
+                Severity::Warning,
+                "passkey_registration_failed",
+                Some(&device),
+                Some(serde_json::json!({ "reason": reason })),
+            );
+            (StatusCode::FORBIDDEN, "Registration failed").into_response()
+        }
+        Err(error) => server_error(error),
     }
 }
 
@@ -792,12 +1188,8 @@ async fn client_request(state: AppState, headers: HeaderMap, action: ClientActio
         )
             .into_response();
     }
-    let Some(token) = cookie_token(&headers) else {
-        return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response();
-    };
-    let device = match authenticate_device(&state, &headers, token).await {
-        Ok(Some(device)) => device,
-        Ok(None) => return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response(),
+    let device = match usable_device(&state, &headers).await {
+        Ok(device) => device,
         Err(response) => return response,
     };
     // The client retries until the game's window appears, which is not worth recording.
@@ -910,14 +1302,10 @@ async fn signalling_socket(
     if uri.query().is_some() {
         return (StatusCode::BAD_REQUEST, "Unexpected query").into_response();
     }
-    let Some(token) = cookie_token(&headers) else {
-        return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response();
-    };
     // Subscribed before authenticating, so that a revocation in between is not missed.
     let revoked = state.revoked.subscribe();
-    let device_id = match authenticate_device(&state, &headers, token).await {
-        Ok(Some(device)) => device.id,
-        Ok(None) => return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response(),
+    let device_id = match usable_device(&state, &headers).await {
+        Ok(device) => device.id,
         Err(response) => return response,
     };
     let Ok(permit) = Arc::clone(&state.sockets).try_acquire_owned() else {
@@ -975,6 +1363,15 @@ enum ParentCommand {
     Begin {},
     List {},
     Revoke {
+        id: String,
+    },
+    SetUnlock {
+        id: String,
+        method: UnlockMethod,
+    },
+    AcceptPasskey {},
+    ListPasskeys {},
+    DeletePasskey {
         id: String,
     },
     StartStream {
@@ -1056,7 +1453,62 @@ fn read_parent(
                             return Err("Device not found".into());
                         }
                         state.audit.record_now(pc_event("revoked", device.as_ref()));
+                        state
+                            .unlocks
+                            .lock()
+                            .map_err(|_| "Unlock lock poisoned")?
+                            .lock(&id);
                         let _ = state.revoked.send(id);
+                        Ok(serde_json::json!({}))
+                    }
+                    ParentCommand::SetUnlock { id, method } => {
+                        let mut pairing =
+                            state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
+                        if !pairing.set_unlock(&id, method)? {
+                            return Err("Device not found".into());
+                        }
+                        let device = pairing.list()?.into_iter().find(|device| device.id == id);
+                        drop(pairing);
+                        state.audit.record_now(Event {
+                            detail: Some(serde_json::json!({ "method": method })),
+                            ..pc_event("unlock_changed", device.as_ref())
+                        });
+                        state
+                            .unlocks
+                            .lock()
+                            .map_err(|_| "Unlock lock poisoned")?
+                            .lock(&id);
+                        // A device that now has to unlock stops using the remote until it does.
+                        if method == UnlockMethod::Passkey {
+                            let _ = state.revoked.send(id);
+                        }
+                        Ok(serde_json::json!({}))
+                    }
+                    ParentCommand::AcceptPasskey {} => {
+                        state
+                            .unlocks
+                            .lock()
+                            .map_err(|_| "Unlock lock poisoned")?
+                            .open_registration(Instant::now());
+                        state
+                            .audit
+                            .record_now(pc_event("passkey_registration_opened", None));
+                        Ok(serde_json::json!({
+                            "expires_in_seconds": unlock::REGISTRATION_LIFETIME.as_secs(),
+                        }))
+                    }
+                    ParentCommand::ListPasskeys {} => {
+                        let passkeys =
+                            state.passkeys.lock().map_err(|_| "Passkey lock poisoned")?;
+                        Ok(serde_json::json!({ "passkeys": passkeys.list()? }))
+                    }
+                    ParentCommand::DeletePasskey { id } => {
+                        let mut passkeys =
+                            state.passkeys.lock().map_err(|_| "Passkey lock poisoned")?;
+                        if !passkeys.delete(&id)? {
+                            return Err("Passkey not found".into());
+                        }
+                        state.audit.record_now(pc_event("passkey_deleted", None));
                         Ok(serde_json::json!({}))
                     }
                     ParentCommand::Foreground { hwnd, pid } => {
@@ -1176,6 +1628,7 @@ impl AuthServer {
     ) -> Result<Self, Box<dyn Error>> {
         let mut state = AppState::new(
             Pairing::new(Connection::open(path)?)?,
+            Passkeys::new(Connection::open(path)?)?,
             AuditLog::new(Connection::open(path)?)?,
             origin,
         )?;
@@ -1214,6 +1667,15 @@ impl AuthServer {
                 .route("/remote-icon-512.png", get(client_asset))
                 .route("/api/pair", post(pair))
                 .route("/api/session", post(session))
+                .route("/api/unlock/options", post(unlock_options))
+                .route("/api/unlock", post(unlock_device))
+                .route("/api/unlock/lock", post(lock_device))
+                .route("/api/passkeys/register/options", post(passkey_options))
+                // An attestation object is larger than other requests.
+                .route(
+                    "/api/passkeys/register",
+                    post(register_passkey).layer(DefaultBodyLimit::max(16_384)),
+                )
                 .route(
                     "/api/games",
                     client_route(|request: GamesRequest| ClientAction::Games {

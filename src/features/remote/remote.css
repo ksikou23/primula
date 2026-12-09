@@ -969,3 +969,82 @@ dialog::backdrop {
 .remote-capture-overlay {
   padding: 0.75rem;
 }
+.remote-lock {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 25rem;
+}
+/* The lock screen goes where the passkey prompt shows, its text kept together with the buttons. */
+.remote-lock-screen {
+  position: fixed;
+  right: 0;
+  bottom: max(2rem, calc(env(safe-area-inset-bottom) + 1rem));
+  left: 0;
+  display: grid;
+  justify-items: center;
+  gap: 0.75rem;
+  padding: 0 1.5rem;
+  text-align: center;
+  /* iPadOS scales the whole page from the top left while it opens the app, which slides a centred panel across the
+     screen. The panel stays hidden through that, until the passkey prompt is due (AUTO_UNLOCK_DELAY_MS), and then
+     fades in. */
+  animation: remote-lock-appear 1s ease-in;
+}
+@keyframes remote-lock-appear {
+  0%,
+  60% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .remote-lock-screen {
+    animation: none;
+  }
+}
+.remote-lock-screen h2,
+.remote-lock-screen p {
+  max-width: 25rem;
+  margin: 0;
+}
+.remote-lock-icon {
+  width: 2.5rem;
+  height: 2.5rem;
+  color: #9ca3af;
+}
+.remote-lock-buttons {
+  display: grid;
+  gap: 0.75rem;
+  width: min(20rem, 100%);
+  margin-top: 0.5rem;
+}
+.remote-lock-buttons button {
+  min-height: 3.25rem;
+  font-size: 1.05rem;
+}
+/* A landscape phone: too short for the bottom, so the panel sits in the middle. */
+@media (orientation: landscape) and (max-height: 32rem) {
+  .remote-lock-screen {
+    top: 50%;
+    bottom: auto;
+    transform: translateY(-50%);
+  }
+}
+/* A tablet: iOS shows the passkey dialog in the middle, its button a little below the centre, as the buttons end up
+   below the text here. */
+@media (min-width: 40rem) and (min-height: 40rem) {
+  .remote-lock-screen {
+    top: 50%;
+    bottom: auto;
+    transform: translateY(-50%);
+  }
+}
+/* A mouse: desktop browsers show their passkey prompt near the address bar, so the panel stays at the top. */
+@media (hover: hover) and (pointer: fine) {
+  .remote-lock-screen {
+    position: static;
+    justify-items: start;
+    padding: 0;
+    text-align: start;
+    transform: none;
+  }
+}

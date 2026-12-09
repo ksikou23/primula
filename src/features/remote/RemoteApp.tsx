@@ -19,6 +19,8 @@ import {
   type VolumeNotice,
 } from "./HostVolumePanel";
 import { RemoteGames, type RemoteGamesHandle } from "./RemoteGames";
+import { LockScreen } from "./LockScreen";
+import { RegisterPasskey } from "./RegisterPasskey";
 import { StreamStats } from "./StreamStats";
 import { useDeviceSettings, type AutoDisplay, type StreamQuality } from "./deviceSettings";
 import { RemoteSettingsPanel } from "./RemoteSettingsPanel";
@@ -44,6 +46,7 @@ import {
   Gauge,
   Hand,
   Keyboard,
+  Lock,
   Maximize2,
   Menu,
   PictureInPicture2,
@@ -66,7 +69,7 @@ function otherQuality(quality: StreamQuality): StreamQuality {
   return quality === "standard" ? "saver" : "standard";
 }
 
-type Registration = "checking" | "pair" | "ready" | "error";
+type Registration = "checking" | "pair" | "locked" | "ready" | "error";
 type DisplayMode = "normal" | "expanded" | "fullscreen";
 const THREE_FINGER_HOLD_MS = 500;
 /**
@@ -74,10 +77,16 @@ const THREE_FINGER_HOLD_MS = 500;
  * time in the background, where it neither connects nor fails until the app is closed.
  */
 const CONNECTION_STALL_MS = 15_000;
+/** How long the app may stay in the background before a device that asks for a passkey locks. */
+const BACKGROUND_LOCK_MS = 120_000;
 
 export function RemoteApp() {
   const { t } = useTranslation();
   const [registration, setRegistration] = useState<Registration>("checking");
+  // Whether the device asks for a passkey, and whether the PC accepts registering one now.
+  const [lockable, setLockable] = useState(false);
+  const [passkeyRegistration, setPasskeyRegistration] = useState(false);
+  const [autoUnlock, setAutoUnlock] = useState(false);
   const [name, setName] = useState("");
   const [pin, setPin] = useState("");
   const [busy, setBusy] = useState(false);
@@ -161,6 +170,8 @@ export function RemoteApp() {
   const streamRevision = useRef(0);
   const streamIdentity = useRef<string | null>(null);
   const resumeStream = useRef(false);
+  // When the app went to the background, to lock it after BACKGROUND_LOCK_MS.
+  const hiddenAt = useRef<number | null>(null);
   const resumeWatchUntil = useRef(0);
   const resumeAudio = useRef<"enabled" | "muted" | null>(null);
   const stallTimer = useRef<number | undefined>(undefined);
@@ -291,6 +302,30 @@ export function RemoteApp() {
     setScreen("library");
     setSettingsOpen(false);
   }, [disconnect]);
+
+  /** Shows the lock screen. `autoUnlock` asks for the passkey at once, for when the owner has just opened the app. */
+  const showLock = useCallback(
+    (autoUnlock = false) => {
+      setAutoUnlock(autoUnlock);
+      streamRevision.current++;
+      disconnect();
+      setConnectAfterStart(false);
+      setEndNotice("");
+      setRegistration("locked");
+      setScreen("library");
+      setSettingsOpen(false);
+    },
+    [disconnect],
+  );
+
+  /** Locks the device now, also on the PC, so that its stream and input end there too. */
+  const lockNow = useCallback(
+    (autoUnlock = false) => {
+      showLock(autoUnlock);
+      void post("/api/unlock/lock", {}).catch((reason) => console.error("Failed to lock the remote:", reason));
+    },
+    [showLock],
+  );
 
   const streamSwitched = useCallback(() => {
     streamRevision.current++;
@@ -471,7 +506,7 @@ export function RemoteApp() {
   }, [registration, inputReady, blackBarClick, blackBarTarget, savedPoint, pickingBlackBarPoint, reverseWheel]);
 
   const checkSession = useCallback(
-    async (signal?: AbortSignal, background = false) => {
+    async (signal?: AbortSignal, background = false, autoUnlock = false) => {
       if (!background) setRegistration("checking");
       setError("");
       setConnectionError("");
@@ -482,6 +517,12 @@ export function RemoteApp() {
         if (response.ok) {
           const status = await sessionStatus(response);
           if (signal?.aborted) return null;
+          setLockable(status.lockable);
+          setPasskeyRegistration(status.passkeyRegistration);
+          if (status.locked) {
+            showLock(autoUnlock);
+            return null;
+          }
           setAvailable(status.available);
           setRegistration("ready");
           return status;
@@ -495,8 +536,10 @@ export function RemoteApp() {
       }
       return null;
     },
-    [t],
+    [showLock, t],
   );
+
+  const unlocked = useCallback(() => void checkSession(), [checkSession]);
 
   const recheckStream = useCallback(async () => {
     const identity = streamIdentity.current;
@@ -544,19 +587,33 @@ export function RemoteApp() {
       if (connected) resumeWatchUntil.current = Date.now() + 10000;
       else void recheckStream();
     };
+    const hide = () => {
+      hiddenAt.current ??= Date.now();
+      leave();
+    };
+    const show = () => {
+      const away = hiddenAt.current === null ? 0 : Date.now() - hiddenAt.current;
+      hiddenAt.current = null;
+      if (lockable && registration === "ready" && away >= BACKGROUND_LOCK_MS) {
+        resumeStream.current = false;
+        lockNow(true);
+        return;
+      }
+      resume();
+    };
     const visibility = () => {
-      if (document.hidden) leave();
-      else resume();
+      if (document.hidden) hide();
+      else show();
     };
     document.addEventListener("visibilitychange", visibility);
-    window.addEventListener("pagehide", leave);
-    window.addEventListener("pageshow", resume);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", show);
     return () => {
       document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener("pagehide", leave);
-      window.removeEventListener("pageshow", resume);
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", show);
     };
-  }, [available, connected, connecting, recheckStream, screen]);
+  }, [available, connected, connecting, lockNow, lockable, recheckStream, registration, screen]);
 
   useEffect(() => {
     if (connected || Date.now() > resumeWatchUntil.current) return;
@@ -566,7 +623,8 @@ export function RemoteApp() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void checkSession(controller.signal);
+    // Only the launch asks for the passkey at once; asking again after an unlock could repeat without end.
+    void checkSession(controller.signal, false, true);
     return () => {
       controller.abort();
       generation.current++;
@@ -577,7 +635,7 @@ export function RemoteApp() {
   }, [checkSession, clearMedia]);
 
   useEffect(() => {
-    if (registration !== "ready") return;
+    if (registration !== "ready" && registration !== "locked") return;
     const controller = new AbortController();
     let timer: number;
     const refresh = async () => {
@@ -595,9 +653,17 @@ export function RemoteApp() {
           return;
         }
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const { available: canStream, endReason } = await sessionStatus(response);
+        const status = await sessionStatus(response);
         if (controller.signal.aborted) return;
-        if (revision === streamRevision.current) {
+        setLockable(status.lockable);
+        setPasskeyRegistration(status.passkeyRegistration);
+        const { available: canStream, endReason } = status;
+        if (status.locked) {
+          if (registration === "ready") showLock();
+        } else if (registration === "locked") {
+          // The PC no longer asks this device for a passkey. While it does, only the lock screen unlocks it.
+          if (!status.lockable) void checkSession(undefined, true);
+        } else if (revision === streamRevision.current) {
           const notice = endNoticeKey(endReason);
           if (!canStream && availableRef.current && notice) {
             setEndNotice(t(notice));
@@ -624,7 +690,7 @@ export function RemoteApp() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [registration, disconnect, unauthorized, t]);
+  }, [registration, checkSession, disconnect, showLock, unauthorized, t]);
 
   async function pair(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -650,8 +716,10 @@ export function RemoteApp() {
     const timer = window.setTimeout(() => controller.abort(), 12000);
     try {
       const response = await post(path, body, controller.signal);
-      if (response.status === 401) {
-        unauthorized();
+      // Either way the app leaves for another screen, so callers treat both alike.
+      if (response.status === 401 || response.status === 423) {
+        if (response.status === 401) unauthorized();
+        else showLock();
         throw new Error("unauthorized");
       }
       if (response.status === 504) throw new Error("unknown_outcome");
@@ -874,6 +942,10 @@ export function RemoteApp() {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const status = await sessionStatus(response);
           if (current !== generation.current || revision !== streamRevision.current) return;
+          if (status.locked) {
+            showLock();
+            return;
+          }
           if (controller.signal.aborted) break;
           if (streamIdentity.current && status.switchedStreamIds.includes(streamIdentity.current)) {
             streamSwitched();
@@ -903,7 +975,7 @@ export function RemoteApp() {
         setConnectionError(`${t("remote.connectionError")}: ${reason.message}`);
       }
     },
-    [disconnect, streamSwitched, t, unauthorized],
+    [disconnect, showLock, streamSwitched, t, unauthorized],
   );
 
   const connect = useCallback(() => {
@@ -1371,6 +1443,17 @@ export function RemoteApp() {
             >
               <RotateCw aria-hidden="true" />
             </button>
+            {registration === "ready" && lockable && (
+              <button
+                type="button"
+                className="remote-icon-button"
+                onClick={() => lockNow()}
+                aria-label={t("remote.lock")}
+                title={t("remote.lock")}
+              >
+                <Lock aria-hidden="true" />
+              </button>
+            )}
             {registration === "ready" && (
               <button
                 type="button"
@@ -1395,6 +1478,14 @@ export function RemoteApp() {
         {displayError && displayMode === "normal" && <p role="alert">{displayError}</p>}
         {registration === "checking" && <p>{t("remote.checking")}</p>}
         {registration === "error" && <button onClick={() => void checkSession()}>{t("remote.retry")}</button>}
+        {registration === "locked" && (
+          <LockScreen
+            autoUnlock={autoUnlock}
+            registrationOpen={passkeyRegistration}
+            onUnlocked={unlocked}
+            onUnauthorized={unauthorized}
+          />
+        )}
         {registration === "pair" && (
           <form onSubmit={(event) => void pair(event)}>
             <h2>{t("remote.pairTitle")}</h2>
@@ -1422,6 +1513,13 @@ export function RemoteApp() {
             <button disabled={busy}>{t("remote.pair")}</button>
           </form>
         )}
+        {registration === "ready" && passkeyRegistration && (
+          <section className="remote-lock">
+            <h2>{t("remote.registerPasskeyTitle")}</h2>
+            <p>{t("remote.registerPasskeyDescription")}</p>
+            <RegisterPasskey onRegistered={unlocked} onUnauthorized={unauthorized} />
+          </section>
+        )}
         {registration === "ready" && (
           <>
             <RemoteSettingsPanel
@@ -1444,6 +1542,7 @@ export function RemoteApp() {
                 onStreamChanged={streamChanged}
                 onStreamReady={streamReady}
                 onUnauthorized={unauthorized}
+                onLocked={() => showLock()}
                 streamQuality={settings.streamQuality}
               />
             </div>

@@ -153,6 +153,14 @@ impl TailscaleOrigin {
         })
     }
 
+    pub(crate) fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    pub(crate) fn host(&self) -> &str {
+        &self.host
+    }
+
     pub(crate) fn websocket_origin(&self) -> String {
         self.origin.replacen("https://", "wss://", 1)
     }

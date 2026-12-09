@@ -1948,3 +1948,282 @@ fn registered_device_receives_window_media_and_input_until_revoked() {
     next_pipeline.0.set_state(gst::State::Null).unwrap();
     server.stop(&[pin, token, next_pin, next_token]);
 }
+
+/// A software passkey authenticator with one ES256 key, standing in for a device's.
+struct TestPasskey {
+    key: ring::signature::EcdsaKeyPair,
+    id: Vec<u8>,
+}
+
+impl TestPasskey {
+    fn new() -> Self {
+        use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
+        let random = ring::rand::SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &random).unwrap();
+        let key =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &random)
+                .unwrap();
+        Self {
+            key,
+            id: vec![9; 16],
+        }
+    }
+
+    fn encode(value: &[u8]) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value)
+    }
+
+    fn client_data(kind: &str, challenge: &str) -> Vec<u8> {
+        json!({ "type": kind, "challenge": challenge, "origin": ORIGIN })
+            .to_string()
+            .into_bytes()
+    }
+
+    /// Authenticator data for the remote's host, with the user present and verified.
+    fn header() -> Vec<u8> {
+        let mut data = ring::digest::digest(&ring::digest::SHA256, HOST.as_bytes())
+            .as_ref()
+            .to_vec();
+        data.push(0x05);
+        data.extend_from_slice(&0u32.to_be_bytes());
+        data
+    }
+
+    /// The body of a registration answering `options`.
+    fn register(&self, options: &Value) -> String {
+        use ciborium::Value as Cbor;
+        use ring::signature::KeyPair;
+        let point = self.key.public_key().as_ref();
+        let entry = |label: i64, value: Cbor| (Cbor::Integer(label.into()), value);
+        let cose = Cbor::Map(vec![
+            entry(1, Cbor::Integer(2.into())),
+            entry(3, Cbor::Integer((-7).into())),
+            entry(-1, Cbor::Integer(1.into())),
+            entry(-2, Cbor::Bytes(point[1..33].to_vec())),
+            entry(-3, Cbor::Bytes(point[33..].to_vec())),
+        ]);
+        let mut data = Self::header();
+        data[32] |= 0x40;
+        data.extend_from_slice(&[0; 16]);
+        data.extend_from_slice(&(self.id.len() as u16).to_be_bytes());
+        data.extend_from_slice(&self.id);
+        ciborium::into_writer(&cose, &mut data).unwrap();
+        let mut attestation = Vec::new();
+        ciborium::into_writer(
+            &Cbor::Map(vec![
+                (Cbor::Text("fmt".into()), Cbor::Text("none".into())),
+                (Cbor::Text("attStmt".into()), Cbor::Map(Vec::new())),
+                (Cbor::Text("authData".into()), Cbor::Bytes(data)),
+            ]),
+            &mut attestation,
+        )
+        .unwrap();
+        let challenge = options["challenge"].as_str().unwrap();
+        json!({
+            "clientDataJson": Self::encode(&Self::client_data("webauthn.create", challenge)),
+            "attestationObject": Self::encode(&attestation),
+        })
+        .to_string()
+    }
+
+    /// The body of an assertion answering `options`.
+    fn assert(&self, options: &Value) -> String {
+        let client = Self::client_data("webauthn.get", options["challenge"].as_str().unwrap());
+        let data = Self::header();
+        let mut message = data.clone();
+        message.extend_from_slice(ring::digest::digest(&ring::digest::SHA256, &client).as_ref());
+        let signature = self
+            .key
+            .sign(&ring::rand::SystemRandom::new(), &message)
+            .unwrap();
+        json!({
+            "credentialId": Self::encode(&self.id),
+            "clientDataJson": Self::encode(&client),
+            "authenticatorData": Self::encode(&data),
+            "signature": Self::encode(signature.as_ref()),
+        })
+        .to_string()
+    }
+}
+
+fn set_cookie(response: &HttpResponse) -> String {
+    response
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn passkey_devices_stay_locked_until_unlocked_with_a_registered_passkey() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("devices.sqlite3");
+    let mut server = TestServer::start(&path);
+    let (pin, device_cookie, device_id) = pair_test_device(&mut server);
+    let port = server.port;
+    let call = |path: &str, cookies: &[&str], body: &str| {
+        let cookie = cookies.join("; ");
+        let mut headers = trusted_headers();
+        headers.push(("Cookie", &cookie));
+        request(port, path, &headers, body)
+    };
+    let session = |cookies: &[&str]| -> Value {
+        let response = call("/api/session", cookies, "{}");
+        assert_eq!(response.status, 200);
+        serde_json::from_str(&response.body).unwrap()
+    };
+    let json_of =
+        |response: &HttpResponse| -> Value { serde_json::from_str(&response.body).unwrap() };
+    let device = [device_cookie.as_str()];
+    assert_eq!(session(&device)["locked"], false);
+    assert_eq!(
+        call("/api/unlock/options", &device, "{}").status,
+        409,
+        "a device without a lock has nothing to unlock"
+    );
+
+    let set_unlock = |server: &mut TestServer, method: &str| {
+        server.parent(json!({ "action": "set_unlock", "id": device_id, "method": method }))
+    };
+    assert_eq!(set_unlock(&mut server, "passkey")["ok"], true);
+    assert_eq!(
+        server.parent(json!({ "action": "set_unlock", "id": "0".repeat(32), "method": "passkey" }))
+            ["ok"],
+        false
+    );
+    let locked = session(&device);
+    assert_eq!(locked["locked"], true);
+    assert_eq!(locked["passkeyRegistration"], false);
+    assert!(locked.get("streamAvailable").is_none());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let error = connect_async(websocket_request(port, &device_cookie))
+            .await
+            .unwrap_err();
+        assert!(matches!(error,
+            gst_plugin_webrtc_signalling::server::async_tungstenite::tungstenite::Error::Http(response)
+                if response.status().as_u16() == 423
+        ));
+    });
+    let options = json_of(&call("/api/unlock/options", &device, "{}"));
+    assert_eq!(options["rpId"], HOST);
+    assert_eq!(options["credentialIds"], json!([]));
+
+    // Registration needs the PC's permission, which allows one passkey.
+    let closed = call("/api/passkeys/register/options", &device, "{}");
+    assert_eq!(closed.status, 409);
+    assert_eq!(json_of(&closed)["error"], "registration_closed");
+    let accepted = server.parent(json!({ "action": "accept_passkey" }));
+    assert_eq!(accepted["data"]["expires_in_seconds"], 300);
+    assert_eq!(session(&device)["passkeyRegistration"], true);
+    let passkey = TestPasskey::new();
+    let options = json_of(&call("/api/passkeys/register/options", &device, "{}"));
+    assert_eq!(options["userId"], TestPasskey::encode(b"primula-owner"));
+    let registered = call(
+        "/api/passkeys/register",
+        &device,
+        &passkey.register(&options),
+    );
+    assert_eq!(registered.status, 200);
+    let unlock_cookie = set_cookie(&registered);
+    assert!(unlock_cookie.starts_with("__Host-primula_unlock="));
+    let unlocked = [device_cookie.as_str(), unlock_cookie.as_str()];
+    assert_eq!(session(&unlocked)["locked"], false);
+    assert_eq!(session(&unlocked)["passkeyRegistration"], false);
+    assert_eq!(
+        call("/api/passkeys/register/options", &device, "{}").status,
+        409
+    );
+
+    // Locking ends the session, and the passkey unlocks the device again.
+    assert_eq!(call("/api/unlock/lock", &unlocked, "{}").status, 200);
+    assert_eq!(session(&unlocked)["locked"], true);
+    let options = json_of(&call("/api/unlock/options", &device, "{}"));
+    assert_eq!(
+        options["credentialIds"],
+        json!([TestPasskey::encode(&passkey.id)])
+    );
+    let answer = passkey.assert(&options);
+    let response = call("/api/unlock", &device, &answer);
+    assert_eq!(response.status, 200);
+    let unlock_cookie = set_cookie(&response);
+    let unlocked = [device_cookie.as_str(), unlock_cookie.as_str()];
+    assert_eq!(session(&unlocked)["locked"], false);
+    // A challenge is answered once.
+    assert_eq!(call("/api/unlock", &device, &answer).status, 403);
+    // Another device's unlock does not unlock this one.
+    let (_, other_cookie, _) = pair_test_device(&mut server);
+    server.parent(json!({
+        "action": "set_unlock",
+        "id": json_of(&call("/api/session", &[other_cookie.as_str()], "{}"))["device"]["id"],
+        "method": "passkey"
+    }));
+    assert_eq!(
+        session(&[other_cookie.as_str(), unlock_cookie.as_str()])["locked"],
+        true
+    );
+
+    let passkeys = server.parent(json!({ "action": "list_passkeys" }));
+    let listed = passkeys["data"]["passkeys"].as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["name"], "Phone");
+    assert!(listed[0]["last_used_at"].is_i64());
+    let id = listed[0]["id"].as_str().unwrap();
+    assert_eq!(
+        server.parent(json!({ "action": "delete_passkey", "id": id }))["ok"],
+        true
+    );
+    let options = json_of(&call("/api/unlock/options", &device, "{}"));
+    assert_eq!(options["credentialIds"], json!([]));
+    assert_eq!(
+        call("/api/unlock", &device, &passkey.assert(&options)).status,
+        403
+    );
+
+    // Changing the device's lock ends its unlocked session.
+    assert_eq!(set_unlock(&mut server, "none")["ok"], true);
+    assert_eq!(session(&device)["locked"], false);
+    assert_eq!(set_unlock(&mut server, "passkey")["ok"], true);
+    assert_eq!(session(&unlocked)["locked"], true);
+    server.stop(&[&pin, device_cookie.split_once('=').unwrap().1]);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let mut query = db
+        .prepare(
+            "SELECT kind, detail FROM device_events WHERE kind IN ('unlock_changed',
+             'passkey_registration_opened', 'passkey_registered', 'unlocked', 'unlock_failed',
+             'passkey_deleted') ORDER BY id",
+        )
+        .unwrap();
+    let events: Vec<(String, Option<String>)> = query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let kinds: Vec<_> = events.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "unlock_changed",
+            "passkey_registration_opened",
+            "passkey_registered",
+            "unlocked",
+            "unlock_failed",
+            "unlock_changed",
+            "passkey_deleted",
+            "unlock_failed",
+            "unlock_changed",
+            "unlock_changed",
+        ]
+    );
+    assert_eq!(
+        events[4].1.as_deref(),
+        Some(r#"{"reason":"challenge_expired"}"#)
+    );
+    assert_eq!(
+        events[7].1.as_deref(),
+        Some(r#"{"reason":"unknown_passkey"}"#)
+    );
+}
