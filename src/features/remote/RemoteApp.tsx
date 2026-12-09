@@ -1418,7 +1418,12 @@ export function RemoteApp() {
     <main>
       <div inert={displayMode !== "normal" ? true : undefined}>
         <header className="remote-header">
-          <h1>{t("remote.title")}</h1>
+          <h1>
+            <span className="remote-title-full">{t("remote.title")}</span>
+            <span className="remote-title-short" aria-hidden="true">
+              {t("remote.shortTitle")}
+            </span>
+          </h1>
           <div className="remote-header-actions">
             {registration === "ready" && screen === "library" && available && (
               <button

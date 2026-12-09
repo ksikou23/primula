@@ -1,6 +1,7 @@
 {
   "remote": {
     "title": "Primula Remote",
+    "shortTitle": "Primula",
     "checking": "Checking device registration…",
     "pairTitle": "Register device",
     "deviceName": "Device name",

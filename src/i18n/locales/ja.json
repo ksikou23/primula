@@ -1,6 +1,7 @@
 {
   "remote": {
     "title": "Primula リモート",
+    "shortTitle": "Primula",
     "checking": "端末の登録状態を確認中…",
     "pairTitle": "端末を登録",
     "deviceName": "端末名",

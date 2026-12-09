@@ -30,6 +30,24 @@ h1 {
   gap: 0.5rem;
   margin-left: auto;
 }
+.remote-title-short {
+  display: none;
+}
+@media (max-width: 599px) {
+  /* 縦向きのスマートフォンではボタンが収まるよう短い名前を見せ、正式な名前は読み上げ用に残す。 */
+  .remote-title-short {
+    display: inline;
+  }
+  .remote-title-full {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
 .remote-header-actions button[aria-pressed="true"] {
   background: #3a4458;
   border-color: #6b7a99;
