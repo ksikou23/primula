@@ -193,8 +193,11 @@ fn request_method(
 ) -> HttpResponse {
     let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
     let mut stream = TcpStream::connect_timeout(&address.into(), Duration::from_secs(5)).unwrap();
+    // Well past the server's 5-second Tailscale lookup timeout, so that a slow lookup comes back as
+    // the server's response. Lookups through the batch file stand-in take seconds when the other
+    // tests stream in parallel.
     stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     write!(
         stream,
