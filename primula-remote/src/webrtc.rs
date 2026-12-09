@@ -12,6 +12,7 @@ use std::io::BufRead;
 use std::{
     error::Error,
     io::{self, IsTerminal, Read, Write},
+    net::IpAddr,
     path::Path,
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -245,6 +246,65 @@ pub enum InputMode {
     DataChannel,
 }
 
+/// The PC's addresses a stream offers for ICE, which decide the routes its media can take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IceNetworks {
+    /// Every address, for streams whose viewers are on this PC.
+    All,
+    /// Only Tailscale addresses, so media stays inside the tailnet's tunnels.
+    Tailnet,
+}
+
+/// The addresses among `local` that `networks` allows, or `None` when all are allowed.
+fn ice_addresses(
+    networks: IceNetworks,
+    local: impl IntoIterator<Item = IpAddr>,
+) -> Option<Vec<IpAddr>> {
+    match networks {
+        IceNetworks::All => None,
+        IceNetworks::Tailnet => {
+            let mut addresses = Vec::new();
+            for address in local {
+                if crate::tailscale::is_tailnet_address(address) && !addresses.contains(&address) {
+                    addresses.push(address);
+                }
+            }
+            Some(addresses)
+        }
+    }
+}
+
+/// Limits the ICE candidates of every consumer to the addresses `networks` allows.
+fn restrict_ice_addresses(
+    sink: &gst::Element,
+    networks: IceNetworks,
+) -> Result<(), Box<dyn Error>> {
+    let local = if_addrs::get_if_addrs()?
+        .into_iter()
+        .map(|interface| interface.ip());
+    let Some(addresses) = ice_addresses(networks, local) else {
+        return Ok(());
+    };
+    if addresses.is_empty() {
+        return Err("No Tailscale address is available for streaming".into());
+    }
+    let addresses: Vec<String> = addresses.iter().map(IpAddr::to_string).collect();
+    // The agent gathers candidates only on the addresses added before negotiation starts.
+    sink.connect("consumer-added", false, move |values| {
+        let webrtcbin = values[2]
+            .get::<gst::Element>()
+            .expect("consumer-added webrtcbin");
+        let agent = webrtcbin.property::<gst::Object>("ice-agent");
+        for address in &addresses {
+            if !agent.emit_by_name::<bool>("add-local-ip-address", &[address]) {
+                eprintln!("Failed to limit ICE candidates to {address}");
+            }
+        }
+        None
+    });
+    Ok(())
+}
+
 pub struct AuthConfig<'a> {
     pub origin: &'a str,
     pub database: &'a Path,
@@ -410,6 +470,7 @@ fn stream_description(source: capture::CaptureSource, quality: StreamQuality) ->
 }
 
 impl Stream {
+    #[allow(clippy::too_many_arguments)]
     fn start(
         source: capture::CaptureSource,
         port: u16,
@@ -418,6 +479,7 @@ impl Stream {
         audit: Option<Arc<crate::audit::AuditLog>>,
         preferred_device: Option<String>,
         quality: StreamQuality,
+        networks: IceNetworks,
     ) -> Result<Self, Box<dyn Error>> {
         #[cfg(not(windows))]
         let _ = &audit;
@@ -452,6 +514,7 @@ impl Stream {
             .map_err(|_| "WebRTC pipeline could not be created")?;
         let pipeline = RunningPipeline(pipeline);
         let sink = pipeline.0.by_name("s").ok_or("WebRTC sink missing")?;
+        restrict_ice_addresses(&sink, networks)?;
         let mitigation_property = sink
             .find_property("enable-mitigation-modes")
             .ok_or("WebRTC mitigation modes missing")?;
@@ -789,6 +852,7 @@ impl StreamManager {
         mode: InputMode,
         preferred_device: Option<String>,
         quality: StreamQuality,
+        networks: IceNetworks,
     ) -> Result<(), String> {
         if self.stream.is_some() {
             return Err("A stream is already running".to_owned());
@@ -801,6 +865,7 @@ impl StreamManager {
             self.audit.clone(),
             preferred_device,
             quality,
+            networks,
         )
         .map_err(|error| {
             if error.is::<PipelineStartError>() {
@@ -832,6 +897,7 @@ impl StreamManager {
             InputMode::DataChannel,
             preferred_device,
             quality,
+            IceNetworks::Tailnet,
         )
     }
 
@@ -841,6 +907,7 @@ impl StreamManager {
             InputMode::None,
             None,
             StreamQuality::Standard,
+            IceNetworks::All,
         )
     }
 
@@ -975,6 +1042,11 @@ fn run_with_lifetime(
             "WebRTC test requires stdout to be connected to a trusted parent process".into(),
         );
     }
+    // A window served through Tailscale keeps its media inside the tailnet, as in Primula.
+    let networks = match (source, &auth_config) {
+        (capture::CaptureSource::Window { .. }, Some(_)) => IceNetworks::Tailnet,
+        _ => IceNetworks::All,
+    };
     let mut stream = Stream::start(
         source,
         port,
@@ -983,6 +1055,7 @@ fn run_with_lifetime(
         None,
         None,
         StreamQuality::Standard,
+        networks,
     )?;
     let auth_server = match auth_config {
         Some(config) => Some(AuthServer::start(
@@ -1279,6 +1352,7 @@ mod tests {
             None,
             None,
             StreamQuality::Standard,
+            IceNetworks::All,
         )
         .unwrap();
         let progress = Arc::clone(stream.capture_progress.as_ref().unwrap());
@@ -1349,6 +1423,7 @@ mod tests {
                 InputMode::None,
                 None,
                 StreamQuality::Standard,
+                IceNetworks::All,
             )
             .unwrap();
         assert!(upstream.available().unwrap());
@@ -1360,6 +1435,7 @@ mod tests {
                     InputMode::None,
                     None,
                     StreamQuality::Standard,
+                    IceNetworks::All,
                 )
                 .is_err()
         );
@@ -1380,6 +1456,7 @@ mod tests {
                 InputMode::None,
                 None,
                 StreamQuality::Standard,
+                IceNetworks::All,
             )
             .unwrap();
         manager
@@ -1408,6 +1485,7 @@ mod tests {
                 InputMode::None,
                 None,
                 StreamQuality::Saver,
+                IceNetworks::All,
             )
             .unwrap();
         assert_eq!(
@@ -1634,13 +1712,74 @@ mod tests {
         );
     }
 
+    /// Waits until the stream's producer has registered with its signalling server.
+    fn wait_for_producer(upstream: &Upstream) {
+        use futures_util::StreamExt;
+        use gst_plugin_webrtc_signalling::server::async_tungstenite::{
+            tokio::connect_async,
+            tungstenite::{
+                Message,
+                client::IntoClientRequest,
+                http::{HeaderValue, header::AUTHORIZATION},
+            },
+        };
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut request = format!("ws://127.0.0.1:{}", upstream.port)
+                .into_client_request()
+                .unwrap();
+            request.headers_mut().insert(
+                AUTHORIZATION,
+                HeaderValue::from_str(&format!("Bearer {}", upstream.token)).unwrap(),
+            );
+            let (mut socket, _) = connect_async(request).await.unwrap();
+            socket.next().await.unwrap().unwrap();
+            socket
+                .send(Message::text(
+                    r#"{"type":"setPeerStatus","roles":["listener"],"meta":null}"#,
+                ))
+                .await
+                .unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            loop {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "producer did not register"
+                );
+                socket
+                    .send(Message::text(r#"{"type":"list"}"#))
+                    .await
+                    .unwrap();
+                let message = tokio::time::timeout(Duration::from_secs(3), socket.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                let message: serde_json::Value =
+                    serde_json::from_str(message.to_text().unwrap()).unwrap();
+                if message["type"] == "list"
+                    && message["producers"]
+                        .as_array()
+                        .is_some_and(|peers| !peers.is_empty())
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            socket.close(None).await.unwrap();
+        });
+    }
+
     #[test]
     fn stream_stops_and_restarts_with_new_signalling_credentials() {
         use futures_util::StreamExt;
         use gst_plugin_webrtc_signalling::server::async_tungstenite::{
             tokio::connect_async,
             tungstenite::{
-                Message,
                 client::IntoClientRequest,
                 http::{HeaderValue, header::AUTHORIZATION},
             },
@@ -1921,55 +2060,7 @@ mod tests {
         }
 
         fn verify_media(stream: &mut Stream, stop_after_receiving: bool) {
-            let upstream = stream.upstream().unwrap();
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            runtime.block_on(async {
-                let mut request = format!("ws://127.0.0.1:{}", upstream.port)
-                    .into_client_request()
-                    .unwrap();
-                request.headers_mut().insert(
-                    AUTHORIZATION,
-                    HeaderValue::from_str(&format!("Bearer {}", upstream.token)).unwrap(),
-                );
-                let (mut socket, _) = connect_async(request).await.unwrap();
-                socket.next().await.unwrap().unwrap();
-                socket
-                    .send(Message::text(
-                        r#"{"type":"setPeerStatus","roles":["listener"],"meta":null}"#,
-                    ))
-                    .await
-                    .unwrap();
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-                loop {
-                    assert!(
-                        tokio::time::Instant::now() < deadline,
-                        "producer did not register"
-                    );
-                    socket
-                        .send(Message::text(r#"{"type":"list"}"#))
-                        .await
-                        .unwrap();
-                    let message = tokio::time::timeout(Duration::from_secs(3), socket.next())
-                        .await
-                        .unwrap()
-                        .unwrap()
-                        .unwrap();
-                    let message: serde_json::Value =
-                        serde_json::from_str(message.to_text().unwrap()).unwrap();
-                    if message["type"] == "list"
-                        && message["producers"]
-                            .as_array()
-                            .is_some_and(|peers| !peers.is_empty())
-                    {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-                socket.close(None).await.unwrap();
-            });
+            wait_for_producer(&stream.upstream().unwrap());
             receive_media(stream, stop_after_receiving);
         }
 
@@ -1981,6 +2072,7 @@ mod tests {
             None,
             None,
             StreamQuality::Standard,
+            IceNetworks::All,
         )
         .unwrap();
         let upstream = first.upstream().unwrap();
@@ -2027,11 +2119,140 @@ mod tests {
             None,
             None,
             StreamQuality::Standard,
+            IceNetworks::All,
         )
         .unwrap();
         assert_ne!(second.upstream().unwrap().token, upstream.token);
         verify_media(&mut second, false);
         second.stop().unwrap();
+    }
+
+    #[test]
+    fn ice_addresses_keep_only_tailscale_addresses_once() {
+        let parse = |addresses: &[&str]| -> Vec<IpAddr> {
+            addresses
+                .iter()
+                .map(|address| address.parse().unwrap())
+                .collect()
+        };
+        let local = parse(&[
+            "192.168.1.2",
+            "100.64.0.1",
+            "fd7a:115c:a1e0::1",
+            "10.0.0.2",
+            "172.16.0.2",
+            "fd00::2",
+            "203.0.113.5",
+            "2001:db8::5",
+            "127.0.0.1",
+            "::1",
+            "169.254.1.2",
+            "fe80::2",
+            "100.64.0.1",
+        ]);
+        assert_eq!(ice_addresses(IceNetworks::All, local.clone()), None);
+        assert_eq!(
+            ice_addresses(IceNetworks::Tailnet, local),
+            Some(parse(&["100.64.0.1", "fd7a:115c:a1e0::1"]))
+        );
+        assert_eq!(
+            ice_addresses(IceNetworks::Tailnet, parse(&["192.168.1.2"])),
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    #[ignore = "requires Tailscale to be running on this PC"]
+    fn tailnet_stream_offers_only_tailscale_candidates_and_delivers_media() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut stream = Stream::start(
+            capture::CaptureSource::Synthetic,
+            0,
+            InputMode::None,
+            None,
+            None,
+            None,
+            StreamQuality::Standard,
+            IceNetworks::Tailnet,
+        )
+        .unwrap();
+        let candidates = Arc::new(Mutex::new(Vec::new()));
+        let gathered = Arc::clone(&candidates);
+        stream
+            .pipeline
+            .0
+            .by_name("s")
+            .unwrap()
+            .connect("consumer-added", false, move |values| {
+                let webrtcbin = values[2].get::<gst::Element>().unwrap();
+                let gathered = Arc::clone(&gathered);
+                webrtcbin.connect("on-ice-candidate", false, move |values| {
+                    gathered
+                        .lock()
+                        .unwrap()
+                        .push(values[2].get::<String>().unwrap());
+                    None
+                });
+                None
+            });
+        let upstream = stream.upstream().unwrap();
+        wait_for_producer(&upstream);
+        let receiver = gst::parse::launch(
+            "webrtcsrc name=receiver connect-to-first-producer=true stun-server=\"\"              receiver.video_0 ! queue ! fakesink name=video signal-handoffs=true sync=false              receiver.audio_0 ! queue ! fakesink sync=false",
+        )
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        let receiver = RunningPipeline(receiver);
+        let signaller = receiver
+            .0
+            .by_name("receiver")
+            .unwrap()
+            .property::<gst::glib::Object>("signaller");
+        signaller.set_property("uri", format!("ws://127.0.0.1:{}", upstream.port));
+        signaller.set_property(
+            "headers",
+            gst::Structure::builder("headers")
+                .field("Authorization", format!("Bearer {}", upstream.token))
+                .build(),
+        );
+        let video = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&video);
+        receiver
+            .0
+            .by_name("video")
+            .unwrap()
+            .connect("handoff", false, move |_| {
+                counted.fetch_add(1, Ordering::Relaxed);
+                None
+            });
+        receiver.0.set_state(gst::State::Playing).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while video.load(Ordering::Relaxed) < 10 {
+            assert!(
+                Instant::now() < deadline,
+                "stream media reception timed out"
+            );
+            stream.check().unwrap();
+            thread::sleep(Duration::from_millis(100));
+        }
+        let candidates = candidates.lock().unwrap();
+        assert!(!candidates.is_empty());
+        // An empty candidate marks the end of gathering.
+        for candidate in candidates.iter().filter(|candidate| !candidate.is_empty()) {
+            let address: IpAddr = candidate
+                .split_whitespace()
+                .nth(4)
+                .and_then(|address| address.parse().ok())
+                .unwrap_or_else(|| panic!("unexpected candidate: {candidate}"));
+            assert!(
+                crate::tailscale::is_tailnet_address(address),
+                "candidate outside the tailnet: {candidate}"
+            );
+        }
+        drop(candidates);
+        stream.stop().unwrap();
     }
 
     #[test]
