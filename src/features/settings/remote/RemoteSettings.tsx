@@ -15,6 +15,8 @@ type Session = {
   origin: string;
   streamError: string | null;
   focusFailed: boolean;
+  /** Without GStreamer, the remote streams other PCs' games but not this PC's. */
+  hubOnly: boolean;
 };
 /** A hub is another PC's Primula that shows this PC's games among its own. */
 type DeviceKind = "device" | "hub";
@@ -352,6 +354,7 @@ export function RemoteSettings() {
             ) : (
               <p className="text-sm">{t("remoteAdmin.pairingOnlyActive")}</p>
             )}
+            {session.hubOnly && <p className="text-sm text-muted-foreground">{t("remoteAdmin.hubOnly")}</p>}
             {session.gameId && runningGames.status === "error" && (
               <p role="alert" className="text-sm text-destructive">
                 {t("remoteAdmin.gamesError")}

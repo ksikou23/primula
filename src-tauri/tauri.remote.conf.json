@@ -3,7 +3,7 @@
     "beforeBuildCommand": "pnpm build:remote && node scripts/build-remote-sidecar.mjs && pnpm build:frontend"
   },
   "bundle": {
-    "externalBin": ["binaries/primula-remote"],
+    "externalBin": ["binaries/primula-remote", "binaries/primula-hub"],
     "resources": {
       "../primula-remote/remote-dist/remote.html": "remote/remote.html",
       "../primula-remote/remote-dist/remote.js": "remote/remote.js",

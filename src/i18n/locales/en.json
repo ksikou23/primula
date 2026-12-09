@@ -283,7 +283,8 @@
       "peer_rejected": "The PC that has this game no longer accepts this PC. Register it again in Primula's settings.",
       "peer_protocol_mismatch": "The PC that has this game runs another version of Primula. Update Primula on the older PC.",
       "peer_unavailable": "The remote of the PC that has this game can't manage games right now.",
-      "peer_not_found": "The PC that has this game is no longer registered. Refresh the game list."
+      "peer_not_found": "The PC that has this game is no longer registered. Refresh the game list.",
+      "stream_unavailable": "This PC can't stream games because GStreamer isn't installed."
     },
     "lock": "Lock",
     "lockTitle": "Locked",
@@ -333,6 +334,7 @@
     "retryPort": "Retry",
     "enable": "Enable remote access",
     "pairingOnlyActive": "No stream is active",
+    "hubOnly": "GStreamer was not found, so this PC's games can't be streamed. Other PCs' games can still be launched and streamed from this PC's remote.",
     "stop": "Disable remote access",
     "streamError": "Stream stopped",
     "focusFailed": "Could not bring the game to the foreground automatically. Bring it to the foreground on the PC to control it.",

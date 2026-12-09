@@ -35,18 +35,21 @@ const metadata = JSON.parse(
 const buildArgs = ["build", "--locked", "--target", target, "--manifest-path", manifest];
 if (!dev) buildArgs.push("--release");
 execFileSync("cargo", buildArgs, { stdio: "inherit", env });
-const source = path.join(metadata.target_directory, target, dev ? "debug" : "release", "primula-remote.exe");
-const destination = path.join(root, "src-tauri", "binaries", `primula-remote-${dev ? "debug-" : ""}${target}.exe`);
-await mkdir(path.dirname(destination), { recursive: true });
-try {
-  await copyFile(source, destination);
-} catch (error) {
-  if (dev && ["EBUSY", "EACCES", "EPERM"].includes(error?.code)) {
-    throw new Error(
-      "Cannot update the remote development sidecar. Stop the previous development service and try again.",
-      { cause: error },
-    );
+// The hub-only sidecar runs in place of the remote sidecar on PCs without GStreamer.
+for (const name of ["primula-remote", "primula-hub"]) {
+  const source = path.join(metadata.target_directory, target, dev ? "debug" : "release", `${name}.exe`);
+  const destination = path.join(root, "src-tauri", "binaries", `${name}-${dev ? "debug-" : ""}${target}.exe`);
+  await mkdir(path.dirname(destination), { recursive: true });
+  try {
+    await copyFile(source, destination);
+  } catch (error) {
+    if (dev && ["EBUSY", "EACCES", "EPERM"].includes(error?.code)) {
+      throw new Error(
+        "Cannot update the remote development sidecar. Stop the previous development service and try again.",
+        { cause: error },
+      );
+    }
+    throw error;
   }
-  throw error;
+  console.log(`Prepared ${path.relative(root, destination)}`);
 }
-console.log(`Prepared ${path.relative(root, destination)}`);

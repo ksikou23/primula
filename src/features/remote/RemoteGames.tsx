@@ -666,6 +666,7 @@ export function RemoteGames({
       "peer_protocol_mismatch",
       "peer_unavailable",
       "peer_not_found",
+      "stream_unavailable",
     ];
     setError(t(known.includes(code) ? `remote.gameErrors.${code}` : "remote.gameActionError"));
   }

@@ -385,6 +385,8 @@ pub(crate) struct RemoteSession {
     origin: String,
     stream_error: Option<String>,
     focus_failed: bool,
+    /// The remote runs without streaming, as a hub for other PCs' games: GStreamer is missing.
+    hub_only: bool,
     #[serde(skip)]
     termination_target: Option<Arc<TerminationTarget>>,
     #[serde(skip)]
@@ -433,14 +435,23 @@ impl RemoteProcess {
         streaming: Arc<StreamingGame>,
         app: Option<tauri::AppHandle>,
     ) -> Result<(Self, u16), String> {
+        use windows_sys::Win32::System::Diagnostics::Debug::{
+            GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode,
+        };
         let instance = uuid::Uuid::new_v4();
-        let mut child = command
+        // The remote inherits this error mode, so that a DLL it cannot load, such as GStreamer's,
+        // ends it with an exit code that Primula reports instead of a dialog on the PC.
+        let error_mode = unsafe { GetErrorMode() };
+        unsafe { SetErrorMode(error_mode | SEM_FAILCRITICALERRORS) };
+        let spawned = command
             .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|error| format!("Failed to start remote process: {error}"))?;
+            .spawn();
+        unsafe { SetErrorMode(error_mode) };
+        let mut child =
+            spawned.map_err(|error| format!("Failed to start remote process: {error}"))?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let (sender, output) = mpsc::sync_channel(1);
@@ -812,6 +823,7 @@ pub(crate) struct StartupStatus {
     error: Option<String>,
 }
 
+#[derive(Clone, Copy)]
 pub struct RemoteConfig<'a> {
     pub executable: &'a Path,
     pub origin: &'a str,
@@ -868,6 +880,31 @@ impl RemoteSupervisor {
             None,
             app,
         )
+    }
+
+    /// Starts the pairing server, or without GStreamer, the hub-only one at `hub`, which streams
+    /// other PCs' games but not this PC's.
+    fn start_pairing_server_or_hub(
+        &self,
+        config: RemoteConfig<'_>,
+        hub: &Path,
+        app: Option<&tauri::AppHandle>,
+    ) -> Result<u16, String> {
+        let hub_config = RemoteConfig {
+            executable: hub,
+            ..config
+        };
+        match self.start_pairing_server(config, app) {
+            Err(error) if error == "remote_dependency_missing" => {
+                let port = self.start_pairing_server(hub_config, app)?;
+                let mut process = self.process.lock().map_err(|error| error.to_string())?;
+                if let Some(session) = process.as_mut().and_then(|child| child.session.as_mut()) {
+                    session.hub_only = true;
+                }
+                Ok(port)
+            }
+            result => result,
+        }
     }
 
     fn pairing_command(config: &RemoteConfig<'_>) -> Result<Command, String> {
@@ -954,6 +991,7 @@ impl RemoteSupervisor {
             origin: origin.to_owned(),
             stream_error: None,
             focus_failed,
+            hub_only: false,
             termination_target: initial_stream
                 .and_then(|(hwnd, pid, _)| capture_termination_target(hwnd, pid, child.child.id())),
             stream_process_id: initial_stream.map(|(_, pid, _)| pid),
@@ -1390,7 +1428,7 @@ impl RemoteSupervisor {
                                 "sandboxie_reminder" | "sandboxie_reminder_continue_unavailable" |
                                 "database_error" | "game_not_running" | "game_exit_unavailable" |
                                 "game_target_changed" | "game_window_changed" | "game_terminate_timeout" | "game_terminate_denied" |
-                                "invalid_volume" | "volume_unavailable" => error.as_str(),
+                                "invalid_volume" | "volume_unavailable" | "stream_unavailable" => error.as_str(),
                                 "A stream is already running" => "stream_already_active",
                                 _ => "remote_error",
                             };
@@ -1453,6 +1491,12 @@ fn run_client_action(
             uuid::Uuid::parse_str(&game_id).map_err(|_| "not_found")?;
             if !crate::games::remote_game_exists(app, &game_id)? {
                 return Err("not_found".to_owned());
+            }
+            let session = supervisor
+                .status_for(Some(instance))?
+                .ok_or("Remote session is missing")?;
+            if session.hub_only {
+                return Err("stream_unavailable".to_owned());
             }
             supervisor.prepare_client_stream(
                 instance,
@@ -1650,7 +1694,8 @@ fn game_volume(
 /// The remote process keeps paired devices and the audit log here, in the app data directory.
 pub(crate) const DEVICE_DATABASE: &str = "remote-devices.sqlite3";
 
-fn bundled_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+/// The remote sidecar, the hub-only sidecar, the remote page and the device database.
+fn bundled_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), String> {
     #[cfg(not(debug_assertions))]
     let executable = std::env::current_exe()
         .map_err(|error| format!("Failed to resolve application executable: {error}"))?;
@@ -1661,6 +1706,8 @@ fn bundled_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf), 
     #[cfg(not(debug_assertions))]
     let sidecar = directory.join("primula-remote.exe");
     #[cfg(not(debug_assertions))]
+    let hub = directory.join("primula-hub.exe");
+    #[cfg(not(debug_assertions))]
     let assets = app
         .path()
         .resolve("remote", BaseDirectory::Resource)
@@ -1669,6 +1716,10 @@ fn bundled_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf), 
     let sidecar = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("binaries")
         .join("primula-remote-debug-x86_64-pc-windows-msvc.exe");
+    #[cfg(debug_assertions)]
+    let hub = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("binaries")
+        .join("primula-hub-debug-x86_64-pc-windows-msvc.exe");
     #[cfg(debug_assertions)]
     if !sidecar.is_file() {
         return Err(
@@ -1686,7 +1737,7 @@ fn bundled_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf), 
         .map_err(|error| format!("Failed to resolve application data directory: {error}"))?;
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| format!("Failed to create application data directory: {error}"))?;
-    Ok((sidecar, assets, data_dir.join(DEVICE_DATABASE)))
+    Ok((sidecar, hub, assets, data_dir.join(DEVICE_DATABASE)))
 }
 
 fn validate_origin(origin: &str) -> Result<(), String> {
@@ -1716,7 +1767,7 @@ fn start_service(
     origin: &str,
 ) -> Result<u16, String> {
     validate_origin(origin)?;
-    let (executable, assets, database) = bundled_paths(app)?;
+    let (executable, hub, assets, database) = bundled_paths(app)?;
     let port = app
         .state::<crate::settings::SettingsState>()
         .get()?
@@ -1731,7 +1782,7 @@ fn start_service(
     let supervisor = app.state::<RemoteSupervisor>();
     match game_id {
         Some(game_id) => supervisor.start_game(app, game_id, config),
-        None => supervisor.start_pairing_server(config, Some(app)),
+        None => supervisor.start_pairing_server_or_hub(config, &hub, Some(app)),
     }
 }
 
@@ -2339,6 +2390,53 @@ mod tests {
                 Ok(_) => panic!("Expected startup to fail"),
             }
         }
+    }
+
+    #[test]
+    fn falls_back_to_the_hub_only_remote_when_the_remote_lacks_a_dll() {
+        let directory =
+            std::env::temp_dir().join(format!("primula-sidecars-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        // Batch files stand in for the sidecars: one that Windows cannot load, and one that
+        // starts and answers commands as a remote with no stream.
+        let missing = directory.join("missing.cmd");
+        std::fs::write(&missing, "@exit /b -1073741515\r\n").unwrap();
+        let running = directory.join("running.cmd");
+        std::fs::write(
+            &running,
+            "@\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0running.ps1\"\r\n",
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("running.ps1"),
+            r#"[Console]::WriteLine('{"event":"ready","port":1234}')
+while ($null -ne ($line = [Console]::ReadLine())) {
+    if (($line | ConvertFrom-Json).action -eq "stream_status") {
+        [Console]::WriteLine('{"ok":true,"data":{"active":false,"error":null,"quality":null}}')
+    } else {
+        [Console]::WriteLine('{"ok":true,"data":{}}')
+    }
+}
+"#,
+        )
+        .unwrap();
+        let config = |executable| RemoteConfig {
+            executable,
+            origin: "https://primula.example.ts.net",
+            database: Path::new(":memory:"),
+            assets: Path::new("assets"),
+            port: 0,
+        };
+        let supervisor = RemoteSupervisor::default();
+        let fallback = supervisor.start_pairing_server_or_hub(config(&missing), &running, None);
+        assert_eq!(fallback, Ok(1234));
+        assert!(supervisor.status().unwrap().unwrap().hub_only);
+        supervisor.stop().unwrap();
+        let streaming = supervisor.start_pairing_server_or_hub(config(&running), &missing, None);
+        assert_eq!(streaming, Ok(1234));
+        assert!(!supervisor.status().unwrap().unwrap().hub_only);
+        supervisor.stop().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

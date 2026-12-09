@@ -283,7 +283,8 @@
       "peer_rejected": "ゲームのあるPCで、このPCの登録が解除されています。Primulaの設定から登録し直してください。",
       "peer_protocol_mismatch": "ゲームのあるPCとPrimulaのバージョンが合いません。古い方のPCのPrimulaを更新してください。",
       "peer_unavailable": "ゲームのあるPCのリモートが、ゲームを操作できない状態です。",
-      "peer_not_found": "ゲームのあるPCが登録されていません。ゲーム一覧を更新してください。"
+      "peer_not_found": "ゲームのあるPCが登録されていません。ゲーム一覧を更新してください。",
+      "stream_unavailable": "このPCにはGStreamerがないため、ゲームを配信できません。"
     },
     "lock": "ロック",
     "lockTitle": "ロック中",
@@ -333,6 +334,7 @@
     "retryPort": "再読み込み",
     "enable": "リモート機能を有効化",
     "pairingOnlyActive": "配信していません",
+    "hubOnly": "GStreamerが見つからないため、このPCのゲームは配信できません。ほかのPCのゲームは、このPCのリモートから起動・配信できます。",
     "stop": "リモート機能を無効化",
     "streamError": "配信が停止しました",
     "focusFailed": "ゲームを自動で前面にできませんでした。操作するにはPCでゲームを前面にしてください。",

@@ -740,6 +740,35 @@ it("warns when automatic focus fails while keeping streaming active", async () =
   }
 });
 
+it("tells that this PC's games are not streamed when the remote runs as a hub only", async () => {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_remote_status")
+      return {
+        gameId: null,
+        origin: "https://device.tailnet.ts.net",
+        port: 4321,
+        streamError: null,
+        focusFailed: false,
+        hubOnly: true,
+      };
+    if (command === "list_remote_devices") return [];
+    if (command === "list_remote_peers") return [];
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteSettings />));
+    expect(container.textContent).toContain("remoteAdmin.pairingOnlyActive");
+    expect(container.textContent).toContain("remoteAdmin.hubOnly");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("shows when each device last connected and saves the connection notification setting", async () => {
   const lastSeenAt = Date.UTC(2026, 0, 2, 3, 4) / 1000;
   mocks.invoke.mockImplementation(async (command: string) => {
