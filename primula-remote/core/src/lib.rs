@@ -4,6 +4,7 @@
 pub mod audit;
 pub mod client_requests;
 pub mod pairing;
+mod peers;
 pub mod remote_server;
 pub mod signalling;
 pub mod signalling_proxy;

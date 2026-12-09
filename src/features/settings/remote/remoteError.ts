@@ -1,6 +1,22 @@
+const PEER_ERRORS = [
+  "peer_invalid_origin",
+  "peer_is_self",
+  "peer_unreachable",
+  "peer_rejected",
+  "peer_protocol_mismatch",
+  "peer_unavailable",
+  "peer_invalid_response",
+] as const;
+
 export function remoteErrorKey(
   error: string,
-): "remoteAdmin.missingRuntime" | "remoteAdmin.invalidGstreamerPath" | null {
+):
+  | "remoteAdmin.missingRuntime"
+  | "remoteAdmin.invalidGstreamerPath"
+  | `remoteAdmin.peerError.${(typeof PEER_ERRORS)[number]}`
+  | null {
+  if ((PEER_ERRORS as readonly string[]).includes(error))
+    return `remoteAdmin.peerError.${error as (typeof PEER_ERRORS)[number]}`;
   switch (error) {
     case "remote_dependency_missing":
       return "remoteAdmin.missingRuntime";

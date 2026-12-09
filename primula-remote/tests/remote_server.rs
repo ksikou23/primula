@@ -993,6 +993,34 @@ fn hubs_pair_with_a_hub_pin_and_only_read_games_with_their_credential() {
 }
 
 #[test]
+fn peers_are_validated_before_pairing_and_listed_with_their_status() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut server = TestServer::start(&directory.path().join("devices.sqlite3"));
+    for (origin, error) in [
+        ("http://pc.example.ts.net", "peer_invalid_origin"),
+        ("https://pc.example.com", "peer_invalid_origin"),
+        ("https://pc.example.ts.net/path", "peer_invalid_origin"),
+        (ORIGIN, "peer_is_self"),
+        ("https://PRIMULA.example.ts.net:443/", "peer_is_self"),
+    ] {
+        assert_eq!(
+            server.parent(json!({ "action": "add_peer", "origin": origin, "pin": "123456" })),
+            json!({ "ok": false, "error": error }),
+            "{origin}"
+        );
+    }
+    assert_eq!(
+        server.parent(json!({ "action": "list_peers" })),
+        json!({ "ok": true, "data": { "peers": [] } })
+    );
+    assert_eq!(
+        server.parent(json!({ "action": "remove_peer", "id": "missing" })),
+        json!({ "ok": false, "error": "Peer not found" })
+    );
+    server.stop(&[]);
+}
+
+#[test]
 fn pairing_server_works_without_a_game_and_keeps_registered_devices() {
     let directory = tempfile::tempdir().unwrap();
     let assets = directory.path().join("assets");

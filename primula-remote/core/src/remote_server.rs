@@ -1,6 +1,7 @@
 use crate::audit::{self, AuditLog, Event, RecentDevices, Severity};
 use crate::client_requests::{ClientAction, ClientRequests, StreamQuality};
 use crate::pairing::{Device, DeviceKind, PIN_LIFETIME, Pairing, PairingRejected};
+use crate::peers::{self, PeerClient, PeerError, Peers};
 use crate::signalling_proxy::{self, Upstream, UpstreamRegistry};
 use crate::tailscale::{self, NodeLookup, TailscaleOrigin};
 use crate::unlock::{self, Passkeys, Purpose, UnlockMethod, Unlocks};
@@ -100,6 +101,9 @@ struct AppState {
     lifetime: Lifetime,
     client_requests: Arc<ClientRequests>,
     client_requests_enabled: bool,
+    /// The other PCs whose games this PC shows among its own, as their hub.
+    peers: Arc<Mutex<Peers>>,
+    peer_client: Arc<PeerClient>,
 }
 
 impl AppState {
@@ -107,6 +111,7 @@ impl AppState {
         pairing: Pairing,
         passkeys: Passkeys,
         audit: AuditLog,
+        peers: Peers,
         origin: &str,
     ) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
@@ -124,6 +129,8 @@ impl AppState {
             lifetime: Lifetime::Diagnostic,
             client_requests: Arc::new(ClientRequests::default()),
             client_requests_enabled: false,
+            peers: Arc::new(Mutex::new(peers)),
+            peer_client: Arc::new(PeerClient::new()?),
         })
     }
 }
@@ -145,7 +152,14 @@ mod tests {
         let pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
         let audit = AuditLog::new(Connection::open_in_memory().unwrap()).unwrap();
         let passkeys = Passkeys::new(Connection::open_in_memory().unwrap()).unwrap();
-        let state = AppState::new(pairing, passkeys, audit, "https://host.example.ts.net").unwrap();
+        let state = AppState::new(
+            pairing,
+            passkeys,
+            audit,
+            Peers::new(Connection::open_in_memory().unwrap()).unwrap(),
+            "https://host.example.ts.net",
+        )
+        .unwrap();
         let token = {
             let mut pairing = state.pairing.lock().unwrap();
             let pin = pairing.begin(Instant::now(), DeviceKind::Device).unwrap();
@@ -271,7 +285,14 @@ mod tests {
         let pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
         let audit = AuditLog::new(Connection::open_in_memory().unwrap()).unwrap();
         let passkeys = Passkeys::new(Connection::open_in_memory().unwrap()).unwrap();
-        let state = AppState::new(pairing, passkeys, audit, "https://host.example.ts.net").unwrap();
+        let state = AppState::new(
+            pairing,
+            passkeys,
+            audit,
+            Peers::new(Connection::open_in_memory().unwrap()).unwrap(),
+            "https://host.example.ts.net",
+        )
+        .unwrap();
         let pair = |name| {
             let mut pairing = state.pairing.lock().unwrap();
             let pin = pairing.begin(Instant::now(), DeviceKind::Device).unwrap();
@@ -1491,6 +1512,16 @@ pub enum ParentCommand {
     DeletePasskey {
         id: String,
     },
+    /// Pairs with another PC, with a hub PIN issued there, to show its games among this PC's.
+    AddPeer {
+        origin: String,
+        pin: String,
+    },
+    /// Lists the paired PCs, checking whether each answers now.
+    ListPeers {},
+    RemovePeer {
+        id: String,
+    },
     StartStream {
         hwnd: usize,
         pid: u32,
@@ -1529,6 +1560,7 @@ pub struct HostRequest {
 
 fn read_parent(
     state: AppState,
+    runtime: tokio::runtime::Handle,
     events: mpsc::Sender<Result<(), String>>,
     host_commands: Option<mpsc::Sender<HostRequest>>,
 ) {
@@ -1648,6 +1680,67 @@ fn read_parent(
                         state.audit.record_now(pc_event("passkey_deleted", None));
                         Ok(serde_json::json!({}))
                     }
+                    ParentCommand::AddPeer { origin, pin } => {
+                        let origin = TailscaleOrigin::parse(&origin)
+                            .map_err(|_| "peer_invalid_origin")?
+                            .origin()
+                            .to_owned();
+                        if origin == state.origin.origin() {
+                            return Err("peer_is_self".into());
+                        }
+                        let name = peers::host_label(state.origin.origin())?;
+                        let token = runtime
+                            .block_on(state.peer_client.pair(&origin, &pin, &name))
+                            .map_err(PeerError::code)?;
+                        let peer = state
+                            .peers
+                            .lock()
+                            .map_err(|_| "Peer lock poisoned")?
+                            .save(&origin, &token)?;
+                        state.audit.record_now(Event {
+                            device_name: Some(&peer.name),
+                            detail: Some(serde_json::json!({ "origin": peer.origin })),
+                            ..pc_event("peer_added", None)
+                        });
+                        Ok(serde_json::json!({ "peer": peer }))
+                    }
+                    ParentCommand::ListPeers {} => {
+                        let peers = state
+                            .peers
+                            .lock()
+                            .map_err(|_| "Peer lock poisoned")?
+                            .list()?;
+                        let checks = peers
+                            .iter()
+                            .map(|(peer, token)| state.peer_client.check(peer, token));
+                        let results = runtime.block_on(futures_util::future::join_all(checks));
+                        let peers: Vec<_> = peers
+                            .into_iter()
+                            .zip(results)
+                            .map(|((peer, _), result)| {
+                                serde_json::json!({
+                                    "id": peer.id,
+                                    "name": peer.name,
+                                    "origin": peer.origin,
+                                    "status": result.err().map_or("ok", PeerError::code),
+                                })
+                            })
+                            .collect();
+                        Ok(serde_json::json!({ "peers": peers }))
+                    }
+                    ParentCommand::RemovePeer { id } => {
+                        let peers = state.peers.lock().map_err(|_| "Peer lock poisoned")?;
+                        let peer = peers.list()?.into_iter().find(|(peer, _)| peer.id == id);
+                        if !peers.remove(&id)? {
+                            return Err("Peer not found".into());
+                        }
+                        drop(peers);
+                        state.audit.record_now(Event {
+                            device_name: peer.as_ref().map(|(peer, _)| peer.name.as_str()),
+                            ..pc_event("peer_removed", None)
+                        });
+                        Ok(serde_json::json!({}))
+                    }
                     ParentCommand::ClientClaim { id } => {
                         let device_id = state.client_requests.claim(id, |device_id| {
                             let pairing =
@@ -1749,6 +1842,7 @@ impl AuthServer {
             Pairing::new(Connection::open(path)?)?,
             Passkeys::new(Connection::open(path)?)?,
             AuditLog::new(Connection::open(path)?)?,
+            Peers::new(Connection::open(path)?)?,
             origin,
         )?;
         state.assets = assets.map(StaticAssets::load).transpose()?.map(Arc::new);
@@ -1963,7 +2057,13 @@ impl AuthServer {
             output.write_all(b"\n")?;
             output.flush()?;
         }
-        thread::spawn(move || read_parent(state, events_tx, host_commands));
+        let runtime = server
+            .runtime
+            .as_ref()
+            .expect("authentication runtime")
+            .handle()
+            .clone();
+        thread::spawn(move || read_parent(state, runtime, events_tx, host_commands));
         Ok(server)
     }
 

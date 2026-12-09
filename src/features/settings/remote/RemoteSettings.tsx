@@ -26,6 +26,17 @@ type Device = {
   background_lock_seconds: number;
 };
 
+/** Another PC whose games this PC shows among its own, and whether it answered when checked. */
+type Peer = { id: string; name: string; origin: string; status: string };
+const PEER_STATUSES = [
+  "ok",
+  "peer_unreachable",
+  "peer_rejected",
+  "peer_protocol_mismatch",
+  "peer_unavailable",
+  "peer_invalid_response",
+] as const;
+
 /** The times the remote accepts for locking a device that returns from the background. */
 const BACKGROUND_LOCK_CHOICES = [0, 60, 120, 300, 600];
 // Times are Unix seconds.
@@ -88,6 +99,9 @@ export function RemoteSettings() {
   const [lastConnected, setLastConnected] = useState<Record<string, number>>({});
   const [pin, setPin] = useState<{ value: string; kind: DeviceKind; expiresAt: number } | null>(null);
   const [passkeys, setPasskeys] = useState<Passkey[] | null>(null);
+  const [peers, setPeers] = useState<Peer[] | null>(null);
+  const [peerOrigin, setPeerOrigin] = useState("");
+  const [peerPin, setPeerPin] = useState("");
   // The registration window, which closes once a passkey is added to the count it opened with.
   const [passkeyRegistration, setPasskeyRegistration] = useState<{ endsAt: number; count: number } | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -195,6 +209,25 @@ export function RemoteSettings() {
       window.clearInterval(timer);
     };
   }, []);
+
+  // Checking the other PCs takes a moment, so it is done when the service starts and on request
+  // rather than with every refresh.
+  async function loadPeers() {
+    const current = await invoke<Peer[]>("list_remote_peers");
+    if (mounted.current) setPeers(current);
+  }
+
+  const serviceAvailable = session !== null && loaded;
+  useEffect(() => {
+    if (!serviceAvailable) {
+      setPeers(null);
+      return;
+    }
+    loadPeers().catch((reason: unknown) => {
+      console.error("Failed to load remote peers:", reason);
+      if (mounted.current) setError(String(reason));
+    });
+  }, [serviceAvailable]);
 
   async function run(action: () => Promise<void>) {
     if (operating.current) return;
@@ -629,6 +662,84 @@ export function RemoteSettings() {
               </div>
             ))}
           </div>
+        </section>
+      )}
+      {session && loaded && (
+        <section className="space-y-2 border-t pt-4">
+          <h3 className="text-sm font-semibold">{t("remoteAdmin.peers")}</h3>
+          <p className="text-sm text-muted-foreground">{t("remoteAdmin.peersDescription")}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              id="remote-peer-origin"
+              type="url"
+              className="min-w-0 flex-1"
+              placeholder="https://other.tailnet.ts.net"
+              aria-label={t("remoteAdmin.peerOrigin")}
+              value={peerOrigin}
+              disabled={busy}
+              onChange={(event) => setPeerOrigin(event.currentTarget.value)}
+            />
+            <Input
+              id="remote-peer-pin"
+              type="text"
+              inputMode="numeric"
+              className="w-32"
+              placeholder={t("remoteAdmin.hubPin")}
+              aria-label={t("remoteAdmin.hubPin")}
+              value={peerPin}
+              disabled={busy}
+              onChange={(event) => setPeerPin(event.currentTarget.value)}
+            />
+            <Button
+              type="button"
+              disabled={busy || !peerOrigin || !peerPin}
+              onClick={() =>
+                void run(async () => {
+                  await invoke("add_remote_peer", { origin: peerOrigin, pin: peerPin });
+                  setPeerOrigin("");
+                  setPeerPin("");
+                  await loadPeers();
+                })
+              }
+            >
+              {t("remoteAdmin.addPeer")}
+            </Button>
+          </div>
+          <div className="space-y-2">
+            {peers?.length === 0 && <p className="text-sm text-muted-foreground">{t("remoteAdmin.noPeers")}</p>}
+            {peers?.map((peer) => (
+              <div key={peer.id} className="flex items-center justify-between gap-2">
+                <div className="min-w-0 space-y-1">
+                  <p className="break-all text-sm">{peer.name}</p>
+                  <p className="break-all text-xs text-muted-foreground">{peer.origin}</p>
+                  <p className={peer.status === "ok" ? "text-xs" : "text-xs text-destructive"}>
+                    {t(
+                      `remoteAdmin.peerStatus.${(PEER_STATUSES as readonly string[]).includes(peer.status) ? peer.status : "peer_invalid_response"}`,
+                    )}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      await invoke("remove_remote_peer", { id: peer.id });
+                      await loadPeers();
+                    })
+                  }
+                >
+                  {t("remoteAdmin.removePeer")}
+                </Button>
+              </div>
+            ))}
+          </div>
+          {peers !== null && peers.length > 0 && (
+            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void run(loadPeers)}>
+              {t("remoteAdmin.checkPeers")}
+            </Button>
+          )}
         </section>
       )}
       {session && loaded && (

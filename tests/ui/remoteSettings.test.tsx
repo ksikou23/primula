@@ -324,6 +324,7 @@ it("uses the active session address and port for the Serve command", async () =>
     if (command === "get_remote_status")
       return { gameId: null, origin: "https://device.tailnet.ts.net:9443", port: 4321 };
     if (command === "list_remote_devices") return [];
+    if (command === "list_remote_peers") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -354,6 +355,7 @@ it("starts the service without a game, manages pairing, and disables it", async 
   mocks.invoke.mockImplementation(async (command: string, args?: Record<string, string>) => {
     if (command === "get_remote_status") return session;
     if (command === "list_remote_devices") return devices;
+    if (command === "list_remote_peers") return [];
     if (command === "list_remote_passkeys") return [];
     if (command === "get_remote_last_connected") return {};
     if (command === "start_remote") {
@@ -436,6 +438,7 @@ it("reports an unexpected process exit instead of showing an active session", as
       throw new Error("Remote process exited unexpectedly");
     }
     if (command === "list_remote_devices") return [];
+    if (command === "list_remote_peers") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
 
@@ -466,6 +469,7 @@ it("keeps the stop control available when the device list fails", async () => {
     if (command === "get_remote_status")
       return { gameId: "game-1", origin: "https://device.tailnet.ts.net", port: 4321 };
     if (command === "list_remote_devices") throw new Error("Device list failed");
+    if (command === "list_remote_peers") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -489,6 +493,7 @@ it("hides an expired pairing PIN", async () => {
     if (command === "get_remote_status")
       return { gameId: "game-1", origin: "https://device.tailnet.ts.net", port: 4321 };
     if (command === "list_remote_devices") return [];
+    if (command === "list_remote_peers") return [];
     if (command === "begin_remote_pairing") return { pin: "123456", expires_in_seconds: 1 };
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -548,6 +553,7 @@ it("reports when running games cannot be checked", async () => {
     if (command === "get_remote_status")
       return { gameId: "game-1", origin: "https://device.tailnet.ts.net", port: 4321 };
     if (command === "list_remote_devices") return [];
+    if (command === "list_remote_peers") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -604,6 +610,7 @@ it("starts registration without selecting a game", async () => {
       return 4321;
     }
     if (command === "list_remote_devices") return [];
+    if (command === "list_remote_peers") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
 
@@ -644,6 +651,7 @@ it("shows stream changes as information without stream controls", async () => {
     if (command === "get_remote_status")
       return { gameId, origin: "https://device.tailnet.ts.net", port: 4321, streamError: null };
     if (command === "list_remote_devices") return [{ id: "0123456789abcdef0123456789abcdef", name: "Phone" }];
+    if (command === "list_remote_peers") return [];
     if (command === "list_remote_passkeys") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -683,6 +691,7 @@ it("shows a stream failure while keeping the service controls", async () => {
     if (command === "get_remote_status")
       return { gameId: null, origin: "https://device.tailnet.ts.net", port: 4321, streamError: "Window unavailable" };
     if (command === "list_remote_devices") return [];
+    if (command === "list_remote_peers") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
 
@@ -711,6 +720,7 @@ it("warns when automatic focus fails while keeping streaming active", async () =
         focusFailed: true,
       };
     if (command === "list_remote_devices") return [];
+    if (command === "list_remote_peers") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -735,6 +745,7 @@ it("shows when each device last connected and saves the connection notification 
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "get_remote_status") return { gameId: null, origin: "https://device.tailnet.ts.net", port: 4321 };
     if (command === "list_remote_devices") return [{ id: "0123456789abcdef0123456789abcdef", name: "Phone" }];
+    if (command === "list_remote_peers") return [];
     if (command === "list_remote_passkeys") return [];
     if (command === "get_remote_last_connected") return { "0123456789abcdef0123456789abcdef": lastSeenAt };
     if (command === "set_remote_connection_notifications") return;
@@ -753,6 +764,68 @@ it("shows when each device last connected and saves the connection notification 
     await act(async () => toggle.click());
     expect(mocks.invoke).toHaveBeenCalledWith("set_remote_connection_notifications", { enabled: false });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("adds other PCs with a hub PIN, shows whether they answer, and removes them", async () => {
+  let peers: { id: string; name: string; origin: string; status: string }[] = [];
+  mocks.invoke.mockImplementation(async (command: string, args?: Record<string, string>) => {
+    if (command === "get_remote_status")
+      return { gameId: null, origin: "https://device.tailnet.ts.net", port: 4321, streamError: null };
+    if (command === "list_remote_devices") return [];
+    if (command === "list_remote_passkeys") return [];
+    if (command === "get_remote_last_connected") return {};
+    if (command === "list_remote_peers") return peers;
+    if (command === "add_remote_peer") {
+      if (args!.pin !== "123456") throw "peer_rejected";
+      peers = [{ id: "0123456789abcdef0123456789abcdef", name: "pc-b", origin: args!.origin, status: "ok" }];
+      return peers[0];
+    }
+    if (command === "remove_remote_peer") {
+      peers = [];
+      return;
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const button = (text: string) =>
+    Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
+  const type = async (selector: string, value: string) => {
+    const input = container.querySelector<HTMLInputElement>(selector)!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  try {
+    await act(async () => root.render(<RemoteSettings />));
+    expect(container.textContent).toContain("remoteAdmin.noPeers");
+    expect(button("remoteAdmin.addPeer").disabled).toBe(true);
+    await type("#remote-peer-origin", "https://pc-b.tailnet.ts.net");
+    await type("#remote-peer-pin", "000000");
+    await act(async () => button("remoteAdmin.addPeer").click());
+    expect(container.textContent).toContain("remoteAdmin.peerError.peer_rejected");
+    await type("#remote-peer-pin", "123456");
+    await act(async () => button("remoteAdmin.addPeer").click());
+    expect(mocks.invoke).toHaveBeenCalledWith("add_remote_peer", {
+      origin: "https://pc-b.tailnet.ts.net",
+      pin: "123456",
+    });
+    expect(container.textContent).toContain("pc-b");
+    expect(container.textContent).toContain("remoteAdmin.peerStatus.ok");
+    expect(container.querySelector<HTMLInputElement>("#remote-peer-pin")!.value).toBe("");
+    peers = [{ ...peers[0], status: "peer_protocol_mismatch" }];
+    await act(async () => button("remoteAdmin.checkPeers").click());
+    expect(container.textContent).toContain("remoteAdmin.peerStatus.peer_protocol_mismatch");
+    await act(async () => button("remoteAdmin.removePeer").click());
+    expect(mocks.invoke).toHaveBeenCalledWith("remove_remote_peer", { id: "0123456789abcdef0123456789abcdef" });
+    expect(container.textContent).toContain("remoteAdmin.noPeers");
   } finally {
     await act(async () => root.unmount());
     container.remove();

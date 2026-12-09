@@ -408,6 +408,9 @@ pub fn run() {
             remote_process::list_remote_devices,
             #[cfg(target_os = "windows")]
             remote_process::revoke_remote_device,
+            remote_process::add_remote_peer,
+            remote_process::list_remote_peers,
+            remote_process::remove_remote_peer,
             #[cfg(target_os = "windows")]
             remote_process::set_remote_device_unlock,
             #[cfg(target_os = "windows")]

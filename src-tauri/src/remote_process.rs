@@ -107,6 +107,37 @@ struct DeviceList {
     devices: Vec<Device>,
 }
 
+/// Another PC whose games this PC shows among its own, as their hub.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Peer {
+    pub id: String,
+    pub name: String,
+    pub origin: String,
+}
+
+/// A paired PC and whether it answered when checked: `ok`, or the code of the failure.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerStatus {
+    pub id: String,
+    pub name: String,
+    pub origin: String,
+    pub status: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddedPeer {
+    peer: Peer,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerList {
+    peers: Vec<PeerStatus>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
@@ -1954,6 +1985,33 @@ pub(crate) async fn delete_remote_passkey(app: tauri::AppHandle, id: String) -> 
 }
 
 #[tauri::command]
+pub(crate) async fn add_remote_peer(
+    app: tauri::AppHandle,
+    origin: String,
+    pin: String,
+) -> Result<Peer, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<RemoteSupervisor>().add_peer(&origin, &pin)
+    })
+    .await
+    .map_err(|error| format!("Remote peer pairing task failed: {error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn list_remote_peers(app: tauri::AppHandle) -> Result<Vec<PeerStatus>, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<RemoteSupervisor>().list_peers())
+        .await
+        .map_err(|error| format!("Remote peer list task failed: {error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn remove_remote_peer(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<RemoteSupervisor>().remove_peer(&id))
+        .await
+        .map_err(|error| format!("Remote peer removal task failed: {error}"))?
+}
+
+#[tauri::command]
 pub(crate) async fn revoke_remote_device(app: tauri::AppHandle, id: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || app.state::<RemoteSupervisor>().revoke_device(&id))
         .await
@@ -1983,6 +2041,24 @@ impl RemoteSupervisor {
     pub fn list_devices(&self) -> Result<Vec<Device>, String> {
         let response: DeviceList = self.request(serde_json::json!({ "action": "list" }))?;
         Ok(response.devices)
+    }
+
+    pub fn add_peer(&self, origin: &str, pin: &str) -> Result<Peer, String> {
+        validate_origin(origin)?;
+        let response: AddedPeer = self
+            .request(serde_json::json!({ "action": "add_peer", "origin": origin, "pin": pin }))?;
+        Ok(response.peer)
+    }
+
+    pub fn list_peers(&self) -> Result<Vec<PeerStatus>, String> {
+        let response: PeerList = self.request(serde_json::json!({ "action": "list_peers" }))?;
+        Ok(response.peers)
+    }
+
+    pub fn remove_peer(&self, id: &str) -> Result<(), String> {
+        validate_device_id(id)?;
+        let _: Empty = self.request(serde_json::json!({ "action": "remove_peer", "id": id }))?;
+        Ok(())
     }
 
     pub fn revoke_device(&self, id: &str) -> Result<(), String> {
@@ -2298,10 +2374,51 @@ mod tests {
                     "list" { [Console]::WriteLine('{"ok":true,"data":{"devices":[]}}') }
                     "revoke" { [Console]::WriteLine('{"ok":false,"error":"Device not found"}') }
                     "stream_status" { [Console]::WriteLine('{"ok":true,"data":{"active":true,"error":null}}') }
+                    "add_peer" {
+                        if ($request.pin -eq "123456") {
+                            [Console]::WriteLine('{"ok":true,"data":{"peer":{"id":"0123456789abcdef0123456789abcdef","name":"pc-b","origin":"' + $request.origin + '"}}}')
+                        } else {
+                            [Console]::WriteLine('{"ok":false,"error":"peer_rejected"}')
+                        }
+                    }
+                    "list_peers" { [Console]::WriteLine('{"ok":true,"data":{"peers":[{"id":"0123456789abcdef0123456789abcdef","name":"pc-b","origin":"https://pc-b.example.ts.net","status":"peer_unreachable"}]}}') }
+                    "remove_peer" { [Console]::WriteLine('{"ok":true,"data":{}}') }
                 }
             }
         "#,
         )
+    }
+
+    #[test]
+    fn pairs_lists_and_removes_other_pcs() {
+        let supervisor = RemoteSupervisor::default();
+        let timeout = Duration::from_secs(5);
+        supervisor
+            .start_command(responsive_child(), timeout, timeout)
+            .unwrap();
+        assert!(
+            supervisor
+                .add_peer("http://pc-b.example.ts.net", "123456")
+                .is_err()
+        );
+        assert_eq!(
+            supervisor
+                .add_peer("https://pc-b.example.ts.net", "000000")
+                .err()
+                .as_deref(),
+            Some("peer_rejected")
+        );
+        let peer = supervisor
+            .add_peer("https://pc-b.example.ts.net", "123456")
+            .unwrap();
+        assert_eq!(peer.name, "pc-b");
+        assert_eq!(peer.origin, "https://pc-b.example.ts.net");
+        let peers = supervisor.list_peers().unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].status, "peer_unreachable");
+        assert!(supervisor.remove_peer("invalid").is_err());
+        supervisor.remove_peer(&peer.id).unwrap();
+        supervisor.stop().unwrap();
     }
 
     #[test]
