@@ -16,7 +16,7 @@ pub enum StreamQuality {
     #[default]
     Standard,
     /// Limits data use on metered connections. Text stays readable, since the mitigation keeps
-    /// the full resolution until the bitrate drops below 2 Mbps.
+    /// the full resolution until the bitrate drops below 1.5 Mbps.
     Saver,
 }
 
@@ -25,6 +25,15 @@ impl StreamQuality {
         match self {
             Self::Standard => 65_536_000,
             Self::Saver => 3_000_000,
+        }
+    }
+
+    /// The bitrate before the connection's bandwidth is measured. The estimate grows by only about 8%
+    /// per second, so a low value keeps the video blurred for many seconds.
+    pub fn start_bitrate(self) -> u32 {
+        match self {
+            Self::Standard => 8_000_000,
+            Self::Saver => 2_048_000,
         }
     }
 

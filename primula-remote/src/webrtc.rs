@@ -228,11 +228,13 @@ fn video_mitigation_caps(
     let mut structure = gst::Structure::new_empty("video/x-raw");
     structure.set("pixel-aspect-ratio", gst::Fraction::new(1, 1));
     structure.set("width", gst::IntRange::with_step(2, i32::MAX - 1, 2));
-    // Keep the sink's bitrate thresholds while allowing the scaler to follow the current aspect ratio.
+    // Unlike the sink's default, allow the scaler to follow the current aspect ratio, and keep the
+    // full resolution down to 1.5 Mbps instead of 2 Mbps. The data saver quality encodes at almost
+    // exactly 2 Mbps, so small changes would otherwise switch the resolution back and forth.
     if downscaled {
         let height = if bitrate < 1_000_000 {
             360
-        } else if bitrate < 2_000_000 {
+        } else if bitrate < 1_500_000 {
             720
         } else {
             info.height() as i32
@@ -498,9 +500,11 @@ fn stream_description(
 ) -> String {
     let framerate = quality.framerate();
     let (video, audio) = capture::sources(source, framerate, download);
+    let start_bitrate = quality.start_bitrate();
     let max_bitrate = quality.max_bitrate();
     format!(
-        "webrtcsink name=s stun-server=\"\" video-caps=\"video/x-h264\" max-bitrate={max_bitrate} \
+        "webrtcsink name=s stun-server=\"\" video-caps=\"video/x-h264\" \
+         start-bitrate={start_bitrate} max-bitrate={max_bitrate} \
          {video} ! imagefreeze is-live=true allow-replace=true ! video/x-raw(ANY),framerate={framerate}/1 \
          ! queue ! videoconvert ! s. \
          {audio} ! queue ! audioconvert ! audioresample ! s."
@@ -1210,11 +1214,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stream_quality_sets_the_sink_bitrate_limit() {
+    fn stream_quality_sets_the_sink_bitrates() {
         gst::init().unwrap();
-        for (quality, max_bitrate) in [
-            (StreamQuality::Standard, 65_536_000_u32),
-            (StreamQuality::Saver, 3_000_000),
+        for (quality, start_bitrate, max_bitrate) in [
+            (StreamQuality::Standard, 8_000_000_u32, 65_536_000_u32),
+            (StreamQuality::Saver, 2_048_000, 3_000_000),
         ] {
             let pipeline = gst::parse::launch(&stream_description(
                 capture::CaptureSource::Synthetic,
@@ -1225,6 +1229,7 @@ mod tests {
             .downcast::<gst::Pipeline>()
             .unwrap();
             let sink = pipeline.by_name("s").unwrap();
+            assert_eq!(sink.property::<u32>("start-bitrate"), start_bitrate);
             assert_eq!(sink.property::<u32>("max-bitrate"), max_bitrate);
         }
     }
@@ -1250,7 +1255,8 @@ mod tests {
         for (bitrate, max_height, fps) in [
             (499_999, 360, Some(gst::Fraction::new(15, 1))),
             (1_000_000, 720, None),
-            (2_000_000, 1080, None),
+            (1_499_999, 720, None),
+            (1_500_000, 1080, None),
         ] {
             let caps = video_mitigation_caps(&info, bitrate, true, true);
             let structure = caps.structure(0).unwrap();
@@ -1296,7 +1302,7 @@ mod tests {
                 .unwrap();
         for (source_width, source_height, bitrate, expected_width, expected_height) in [
             (1920, 1080, 900_000, 640, 360),
-            (1440, 1080, 1_500_000, 960, 720),
+            (1440, 1080, 1_400_000, 960, 720),
             (640, 360, 2_000_000, 640, 360),
         ] {
             let description = format!(
