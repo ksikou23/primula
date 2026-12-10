@@ -16,6 +16,8 @@ Debug builds print startup timings in the terminal with `[startup/native]`, `[st
 
 Changes to the remote sidecar or remote browser UI are not reloaded automatically. Stop the development command with Ctrl+C and run `pnpm dev:remote` again to rebuild and restart them. Refresh the browser after the service restarts.
 
+To delete all debug and release builds, including the installers, stop the development command and run `pnpm clean:build`. Installed packages and app data are kept. The next build starts from scratch and takes longer.
+
 On iOS, open the remote HTTPS address in Safari and use Share > Add to Home Screen to launch it as a standalone web app. The home-screen app may have separate browser storage, so register it with a new PIN if prompted. It does not work offline; the remote service and network connection must be available.
 
 The remote page's mute button controls playback on that device only. Each connection starts muted and asks whether to enable audio when an audio track arrives, regardless of the previous choice. If playback fails, the retry button restarts it without changing the mute state.
