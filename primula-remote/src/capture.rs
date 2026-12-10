@@ -27,27 +27,34 @@ pub struct CaptureResult {
 /// Pipeline sources for the video and audio. `framerate` is the frame rate requested from a window.
 /// Windows are converted on the GPU to the NV12 that encoders take, since converting on the CPU
 /// limits the frame rate on slow PCs. The colorimetry is sRGB content in limited-range BT.709, as the
-/// converter would otherwise choose BT.601, which viewers may show with wrong colors.
-pub(crate) fn sources(source: CaptureSource, framerate: u32) -> (String, String) {
+/// converter would otherwise choose BT.601, which viewers may show with wrong colors. Windows stay in
+/// GPU memory unless `download` is set.
+pub(crate) fn sources(source: CaptureSource, framerate: u32, download: bool) -> (String, String) {
     match source {
         CaptureSource::Synthetic => (
             "videotestsrc name=video_source is-live=true ! video/x-raw,width=640,height=360,framerate=30/1"
                 .to_owned(),
             "audiotestsrc is-live=true".to_owned(),
         ),
-        CaptureSource::Window { hwnd, pid } => (
+        CaptureSource::Window { hwnd, pid } => {
+            let memory = if download {
+                " ! d3d11download ! video/x-raw"
+            } else {
+                ""
+            };
+            (
             format!(
-                "d3d11screencapturesrc name=video_source capture-api=wgc window-handle={hwnd} window-capture-mode=client ! d3d11convert ! video/x-raw(memory:D3D11Memory),format=NV12,colorimetry=2:3:7:1 ! d3d11download ! video/x-raw,framerate={framerate}/1"
+                "d3d11screencapturesrc name=video_source capture-api=wgc window-handle={hwnd} window-capture-mode=client ! d3d11convert ! video/x-raw(memory:D3D11Memory),format=NV12,colorimetry=2:3:7:1,framerate={framerate}/1{memory}"
             ),
             format!(
                 "wasapi2src loopback=true loopback-mode=include-process-tree loopback-target-pid={pid}"
             ),
-        ),
+        )}
     }
 }
 
 fn pipeline_description(source: CaptureSource) -> String {
-    let (video, audio) = sources(source, 60);
+    let (video, audio) = sources(source, 60, true);
     format!(
         "{video} ! queue ! videoconvert ! fakesink name=video_check signal-handoffs=true sync=false \
          {audio} ! queue ! audioconvert ! audioresample ! fakesink name=audio_check signal-handoffs=true sync=false"
@@ -312,8 +319,12 @@ mod tests {
     #[test]
     fn window_capture_requests_the_given_frame_rate() {
         gst::init().unwrap();
-        for framerate in [60, 30] {
-            let (video, _) = sources(CaptureSource::Window { hwnd: 1, pid: 1 }, framerate);
+        for (framerate, download) in [(60, true), (30, true), (60, false), (30, false)] {
+            let (video, _) = sources(
+                CaptureSource::Window { hwnd: 1, pid: 1 },
+                framerate,
+                download,
+            );
             let pipeline = gst::parse::launch(&format!("{video} ! fakesink name=video_check"))
                 .unwrap()
                 .downcast::<gst::Pipeline>()

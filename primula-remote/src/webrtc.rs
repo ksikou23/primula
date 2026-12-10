@@ -487,13 +487,18 @@ struct Stream {
 
 /// Window capture delivers frames only when the window changes, but `webrtcsink` needs several
 /// before it accepts viewers, so `imagefreeze` repeats the latest frame at the stream's frame rate.
-fn stream_description(source: capture::CaptureSource, quality: StreamQuality) -> String {
+/// `download` moves captured windows out of GPU memory.
+fn stream_description(
+    source: capture::CaptureSource,
+    quality: StreamQuality,
+    download: bool,
+) -> String {
     let framerate = quality.framerate();
-    let (video, audio) = capture::sources(source, framerate);
+    let (video, audio) = capture::sources(source, framerate, download);
     let max_bitrate = quality.max_bitrate();
     format!(
         "webrtcsink name=s stun-server=\"\" video-caps=\"video/x-h264\" max-bitrate={max_bitrate} \
-         {video} ! imagefreeze is-live=true allow-replace=true ! video/x-raw,framerate={framerate}/1 \
+         {video} ! imagefreeze is-live=true allow-replace=true ! video/x-raw(ANY),framerate={framerate}/1 \
          ! queue ! videoconvert ! s. \
          {audio} ! queue ! audioconvert ! audioresample ! s."
     )
@@ -539,7 +544,10 @@ impl Stream {
         let signalling = Signalling::start(port)?;
         // Declared before the pipeline so a startup failure restores the style after capture stops.
         let eligibility = capture::CaptureEligibility::acquire(source)?;
-        let pipeline = gst::parse::launch(&stream_description(source, quality))?
+        // `nvh264enc`, which is preferred where it exists, does not take Direct3D 11 memory. For the
+        // others, downloading and uploading each frame can take as long as encoding it.
+        let download = gst::ElementFactory::find("nvh264enc").is_some();
+        let pipeline = gst::parse::launch(&stream_description(source, quality, download))?
             .downcast::<gst::Pipeline>()
             .map_err(|_| "WebRTC pipeline could not be created")?;
         let pipeline = RunningPipeline(pipeline);
@@ -1201,6 +1209,7 @@ mod tests {
             let pipeline = gst::parse::launch(&stream_description(
                 capture::CaptureSource::Synthetic,
                 quality,
+                true,
             ))
             .unwrap()
             .downcast::<gst::Pipeline>()
