@@ -1,9 +1,14 @@
 # Builds, tests and packages primula-relay, the hub that runs on Linux without Primula, for amd64
-# and arm64, and checks that the packages install and start the relay as a service.
+# and arm64, and checks that the packages install and start the relay as a service. Pushing a tag
+# relay-v<version>, with the version in primula-remote/core/Cargo.toml, publishes the packages as
+# a GitHub release.
 name: Relay
 
 on:
   push:
+    branches: ["**"]
+    # Path filters apply only to branches: a tag always runs, to publish its release.
+    tags: ["relay-v*"]
     paths: &paths
       - "primula-remote/core/**"
       - "primula-remote/Cargo.lock"
@@ -96,6 +101,10 @@ jobs:
           cp "primula-remote/target/${{ matrix.target }}/release/primula-relay" dist/
           export ARCH=${{ matrix.arch }}
           export VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' primula-remote/core/Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "relay-v$VERSION" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not match the version $VERSION"
+            exit 1
+          fi
           for packager in deb rpm; do
             nfpm package --config primula-remote/core/packaging/nfpm.yaml --packager "$packager" --target dist/
           done
@@ -133,3 +142,31 @@ jobs:
           path: |
             dist/*.deb
             dist/*.rpm
+
+  release:
+    needs: relay
+    if: startsWith(github.ref, 'refs/tags/relay-v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: primula-relay-*
+          merge-multiple: true
+          path: dist
+      - name: Publish
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum *.deb *.rpm > SHA256SUMS
+          version="${GITHUB_REF_NAME#relay-v}"
+          {
+            echo "primula-relay $version: the hub of Primula's remote for an always-on Linux PC."
+            echo
+            echo "Install the package for the PC's architecture (deb: amd64 or arm64, rpm: x86_64 or aarch64),"
+            echo 'then run `sudo primula-relay setup`. Upgrading restarts a running relay.'
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --title "primula-relay $version" --notes-file notes.md *.deb *.rpm SHA256SUMS
