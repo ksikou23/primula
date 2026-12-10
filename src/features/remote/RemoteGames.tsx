@@ -44,6 +44,7 @@ const STREAM_START_RETRIES = 3;
 const REQUEST_TIMEOUT_MS = 12_000;
 const REMINDER_POLL_MS = 1_000;
 const STATUS_INTERVAL_MS = 5_000;
+const FAILED_PCS_RETRY_MS = 15_000;
 const MAX_GAME_PAGES = 1_000;
 const SORT_STORAGE_KEY = "primula.remote.gameSort";
 const SORTS: readonly GameSort[] = [
@@ -345,6 +346,10 @@ export function RemoteGames({
   const [listError, setListError] = useState("");
   // Other PCs that did not answer when the list loaded, so their games are missing.
   const [failedPcs, setFailedPcs] = useState<string[]>([]);
+  // The first list is shown as its pages arrive, so that a PC that is slow to answer does not hide
+  // the others' games. Later ones replace the list only once they are complete.
+  const listComplete = useRef(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [notice, setNotice] = useState("");
   const [progress, setProgress] = useState("");
   const [reminder, setReminder] = useState<{
@@ -444,6 +449,10 @@ export function RemoteGames({
         // The stream this device watches is on one PC, whose pages name it.
         if (result.streamGameId !== null) latestStream = result.streamGameId;
         if (!result.more) break;
+        if (!listComplete.current && loaded.size > 0) {
+          setGames([...loaded.values()]);
+          setLoadingMore(true);
+        }
         if (result.nextSource) {
           source = result.nextSource;
           offset = 0;
@@ -452,6 +461,8 @@ export function RemoteGames({
           offset += result.games.length;
         }
       }
+      listComplete.current = true;
+      setLoadingMore(false);
       setGames([...loaded.values()]);
       setStatus(null);
       setStreamGameId(latestStream);
@@ -460,6 +471,7 @@ export function RemoteGames({
     } catch (reason) {
       if (signal.aborted || !active.current) return;
       console.error("Failed to load remote games:", reason);
+      setLoadingMore(false);
       setListError(t("remote.gamesError"));
     } finally {
       if (listController.current === controller) listController.current = null;
@@ -514,6 +526,25 @@ export function RemoteGames({
       listController.current?.abort();
     };
   }, [available, busy, visible, refresh]);
+
+  // A PC that did not answer may still be starting, so its games are asked for until it does.
+  const pcsFailed = failedPcs.length > 0;
+  useEffect(() => {
+    if (!pcsFailed || busy || !visible) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const schedule = () => {
+      timer = window.setTimeout(async () => {
+        if (document.visibilityState === "visible" && !listController.current) await refresh();
+        if (!stopped) schedule();
+      }, FAILED_PCS_RETRY_MS);
+    };
+    schedule();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [pcsFailed, busy, visible, refresh]);
 
   useEffect(() => {
     if (busy || !visible) return;
@@ -897,6 +928,7 @@ export function RemoteGames({
       {failedPcs.length > 0 && (
         <p role="status">{t("remote.pcsUnavailable", { names: failedPcs.join(t("remote.pcNameSeparator")) })}</p>
       )}
+      {loadingMore && <p role="status">{t("remote.gamesLoading")}</p>}
       {notice && <p role="status">{notice}</p>}
       {progress && (
         <div className="remote-games-progress">

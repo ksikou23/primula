@@ -5214,3 +5214,70 @@ it("lists the games of other PCs after this PC's, and names the PCs that do not 
     container.remove();
   }
 });
+
+it("shows games while another PC is slow to answer, and asks again until that PC answers", async () => {
+  vi.useFakeTimers();
+  const json = (value: object) => ({ ok: true, status: 200, json: async () => value });
+  const failed = {
+    games: [],
+    more: false,
+    streamGameId: null,
+    sourceError: { name: "pc-b", error: "peer_unreachable" },
+  };
+  let answer: (() => void) | undefined;
+  let peerRequests = 0;
+  const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path !== "/api/games") return successResponse(false);
+    const body = JSON.parse(String(init?.body)) as { source?: string };
+    if (body.source === undefined) {
+      return json({
+        games: [{ gameId: "game-1", title: "Local", running: false }],
+        more: true,
+        streamGameId: null,
+        nextSource: "pc-b-id",
+      });
+    }
+    peerRequests++;
+    if (peerRequests === 1) await new Promise<void>((resolve) => (answer = resolve));
+    if (peerRequests < 3) return json(failed);
+    return json({
+      games: [{ gameId: "peer:pc-b-id:game-2", title: "Remote", running: false, pc: { name: "pc-b" } }],
+      more: false,
+      streamGameId: null,
+    });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    expect(container.textContent).toContain("Local");
+    expect(container.textContent).toContain("remote.gamesLoading");
+
+    await act(async () => answer?.());
+    expect(container.textContent).not.toContain("remote.gamesLoading");
+    expect(container.textContent).toContain("remote.pcsUnavailable");
+
+    // The PC is still starting at the first retry, and answers the second.
+    await advance(15_000);
+    expect(peerRequests).toBe(2);
+    expect(container.textContent).toContain("Local");
+    expect(container.textContent).toContain("remote.pcsUnavailable");
+    await advance(15_000);
+    expect(peerRequests).toBe(3);
+    expect(container.textContent).toContain("Remote");
+    expect(container.textContent).not.toContain("remote.pcsUnavailable");
+
+    await advance(60_000);
+    expect(peerRequests).toBe(3);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

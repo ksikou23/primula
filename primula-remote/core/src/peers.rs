@@ -20,6 +20,9 @@ use std::{error::Error, fmt, time::Duration};
 
 const PAIR_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// A PC that is off does not accept the connection, so it is given up on before the time that a PC
+/// that is on may take to answer.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Checking every PC, for the settings screen or the running games that the remote polls, should
 /// not keep it waiting on one that is off.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
@@ -192,6 +195,7 @@ impl PeerClient {
         Ok(Self {
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(CONNECT_TIMEOUT)
                 .build()?,
             base: std::env::var(BASE_VARIABLE).ok(),
         })
@@ -352,7 +356,8 @@ impl PeerClient {
             request = request.header(name, value);
         }
         let response = request.send().await.map_err(|error| {
-            if error.is_timeout() {
+            // Without a connection the PC was not asked anything, so the result is not in doubt.
+            if error.is_timeout() && !error.is_connect() {
                 return PeerError::TimedOut;
             }
             eprintln!("Request to another PC failed: {}", error.without_url());
@@ -546,6 +551,32 @@ mod tests {
                 PeerClient::with_base(&base).check(&peer, TOKEN).await,
                 Err(PeerError::Unreachable)
             );
+        });
+    }
+
+    #[test]
+    fn the_client_gives_up_early_on_a_pc_that_does_not_connect() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // Nothing answers the TLS handshake, so the connection is never established.
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("https://{}", listener.local_addr().unwrap());
+            let peer = Peer {
+                id: "id".to_owned(),
+                name: "pc-b".to_owned(),
+                origin: PEER.to_owned(),
+            };
+            let start = std::time::Instant::now();
+            assert_eq!(
+                PeerClient::with_base(&base)
+                    .request(&peer, TOKEN, "/api/games", serde_json::json!({}))
+                    .await,
+                Err(PeerError::Unreachable)
+            );
+            assert!(start.elapsed() < REQUEST_TIMEOUT);
         });
     }
 
