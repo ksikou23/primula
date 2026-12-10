@@ -54,13 +54,14 @@ pub struct Device {
     pub background_lock_seconds: u32,
 }
 
-/// What a paired device is: one that a person uses the remote from, or another PC's Primula that
-/// shows this PC's games among its own.
+/// What a paired device is: one that a person uses the remote from, another PC's Primula that
+/// shows this PC's games among its own, or, on a relay, a PC that manages the relay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceKind {
     Device,
     Hub,
+    Admin,
 }
 
 /// What a device needs before it may use the remote.
@@ -1740,7 +1741,7 @@ fn bundled_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf, P
     Ok((sidecar, hub, assets, data_dir.join(DEVICE_DATABASE)))
 }
 
-fn validate_origin(origin: &str) -> Result<(), String> {
+pub(crate) fn validate_origin(origin: &str) -> Result<(), String> {
     let url = reqwest::Url::parse(origin)
         .map_err(|_| "Expected a Tailscale HTTPS origin without a path")?;
     let host = url
@@ -1966,18 +1967,20 @@ pub(crate) async fn stop_remote_stream(app: tauri::AppHandle) -> Result<(), Stri
 #[tauri::command]
 pub(crate) async fn begin_remote_pairing(
     app: tauri::AppHandle,
+    relay: bool,
     kind: DeviceKind,
 ) -> Result<PairingPin, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<RemoteSupervisor>().begin_pairing(kind)
-    })
-    .await
-    .map_err(|error| format!("Remote pairing task failed: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || Remote::new(&app, relay).begin_pairing(kind))
+        .await
+        .map_err(|error| format!("Remote pairing task failed: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) async fn list_remote_devices(app: tauri::AppHandle) -> Result<Vec<Device>, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<RemoteSupervisor>().list_devices())
+pub(crate) async fn list_remote_devices(
+    app: tauri::AppHandle,
+    relay: bool,
+) -> Result<Vec<Device>, String> {
+    tauri::async_runtime::spawn_blocking(move || Remote::new(&app, relay).list_devices())
         .await
         .map_err(|error| format!("Remote device list task failed: {error}"))?
 }
@@ -1985,12 +1988,12 @@ pub(crate) async fn list_remote_devices(app: tauri::AppHandle) -> Result<Vec<Dev
 #[tauri::command]
 pub(crate) async fn set_remote_device_unlock(
     app: tauri::AppHandle,
+    relay: bool,
     id: String,
     method: UnlockMethod,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<RemoteSupervisor>()
-            .set_device_unlock(&id, method)
+        Remote::new(&app, relay).set_device_unlock(&id, method)
     })
     .await
     .map_err(|error| format!("Remote device unlock task failed: {error}"))?
@@ -1999,12 +2002,12 @@ pub(crate) async fn set_remote_device_unlock(
 #[tauri::command]
 pub(crate) async fn set_remote_device_background_lock(
     app: tauri::AppHandle,
+    relay: bool,
     id: String,
     seconds: u32,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<RemoteSupervisor>()
-            .set_device_background_lock(&id, seconds)
+        Remote::new(&app, relay).set_device_background_lock(&id, seconds)
     })
     .await
     .map_err(|error| format!("Remote device background lock task failed: {error}"))?
@@ -2013,58 +2016,74 @@ pub(crate) async fn set_remote_device_background_lock(
 #[tauri::command]
 pub(crate) async fn accept_remote_passkey(
     app: tauri::AppHandle,
+    relay: bool,
 ) -> Result<PasskeyRegistration, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<RemoteSupervisor>().accept_passkey())
+    tauri::async_runtime::spawn_blocking(move || Remote::new(&app, relay).accept_passkey())
         .await
         .map_err(|error| format!("Remote passkey task failed: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) async fn list_remote_passkeys(app: tauri::AppHandle) -> Result<Vec<Passkey>, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<RemoteSupervisor>().list_passkeys())
+pub(crate) async fn list_remote_passkeys(
+    app: tauri::AppHandle,
+    relay: bool,
+) -> Result<Vec<Passkey>, String> {
+    tauri::async_runtime::spawn_blocking(move || Remote::new(&app, relay).list_passkeys())
         .await
         .map_err(|error| format!("Remote passkey list task failed: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) async fn delete_remote_passkey(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<RemoteSupervisor>().delete_passkey(&id)
-    })
-    .await
-    .map_err(|error| format!("Remote passkey deletion task failed: {error}"))?
+pub(crate) async fn delete_remote_passkey(
+    app: tauri::AppHandle,
+    relay: bool,
+    id: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || Remote::new(&app, relay).delete_passkey(&id))
+        .await
+        .map_err(|error| format!("Remote passkey deletion task failed: {error}"))?
 }
 
 #[tauri::command]
 pub(crate) async fn add_remote_peer(
     app: tauri::AppHandle,
+    relay: bool,
     origin: String,
     pin: String,
 ) -> Result<Peer, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<RemoteSupervisor>().add_peer(&origin, &pin)
-    })
-    .await
-    .map_err(|error| format!("Remote peer pairing task failed: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || Remote::new(&app, relay).add_peer(&origin, &pin))
+        .await
+        .map_err(|error| format!("Remote peer pairing task failed: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) async fn list_remote_peers(app: tauri::AppHandle) -> Result<Vec<PeerStatus>, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<RemoteSupervisor>().list_peers())
+pub(crate) async fn list_remote_peers(
+    app: tauri::AppHandle,
+    relay: bool,
+) -> Result<Vec<PeerStatus>, String> {
+    tauri::async_runtime::spawn_blocking(move || Remote::new(&app, relay).list_peers())
         .await
         .map_err(|error| format!("Remote peer list task failed: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) async fn remove_remote_peer(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<RemoteSupervisor>().remove_peer(&id))
+pub(crate) async fn remove_remote_peer(
+    app: tauri::AppHandle,
+    relay: bool,
+    id: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || Remote::new(&app, relay).remove_peer(&id))
         .await
         .map_err(|error| format!("Remote peer removal task failed: {error}"))?
 }
 
 #[tauri::command]
-pub(crate) async fn revoke_remote_device(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<RemoteSupervisor>().revoke_device(&id))
+pub(crate) async fn revoke_remote_device(
+    app: tauri::AppHandle,
+    relay: bool,
+    id: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || Remote::new(&app, relay).revoke_device(&id))
         .await
         .map_err(|error| format!("Remote device revocation task failed: {error}"))?
 }
@@ -2083,6 +2102,43 @@ fn validate_device_id(id: &str) -> Result<(), String> {
 impl RemoteSupervisor {
     pub(crate) fn streaming_game(&self) -> Option<StreamedGame> {
         self.streaming.game()
+    }
+
+    pub fn stop(&self) -> Result<(), String> {
+        let _guard = self.lifecycle.lock().map_err(|error| error.to_string())?;
+        self.stop_inner()
+    }
+
+    fn stop_inner(&self) -> Result<(), String> {
+        let mut process = self.process.lock().map_err(|error| error.to_string())?;
+        match process.take() {
+            Some(mut child) => child.stop(),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Where management commands go: this PC's own remote, or the relay that this PC manages, which
+/// takes the same commands.
+pub(crate) enum Remote<'a> {
+    Local(&'a RemoteSupervisor),
+    Relay(&'a tauri::AppHandle),
+}
+
+impl<'a> Remote<'a> {
+    pub(crate) fn new(app: &'a tauri::AppHandle, relay: bool) -> Self {
+        if relay {
+            Self::Relay(app)
+        } else {
+            Self::Local(app.state::<RemoteSupervisor>().inner())
+        }
+    }
+
+    fn request<T: DeserializeOwned>(&self, command: serde_json::Value) -> Result<T, String> {
+        match self {
+            Self::Local(supervisor) => supervisor.request(command),
+            Self::Relay(app) => crate::relay_admin::request(app, command),
+        }
     }
 
     pub fn begin_pairing(&self, kind: DeviceKind) -> Result<PairingPin, String> {
@@ -2156,19 +2212,6 @@ impl RemoteSupervisor {
         }
         let _: Empty = self.request(serde_json::json!({ "action": "delete_passkey", "id": id }))?;
         Ok(())
-    }
-
-    pub fn stop(&self) -> Result<(), String> {
-        let _guard = self.lifecycle.lock().map_err(|error| error.to_string())?;
-        self.stop_inner()
-    }
-
-    fn stop_inner(&self) -> Result<(), String> {
-        let mut process = self.process.lock().map_err(|error| error.to_string())?;
-        match process.take() {
-            Some(mut child) => child.stop(),
-            None => Ok(()),
-        }
     }
 }
 
@@ -2495,27 +2538,27 @@ while ($null -ne ($line = [Console]::ReadLine())) {
             .start_command(responsive_child(), timeout, timeout)
             .unwrap();
         assert!(
-            supervisor
+            Remote::Local(&supervisor)
                 .add_peer("http://pc-b.example.ts.net", "123456")
                 .is_err()
         );
         assert_eq!(
-            supervisor
+            Remote::Local(&supervisor)
                 .add_peer("https://pc-b.example.ts.net", "000000")
                 .err()
                 .as_deref(),
             Some("peer_rejected")
         );
-        let peer = supervisor
+        let peer = Remote::Local(&supervisor)
             .add_peer("https://pc-b.example.ts.net", "123456")
             .unwrap();
         assert_eq!(peer.name, "pc-b");
         assert_eq!(peer.origin, "https://pc-b.example.ts.net");
-        let peers = supervisor.list_peers().unwrap();
+        let peers = Remote::Local(&supervisor).list_peers().unwrap();
         assert_eq!(peers.len(), 1);
         assert_eq!(peers[0].status, "peer_unreachable");
-        assert!(supervisor.remove_peer("invalid").is_err());
-        supervisor.remove_peer(&peer.id).unwrap();
+        assert!(Remote::Local(&supervisor).remove_peer("invalid").is_err());
+        Remote::Local(&supervisor).remove_peer(&peer.id).unwrap();
         supervisor.stop().unwrap();
     }
 
@@ -2535,20 +2578,37 @@ while ($null -ne ($line = [Console]::ReadLine())) {
                 .is_err()
         );
         assert_eq!(
-            supervisor.begin_pairing(DeviceKind::Device).unwrap().pin,
+            Remote::Local(&supervisor)
+                .begin_pairing(DeviceKind::Device)
+                .unwrap()
+                .pin,
             "123456"
         );
-        assert!(supervisor.list_devices().unwrap().is_empty());
+        assert!(
+            Remote::Local(&supervisor)
+                .list_devices()
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
-            supervisor
+            Remote::Local(&supervisor)
                 .revoke_device("00000000000000000000000000000000")
                 .unwrap_err(),
             "Device not found"
         );
-        assert!(supervisor.revoke_device("invalid").is_err());
-        assert!(supervisor.list_devices().unwrap().is_empty());
+        assert!(Remote::Local(&supervisor).revoke_device("invalid").is_err());
+        assert!(
+            Remote::Local(&supervisor)
+                .list_devices()
+                .unwrap()
+                .is_empty()
+        );
         supervisor.stop().unwrap();
-        assert!(supervisor.begin_pairing(DeviceKind::Device).is_err());
+        assert!(
+            Remote::Local(&supervisor)
+                .begin_pairing(DeviceKind::Device)
+                .is_err()
+        );
         assert_eq!(
             supervisor
                 .start_command(responsive_child(), timeout, timeout)
@@ -2573,7 +2633,10 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         let timeout = Duration::from_secs(5);
         supervisor.start_command(command, timeout, timeout).unwrap();
         assert_eq!(
-            supervisor.begin_pairing(DeviceKind::Device).unwrap().pin,
+            Remote::Local(&supervisor)
+                .begin_pairing(DeviceKind::Device)
+                .unwrap()
+                .pin,
             "123456"
         );
         let mut process = supervisor.process.lock().unwrap();
@@ -3189,7 +3252,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
             process.as_mut().unwrap().timeout = Duration::from_millis(100);
         }
         assert!(
-            matches!(supervisor.begin_pairing(DeviceKind::Device), Err(error) if error.contains("timed out"))
+            matches!(Remote::Local(&supervisor).begin_pairing(DeviceKind::Device), Err(error) if error.contains("timed out"))
         );
         assert!(supervisor.process.lock().unwrap().is_none());
     }
@@ -3247,7 +3310,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         let timeout = Duration::from_secs(5);
         supervisor.start_command(command, timeout, timeout).unwrap();
         assert!(
-            matches!(supervisor.begin_pairing(DeviceKind::Device), Err(error) if error.contains("Invalid remote response data"))
+            matches!(Remote::Local(&supervisor).begin_pairing(DeviceKind::Device), Err(error) if error.contains("Invalid remote response data"))
         );
         assert!(supervisor.process.lock().unwrap().is_none());
     }
@@ -3281,10 +3344,17 @@ while ($null -ne ($line = [Console]::ReadLine())) {
             supervisor.start_command(command, timeout, timeout).unwrap(),
             0
         );
-        let pin = supervisor.begin_pairing(DeviceKind::Device).unwrap();
+        let pin = Remote::Local(&supervisor)
+            .begin_pairing(DeviceKind::Device)
+            .unwrap();
         assert_eq!(pin.pin.len(), 6);
         assert_eq!(pin.expires_in_seconds, 300);
-        assert!(supervisor.list_devices().unwrap().is_empty());
+        assert!(
+            Remote::Local(&supervisor)
+                .list_devices()
+                .unwrap()
+                .is_empty()
+        );
         supervisor.stop().unwrap();
     }
 
@@ -3325,7 +3395,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
             assert_eq!(supervisor.status().unwrap().unwrap().game_id, None);
         }
         assert_eq!(
-            supervisor
+            Remote::Local(&supervisor)
                 .begin_pairing(DeviceKind::Device)
                 .unwrap()
                 .pin
@@ -3362,14 +3432,19 @@ while ($null -ne ($line = [Console]::ReadLine())) {
             0
         );
         assert_eq!(
-            supervisor
+            Remote::Local(&supervisor)
                 .begin_pairing(DeviceKind::Device)
                 .unwrap()
                 .pin
                 .len(),
             6
         );
-        assert!(supervisor.list_devices().unwrap().is_empty());
+        assert!(
+            Remote::Local(&supervisor)
+                .list_devices()
+                .unwrap()
+                .is_empty()
+        );
         supervisor.stop().unwrap();
     }
 
@@ -3396,14 +3471,19 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         assert_eq!(session.port, port);
         assert_eq!(session.game_id, None);
         assert_eq!(
-            supervisor
+            Remote::Local(&supervisor)
                 .begin_pairing(DeviceKind::Device)
                 .unwrap()
                 .pin
                 .len(),
             6
         );
-        assert!(supervisor.list_devices().unwrap().is_empty());
+        assert!(
+            Remote::Local(&supervisor)
+                .list_devices()
+                .unwrap()
+                .is_empty()
+        );
         supervisor.stop().unwrap();
         assert!(supervisor.status().unwrap().is_none());
     }

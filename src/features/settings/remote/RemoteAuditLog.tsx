@@ -39,6 +39,9 @@ const kinds = new Set([
   "stream_connected",
   "stream_ended",
   "operation",
+  "peer_added",
+  "peer_removed",
+  "admin_command",
 ]);
 const actions = new Set([
   "launch",
@@ -51,6 +54,17 @@ const actions = new Set([
   "set_game_isolation",
   "continue_sandboxie_reminder",
   "take_control",
+]);
+/** The commands a PC that manages a relay sends it that change the relay. */
+const adminActions = new Set([
+  "begin",
+  "revoke",
+  "set_unlock",
+  "set_background_lock",
+  "accept_passkey",
+  "delete_passkey",
+  "add_peer",
+  "remove_peer",
 ]);
 const pairFailures = new Set(["not_active", "expired", "too_many_attempts", "incorrect_pin", "invalid_name"]);
 const passkeyFailures = new Set([
@@ -86,7 +100,8 @@ function text(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
-export function RemoteAuditLog() {
+/** The audit log of this PC's remote, or, with `relay`, of the relay this PC manages. */
+export function RemoteAuditLog({ relay }: { relay: boolean }) {
   const { t, i18n } = useTranslation();
   const warningsOnlyId = useId();
   const games = useGameData().data?.gamesById;
@@ -105,7 +120,11 @@ export function RemoteAuditLog() {
     const current = ++request.current;
     setLoading(true);
     try {
-      const next = await invoke<Page>("list_remote_events", { warningsOnly: warnings, beforeId: beforeId ?? null });
+      const next = await invoke<Page>("list_remote_events", {
+        warningsOnly: warnings,
+        beforeId: beforeId ?? null,
+        relay,
+      });
       if (current !== request.current) return;
       setPage((previous) =>
         beforeId !== undefined && previous ? { events: [...previous.events, ...next.events], more: next.more } : next,
@@ -141,6 +160,8 @@ export function RemoteAuditLog() {
         protocol: text(event.detail?.protocol) ?? "",
       });
     }
+    // On a relay, what the log records as the PC's own actions are the relay's.
+    if (relay && event.source === "pc") return t("relayAdmin.relaySource");
     return sources.has(event.source) ? t(`remoteAdmin.auditLog.sources.${event.source}`) : event.source;
   }
 
@@ -150,6 +171,11 @@ export function RemoteAuditLog() {
     if (gameId) {
       const game = games?.get(gameId);
       items.push(t("remoteAdmin.auditLog.game", { title: game?.title ?? t("remoteAdmin.auditLog.unknownGame") }));
+    }
+    const adminAction = text(event.detail?.action);
+    if (event.kind === "admin_command" && adminAction) {
+      items.push(adminActions.has(adminAction) ? t(`relayAdmin.adminActions.${adminAction}`) : adminAction);
+      if (event.detail?.ok === false) items.push(t("relayAdmin.adminActionFailed"));
     }
     const pc = text(event.detail?.pc);
     if (pc) items.push(t("remoteAdmin.auditLog.pc", { name: pc }));

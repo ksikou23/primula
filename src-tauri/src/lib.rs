@@ -13,6 +13,8 @@ mod games;
 mod input_activity;
 mod playtime;
 #[cfg(target_os = "windows")]
+mod relay_admin;
+#[cfg(target_os = "windows")]
 mod remote_audit;
 #[cfg(target_os = "windows")]
 mod remote_notification;
@@ -425,6 +427,12 @@ pub fn run() {
             remote_notification::set_remote_notification_text,
             #[cfg(target_os = "windows")]
             remote_audit::list_remote_events,
+            #[cfg(target_os = "windows")]
+            relay_admin::get_managed_relay,
+            #[cfg(target_os = "windows")]
+            relay_admin::pair_managed_relay,
+            #[cfg(target_os = "windows")]
+            relay_admin::forget_managed_relay,
             #[cfg(target_os = "windows")]
             remote_audit::get_remote_last_connected
         ])

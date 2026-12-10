@@ -403,20 +403,26 @@ it("starts the service without a game, manages pairing, and disables it", async 
     expect(container.textContent).toContain("remoteAdmin.hubDevice");
     expect(container.textContent.match(/remoteAdmin\.requirePasskey/g)).toHaveLength(1);
     await act(async () => button("remoteAdmin.createHubPin").click());
-    expect(mocks.invoke).toHaveBeenCalledWith("begin_remote_pairing", { kind: "hub" });
+    expect(mocks.invoke).toHaveBeenCalledWith("begin_remote_pairing", { kind: "hub", relay: false });
     expect(container.textContent).toContain("remoteAdmin.hubPin: 654321");
     await act(async () => button("remoteAdmin.createPin").click());
-    expect(mocks.invoke).toHaveBeenCalledWith("begin_remote_pairing", { kind: "device" });
+    expect(mocks.invoke).toHaveBeenCalledWith("begin_remote_pairing", { kind: "device", relay: false });
     expect(container.textContent).toContain("remoteAdmin.pin: 123456");
     await act(async () =>
       Array.from(container.querySelectorAll("button"))
         .filter((item) => item.textContent === "remoteAdmin.revoke")[1]
         .click(),
     );
-    expect(mocks.invoke).toHaveBeenCalledWith("revoke_remote_device", { id: "fedcba9876543210fedcba9876543210" });
+    expect(mocks.invoke).toHaveBeenCalledWith("revoke_remote_device", {
+      id: "fedcba9876543210fedcba9876543210",
+      relay: false,
+    });
     expect(container.textContent).not.toContain("remoteAdmin.hubDevice");
     await act(async () => button("remoteAdmin.revoke").click());
-    expect(mocks.invoke).toHaveBeenCalledWith("revoke_remote_device", { id: "0123456789abcdef0123456789abcdef" });
+    expect(mocks.invoke).toHaveBeenCalledWith("revoke_remote_device", {
+      id: "0123456789abcdef0123456789abcdef",
+      relay: false,
+    });
     expect(container.textContent).not.toContain("Phone");
     await act(async () => button("remoteAdmin.stop").click());
     expect(container.textContent).not.toContain("123456");
@@ -845,6 +851,7 @@ it("adds other PCs with a hub PIN, shows whether they answer, and removes them",
     expect(mocks.invoke).toHaveBeenCalledWith("add_remote_peer", {
       origin: "https://pc-b.tailnet.ts.net",
       pin: "123456",
+      relay: false,
     });
     expect(container.textContent).toContain("pc-b");
     expect(container.textContent).toContain("remoteAdmin.peerStatus.ok");
@@ -853,7 +860,10 @@ it("adds other PCs with a hub PIN, shows whether they answer, and removes them",
     await act(async () => button("remoteAdmin.checkPeers").click());
     expect(container.textContent).toContain("remoteAdmin.peerStatus.peer_protocol_mismatch");
     await act(async () => button("remoteAdmin.removePeer").click());
-    expect(mocks.invoke).toHaveBeenCalledWith("remove_remote_peer", { id: "0123456789abcdef0123456789abcdef" });
+    expect(mocks.invoke).toHaveBeenCalledWith("remove_remote_peer", {
+      id: "0123456789abcdef0123456789abcdef",
+      relay: false,
+    });
     expect(container.textContent).toContain("remoteAdmin.noPeers");
   } finally {
     await act(async () => root.unmount());

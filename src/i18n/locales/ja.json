@@ -436,7 +436,10 @@
         "unlock_failed": "パスキーでの確認に失敗",
         "stream_connected": "配信に接続",
         "stream_ended": "配信が終了",
-        "operation": "操作"
+        "operation": "操作",
+        "peer_added": "PCを登録",
+        "peer_removed": "PCを削除",
+        "admin_command": "管理用PCからの操作"
       },
       "actions": {
         "launch": "ゲームを起動",
@@ -1111,6 +1114,45 @@
           "rose": "ローズ"
         }
       }
+    }
+  },
+  "relayAdmin": {
+    "title": "Linuxハブ",
+    "overview": "常時起動のLinux PCでPrimulaなしに動くハブ（primula-relay）を、このPCから管理します。端末はハブのアドレスを開くと、ハブに登録したPCのゲームをまとめて操作できます。",
+    "connect": "ハブに接続",
+    "connectDescription": "ハブで次のコマンドを実行して管理用PINを表示し、ハブのTailscaleのHTTPSアドレスと一緒に入力してください。",
+    "origin": "ハブのHTTPSアドレス",
+    "adminPin": "管理用PIN",
+    "pair": "接続",
+    "forget": "管理をやめる",
+    "forgetDescription": "管理をやめると、ハブの登録済み端末からこのPCを削除します。もう一度管理するには、管理用PINが必要です。",
+    "error": "ハブの操作に失敗しました",
+    "relaySource": "ハブ",
+    "createAdminPin": "管理用PINを発行",
+    "adminDevice": "管理用PC",
+    "pairingDescription": "リモート操作する端末でハブのHTTPSアドレスを開き、発行したPINを入力して登録してください。",
+    "adminPinDescription": "ほかのPCからもこのハブを管理するときは、管理用PINを発行し、そのPCの「Linuxハブ」で入力してください。",
+    "peersDescription": "ゲームをハブの一覧に表示するPCを登録します。そのPCの設定で「ハブ登録PINを発行」し、そのPCのHTTPSアドレスとPINを入力してください。",
+    "adminActions": {
+      "begin": "PINを発行",
+      "revoke": "登録を解除",
+      "set_unlock": "パスキーでの確認の設定を変更",
+      "set_background_lock": "バックグラウンドでのロックまでの時間を変更",
+      "accept_passkey": "パスキーの登録を受付",
+      "delete_passkey": "パスキーを削除",
+      "add_peer": "PCを登録",
+      "remove_peer": "PCを削除"
+    },
+    "adminActionFailed": "失敗",
+    "errors": {
+      "relay_unreachable": "ハブに接続できません。ハブの電源、Tailscale、primula-relayが動いているかを確認してください。",
+      "relay_rejected": "このPCはハブの管理用PCから外されています。「管理をやめる」を押し、管理用PINでもう一度接続してください。",
+      "relay_protocol_mismatch": "Primulaとprimula-relayのバージョンが合いません。古いほうを更新してください。",
+      "relay_unavailable": "ハブのprimula-relayが停止しています。",
+      "relay_not_relay": "このアドレスはLinuxハブではありません。WindowsのPCは、そのPCの「リモート」の設定で管理してください。",
+      "relay_invalid_response": "ハブの応答を読み取れませんでした。",
+      "relay_pairing_failed": "管理用PINが正しくないか、有効期限が切れています。",
+      "relay_not_managed": "管理しているハブがありません。"
     }
   }
 }

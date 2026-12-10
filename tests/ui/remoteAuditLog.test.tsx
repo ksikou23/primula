@@ -65,12 +65,12 @@ const events: RemoteEvent[] = [
   },
 ];
 
-async function render() {
+async function render(relay = false) {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  await act(async () => root.render(<RemoteAuditLog />));
+  await act(async () => root.render(<RemoteAuditLog relay={relay} />));
   return {
     container,
     async unmount() {
@@ -84,7 +84,11 @@ it("describes each event with its device, source and outcome", async () => {
   mocks.invoke.mockResolvedValue({ events, more: false });
   const view = await render();
   try {
-    expect(mocks.invoke).toHaveBeenCalledWith("list_remote_events", { warningsOnly: false, beforeId: null });
+    expect(mocks.invoke).toHaveBeenCalledWith("list_remote_events", {
+      warningsOnly: false,
+      beforeId: null,
+      relay: false,
+    });
     const rows = Array.from(view.container.querySelectorAll("li")).map((row) => row.textContent);
     expect(rows[0]).toContain("remoteAdmin.auditLog.actions.launch");
     expect(rows[0]).toContain("Phone");
@@ -116,7 +120,11 @@ it("filters warnings, reloads, and reports load failures", async () => {
     expect(view.container.textContent).toContain("remoteAdmin.auditLog.empty");
     const checkbox = view.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     await act(async () => checkbox.click());
-    expect(mocks.invoke).toHaveBeenLastCalledWith("list_remote_events", { warningsOnly: true, beforeId: null });
+    expect(mocks.invoke).toHaveBeenLastCalledWith("list_remote_events", {
+      warningsOnly: true,
+      beforeId: null,
+      relay: false,
+    });
     mocks.invoke.mockRejectedValueOnce(new Error("failed"));
     const reload = Array.from(view.container.querySelectorAll("button")).find((button) =>
       button.textContent?.includes("remoteAdmin.auditLog.refresh"),
@@ -152,11 +160,52 @@ it("groups events under their dates and loads older pages", async () => {
   try {
     expect(headings()).toEqual(dates(3, 2));
     await act(async () => loadMore()!.click());
-    expect(mocks.invoke).toHaveBeenLastCalledWith("list_remote_events", { warningsOnly: false, beforeId: 3 });
+    expect(mocks.invoke).toHaveBeenLastCalledWith("list_remote_events", {
+      warningsOnly: false,
+      beforeId: 3,
+      relay: false,
+    });
     // The older page continues the last day instead of repeating its heading.
     expect(headings()).toEqual(dates(3, 2, 1));
     expect(view.container.querySelectorAll("li")).toHaveLength(4);
     expect(loadMore()).toBeUndefined();
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("reads a relay's log from the relay, naming the admin PC behind each change", async () => {
+  mocks.invoke.mockResolvedValue({
+    events: [
+      {
+        ...base,
+        id: 2,
+        occurredAt: 20,
+        kind: "admin_command",
+        deviceId: "admin",
+        deviceName: "Desk PC",
+        source: "100.64.0.7",
+        detail: { action: "revoke", ok: false },
+      },
+      { ...base, id: 1, occurredAt: 10, kind: "peer_added", deviceName: "pc-b", source: "pc" },
+    ],
+    more: false,
+  });
+  const view = await render(true);
+  try {
+    expect(mocks.invoke).toHaveBeenCalledWith("list_remote_events", {
+      warningsOnly: false,
+      beforeId: null,
+      relay: true,
+    });
+    const rows = Array.from(view.container.querySelectorAll("li")).map((row) => row.textContent);
+    expect(rows[0]).toContain("remoteAdmin.auditLog.kinds.admin_command");
+    expect(rows[0]).toContain("Desk PC");
+    expect(rows[0]).toContain("relayAdmin.adminActions.revoke");
+    expect(rows[0]).toContain("relayAdmin.adminActionFailed");
+    // What the log records as the PC's own actions are the relay's.
+    expect(rows[1]).toContain("remoteAdmin.auditLog.kinds.peer_added");
+    expect(rows[1]).toContain("relayAdmin.relaySource");
   } finally {
     await view.unmount();
   }

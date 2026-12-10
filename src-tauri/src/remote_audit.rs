@@ -2,13 +2,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
 const PAGE_SIZE: usize = 200;
 
 /// An event in the remote audit log, which the remote process writes.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteEvent {
     id: i64,
@@ -25,7 +25,7 @@ pub(crate) struct RemoteEvent {
 }
 
 /// Events newest first, and whether older ones remain.
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteEventPage {
     events: Vec<RemoteEvent>,
@@ -129,7 +129,21 @@ pub(crate) async fn list_remote_events(
     app: tauri::AppHandle,
     warnings_only: bool,
     before_id: Option<i64>,
+    relay: bool,
 ) -> Result<RemoteEventPage, String> {
+    // A relay keeps its log itself, so it is asked for it.
+    if relay {
+        return tauri::async_runtime::spawn_blocking(move || {
+            crate::relay_admin::request(
+                &app,
+                serde_json::json!({
+                    "action": "list_events", "warnings_only": warnings_only, "before_id": before_id,
+                }),
+            )
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
     let path = database_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || list_events(&path, warnings_only, before_id))
         .await
@@ -141,7 +155,15 @@ pub(crate) async fn list_remote_events(
 #[tauri::command]
 pub(crate) async fn get_remote_last_connected(
     app: tauri::AppHandle,
+    relay: bool,
 ) -> Result<HashMap<String, i64>, String> {
+    if relay {
+        return tauri::async_runtime::spawn_blocking(move || {
+            crate::relay_admin::request(&app, serde_json::json!({ "action": "last_connected" }))
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
     let path = database_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || last_connected(&path))
         .await

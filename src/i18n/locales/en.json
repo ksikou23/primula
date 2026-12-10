@@ -437,7 +437,10 @@
         "unlock_failed": "Passkey check failed",
         "stream_connected": "Connected to the stream",
         "stream_ended": "Stream ended",
-        "operation": "Action"
+        "operation": "Action",
+        "peer_added": "Registered a PC",
+        "peer_removed": "Removed a PC",
+        "admin_command": "Admin PC operation"
       },
       "actions": {
         "launch": "Launched a game",
@@ -1106,6 +1109,45 @@
           "rose": "Rose"
         }
       }
+    }
+  },
+  "relayAdmin": {
+    "title": "Linux hub",
+    "overview": "Manage, from this PC, a hub that runs without Primula on an always-on Linux PC (primula-relay). Devices that open the hub's address can use the games of every PC registered with the hub.",
+    "connect": "Connect to a hub",
+    "connectDescription": "Run the following command on the hub to show an admin PIN, then enter it with the hub's Tailscale HTTPS address.",
+    "origin": "Hub HTTPS address",
+    "adminPin": "Admin PIN",
+    "pair": "Connect",
+    "forget": "Stop managing",
+    "forgetDescription": "Stopping removes this PC from the hub's registered devices. Managing the hub again needs a new admin PIN.",
+    "error": "The hub operation failed",
+    "relaySource": "Hub",
+    "createAdminPin": "Create admin PIN",
+    "adminDevice": "Admin PC",
+    "pairingDescription": "Open the hub's HTTPS address on the device you want to use, and enter the PIN to register it.",
+    "adminPinDescription": "To manage this hub from another PC as well, create an admin PIN and enter it under \"Linux hub\" on that PC.",
+    "peersDescription": "Register the PCs whose games the hub lists. On that PC, create a hub registration PIN in its settings, then enter its HTTPS address and the PIN here.",
+    "adminActions": {
+      "begin": "Created a PIN",
+      "revoke": "Removed a registration",
+      "set_unlock": "Changed passkey confirmation",
+      "set_background_lock": "Changed the background lock time",
+      "accept_passkey": "Accepted passkey registration",
+      "delete_passkey": "Deleted a passkey",
+      "add_peer": "Registered a PC",
+      "remove_peer": "Removed a PC"
+    },
+    "adminActionFailed": "Failed",
+    "errors": {
+      "relay_unreachable": "Could not connect to the hub. Check that it is on and that Tailscale and primula-relay are running.",
+      "relay_rejected": "This PC is no longer an admin of the hub. Select \"Stop managing\" and connect again with a new admin PIN.",
+      "relay_protocol_mismatch": "The versions of Primula and primula-relay do not match. Update the older one.",
+      "relay_unavailable": "primula-relay on the hub is stopped.",
+      "relay_not_relay": "This address is not a Linux hub. Manage a Windows PC in the Remote settings on that PC.",
+      "relay_invalid_response": "The hub's response could not be read.",
+      "relay_pairing_failed": "The admin PIN is incorrect or has expired.",
+      "relay_not_managed": "This PC does not manage a hub."
     }
   }
 }
