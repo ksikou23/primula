@@ -3867,6 +3867,51 @@ it("maps black-bar input to the nearest point of the game when chosen", async ()
   }
 });
 
+it("warns that scrolling may not work only when the PC reports no mouse wheel", async () => {
+  let wheel: { mouseWheel?: boolean } = {};
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) =>
+      path === "/api/game/current"
+        ? { ok: true, status: 200, json: async () => ({ gameId: "game-1", title: "Game", ...wheel }) }
+        : successResponse(),
+    ),
+  );
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const reconnect = async () => {
+    await act(async () => callbacks.onConnectionState("disconnected"));
+    await act(async () => callbacks.onConnectionState("connected"));
+  };
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    await act(async () => callbacks.onConnectionState("connected"));
+    expect(container.textContent).not.toContain("remote.wheelMissing");
+    wheel = { mouseWheel: true };
+    await reconnect();
+    expect(container.textContent).not.toContain("remote.wheelMissing");
+    wheel = { mouseWheel: false };
+    await reconnect();
+    expect(container.textContent).toContain("remote.wheelMissing");
+    await act(async () => button(container, "remote.dismissWheelMissing").click());
+    expect(container.textContent).not.toContain("remote.wheelMissing");
+    await reconnect();
+    expect(container.textContent).not.toContain("remote.wheelMissing");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("uses a black-bar position saved per game before the fallback, and lists and deletes them", async () => {
   localStorage.setItem(
     "primula.remote.settings",

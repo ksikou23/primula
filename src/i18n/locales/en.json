@@ -85,6 +85,9 @@
         "default": "Could not change the PC volume."
       }
     },
+    "wheelMissingTitle": "Scrolling",
+    "wheelMissing": "Scrolling may not work in some games because no mouse with a wheel is connected to the streaming PC. Connect a mouse to it, then restart the game.",
+    "dismissWheelMissing": "Close",
     "playError": "Playback failed. Try playback again.",
     "audioBlocked": "Could not enable audio. Press the Mute button to turn audio on.",
     "audioPrompt": "Enable audio?",

@@ -36,6 +36,8 @@ Touch and mouse input on the black bars is sent to the center of the game by def
 
 The stream page can independently reverse mouse wheel and vertical swipe scrolling, including on the black bars. Both options are off by default and reset when the page reloads.
 
+Some games ignore injected wheel input when no mouse with a wheel is connected to the PC, such as on a tablet. The stream page shows a notice when Windows reports no mouse wheel; closing it hides it until the page reloads. Connect a mouse before starting the game.
+
 The stream page can stop streaming and return to the game list without closing the game. It also offers a confirmation for exiting the currently streamed game. Normal exit sends a window close request and may require an in-game confirmation. Force exit terminates the captured window's process and can lose unsaved data; it does not terminate unrelated processes or the whole process tree. If the target changes before confirmation, the operation is rejected.
 
 Primula's remote settings list the required external software and its download pages, manage the service, connection settings and registered devices, and show the current stream without providing stream controls. To register a device, open the Tailscale HTTPS address on it and enter a PIN issued in the settings. Start or stop game streaming from a registered remote device.

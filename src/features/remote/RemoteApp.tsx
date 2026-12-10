@@ -147,6 +147,8 @@ export function RemoteApp() {
   const [hostVolumeOpen, setHostVolumeOpen] = useState(false);
   const [menuBarOpen, setMenuBarOpen] = useState(false);
   const [captureNotice, setCaptureNotice] = useState<VolumeNotice | null>(null);
+  // Kept across reconnections so the notice does not return every time the stream restarts.
+  const [wheelNoticeClosed, setWheelNoticeClosed] = useState(false);
   const [textInput, setTextInput] = useState("");
   const keyboardFrame = useKeyboardFrame(textInputOpen);
   useKeepTopOnRotate();
@@ -442,6 +444,17 @@ export function RemoteApp() {
       onChange={setCaptureNotice}
       onClose={() => setCaptureNotice(null)}
     />
+  );
+
+  const wheelNoticeView = connected && streamGame?.wheelMissing && !wheelNoticeClosed && (
+    <div className="remote-capture-notice" role="status">
+      <p className="remote-volume-note">{t("remote.wheelMissing")}</p>
+      <div className="remote-volume-row remote-volume-actions">
+        <button type="button" onClick={() => setWheelNoticeClosed(true)}>
+          {t("remote.dismissWheelMissing")}
+        </button>
+      </div>
+    </div>
   );
 
   // A capture volume lowered in the PC's mixer is remembered by Windows and silences every later stream.
@@ -1777,6 +1790,11 @@ export function RemoteApp() {
                   {captureNoticeView(captureNotice)}
                 </section>
               )}
+              {wheelNoticeView && (
+                <section className="remote-text-panel remote-volume-panel" aria-label={t("remote.wheelMissingTitle")}>
+                  {wheelNoticeView}
+                </section>
+              )}
               {available && (
                 <StreamHints
                   inputReady={inputReady}
@@ -1814,8 +1832,11 @@ export function RemoteApp() {
           }
         >
           {/* The toolbar is out of view while expanded or fullscreen, so repeat the notice over the video. */}
-          {(displayMode !== "normal" || keyboardFrame) && captureNotice && (
-            <div className="remote-display-error remote-capture-overlay">{captureNoticeView(captureNotice)}</div>
+          {(displayMode !== "normal" || keyboardFrame) && (captureNotice || wheelNoticeView) && (
+            <div className="remote-display-error remote-capture-overlay">
+              {captureNotice && captureNoticeView(captureNotice)}
+              {wheelNoticeView}
+            </div>
           )}
           {(displayMode !== "normal" || keyboardFrame) &&
             (displayError || error || inputError || connectionError || playbackError || sessionError) && (

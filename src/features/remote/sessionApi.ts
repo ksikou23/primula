@@ -1,7 +1,13 @@
 import { STREAM_QUALITIES, type StreamQuality } from "./deviceSettings";
 
 // The quality is the one the stream was started with, which may differ from this browser's setting.
-export type StreamGame = { gameId: string; title: string | null; quality: StreamQuality | null };
+// `wheelMissing` is set when the PC reports that no mouse with a wheel is connected; older PCs do not report it.
+export type StreamGame = {
+  gameId: string;
+  title: string | null;
+  quality: StreamQuality | null;
+  wheelMissing: boolean;
+};
 
 export function parseStreamGame(value: unknown): StreamGame | null {
   if (!value || typeof value !== "object" || !("gameId" in value) || !("title" in value)) {
@@ -14,7 +20,8 @@ export function parseStreamGame(value: unknown): StreamGame | null {
   }
   const quality =
     "quality" in value && STREAM_QUALITIES.includes(value.quality as StreamQuality) ? value.quality : null;
-  return { gameId, title, quality: quality as StreamQuality | null };
+  const wheelMissing = "mouseWheel" in value && value.mouseWheel === false;
+  return { gameId, title, quality: quality as StreamQuality | null, wheelMissing };
 }
 
 export async function post(path: string, body: object, signal?: AbortSignal): Promise<Response> {

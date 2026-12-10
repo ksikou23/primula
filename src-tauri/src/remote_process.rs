@@ -20,7 +20,9 @@ use windows_sys::Win32::{
     System::Threading::{
         OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
     },
-    UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW, WM_CLOSE},
+    UI::WindowsAndMessaging::{
+        GetSystemMetrics, GetWindowThreadProcessId, PostMessageW, SM_MOUSEWHEELPRESENT, WM_CLOSE,
+    },
 };
 
 const MAX_RESPONSE_BYTES: u64 = 65_536;
@@ -1544,7 +1546,14 @@ fn run_client_action(
                 Err(error) if error == "not_found" => None,
                 Err(error) => return Err(error),
             };
-            Ok(serde_json::json!({ "gameId": game_id, "title": title, "quality": quality }))
+            // Games may ignore the injected wheel input when no mouse with a wheel is connected.
+            let mouse_wheel = unsafe { GetSystemMetrics(SM_MOUSEWHEELPRESENT) } != 0;
+            Ok(serde_json::json!({
+                "gameId": game_id,
+                "title": title,
+                "quality": quality,
+                "mouseWheel": mouse_wheel,
+            }))
         }
         ClientAction::PrepareTerminate {} => {
             let (target_id, game_id) =
