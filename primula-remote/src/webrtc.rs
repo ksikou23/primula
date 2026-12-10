@@ -165,9 +165,10 @@ fn monitor_encoder_format(
     Ok(())
 }
 
-/// Encodes only the newest frame when converting and encoding cannot keep up with the stream's
-/// frame rate. `webrtcsink` queues up to 500 ms of frames for each viewer, which would otherwise
-/// stay full and delay the video by that long.
+/// Skips frames when converting and encoding cannot keep up with the stream's frame rate.
+/// `webrtcsink` queues up to 500 ms of frames for each viewer, which would otherwise stay full and
+/// delay the video by that long. One newer frame may wait, since frames can arrive in pairs when the
+/// system timer is coarse, and skipping one of each pair would lower the frame rate.
 fn skip_outdated_frames(encoder: &gst::Element, source_name: &str) -> Result<(), String> {
     let source = encoder
         .parent()
@@ -179,10 +180,10 @@ fn skip_outdated_frames(encoder: &gst::Element, source_name: &str) -> Result<(),
         .static_pad("src")
         .ok_or("Video encoder source pad missing")?
         .add_probe(gst::PadProbeType::BUFFER, move |_, _| {
-            let newer_frame_waits = queue
+            let newer_frames_wait = queue
                 .upgrade()
-                .is_some_and(|queue| queue.property::<u64>("current-level-buffers") > 0);
-            if newer_frame_waits {
+                .is_some_and(|queue| queue.property::<u64>("current-level-buffers") > 1);
+            if newer_frames_wait {
                 gst::PadProbeReturn::Drop
             } else {
                 gst::PadProbeReturn::Ok
@@ -481,6 +482,8 @@ struct Stream {
     placement: crate::window_placement::WindowPlacement,
     #[cfg(windows)]
     power_request: Option<crate::power_request::PowerRequest>,
+    #[cfg(windows)]
+    timer_resolution: Option<crate::timer_resolution::TimerResolution>,
     quality: StreamQuality,
     stopped: bool,
 }
@@ -645,6 +648,10 @@ impl Stream {
         let power_request = crate::power_request::PowerRequest::acquire()
             .inspect_err(|error| eprintln!("{error}"))
             .ok();
+        #[cfg(windows)]
+        let timer_resolution = crate::timer_resolution::TimerResolution::acquire()
+            .inspect_err(|error| eprintln!("{error}"))
+            .ok();
         let bus = pipeline.0.bus().ok_or("WebRTC pipeline has no bus")?;
         if let Err(error) = start_pipeline(&pipeline.0, &bus) {
             if let Err(cleanup) = pipeline.0.set_state(gst::State::Null) {
@@ -675,6 +682,8 @@ impl Stream {
             placement: Default::default(),
             #[cfg(windows)]
             power_request,
+            #[cfg(windows)]
+            timer_resolution,
             quality,
             stopped: false,
         })
@@ -850,6 +859,7 @@ impl Stream {
         #[cfg(windows)]
         {
             self.power_request = None;
+            self.timer_resolution = None;
         }
         self.signalling.stop();
         if errors.is_empty() {

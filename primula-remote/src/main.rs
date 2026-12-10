@@ -10,6 +10,8 @@ mod menu_bar;
 #[cfg(windows)]
 mod power_request;
 mod server;
+#[cfg(windows)]
+mod timer_resolution;
 mod webrtc;
 #[cfg(windows)]
 mod window_placement;
