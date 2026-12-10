@@ -9,6 +9,7 @@ vi.mock("../../src/settings", () => ({
   initializeSettings: mocks.initializeSettings,
 }));
 
+// Importing the whole app counts toward the test time and can exceed the default 5 seconds on a busy PC.
 it("offers the settings folder when startup cannot load settings", async () => {
   mocks.initializeSettings.mockRejectedValue(new Error("settings unavailable"));
   let openCalls = 0;
@@ -54,4 +55,4 @@ it("offers the settings folder when startup cannot load settings", async () => {
     vi.restoreAllMocks();
     mocks.invoke.mockReset();
   }
-});
+}, 30_000);

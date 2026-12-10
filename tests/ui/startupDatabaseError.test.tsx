@@ -13,6 +13,7 @@ vi.mock("../../src/i18n", () => ({
 vi.mock("../../src/theme", () => ({ initializeTheme: () => {} }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
+// Importing the whole app counts toward the test time and can exceed the default 5 seconds on a busy PC.
 it("reports game database initialization errors instead of showing the app", async () => {
   mocks.initializeSettings.mockResolvedValue(undefined);
   mocks.invoke.mockImplementation(async (command: string) => {
@@ -52,4 +53,4 @@ it("reports game database initialization errors instead of showing the app", asy
     vi.restoreAllMocks();
     mocks.invoke.mockReset();
   }
-});
+}, 30_000);

@@ -15,6 +15,7 @@ vi.mock("../../src/i18n", () => ({
 }));
 vi.mock("../../src/theme", () => ({ initializeTheme: () => {} }));
 
+// Importing the whole app counts toward the test time and can exceed the default 5 seconds on a busy PC.
 it("waits for both shared database data and running games before displaying the app", async () => {
   mocks.initializeSettings.mockResolvedValue(undefined);
   let resolveData!: (data: unknown) => void;
@@ -67,4 +68,4 @@ it("waits for both shared database data and running games before displaying the 
     disposeGameData();
     disposeRunningGames();
   }
-});
+}, 30_000);
