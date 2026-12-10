@@ -1,7 +1,7 @@
 # Builds, tests and packages primula-relay, the hub that runs on Linux without Primula, for amd64
 # and arm64, and checks that the packages install and start the relay as a service. Pushing a tag
 # relay-v<version>, with the version in primula-remote/core/Cargo.toml, publishes the packages as
-# a GitHub release.
+# a GitHub release and in the apt and dnf repositories on GitHub Pages.
 name: Relay
 
 on:
@@ -27,6 +27,7 @@ permissions:
 
 env:
   NFPM_VERSION: "2.49.1"
+  PAGES_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
 
 jobs:
   # The page that devices open, which is the same on every architecture.
@@ -143,8 +144,41 @@ jobs:
             dist/*.deb
             dist/*.rpm
 
-  release:
+  # Installs from the repositories as users do, with a key made for the check.
+  check-repository:
     needs: relay
+    runs-on: ubuntu-24.04
+    env:
+      GPG_PASSPHRASE: check
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: primula-relay-*
+          merge-multiple: true
+          path: dist
+      - name: Build the repositories
+        run: |
+          sudo apt-get update && sudo apt-get install -y apt-utils createrepo-c
+          gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" \
+            --quick-generate-key "Check" rsa4096 sign never
+          primula-remote/core/packaging/build-repository.sh dist site http://localhost:8000
+          python3 -m http.server --directory site 8000 &
+          curl -fsS --retry 10 --retry-connrefused -o /dev/null http://localhost:8000/primula.sources
+      - name: Install with apt
+        run: |
+          sudo curl -fsSLo /etc/apt/sources.list.d/primula.sources http://localhost:8000/primula.sources
+          sudo apt-get update
+          sudo apt-get install -y primula-relay
+          primula-relay --version
+      - name: Install with dnf
+        run: >-
+          docker run --rm --network host fedora:latest
+          sh -c 'curl -fsSLo /etc/yum.repos.d/primula.repo http://localhost:8000/primula.repo
+          && dnf install -y primula-relay && primula-relay --version'
+
+  release:
+    needs: [relay, check-repository]
     if: startsWith(github.ref, 'refs/tags/relay-v')
     runs-on: ubuntu-24.04
     permissions:
@@ -167,6 +201,63 @@ jobs:
             echo
             echo "Install the package for the PC's architecture (deb: amd64 or arm64, rpm: x86_64 or aarch64),"
             echo 'then run `sudo primula-relay setup`. Upgrading restarts a running relay.'
+            echo
+            echo "To install and upgrade with apt (Debian 12, Ubuntu 22.04 or later) instead:"
+            echo
+            echo '```sh'
+            echo "sudo curl -fsSLo /etc/apt/sources.list.d/primula.sources $PAGES_URL/primula.sources"
+            echo "sudo apt update && sudo apt install primula-relay"
+            echo '```'
+            echo
+            echo "or with dnf:"
+            echo
+            echo '```sh'
+            echo "sudo curl -fsSLo /etc/yum.repos.d/primula.repo $PAGES_URL/primula.repo"
+            echo "sudo dnf install primula-relay"
+            echo '```'
           } > notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --title "primula-relay $version" --notes-file notes.md *.deb *.rpm SHA256SUMS
+
+  # The repositories hold the latest three releases; GitHub keeps the older ones.
+  repository:
+    needs: release
+    runs-on: ubuntu-24.04
+    # Holds the signing key, which only relay-v* tags can use.
+    environment: packages
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download the latest releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName \
+            --jq '[.[].tagName | select(startswith("relay-v"))][:3][]' |
+            while read -r tag; do
+              gh release download "$tag" --dir dist --pattern '*.deb' --pattern '*.rpm'
+            done
+          ls -l dist
+      - name: Build the repositories
+        env:
+          GPG_KEY: ${{ secrets.PACKAGES_GPG_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.PACKAGES_GPG_PASSPHRASE }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y apt-utils createrepo-c
+          gpg --batch --import <<< "$GPG_KEY"
+          primula-remote/core/packaging/build-repository.sh dist site "$PAGES_URL"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    needs: repository
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
