@@ -36,7 +36,8 @@ const USAGE: &str = "Usage:
   primula-relay [--data <data-directory>] revoke <device-id>
   primula-relay [--data <data-directory>] pcs
   primula-relay [--data <data-directory>] add-pc <https-origin> <hub-pin>
-  primula-relay [--data <data-directory>] remove-pc <pc-id>";
+  primula-relay [--data <data-directory>] remove-pc <pc-id>
+  primula-relay --version";
 
 fn serve(origin: &str, data: &Path, port: u16, assets: &Path) -> Result<(), Box<dyn Error>> {
     let server = AuthServer::start_relay(
@@ -277,6 +278,10 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         ["remove-pc", id] => {
             send(&data, json!({ "action": "remove_peer", "id": id }))?;
             println!("Removed the PC.");
+            Ok(())
+        }
+        ["--version"] => {
+            println!("primula-relay {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         _ => Err(USAGE.into()),

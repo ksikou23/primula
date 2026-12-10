@@ -430,6 +430,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             relay_admin::get_managed_relay,
             #[cfg(target_os = "windows")]
+            relay_admin::get_managed_relay_version,
+            #[cfg(target_os = "windows")]
             relay_admin::pair_managed_relay,
             #[cfg(target_os = "windows")]
             relay_admin::forget_managed_relay,

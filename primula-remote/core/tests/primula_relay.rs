@@ -137,6 +137,13 @@ fn start_relay(directory: &Path, peers: Option<&str>) -> (Relay, PathBuf, u16) {
 fn the_relay_is_managed_from_its_command_line_and_has_no_games_of_its_own() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("data");
+    // The version needs no running relay.
+    let version = command(&data, &["--version"]);
+    assert!(version.status.success());
+    assert_eq!(
+        String::from_utf8(version.stdout).unwrap().trim_end(),
+        concat!("primula-relay ", env!("CARGO_PKG_VERSION"))
+    );
     // Before the relay runs, there is nothing to send commands to.
     let early = command(&data, &["pin"]);
     assert!(!early.status.success());
@@ -265,6 +272,11 @@ fn pcs_paired_with_an_admin_pin_manage_the_relay() {
             r#""admin" "Laptop""#,
             r#""device" "Phone""#
         ]
+    );
+
+    assert_eq!(
+        post(port, "/api/admin", &admin, json!({ "action": "version" })),
+        (200, json!({ "version": env!("CARGO_PKG_VERSION") }), None)
     );
 
     // Errors come back as codes, and commands for streaming are not the relay's to take.

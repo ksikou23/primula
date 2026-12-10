@@ -15,6 +15,8 @@ export function RelaySettings() {
   const { t } = useTranslation();
   // `undefined` while loading, and `null` when this PC manages no relay.
   const [relay, setRelay] = useState<string | null | undefined>(undefined);
+  // `null` when the relay is too old to tell its version.
+  const [version, setVersion] = useState<string | null | undefined>(undefined);
   const [origin, setOrigin] = useState("");
   const [pin, setPin] = useState("");
   const [busy, setBusy] = useState(false);
@@ -36,6 +38,24 @@ export function RelaySettings() {
       mounted.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!relay) return;
+    let current = true;
+    setVersion(undefined);
+    invoke<string>("get_managed_relay_version")
+      .then((value) => {
+        if (current) setVersion(value);
+      })
+      .catch((reason: unknown) => {
+        console.error("Failed to load the relay's version:", reason);
+        // A relay that cannot be reached is reported by the lists below.
+        if (current && String(reason) === "relay_invalid_response") setVersion(null);
+      });
+    return () => {
+      current = false;
+    };
+  }, [relay]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -123,6 +143,11 @@ export function RelaySettings() {
                 {t("relayAdmin.forget")}
               </Button>
             </div>
+            {version !== undefined && (
+              <p className="text-sm">
+                {t("relayAdmin.version")}: {version ?? t("relayAdmin.versionUnknown")}
+              </p>
+            )}
             <p className="text-sm text-muted-foreground">{t("relayAdmin.forgetDescription")}</p>
             <RemoteAccess key={relay} relay />
           </>

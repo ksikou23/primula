@@ -176,6 +176,22 @@ pub(crate) fn get_managed_relay(app: tauri::AppHandle) -> Result<Option<String>,
     Ok(load(&relay_path(&app)?)?.map(|relay| relay.origin))
 }
 
+#[derive(Deserialize)]
+struct RelayVersion {
+    version: String,
+}
+
+/// The version of the relay this PC manages. Relays before 0.2.0 do not know the command, which
+/// fails as `relay_invalid_response`.
+#[tauri::command]
+pub(crate) async fn get_managed_relay_version(app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        request::<RelayVersion>(&app, json!({ "action": "version" })).map(|relay| relay.version)
+    })
+    .await
+    .map_err(|error| format!("Relay version task failed: {error}"))?
+}
+
 #[tauri::command]
 pub(crate) async fn pair_managed_relay(
     app: tauri::AppHandle,
@@ -324,6 +340,12 @@ mod tests {
             ),
             ("502 Bad Gateway", "", "relay_unavailable"),
             ("404 Not Found", "", "relay_not_relay"),
+            // A command that the relay is too old to know.
+            (
+                "422 Unprocessable Entity",
+                "Invalid command",
+                "relay_invalid_response",
+            ),
             ("500 Internal Server Error", "", "relay_invalid_response"),
         ] {
             let (base, _) = answer_once(status, body);

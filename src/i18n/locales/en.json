@@ -1117,6 +1117,8 @@
     "connect": "Connect to a hub",
     "connectDescription": "Run the following command on the hub to show an admin PIN, then enter it with the hub's Tailscale HTTPS address.",
     "origin": "Hub HTTPS address",
+    "version": "Version",
+    "versionUnknown": "Unknown. primula-relay may be out of date; update it to the latest version.",
     "adminPin": "Admin PIN",
     "pair": "Connect",
     "forget": "Stop managing",

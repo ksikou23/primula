@@ -1122,6 +1122,8 @@
     "connect": "ハブに接続",
     "connectDescription": "ハブで次のコマンドを実行して管理用PINを表示し、ハブのTailscaleのHTTPSアドレスと一緒に入力してください。",
     "origin": "ハブのHTTPSアドレス",
+    "version": "バージョン",
+    "versionUnknown": "確認できません。primula-relayが古い可能性があります。最新版に更新してください。",
     "adminPin": "管理用PIN",
     "pair": "接続",
     "forget": "管理をやめる",

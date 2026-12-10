@@ -611,7 +611,8 @@ async fn admin(
             | ParentCommand::ListPeers {}
             | ParentCommand::RemovePeer { .. }
             | ParentCommand::ListEvents { .. }
-            | ParentCommand::LastConnected {}),
+            | ParentCommand::LastConnected {}
+            | ParentCommand::Version {}),
         ) => command,
         _ => return (StatusCode::UNPROCESSABLE_ENTITY, "Invalid command").into_response(),
     };
@@ -622,6 +623,7 @@ async fn admin(
             | ParentCommand::ListPeers {}
             | ParentCommand::ListEvents { .. }
             | ParentCommand::LastConnected {}
+            | ParentCommand::Version {}
     );
     let runtime = tokio::runtime::Handle::current();
     let task_state = state.clone();
@@ -2071,6 +2073,8 @@ pub enum ParentCommand {
     },
     /// When each device last connected; see `ListEvents`.
     LastConnected {},
+    /// The version of the relay that is running, which Primula shows on the PC that manages it.
+    Version {},
     StartStream {
         hwnd: usize,
         pid: u32,
@@ -2329,6 +2333,9 @@ fn run_command(
             before_id,
         } => state.audit.events(warnings_only, before_id),
         ParentCommand::LastConnected {} => state.audit.last_connected(),
+        ParentCommand::Version {} => {
+            Ok(serde_json::json!({ "version": env!("CARGO_PKG_VERSION") }))
+        }
         ParentCommand::ClientClaim { id } => {
             let device_id = state.client_requests.claim(id, |device_id| {
                 let pairing = state.pairing.lock().map_err(|error| error.to_string())?;

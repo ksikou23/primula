@@ -38,6 +38,7 @@ it("connects with an admin PIN, manages the relay's devices, and stops managing 
       relay = null;
       return;
     }
+    if (command === "get_managed_relay_version") return "0.2.0";
     if (args?.relay !== true) throw new Error(`Not sent to the relay: ${command}`);
     if (command === "list_remote_devices") return devices;
     if (command === "list_remote_passkeys") return [];
@@ -76,6 +77,7 @@ it("connects with an admin PIN, manages the relay's devices, and stops managing 
     await act(async () => button("relayAdmin.pair").click());
     expect(mocks.invoke).toHaveBeenCalledWith("pair_managed_relay", { origin: RELAY, pin: "123456" });
     expect(container.textContent).toContain(`relayAdmin.origin: ${RELAY}`);
+    expect(container.textContent).toContain("relayAdmin.version: 0.2.0");
 
     // The relay's devices, where admin PCs have no lock and admin PINs replace hub PINs.
     expect(container.textContent).toContain("Phone");
@@ -104,5 +106,29 @@ it("connects with an admin PIN, manages the relay's devices, and stops managing 
   } finally {
     await act(async () => root.unmount());
     container.remove();
+  }
+});
+
+it.each([
+  ["relay_invalid_response", true],
+  ["relay_unreachable", false],
+])("asks to update the relay only when it is too old to tell its version (%s)", async (error, shown) => {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_managed_relay") return RELAY;
+    if (command === "get_managed_relay_version") throw error;
+    if (command === "get_remote_last_connected") return {};
+    if (command === "list_remote_events") return { events: [], more: false };
+    return [];
+  });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RelaySettings />));
+    expect(container.textContent).toContain(RELAY);
+    expect(container.textContent?.includes("relayAdmin.versionUnknown")).toBe(shown);
+  } finally {
+    await act(async () => root.unmount());
   }
 });
