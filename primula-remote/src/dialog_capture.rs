@@ -55,13 +55,22 @@ struct Search {
     /// main form, owned by the hidden application window.
     owners: Vec<HWND>,
     pid: u32,
+    thread: u32,
+    class: String,
     matches: Vec<usize>,
+    /// Windows without an owner that share the game window's class and thread. Engines such as
+    /// Kirikiri show modal windows this way, often without a caption.
+    unowned: Vec<usize>,
+}
+
+fn class_name(hwnd: HWND) -> String {
+    let mut class = [0u16; 256];
+    let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+    String::from_utf16_lossy(&class[..length.max(0) as usize])
 }
 
 fn has_class(hwnd: HWND, name: &str) -> bool {
-    let mut class = [0u16; 64];
-    let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
-    length > 0 && String::from_utf16_lossy(&class[..length as usize]) == name
+    class_name(hwnd) == name
 }
 
 /// Whether the window is a popup menu of the process. Popup menus use the `#32768` class.
@@ -131,17 +140,26 @@ fn dialog_like(hwnd: HWND) -> bool {
 unsafe extern "system" fn inspect(hwnd: HWND, data: LPARAM) -> i32 {
     let search = unsafe { &mut *(data as *mut Search) };
     let mut pid = 0;
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
     if hwnd == search.game
-        || unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0
+        || thread == 0
         || pid != search.pid
         || unsafe { IsWindowVisible(hwnd) } == 0
         || unsafe { IsIconic(hwnd) } != 0
         || unsafe { IsWindowEnabled(hwnd) } == 0
-        || !dialog_like(hwnd)
     {
         return 1;
     }
     let mut owner = unsafe { GetWindow(hwnd, GW_OWNER) };
+    if owner.is_null() {
+        if thread == search.thread && has_class(hwnd, &search.class) {
+            search.unowned.push(hwnd as usize);
+        }
+        return 1;
+    }
+    if !dialog_like(hwnd) {
+        return 1;
+    }
     for _ in 0..16 {
         if owner.is_null() {
             break;
@@ -185,7 +203,10 @@ pub(crate) fn find(game: usize, pid: u32) -> Result<Option<Source>, String> {
         game: game as HWND,
         owners,
         pid,
+        thread: unsafe { GetWindowThreadProcessId(game as HWND, ptr::null_mut()) },
+        class: class_name(game as HWND),
         matches: Vec::new(),
+        unowned: Vec::new(),
     };
     if unsafe { EnumWindows(Some(inspect), &mut search as *mut Search as LPARAM) } == 0 {
         return Err(format!(
@@ -193,7 +214,12 @@ pub(crate) fn find(game: usize, pid: u32) -> Result<Option<Source>, String> {
             io::Error::last_os_error()
         ));
     }
-    match search.matches.as_slice() {
+    let matches = if search.matches.is_empty() {
+        search.unowned
+    } else {
+        search.matches
+    };
+    match matches.as_slice() {
         [] => Err("The game has an unsupported or unavailable modal window".to_owned()),
         [hwnd] => Ok(Some(Source::Window(*hwnd))),
         _ => Err("Multiple game dialogs are active".to_owned()),
@@ -438,6 +464,7 @@ fn encode_within_limit(rgb: &[u8], width: usize, height: usize) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
     use windows_sys::Win32::UI::{
         Input::KeyboardAndMouse::EnableWindow,
         WindowsAndMessaging::{
@@ -445,6 +472,12 @@ mod tests {
             WS_VISIBLE,
         },
     };
+
+    /// Detection looks at every window of the process, so tests that open windows take turns.
+    fn desktop() -> MutexGuard<'static, ()> {
+        static DESKTOP: Mutex<()> = Mutex::new(());
+        DESKTOP.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(Some(0)).collect()
@@ -488,6 +521,7 @@ mod tests {
     #[test]
     #[ignore = "requires an interactive Windows desktop"]
     fn owned_dialog_detection_and_capture() {
+        let _desktop = desktop();
         let game = window("STATIC", "game", WS_POPUP, ptr::null_mut());
         let pid = std::process::id();
         assert_eq!(find(game.0 as usize, pid).unwrap(), None);
@@ -529,6 +563,7 @@ mod tests {
     #[test]
     #[ignore = "requires an interactive Windows desktop"]
     fn sibling_form_owned_by_the_application_window_is_a_dialog() {
+        let _desktop = desktop();
         // Delphi's VCL owns the main form and its modal forms by a hidden application window.
         let application = window("STATIC", "application", WS_POPUP, ptr::null_mut());
         let game = window("STATIC", "game", WS_POPUP, application.0);
@@ -549,7 +584,35 @@ mod tests {
 
     #[test]
     #[ignore = "requires an interactive Windows desktop"]
+    fn unowned_window_of_the_game_class_is_a_dialog() {
+        let _desktop = desktop();
+        let game = window("STATIC", "game", WS_POPUP, ptr::null_mut());
+        let pid = std::process::id();
+        let dialog = window("STATIC", "exit", WS_POPUP, ptr::null_mut());
+        assert_eq!(find(game.0 as usize, pid).unwrap(), None);
+        unsafe {
+            EnableWindow(game.0, 0);
+        }
+        assert_eq!(
+            find(game.0 as usize, pid).unwrap(),
+            Some(Source::Window(dialog.0 as usize))
+        );
+        // A dialog owned by the game comes before its other windows.
+        let owned = window("#32770", "message", WS_POPUP, game.0);
+        assert_eq!(
+            find(game.0 as usize, pid).unwrap(),
+            Some(Source::Window(owned.0 as usize))
+        );
+        drop(owned);
+        drop(dialog);
+        let _other = window("EDIT", "other", WS_POPUP, ptr::null_mut());
+        assert!(find(game.0 as usize, pid).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
     fn open_popup_menus_come_first_and_are_captured_from_the_screen() {
+        let _desktop = desktop();
         use std::time::{Duration, Instant};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             AppendMenuW, CreatePopupMenu, DestroyMenu, MF_STRING, PostMessageW, TrackPopupMenu,
