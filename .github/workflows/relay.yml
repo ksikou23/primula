@@ -1,32 +1,62 @@
-# Builds and tests primula-relay, the hub that runs on Linux without Primula, on amd64 and arm64.
+# Builds, tests and packages primula-relay, the hub that runs on Linux without Primula, for amd64
+# and arm64, and checks that the packages install and start the relay as a service.
 name: Relay
 
 on:
   push:
-    paths:
+    paths: &paths
       - "primula-remote/core/**"
       - "primula-remote/Cargo.lock"
+      - "src/features/remote/**"
+      - "remote.html"
+      - "vite.remote.config.ts"
+      - "package.json"
+      - "pnpm-lock.yaml"
       - ".github/workflows/relay.yml"
   pull_request:
-    paths:
-      - "primula-remote/core/**"
-      - "primula-remote/Cargo.lock"
-      - ".github/workflows/relay.yml"
+    paths: *paths
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  NFPM_VERSION: "2.49.1"
+
 jobs:
+  # The page that devices open, which is the same on every architecture.
+  client:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:remote
+      - uses: actions/upload-artifact@v7
+        with:
+          name: remote-client
+          path: primula-remote/remote-dist/
+
   relay:
+    needs: client
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-musl
+            arch: amd64
+            nfpm: x86_64
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
+            arch: arm64
+            nfpm: arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -46,7 +76,60 @@ jobs:
           export "CC_$(echo ${{ matrix.target }} | tr - _)=musl-gcc" &&
           cargo build --locked --release --manifest-path primula-remote/Cargo.toml
           -p primula-remote-core --bin primula-relay --target ${{ matrix.target }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: remote-client
+          path: primula-remote/remote-dist
+      - name: Install nfpm
+        working-directory: ${{ runner.temp }}
+        run: |
+          base="https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}"
+          archive="nfpm_${NFPM_VERSION}_Linux_${{ matrix.nfpm }}.tar.gz"
+          curl -fsSLO "$base/$archive"
+          curl -fsSLO "$base/checksums.txt"
+          sha256sum --check --ignore-missing checksums.txt
+          tar -xzf "$archive" nfpm
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp "primula-remote/target/${{ matrix.target }}/release/primula-relay" dist/
+          export ARCH=${{ matrix.arch }}
+          export VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' primula-remote/core/Cargo.toml | head -n 1)
+          for packager in deb rpm; do
+            nfpm package --config primula-remote/core/packaging/nfpm.yaml --packager "$packager" --target dist/
+          done
+          ls -l dist
+      # Without Tailscale, the relay starts from the settings that setup would write, and serves
+      # its page to a request that looks as if it came through Tailscale Serve.
+      - name: Check the Debian package
+        run: |
+          sudo apt-get install -y ./dist/*.deb
+          sudo mkdir -p /etc/primula-relay
+          printf 'PRIMULA_RELAY_ORIGIN=https://relay.example.ts.net\nPRIMULA_RELAY_PORT=10039\n' |
+            sudo tee /etc/primula-relay/relay.env
+          sudo systemctl start primula-relay
+          for attempt in $(seq 30); do
+            sudo primula-relay pin && break
+            sleep 1
+          done
+          sudo primula-relay pin
+          curl -fsS -H "Host: relay.example.ts.net" -H "X-Forwarded-Proto: https" \
+            -H "X-Forwarded-For: 100.64.0.5" http://127.0.0.1:10039/ | grep -q remote.js
+          sudo apt-get remove -y primula-relay
+          ! systemctl is-active primula-relay
+      - name: Check the RPM package
+        run: >-
+          docker run --rm -v "$PWD/dist:/dist" fedora:latest
+          sh -c 'dnf install -y /dist/*.rpm && test -x /usr/bin/primula-relay
+          && test -f /usr/share/primula-relay/client/remote.html
+          && test -f /usr/lib/systemd/system/primula-relay.service'
+      - name: Show the relay's log
+        if: failure()
+        run: sudo journalctl -u primula-relay --no-pager || true
       - uses: actions/upload-artifact@v7
         with:
-          name: primula-relay-${{ matrix.target }}
-          path: primula-remote/target/${{ matrix.target }}/release/primula-relay
+          name: primula-relay-${{ matrix.arch }}
+          path: |
+            dist/*.deb
+            dist/*.rpm
