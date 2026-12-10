@@ -192,6 +192,32 @@ fn skip_outdated_frames(encoder: &gst::Element, source_name: &str) -> Result<(),
     Ok(())
 }
 
+/// Replaces frames whose size differs from the encoder's input size with blank frames. During
+/// discovery, `webrtcsink` keeps the first size when the window is resized, and a smaller frame can
+/// crash the encoder. The video encoded by discovery is not shown, so its content does not matter.
+fn blank_mismatched_frames(encoder: &gst::Element) -> Result<(), String> {
+    encoder
+        .static_pad("sink")
+        .ok_or("Video encoder sink pad missing")?
+        .add_probe(gst::PadProbeType::BUFFER, |pad, info| {
+            if let Some(gst::PadProbeData::Buffer(buffer)) = &mut info.data
+                && let Some(meta) = buffer.meta::<gstreamer_video::VideoMeta>()
+                && let Some(caps) = pad.current_caps()
+                && let Ok(video) = gstreamer_video::VideoInfo::from_caps(&caps)
+                && (meta.width(), meta.height()) != (video.width(), video.height())
+            {
+                let mut blank = gst::Buffer::from_mut_slice(vec![0_u8; video.size()]);
+                let timing = blank.make_mut();
+                timing.set_pts(buffer.pts());
+                timing.set_duration(buffer.duration());
+                *buffer = blank;
+            }
+            gst::PadProbeReturn::Ok
+        })
+        .ok_or("Failed to monitor video encoder input")?;
+    Ok(())
+}
+
 fn video_mitigation_caps(
     info: &gstreamer_video::VideoInfo,
     bitrate: i32,
@@ -594,8 +620,11 @@ impl Stream {
             }
             if pad_name.starts_with("video_") && !H264_ENCODERS.contains(&name.as_str()) {
                 let _ = unexpected_tx.send(name);
+            } else if pad_name.starts_with("video_") && consumer == "discovery" {
+                if let Err(error) = blank_mismatched_frames(&encoder) {
+                    let _ = keyframe_tx.send(Err(error));
+                }
             } else if pad_name.starts_with("video_")
-                && consumer != "discovery"
                 && let Err(error) = monitor_encoder_format(&encoder, keyframe_tx.clone())
                     .and_then(|()| skip_outdated_frames(&encoder, &pad_name))
             {
@@ -1776,6 +1805,59 @@ mod tests {
                 .build(),
         );
         receiver
+    }
+
+    #[test]
+    fn discovery_encodes_blank_frames_for_frames_of_another_size() {
+        gst::init().unwrap();
+        let format = gstreamer_video::VideoFormat::Nv12;
+        let video = gstreamer_video::VideoInfo::builder(format, 64, 48)
+            .build()
+            .unwrap();
+        let encoder = gst::ElementFactory::make("identity").build().unwrap();
+        blank_mismatched_frames(&encoder).unwrap();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let buffers = Arc::clone(&received);
+        let output = gst::Pad::builder(gst::PadDirection::Sink)
+            .chain_function(move |_, _, buffer| {
+                buffers.lock().unwrap().push((buffer.size(), buffer.pts()));
+                Ok(gst::FlowSuccess::Ok)
+            })
+            .build();
+        let input = gst::Pad::new(gst::PadDirection::Src);
+        input.link(&encoder.static_pad("sink").unwrap()).unwrap();
+        encoder.static_pad("src").unwrap().link(&output).unwrap();
+        output.set_active(true).unwrap();
+        encoder.set_state(gst::State::Playing).unwrap();
+        input.set_active(true).unwrap();
+        input.push_event(gst::event::StreamStart::new("video"));
+        input.push_event(gst::event::Caps::new(&video.to_caps().unwrap()));
+        input.push_event(gst::event::Segment::new(&gst::FormattedSegment::<
+            gst::ClockTime,
+        >::new()));
+        for (index, (width, height)) in [(64, 48), (32, 24), (128, 96)].into_iter().enumerate() {
+            let size = gstreamer_video::VideoInfo::builder(format, width, height)
+                .build()
+                .unwrap()
+                .size();
+            let mut buffer = gst::Buffer::with_size(size).unwrap();
+            let frame = buffer.get_mut().unwrap();
+            frame.set_pts(gst::ClockTime::from_seconds(index as u64));
+            gstreamer_video::VideoMeta::add(
+                frame,
+                gstreamer_video::VideoFrameFlags::empty(),
+                format,
+                width,
+                height,
+            )
+            .unwrap();
+            input.push(buffer).unwrap();
+        }
+        encoder.set_state(gst::State::Null).unwrap();
+        let expected: Vec<_> = (0..3)
+            .map(|index| (video.size(), Some(gst::ClockTime::from_seconds(index))))
+            .collect();
+        assert_eq!(*received.lock().unwrap(), expected);
     }
 
     #[test]

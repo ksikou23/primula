@@ -24,6 +24,7 @@ use std::{env, error::Error, process::ExitCode};
 const REQUIRED_ELEMENTS: &[&str] = &[
     "webrtcsink",
     "d3d11screencapturesrc",
+    "d3d11convert",
     "d3d11download",
     "wasapi2src",
     "imagefreeze",

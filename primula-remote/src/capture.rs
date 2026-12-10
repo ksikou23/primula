@@ -25,6 +25,9 @@ pub struct CaptureResult {
 }
 
 /// Pipeline sources for the video and audio. `framerate` is the frame rate requested from a window.
+/// Windows are converted on the GPU to the NV12 that encoders take, since converting on the CPU
+/// limits the frame rate on slow PCs. The colorimetry is sRGB content in limited-range BT.709, as the
+/// converter would otherwise choose BT.601, which viewers may show with wrong colors.
 pub(crate) fn sources(source: CaptureSource, framerate: u32) -> (String, String) {
     match source {
         CaptureSource::Synthetic => (
@@ -34,7 +37,7 @@ pub(crate) fn sources(source: CaptureSource, framerate: u32) -> (String, String)
         ),
         CaptureSource::Window { hwnd, pid } => (
             format!(
-                "d3d11screencapturesrc name=video_source capture-api=wgc window-handle={hwnd} window-capture-mode=client ! d3d11download ! video/x-raw,framerate={framerate}/1"
+                "d3d11screencapturesrc name=video_source capture-api=wgc window-handle={hwnd} window-capture-mode=client ! d3d11convert ! video/x-raw(memory:D3D11Memory),format=NV12,colorimetry=2:3:7:1 ! d3d11download ! video/x-raw,framerate={framerate}/1"
             ),
             format!(
                 "wasapi2src loopback=true loopback-mode=include-process-tree loopback-target-pid={pid}"
