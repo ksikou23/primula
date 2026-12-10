@@ -165,6 +165,33 @@ fn monitor_encoder_format(
     Ok(())
 }
 
+/// Encodes only the newest frame when converting and encoding cannot keep up with the stream's
+/// frame rate. `webrtcsink` queues up to 500 ms of frames for each viewer, which would otherwise
+/// stay full and delay the video by that long.
+fn skip_outdated_frames(encoder: &gst::Element, source_name: &str) -> Result<(), String> {
+    let source = encoder
+        .parent()
+        .and_then(|parent| parent.downcast::<gst::Bin>().ok())
+        .and_then(|pipeline| pipeline.by_name(source_name))
+        .ok_or("Video encoder source missing")?;
+    let queue = source.downgrade();
+    source
+        .static_pad("src")
+        .ok_or("Video encoder source pad missing")?
+        .add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+            let newer_frame_waits = queue
+                .upgrade()
+                .is_some_and(|queue| queue.property::<u64>("current-level-buffers") > 0);
+            if newer_frame_waits {
+                gst::PadProbeReturn::Drop
+            } else {
+                gst::PadProbeReturn::Ok
+            }
+        })
+        .ok_or("Failed to monitor video encoder source")?;
+    Ok(())
+}
+
 fn video_mitigation_caps(
     info: &gstreamer_video::VideoInfo,
     bitrate: i32,
@@ -570,6 +597,7 @@ impl Stream {
             } else if pad_name.starts_with("video_")
                 && consumer != "discovery"
                 && let Err(error) = monitor_encoder_format(&encoder, keyframe_tx.clone())
+                    .and_then(|()| skip_outdated_frames(&encoder, &pad_name))
             {
                 let _ = keyframe_tx.send(Err(error));
             }
@@ -1728,6 +1756,98 @@ mod tests {
         stream.stop().unwrap();
     }
 
+    /// A pipeline that watches the stream through a `webrtcsrc` named `receiver`.
+    fn receiver_pipeline(upstream: &Upstream, description: &str) -> RunningPipeline {
+        let pipeline = gst::parse::launch(description)
+            .unwrap()
+            .downcast::<gst::Pipeline>()
+            .unwrap();
+        let receiver = RunningPipeline(pipeline);
+        let signaller = receiver
+            .0
+            .by_name("receiver")
+            .unwrap()
+            .property::<gst::glib::Object>("signaller");
+        signaller.set_property("uri", format!("ws://127.0.0.1:{}", upstream.port));
+        signaller.set_property(
+            "headers",
+            gst::Structure::builder("headers")
+                .field("Authorization", format!("Bearer {}", upstream.token))
+                .build(),
+        );
+        receiver
+    }
+
+    #[test]
+    fn slow_encoding_does_not_delay_the_video() {
+        let mut stream = Stream::start(
+            capture::CaptureSource::Synthetic,
+            0,
+            InputMode::None,
+            None,
+            None,
+            None,
+            StreamQuality::Standard,
+            IceNetworks::All,
+        )
+        .unwrap();
+        let delays = Arc::new(Mutex::new(Vec::new()));
+        let measured = Arc::clone(&delays);
+        stream
+            .pipeline
+            .0
+            .by_name("s")
+            .unwrap()
+            .connect("encoder-setup", false, move |values| {
+                let consumer = values[1].get::<String>().unwrap();
+                let pad_name = values[2].get::<String>().unwrap();
+                if consumer != "discovery" && pad_name.starts_with("video_") {
+                    let encoder = values[3].get::<gst::Element>().unwrap();
+                    let element = encoder.clone();
+                    let measured = Arc::clone(&measured);
+                    encoder
+                        .static_pad("sink")
+                        .unwrap()
+                        .add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+                            if let Some(gst::PadProbeData::Buffer(buffer)) = &info.data
+                                && let (Some(now), Some(pts)) =
+                                    (element.current_running_time(), buffer.pts())
+                            {
+                                measured.lock().unwrap().push(now.saturating_sub(pts));
+                            }
+                            // Slower than the 60 FPS that the stream sends.
+                            thread::sleep(Duration::from_millis(40));
+                            gst::PadProbeReturn::Ok
+                        })
+                        .unwrap();
+                }
+                Some(false.to_value())
+            });
+        let upstream = stream.upstream().unwrap();
+        wait_for_producer(&upstream);
+        let receiver = receiver_pipeline(
+            &upstream,
+            "webrtcsrc name=receiver connect-to-first-producer=true stun-server=\"\" \
+             receiver.video_0 ! queue ! fakesink sync=false \
+             receiver.audio_0 ! queue ! fakesink sync=false",
+        );
+        receiver.0.set_state(gst::State::Playing).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while delays.lock().unwrap().len() < 60 {
+            assert!(Instant::now() < deadline, "stream video was not encoded");
+            stream.check().unwrap();
+            thread::sleep(Duration::from_millis(100));
+        }
+        let mut latest = delays.lock().unwrap().split_off(40);
+        latest.sort();
+        let median = latest[latest.len() / 2];
+        assert!(
+            median < gst::ClockTime::from_mseconds(150),
+            "video reached the encoder {median} late"
+        );
+        stream.stop().unwrap();
+    }
+
     /// Waits until the stream's producer has registered with its signalling server.
     fn wait_for_producer(upstream: &Upstream) {
         use futures_util::StreamExt;
@@ -1858,26 +1978,11 @@ mod tests {
                     Some(false.to_value())
                 },
             );
-            let receiver = gst::parse::launch(
+            let receiver = receiver_pipeline(
+                &upstream,
                 "webrtcsrc name=receiver connect-to-first-producer=true stun-server=\"\" \
                  receiver.video_0 ! queue ! videoconvert ! video/x-raw,format=RGB ! fakesink name=video signal-handoffs=true sync=false \
                  receiver.audio_0 ! queue ! audio/x-raw ! fakesink name=audio signal-handoffs=true sync=false",
-            )
-            .unwrap()
-            .downcast::<gst::Pipeline>()
-            .unwrap();
-            let receiver = RunningPipeline(receiver);
-            let signaller = receiver
-                .0
-                .by_name("receiver")
-                .unwrap()
-                .property::<gst::glib::Object>("signaller");
-            signaller.set_property("uri", format!("ws://127.0.0.1:{}", upstream.port));
-            signaller.set_property(
-                "headers",
-                gst::Structure::builder("headers")
-                    .field("Authorization", format!("Bearer {}", upstream.token))
-                    .build(),
             );
             let video = Arc::new(AtomicUsize::new(0));
             let audio = Arc::new(AtomicUsize::new(0));
@@ -2212,24 +2317,9 @@ mod tests {
             });
         let upstream = stream.upstream().unwrap();
         wait_for_producer(&upstream);
-        let receiver = gst::parse::launch(
+        let receiver = receiver_pipeline(
+            &upstream,
             "webrtcsrc name=receiver connect-to-first-producer=true stun-server=\"\"              receiver.video_0 ! queue ! fakesink name=video signal-handoffs=true sync=false              receiver.audio_0 ! queue ! fakesink sync=false",
-        )
-        .unwrap()
-        .downcast::<gst::Pipeline>()
-        .unwrap();
-        let receiver = RunningPipeline(receiver);
-        let signaller = receiver
-            .0
-            .by_name("receiver")
-            .unwrap()
-            .property::<gst::glib::Object>("signaller");
-        signaller.set_property("uri", format!("ws://127.0.0.1:{}", upstream.port));
-        signaller.set_property(
-            "headers",
-            gst::Structure::builder("headers")
-                .field("Authorization", format!("Bearer {}", upstream.token))
-                .build(),
         );
         let video = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&video);
