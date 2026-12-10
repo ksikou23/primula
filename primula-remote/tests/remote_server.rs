@@ -1314,6 +1314,13 @@ fn a_hub_passes_actions_and_signalling_on_to_the_pc_that_has_the_game() {
     );
     let stream = session();
     assert_eq!(stream["streamAvailable"], true);
+    // Opening the remote does not wait for the other PC, which may be off.
+    let (status, opened) = send("/api/session", json!({ "skipPeer": true }))
+        .join()
+        .unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(opened["streamPending"], true);
+    assert_eq!(opened["streamAvailable"], false);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

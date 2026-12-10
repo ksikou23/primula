@@ -179,6 +179,7 @@ export function RemoteApp() {
   const lastAudio = useRef<"enabled" | "muted" | null>(null);
   const availableRef = useRef(available);
   availableRef.current = available;
+  const streamPending = useRef(false);
   const sendInput = useRef<(input: RemoteInput) => boolean>(() => false);
   const controls = useRef<RemoteInputController | null>(null);
   const touches = useRef(new Set<number>());
@@ -513,7 +514,8 @@ export function RemoteApp() {
       setConnectionError("");
       setSessionError("");
       try {
-        const response = await post("/api/session", {}, signal);
+        // Opening the remote does not wait for another PC, which may be off, to tell about its stream.
+        const response = await post("/api/session", background ? {} : { skipPeer: true }, signal);
         if (signal?.aborted) return null;
         if (response.ok) {
           const status = await sessionStatus(response);
@@ -525,6 +527,7 @@ export function RemoteApp() {
             showLock(autoUnlock);
             return null;
           }
+          streamPending.current = status.streamPending;
           setAvailable(status.available);
           setRegistration("ready");
           return status;
@@ -688,7 +691,8 @@ export function RemoteApp() {
       }
       if (!controller.signal.aborted) timer = window.setTimeout(() => void refresh(), 3000);
     };
-    timer = window.setTimeout(() => void refresh(), 3000);
+    timer = window.setTimeout(() => void refresh(), streamPending.current ? 0 : 3000);
+    streamPending.current = false;
     return () => {
       controller.abort();
       window.clearTimeout(timer);

@@ -66,6 +66,8 @@ export type SessionStatus = {
   /** Whether the PC accepts a passkey registration now. */
   passkeyRegistration: boolean;
   available: boolean;
+  /** Whether the stream is on another PC that was not asked about it, so `available` is not known yet. */
+  streamPending: boolean;
   endReason: StreamEndReason | null;
   switchedStreamIds: string[];
 };
@@ -96,7 +98,7 @@ export async function sessionStatus(response: Response): Promise<SessionStatus> 
     passkeyRegistration: result.passkeyRegistration,
   };
   // A locked session tells nothing about the stream.
-  if (result.locked) return { ...lock, available: false, endReason: null, switchedStreamIds: [] };
+  if (result.locked) return { ...lock, available: false, streamPending: false, endReason: null, switchedStreamIds: [] };
   if (
     !("streamAvailable" in result) ||
     typeof result.streamAvailable !== "boolean" ||
@@ -116,6 +118,7 @@ export async function sessionStatus(response: Response): Promise<SessionStatus> 
   return {
     ...lock,
     available: result.streamAvailable,
+    streamPending: "streamPending" in result && result.streamPending === true,
     endReason: result.streamEndReason,
     switchedStreamIds: result.switchedStreamIds,
   };

@@ -110,6 +110,35 @@ it.each([401, 503])("keeps page reload available when session checking returns %
   }
 });
 
+it("shows the list before another PC tells about its stream, then asks about it at once", async () => {
+  let answer = (_response: object) => {};
+  const bodies: unknown[] = [];
+  const fetchMock = vi.fn(async (path: string, init: RequestInit) => {
+    if (path !== "/api/session") return successResponse(false);
+    bodies.push(JSON.parse(init.body as string));
+    if (bodies.length > 1) return new Promise<object>((resolve) => (answer = resolve));
+    const response = successResponse(false);
+    return { ...response, json: async () => ({ ...(await response.json()), streamPending: true }) };
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    expect(container.textContent).not.toContain("remote.checking");
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(bodies).toEqual([{ skipPeer: true }, {}]);
+    expect(container.querySelector(".remote-stream-button")).toBeNull();
+    await act(async () => answer(successResponse(true)));
+    expect(container.querySelector(".remote-stream-button")).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("launches once, waits for the game window, and connects after streaming starts", async () => {
   vi.useFakeTimers();
   let running = false;

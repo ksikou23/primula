@@ -205,7 +205,12 @@ mod tests {
                     header::COOKIE,
                     HeaderValue::from_str(&format!("{COOKIE_NAME}={token}")).unwrap(),
                 );
-                let response = session(State(state.clone()), headers, Json(EmptyRequest {})).await;
+                let response = session(
+                    State(state.clone()),
+                    headers,
+                    Json(SessionRequest::default()),
+                )
+                .await;
                 assert_eq!(response.status(), StatusCode::OK);
                 let body = axum::body::to_bytes(response.into_body(), 2048)
                     .await
@@ -486,6 +491,14 @@ struct PairRequest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmptyRequest {}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SessionRequest {
+    /// Answers without asking the other PC whose stream the device watches, which may be off.
+    #[serde(default)]
+    skip_peer: bool,
+}
 
 /// A page of the game list a device sees, which goes on from this PC's games to each other PC's.
 #[derive(Deserialize)]
@@ -945,7 +958,7 @@ fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 async fn session(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(_request): Json<EmptyRequest>,
+    Json(request): Json<SessionRequest>,
 ) -> Response {
     let Some(token) = cookie_token(&headers) else {
         return (StatusCode::UNAUTHORIZED, "Not authenticated").into_response();
@@ -973,6 +986,10 @@ async fn session(
         .into_response();
     }
     let stream = match stream_target(&state, &device) {
+        Ok(Some(_)) if request.skip_peer => serde_json::json!({
+            "streamAvailable": false, "streamEndReason": null,
+            "streamId": null, "switchedStreamIds": [], "streamPending": true
+        }),
         Ok(Some((peer, token))) => peer_stream_info(&state, &peer, &token).await,
         Ok(None) => match state.upstream.session_info() {
             Ok(info) => stream_info(&info),
