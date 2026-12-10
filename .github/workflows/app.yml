@@ -1,0 +1,61 @@
+# Builds the Windows installers of Primula, including the remote sidecars, and keeps them as an
+# artifact. It does not publish a release.
+name: App
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  GSTREAMER_VERSION: "1.28.9"
+  # From the .sha256sum file next to the installer; update it together with the version.
+  GSTREAMER_SHA256: ce4008705e8c6fe92803535b82fb3d6551e183f438e6ef26682ac4d0aca61076
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+      - name: Install GStreamer
+        working-directory: ${{ runner.temp }}
+        run: |
+          $file = "gstreamer-1.0-msvc-x86_64-$env:GSTREAMER_VERSION.exe"
+          curl.exe -fsSLO --retry 3 "https://gstreamer.freedesktop.org/data/pkg/windows/$env:GSTREAMER_VERSION/msvc/$file"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $env:GSTREAMER_SHA256) {
+            throw "The checksum of $file does not match"
+          }
+          $root = Join-Path $env:RUNNER_TEMP "gstreamer"
+          $setup = Start-Process ".\$file" -Wait -PassThru -ArgumentList `
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TYPE=devel", "/DIR=`"$root`""
+          if ($setup.ExitCode -ne 0) { throw "The GStreamer installer exited with $($setup.ExitCode)" }
+          if (-not (Test-Path "$root\lib\pkgconfig\gstreamer-1.0.pc")) {
+            throw "The GStreamer development files were not installed"
+          }
+          "GSTREAMER_1_0_ROOT_MSVC_X86_64=$root" >> $env:GITHUB_ENV
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: primula-windows-x64
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
