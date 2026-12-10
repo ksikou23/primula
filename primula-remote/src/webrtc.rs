@@ -432,12 +432,16 @@ struct Stream {
     stopped: bool,
 }
 
+/// Window capture delivers frames only when the window changes, but `webrtcsink` needs several
+/// before it accepts viewers, so `imagefreeze` repeats the latest frame at the stream's frame rate.
 fn stream_description(source: capture::CaptureSource, quality: StreamQuality) -> String {
-    let (video, audio) = capture::sources(source, quality.framerate());
+    let framerate = quality.framerate();
+    let (video, audio) = capture::sources(source, framerate);
     let max_bitrate = quality.max_bitrate();
     format!(
         "webrtcsink name=s stun-server=\"\" video-caps=\"video/x-h264\" max-bitrate={max_bitrate} \
-         {video} ! queue ! videoconvert ! s. \
+         {video} ! imagefreeze is-live=true allow-replace=true ! video/x-raw,framerate={framerate}/1 \
+         ! queue ! videoconvert ! s. \
          {audio} ! queue ! audioconvert ! audioresample ! s."
     )
 }
@@ -1685,6 +1689,45 @@ mod tests {
         );
     }
 
+    /// Stops the video after the frames already sent, as capturing a window that does not change.
+    fn stall_video_source(stream: &Stream) {
+        stream
+            .pipeline
+            .0
+            .by_name("video_source")
+            .unwrap()
+            .static_pad("src")
+            .unwrap()
+            .add_probe(gst::PadProbeType::BUFFER, |_, _| gst::PadProbeReturn::Drop)
+            .unwrap();
+    }
+
+    #[test]
+    fn stream_of_an_unchanging_window_accepts_viewers() {
+        let mut stream = Stream::start(
+            capture::CaptureSource::Synthetic,
+            0,
+            InputMode::None,
+            None,
+            None,
+            None,
+            StreamQuality::Standard,
+            IceNetworks::All,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let source = stream.pipeline.0.by_name("video_source").unwrap();
+        while source.static_pad("src").unwrap().current_caps().is_none() {
+            assert!(Instant::now() < deadline, "video did not start");
+            thread::sleep(Duration::from_millis(1));
+        }
+        // Lets at least one frame through at 30 FPS.
+        thread::sleep(Duration::from_millis(50));
+        stall_video_source(&stream);
+        wait_for_producer(&stream.upstream().unwrap());
+        stream.stop().unwrap();
+    }
+
     /// Waits until the stream's producer has registered with its signalling server.
     fn wait_for_producer(upstream: &Upstream) {
         use futures_util::StreamExt;
@@ -1905,17 +1948,12 @@ mod tests {
                 let source = stream.pipeline.0.by_name("video_source").unwrap();
                 let progress = monitor_video_source(&source).unwrap();
                 stream.capture_progress = Some(Arc::clone(&progress));
-                let filter = stream
-                    .pipeline
-                    .0
-                    .iterate_elements()
-                    .into_iter()
-                    .map(|element| element.unwrap())
-                    .find(|element| {
-                        element
-                            .factory()
-                            .is_some_and(|factory| factory.name() == "capsfilter")
-                    })
+                let filter = source
+                    .static_pad("src")
+                    .unwrap()
+                    .peer()
+                    .unwrap()
+                    .parent_element()
                     .unwrap();
                 filter.set_property(
                     "caps",
@@ -2069,6 +2107,9 @@ mod tests {
                 .unwrap();
             socket
         });
+        // A viewer that joins while the window does not change still receives video.
+        wait_for_producer(&upstream);
+        stall_video_source(&first);
         verify_media(&mut first, true);
         runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(5), async {

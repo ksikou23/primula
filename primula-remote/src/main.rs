@@ -26,6 +26,7 @@ const REQUIRED_ELEMENTS: &[&str] = &[
     "d3d11screencapturesrc",
     "d3d11download",
     "wasapi2src",
+    "imagefreeze",
     "queue",
     "videoconvert",
     "audioconvert",
