@@ -94,7 +94,8 @@ fn issued_pin(output: Output, prefix: &str) -> String {
 }
 
 /// Starts a relay with its data in `directory`, returning it, its data directory and its port.
-fn start_relay(directory: &Path) -> (Relay, PathBuf, u16) {
+/// `peers` stands in for the addresses of other PCs.
+fn start_relay(directory: &Path, peers: Option<&str>) -> (Relay, PathBuf, u16) {
     let data = directory.join("data");
     let assets = directory.join("assets");
     std::fs::create_dir(&data).unwrap();
@@ -116,6 +117,7 @@ fn start_relay(directory: &Path) -> (Relay, PathBuf, u16) {
             .arg("0")
             .arg(&assets)
             .env("PRIMULA_TAILSCALE_CLI", fake_tailscale_cli(directory))
+            .envs(peers.map(|base| ("PRIMULA_PEER_BASE", base)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
@@ -140,7 +142,7 @@ fn the_relay_is_managed_from_its_command_line_and_has_no_games_of_its_own() {
     assert!(!early.status.success());
     assert!(String::from_utf8_lossy(&early.stderr).contains("is the relay running"));
 
-    let (relay, data, port) = start_relay(directory.path());
+    let (relay, data, port) = start_relay(directory.path(), None);
 
     let pin = issued_pin(command(&data, &["pin"]), "PIN: ");
     let (status, paired, cookie) = post(
@@ -199,7 +201,10 @@ fn the_relay_is_managed_from_its_command_line_and_has_no_games_of_its_own() {
 #[test]
 fn pcs_paired_with_an_admin_pin_manage_the_relay() {
     let directory = tempfile::tempdir().unwrap();
-    let (relay, data, port) = start_relay(directory.path());
+    // A PC that accepts connections but never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent_base = format!("http://{}", silent.local_addr().unwrap());
+    let (relay, data, port) = start_relay(directory.path(), Some(&silent_base));
     const PROTOCOL: (&str, &str) = ("primula-protocol", "1");
 
     // An admin PIN pairs only through the admin API, which returns the credential.
@@ -282,6 +287,16 @@ fn pcs_paired_with_an_admin_pin_manage_the_relay() {
         )
         .0,
         422
+    );
+    // A PC that does not answer is reported as such, rather than the relay cutting off the request.
+    assert_eq!(
+        post(
+            port,
+            "/api/admin",
+            &admin,
+            json!({ "action": "add_peer", "origin": "https://pc.example.ts.net", "pin": "123456" }),
+        ),
+        (409, json!({ "error": "peer_unreachable" }), None)
     );
 
     // A phone's cookie or a missing credential is not an admin's.

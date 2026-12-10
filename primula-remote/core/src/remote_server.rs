@@ -47,6 +47,10 @@ const COOKIE_NAME: &str = "__Host-primula_device";
 const UNLOCK_COOKIE: &str = "__Host-primula_unlock";
 /// The user handle of every passkey, which belong to the PC's owner rather than to one device.
 const PASSKEY_USER_ID: &[u8] = b"primula-owner";
+/// How long one connection may take. It is longer than a request passed on to another PC may wait
+/// (see `peers`), so that a PC that does not answer is reported as such rather than cutting off the
+/// connection that asked.
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_PARENT_COMMAND: u64 = 65_536;
 const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -2692,7 +2696,7 @@ impl AuthServer {
                         let connection = builder
                             .serve_connection(TokioIo::new(stream), service)
                             .with_upgrades();
-                        match tokio::time::timeout(Duration::from_secs(10), connection).await {
+                        match tokio::time::timeout(CONNECTION_TIMEOUT, connection).await {
                             Ok(Ok(())) => {}
                             Ok(Err(error)) => {
                                 eprintln!("Authentication connection failed: {error}")
