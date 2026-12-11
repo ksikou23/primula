@@ -634,6 +634,40 @@ pub(crate) fn select_title(candidates: &[Option<&str>]) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The title in Latin script of a game VNDB calls `title`, and `original` in its own script.
+///
+/// VNDB has one entry for all the parts of a work sold in parts, and for its editions. What the
+/// game's own name adds to the entry's tells them apart, so it is kept when it is in Latin script
+/// too. When it is not, and another game has the same entry, there is no such title: the name is
+/// better shown as it is than the same as the other's.
+fn romanized_title(
+    name: Option<&str>,
+    original: Option<&str>,
+    title: &str,
+    shared: bool,
+) -> Option<String> {
+    let added = name.and_then(|name| {
+        [original, Some(title)]
+            .into_iter()
+            .flatten()
+            .filter(|prefix| !prefix.is_empty())
+            .find_map(|prefix| name.trim().strip_prefix(prefix))
+    });
+    match added {
+        Some(added) if !added.contains(char::is_alphanumeric) => Some(title.to_owned()),
+        Some(added) if added.is_ascii() => {
+            let space = if added.starts_with(char::is_alphanumeric) {
+                " "
+            } else {
+                ""
+            };
+            Some(format!("{title}{space}{added}"))
+        }
+        _ if shared && name.is_some() => None,
+        _ => Some(title.to_owned()),
+    }
+}
+
 pub(crate) struct PlaytimeUpdate {
     pub(crate) game_id: String,
     pub(crate) local_date: String,
@@ -1099,18 +1133,28 @@ CREATE TABLE game_erogamescape_links (
         }
     }
 
+    /// Whether the game's entry on VNDB, `v`, is that of another registered game too.
+    const SHARES_VNDB_ENTRY: &str = "COALESCE(v.id IN (
+        SELECT COALESCE(d.vndb_id, e.vndb_id)
+        FROM games g
+        LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
+        LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
+        LEFT JOIN game_vndb_links d ON d.game_id = g.game_id
+        GROUP BY 1 HAVING COUNT(*) > 1), 0)";
+
     pub(super) fn read_games(connection: &Connection) -> StorageResult<Vec<Game>> {
-        let mut statement = connection.prepare(
+        let mut statement = connection.prepare(&format!(
             "SELECT g.game_id, g.user_title, e.game_name, g.registered_window_title,
                     g.latest_window_title, g.executable_path, g.registered_at,
-                    e.erogamescape_game_id, v.alttitle, v.title
+                    e.erogamescape_game_id, v.alttitle, v.title,
+                    {SHARES_VNDB_ENTRY}
              FROM games g
              LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
              LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
              LEFT JOIN game_vndb_links d ON d.game_id = g.game_id
              LEFT JOIN vndb_vn v ON v.id = COALESCE(d.vndb_id, e.vndb_id)
              ORDER BY g.registered_at DESC, g.rowid DESC",
-        )?;
+        ))?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -1123,6 +1167,7 @@ CREATE TABLE game_erogamescape_links (
                 row.get::<_, Option<i64>>(7)?,
                 row.get::<_, Option<String>>(8)?,
                 row.get::<_, Option<String>>(9)?,
+                row.get::<_, bool>(10)?,
             ))
         })?;
         let mut games = Vec::new();
@@ -1138,15 +1183,20 @@ CREATE TABLE game_erogamescape_links (
                 linked_id,
                 vndb_original_title,
                 vndb_title,
+                shares_vndb_entry,
             ) = row?;
-            let title = super::select_title(&[
-                user_title.as_deref(),
-                erogamescape_title.as_deref(),
-                vndb_original_title.as_deref(),
-                vndb_title.as_deref(),
-                registered_title.as_deref(),
-                latest_title.as_deref(),
-            ]);
+            let vndb_titles = [vndb_original_title.as_deref(), vndb_title.as_deref()];
+            let window_titles = [registered_title.as_deref(), latest_title.as_deref()];
+            // Games with the same entry on VNDB, as the parts of a work sold in parts, can only
+            // be told apart by their windows.
+            let others = if shares_vndb_entry {
+                [window_titles, vndb_titles]
+            } else {
+                [vndb_titles, window_titles]
+            };
+            let mut titles = vec![user_title.as_deref(), erogamescape_title.as_deref()];
+            titles.extend(others.concat());
+            let title = super::select_title(&titles);
             games.push(Game {
                 game_id,
                 title,
@@ -1173,19 +1223,20 @@ CREATE TABLE game_erogamescape_links (
         let games = read_games(connection)?;
         let mut sort_data = std::collections::HashMap::new();
         {
-            let mut statement = connection.prepare(
+            let mut statement = connection.prepare(&format!(
                 "SELECT g.game_id, g.last_played_at, e.furigana,
                         COALESCE(e.release_date, v.release_date),
                         COALESCE((SELECT SUM(playtime_seconds) FROM daily_playtimes
                                   WHERE daily_playtimes.game_id = g.game_id), 0),
                         v.aliases, v.title, v.alttitle, v.english_title, g.user_title,
-                        v.id
+                        v.id, {SHARES_VNDB_ENTRY}, e.game_name,
+                        g.registered_window_title, g.latest_window_title
                  FROM games g
                  LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
                  LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
                  LEFT JOIN game_vndb_links d ON d.game_id = g.game_id
                  LEFT JOIN vndb_vn v ON v.id = COALESCE(d.vndb_id, e.vndb_id)",
-            )?;
+            ))?;
             let rows = statement.query_map([], |row| {
                 let aliases_json = row.get::<_, Option<String>>(5)?;
                 let mut vndb_aliases: Vec<String> = aliases_json
@@ -1201,7 +1252,8 @@ CREATE TABLE game_erogamescape_links (
                     .transpose()?
                     .unwrap_or_default();
                 let vndb_title = row.get::<_, Option<String>>(6)?;
-                for title in [vndb_title.clone(), row.get(7)?, row.get(8)?]
+                let original_title = row.get::<_, Option<String>>(7)?;
+                for title in [vndb_title.clone(), original_title.clone(), row.get(8)?]
                     .into_iter()
                     .flatten()
                 {
@@ -1211,9 +1263,24 @@ CREATE TABLE game_erogamescape_links (
                 }
                 // A title the user gave is shown in every language.
                 let user_title = row.get::<_, Option<String>>(9)?;
-                let romanized_title = match super::select_title(&[user_title.as_deref()]) {
-                    Some(_) => None,
-                    None => super::select_title(&[vndb_title.as_deref()]),
+                let shared = row.get::<_, bool>(11)?;
+                let erogamescape_title = row.get::<_, Option<String>>(12)?;
+                let mut names = vec![erogamescape_title.as_deref()];
+                let window_titles: [Option<String>; 2] = [row.get(13)?, row.get(14)?];
+                if shared {
+                    names.extend(window_titles.iter().map(Option::as_deref));
+                }
+                let romanized_title = match (
+                    super::select_title(&[user_title.as_deref()]),
+                    super::select_title(&[vndb_title.as_deref()]),
+                ) {
+                    (None, Some(title)) => super::romanized_title(
+                        super::select_title(&names).as_deref(),
+                        original_title.as_deref(),
+                        &title,
+                        shared,
+                    ),
+                    _ => None,
                 };
                 Ok((
                     row.get::<_, String>(0)?,
@@ -3010,6 +3077,81 @@ CREATE TABLE game_erogamescape_links (
 
             db.execute("DELETE FROM game_vndb_links", []).unwrap();
             assert_eq!(item(&db).vndb_id.as_deref(), Some("v2"));
+        }
+
+        #[test]
+        fn romanized_titles_keep_what_the_name_adds_in_latin_script() {
+            let romanized = |name, shared| {
+                super::super::romanized_title(name, Some("タイトル"), "Taitoru", shared)
+            };
+            for shared in [false, true] {
+                for (name, expected) in [
+                    ("タイトル", "Taitoru"),
+                    ("タイトル――", "Taitoru"),
+                    ("タイトル 1st part", "Taitoru 1st part"),
+                    ("タイトル2", "Taitoru 2"),
+                    ("Taitoru Part 1", "Taitoru Part 1"),
+                ] {
+                    assert_eq!(romanized(Some(name), shared).as_deref(), Some(expected));
+                }
+                assert_eq!(romanized(None, shared).as_deref(), Some("Taitoru"));
+            }
+            for name in ["タイトル 前編", "別の名前"] {
+                assert_eq!(romanized(Some(name), false).as_deref(), Some("Taitoru"));
+                assert_eq!(romanized(Some(name), true), None);
+            }
+        }
+
+        #[test]
+        fn games_with_the_same_vndb_entry_are_told_apart() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let mut add = |path: &str, title: &str| {
+                insert_plain_game(&mut db, &flag, path, title)
+                    .unwrap()
+                    .unwrap()
+            };
+            let first = add(r"C:\Games\first.exe", "タイトル 1st part");
+            let second = add(r"C:\Games\second.exe", "タイトル 後編");
+            let unlinked = add(r"C:\Games\unlinked.exe", "Unlinked");
+            db.execute_batch(
+                "INSERT INTO vndb_vn (id, title, alttitle, aliases)
+                     VALUES ('v1', 'Taitoru', 'タイトル', '[]');
+                 INSERT INTO erogamescape_games (erogamescape_game_id, game_name, vndb_id)
+                     VALUES (1, 'タイトル 2nd part', 'v1');",
+            )
+            .unwrap();
+            let titles = |db: &Connection, id: &str| {
+                let games = read_display_snapshot(db).unwrap();
+                let game = games.into_iter().find(|game| game.game_id == id).unwrap();
+                (game.title.unwrap(), game.romanized_title)
+            };
+            let link = |id: &str| {
+                db.execute("INSERT INTO game_vndb_links VALUES (?1, 'v1')", [id])
+                    .unwrap();
+            };
+            link(&first);
+            assert_eq!(
+                titles(&db, &first),
+                ("タイトル".into(), Some("Taitoru".into()))
+            );
+
+            link(&second);
+            assert_eq!(
+                titles(&db, &first),
+                ("タイトル 1st part".into(), Some("Taitoru 1st part".into()))
+            );
+            assert_eq!(titles(&db, &second), ("タイトル 後編".into(), None));
+            assert_eq!(titles(&db, &unlinked), ("Unlinked".into(), None));
+
+            db.execute(
+                "INSERT INTO game_erogamescape_links VALUES (?1, 1)",
+                [&second],
+            )
+            .unwrap();
+            assert_eq!(
+                titles(&db, &second),
+                ("タイトル 2nd part".into(), Some("Taitoru 2nd part".into()))
+            );
         }
 
         #[test]
