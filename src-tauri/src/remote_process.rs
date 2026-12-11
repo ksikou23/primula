@@ -389,7 +389,8 @@ pub(crate) struct RemoteSession {
     origin: String,
     stream_error: Option<String>,
     focus_failed: bool,
-    /// The remote runs without streaming, as a hub for other PCs' games: GStreamer is missing.
+    /// The remote runs without streaming, as a hub for other PCs' games: it is set to, or
+    /// GStreamer is missing.
     hub_only: bool,
     #[serde(skip)]
     termination_target: Option<Arc<TerminationTarget>>,
@@ -859,7 +860,7 @@ impl RemoteSupervisor {
         if hwnd == 0 || pid == 0 {
             return Err("Window handle and process ID must be nonzero".to_owned());
         }
-        let command = Self::pairing_command(&config)?;
+        let command = Self::server_command("--tailscale-pairing-server", &config)?;
         self.start_command_with_stream(
             command,
             RESPONSE_TIMEOUT,
@@ -875,7 +876,35 @@ impl RemoteSupervisor {
         config: RemoteConfig<'_>,
         app: Option<&tauri::AppHandle>,
     ) -> Result<u16, String> {
-        let command = Self::pairing_command(&config)?;
+        self.start_server("--tailscale-pairing-server", config, app)
+    }
+
+    /// Starts the remote of a PC set to be only a hub, which leaves this PC's games out.
+    fn start_hub(
+        &self,
+        config: RemoteConfig<'_>,
+        app: Option<&tauri::AppHandle>,
+    ) -> Result<u16, String> {
+        let port = self.start_server("--tailscale-hub-server", config, app)?;
+        self.mark_hub_only()?;
+        Ok(port)
+    }
+
+    fn mark_hub_only(&self) -> Result<(), String> {
+        let mut process = self.process.lock().map_err(|error| error.to_string())?;
+        if let Some(session) = process.as_mut().and_then(|child| child.session.as_mut()) {
+            session.hub_only = true;
+        }
+        Ok(())
+    }
+
+    fn start_server(
+        &self,
+        mode: &str,
+        config: RemoteConfig<'_>,
+        app: Option<&tauri::AppHandle>,
+    ) -> Result<u16, String> {
+        let command = Self::server_command(mode, &config)?;
         self.start_command_with_stream(
             command,
             RESPONSE_TIMEOUT,
@@ -901,20 +930,17 @@ impl RemoteSupervisor {
         match self.start_pairing_server(config, app) {
             Err(error) if error == "remote_dependency_missing" => {
                 let port = self.start_pairing_server(hub_config, app)?;
-                let mut process = self.process.lock().map_err(|error| error.to_string())?;
-                if let Some(session) = process.as_mut().and_then(|child| child.session.as_mut()) {
-                    session.hub_only = true;
-                }
+                self.mark_hub_only()?;
                 Ok(port)
             }
             result => result,
         }
     }
 
-    fn pairing_command(config: &RemoteConfig<'_>) -> Result<Command, String> {
+    fn server_command(mode: &str, config: &RemoteConfig<'_>) -> Result<Command, String> {
         let mut command = Self::remote_command(config)?;
         command
-            .arg("--tailscale-pairing-server")
+            .arg(mode)
             .arg(config.origin)
             .arg(config.database)
             .arg(config.port.to_string())
@@ -1788,20 +1814,24 @@ fn start_service(
 ) -> Result<u16, String> {
     validate_origin(origin)?;
     let (executable, hub, assets, database) = bundled_paths(app)?;
-    let port = app
-        .state::<crate::settings::SettingsState>()
-        .get()?
-        .remote_port;
+    let settings = app.state::<crate::settings::SettingsState>().get()?;
     let config = RemoteConfig {
         executable: &executable,
         origin,
         database: &database,
         assets: &assets,
-        port: port.get(),
+        port: settings.remote_port.get(),
     };
     let supervisor = app.state::<RemoteSupervisor>();
     match game_id {
         Some(game_id) => supervisor.start_game(app, game_id, config),
+        None if settings.remote.hub_only => supervisor.start_hub(
+            RemoteConfig {
+                executable: &hub,
+                ..config
+            },
+            Some(app),
+        ),
         None => supervisor.start_pairing_server_or_hub(config, &hub, Some(app)),
     }
 }
@@ -2497,6 +2527,10 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         let streaming = supervisor.start_pairing_server_or_hub(config(&running), &missing, None);
         assert_eq!(streaming, Ok(1234));
         assert!(!supervisor.status().unwrap().unwrap().hub_only);
+        supervisor.stop().unwrap();
+        // Set to be only a hub, it starts as one whether or not GStreamer is there.
+        assert_eq!(supervisor.start_hub(config(&running), None), Ok(1234));
+        assert!(supervisor.status().unwrap().unwrap().hub_only);
         supervisor.stop().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }

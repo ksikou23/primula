@@ -310,6 +310,15 @@
   "remoteAdmin": {
     "title": "Remote",
     "overview": "Register a smartphone, another PC, or another device that can use a browser and Tailscale to launch and control games on this PC while receiving video and audio. Some devices or browsers may not be supported. Tailscale Serve provides the HTTPS connection required by the PWA.",
+    "mode": "How this PC is used",
+    "modes": {
+      "stream": "Stream this PC's games",
+      "hub": "Only gather other PCs' games (hub only)"
+    },
+    "modeDescriptions": {
+      "stream": "Requires GStreamer. Other PCs' games can be added to the list as well.",
+      "hub": "GStreamer is not needed. This PC's games are not shown in the list on your devices."
+    },
     "requiredSoftware": "Required external software",
     "tailscaleRequirement": "Install on this PC and the remote device, and connect them to the Tailscale network.",
     "gstreamerRequirement": "Used to stream video and audio. Install the Windows \"MSVC x86_64\" version on this PC.",

@@ -3,13 +3,12 @@
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
-#[test]
-fn the_hub_starts_without_gstreamer_and_refuses_to_stream() {
-    let directory = tempfile::tempdir().unwrap();
-    let assets = directory.path().join("assets");
+fn write_assets(directory: &Path) -> PathBuf {
+    let assets = directory.join("assets");
     std::fs::create_dir(&assets).unwrap();
     for name in [
         "remote.html",
@@ -21,6 +20,13 @@ fn the_hub_starts_without_gstreamer_and_refuses_to_stream() {
     ] {
         std::fs::write(assets.join(name), "asset").unwrap();
     }
+    assets
+}
+
+#[test]
+fn the_hub_starts_without_gstreamer_and_refuses_to_stream() {
+    let directory = tempfile::tempdir().unwrap();
+    let assets = write_assets(directory.path());
     let mut child = Command::new(env!("CARGO_BIN_EXE_primula-hub"))
         .arg("--tailscale-pairing-server")
         .arg("https://primula.example.ts.net")
@@ -66,6 +72,78 @@ fn the_hub_starts_without_gstreamer_and_refuses_to_stream() {
         input.flush().unwrap();
         assert_eq!(read(), expected, "{command}");
     }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
+
+/// Windows only, as the sidecar is, for the stand-in for the Tailscale CLI.
+#[cfg(windows)]
+#[test]
+fn a_pc_that_is_only_a_hub_keeps_its_own_games_to_itself() {
+    let directory = tempfile::tempdir().unwrap();
+    let assets = write_assets(directory.path());
+    let tailscale = directory.path().join("tailscale.cmd");
+    std::fs::write(
+        &tailscale,
+        "@echo {\"Node\":{\"StableID\":\"node-test\"}}\r\n",
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_primula-hub"))
+        .arg("--tailscale-hub-server")
+        .arg("https://primula.example.ts.net")
+        .arg(directory.path().join("devices.sqlite3"))
+        .arg("0")
+        .arg(&assets)
+        .env("PRIMULA_TAILSCALE_CLI", tailscale)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut read = || {
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0);
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    let port = read()["port"].as_u64().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = reqwest::Client::new();
+    let post = |path: &str, cookie: &str, body: Value| {
+        let request = client
+            .post(format!("http://127.0.0.1:{port}{path}"))
+            .header("host", "primula.example.ts.net")
+            .header("origin", "https://primula.example.ts.net")
+            .header("x-forwarded-proto", "https")
+            .header("x-forwarded-for", "100.64.0.5")
+            .header("cookie", cookie)
+            .json(&body);
+        runtime.block_on(async { request.send().await.unwrap() })
+    };
+    let json = |response: reqwest::Response| {
+        runtime.block_on(async { response.json::<Value>().await.unwrap() })
+    };
+
+    // Primula manages the devices as on any PC.
+    writeln!(input, "{}", json!({ "action": "begin", "kind": "device" })).unwrap();
+    input.flush().unwrap();
+    let pin = read()["data"]["pin"].as_str().unwrap().to_owned();
+    let paired = post("/api/pair", "", json!({ "pin": pin, "name": "Phone" }));
+    assert_eq!(paired.status(), 200);
+    let cookie = paired.headers()["set-cookie"].to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+
+    // Answered at once, without asking Primula, which nobody answers for here.
+    assert_eq!(
+        json(post("/api/games", &cookie, json!({ "offset": 0 }))),
+        json!({ "games": [], "more": false, "streamGameId": null })
+    );
+    let launch = post("/api/games/launch", &cookie, json!({ "gameId": "game-1" }));
+    assert_eq!(launch.status(), 409);
+    assert_eq!(json(launch), json!({ "error": "not_found" }));
     drop(input);
     assert!(child.wait().unwrap().success());
 }

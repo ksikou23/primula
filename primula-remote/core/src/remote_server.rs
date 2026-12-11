@@ -109,8 +109,11 @@ struct AppState {
     lifetime: Lifetime,
     client_requests: Arc<ClientRequests>,
     client_requests_enabled: bool,
-    /// A relay, which runs without Primula: it has no games of its own, only other PCs'.
+    /// A relay, which runs without Primula and is managed by admin PCs.
     relay: bool,
+    /// Whether devices get this PC's own games as well as other PCs'. A relay has none, and a PC
+    /// set to be only a hub keeps its own to itself.
+    own_games: bool,
     /// The other PCs whose games this PC shows among its own, as their hub.
     peers: Arc<Mutex<Peers>>,
     peer_client: Arc<PeerClient>,
@@ -146,6 +149,7 @@ impl AppState {
             client_requests: Arc::new(ClientRequests::default()),
             client_requests_enabled: false,
             relay: false,
+            own_games: true,
             peers: Arc::new(Mutex::new(peers)),
             peer_client: Arc::new(PeerClient::new()?),
             stream_targets: Arc::default(),
@@ -1540,7 +1544,7 @@ async fn register_passkey(
 
 /// Authenticates a device that may manage this PC's games now.
 async fn game_client(state: &AppState, headers: &HeaderMap) -> Result<Device, Response> {
-    if !state.client_requests_enabled && !state.relay {
+    if !state.client_requests_enabled && state.own_games {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
             "Game management unavailable",
@@ -1858,8 +1862,8 @@ async fn client_value(
             Err(error) => return Err(server_error(error)),
         }
     }
-    if state.relay {
-        return hub::relay_result(&action).map_err(conflict);
+    if !state.own_games {
+        return hub::no_games_result(&action).map_err(conflict);
     }
     let record = |result: &str, response: Option<&serde_json::Value>| {
         if let Some(mut detail) = audited_action.clone() {
@@ -2493,6 +2497,8 @@ pub struct AuthServer {
 enum Commands {
     /// From Primula on standard input; the stream commands are passed on to the sender.
     Parent(Option<mpsc::Sender<HostRequest>>),
+    /// From Primula, as `Parent`, on a PC that is only a hub: its own games are left out.
+    Hub(mpsc::Sender<HostRequest>),
     /// On a relay, from its command line, which reads how to reach the server from this file.
     Relay(PathBuf),
 }
@@ -2523,6 +2529,25 @@ impl AuthServer {
             assets,
             lifetime,
             Commands::Parent(host_commands),
+        )
+    }
+
+    /// Starts the server for a PC that is only a hub: devices get other PCs' games, not its own.
+    pub fn start_hub(
+        origin: &str,
+        path: &Path,
+        port: u16,
+        assets: &Path,
+        host_commands: mpsc::Sender<HostRequest>,
+    ) -> Result<Self, Box<dyn Error>> {
+        Self::start_with(
+            origin,
+            path,
+            port,
+            None,
+            Some(assets),
+            Lifetime::Managed,
+            Commands::Hub(host_commands),
         )
     }
 
@@ -2567,6 +2592,7 @@ impl AuthServer {
         state.client_requests_enabled =
             matches!(lifetime, Lifetime::Managed) && matches!(commands, Commands::Parent(Some(_)));
         state.relay = matches!(commands, Commands::Relay(_));
+        state.own_games = matches!(commands, Commands::Parent(_));
         // Only loopback, so devices reach the server through Tailscale Serve. Listening on another
         // address would let devices connect directly: record their actual peer address in the
         // audit log then, since they could forge `X-Forwarded-For` (see `forwarded_source`).
@@ -2764,6 +2790,9 @@ impl AuthServer {
         match commands {
             Commands::Parent(host_commands) => {
                 thread::spawn(move || read_parent(state, runtime, events_tx, host_commands));
+            }
+            Commands::Hub(host_commands) => {
+                thread::spawn(move || read_parent(state, runtime, events_tx, Some(host_commands)));
             }
             Commands::Relay(control) => {
                 let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;

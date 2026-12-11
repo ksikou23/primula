@@ -114,9 +114,9 @@ pub(crate) fn peer_result(mut result: Value, peer: &Peer) -> Value {
     result
 }
 
-/// What a relay, which has no games of its own, answers for an action on this PC's games: no
-/// games, nothing running, and nothing to exit.
-pub(crate) fn relay_result(action: &ClientAction) -> Result<Value, &'static str> {
+/// What a hub without games of its own, such as a relay, answers for an action on this PC's games:
+/// no games, nothing running, and nothing to exit.
+pub(crate) fn no_games_result(action: &ClientAction) -> Result<Value, &'static str> {
     match action {
         ClientAction::Games { .. } => Ok(serde_json::json!({
             "games": [], "more": false, "streamGameId": null
@@ -295,21 +295,21 @@ mod tests {
     #[test]
     fn a_relay_has_no_games_of_its_own() {
         assert_eq!(
-            relay_result(&ClientAction::Games { offset: 0 }).unwrap()["games"],
+            no_games_result(&ClientAction::Games { offset: 0 }).unwrap()["games"],
             json!([])
         );
         assert_eq!(
-            relay_result(&ClientAction::GameStatus {}).unwrap()["runningGameIds"],
+            no_games_result(&ClientAction::GameStatus {}).unwrap()["runningGameIds"],
             json!([])
         );
         assert_eq!(
-            relay_result(&ClientAction::Launch {
+            no_games_result(&ClientAction::Launch {
                 game_id: "game-1".to_owned()
             }),
             Err("not_found")
         );
         assert_eq!(
-            relay_result(&ClientAction::PrepareTerminate {}),
+            no_games_result(&ClientAction::PrepareTerminate {}),
             Err("game_not_running")
         );
     }

@@ -300,6 +300,7 @@ pub fn run() {
             settings::get_remote_port,
             settings::get_remote_settings,
             settings::set_remote_connection_notifications,
+            settings::set_remote_hub_only,
             settings::set_remote_port,
             settings::get_sandboxie_settings,
             settings::set_sandboxie_settings,

@@ -783,6 +783,54 @@ it("tells that this PC's games are not streamed when the remote runs as a hub on
   }
 });
 
+it("can be set to be only a hub, which needs no GStreamer", async () => {
+  let running = false;
+  mocks.getRemoteSettings.mockResolvedValue({
+    enabled: false,
+    origin: "https://device.tailnet.ts.net",
+    notifyConnections: true,
+    hubOnly: false,
+  });
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_remote_status")
+      return running
+        ? { gameId: null, origin: "https://device.tailnet.ts.net", port: 4321, hubOnly: true, focusFailed: false }
+        : null;
+    if (command === "start_remote") running = true;
+    if (command === "start_remote" || command === "set_remote_hub_only") return;
+    if (command === "get_remote_last_connected") return {};
+    if (command.startsWith("list_remote_")) return [];
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteSettings />));
+    const radios = () => Array.from(container.querySelectorAll('[role="radio"]'));
+    expect(radios().map((radio) => radio.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+    expect(container.textContent).toContain("GStreamer");
+    await act(async () => (radios()[1] as HTMLElement).click());
+    expect(mocks.invoke).toHaveBeenCalledWith("set_remote_hub_only", { hubOnly: true });
+    expect(radios().map((radio) => radio.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+    expect(container.textContent).not.toContain("GStreamer");
+    expect(container.textContent).not.toContain("remoteAdmin.foregroundNudge");
+
+    const enable = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "remoteAdmin.enable",
+    )!;
+    await act(async () => enable.click());
+    // Chosen, so nothing is reported as missing, and it cannot be changed while running.
+    expect(container.textContent).toContain("remoteAdmin.modes.hub");
+    expect(container.textContent).not.toContain("remoteAdmin.hubOnly");
+    expect(radios()).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("shows when each device last connected and saves the connection notification setting", async () => {
   const lastSeenAt = Date.UTC(2026, 0, 2, 3, 4) / 1000;
   mocks.invoke.mockImplementation(async (command: string) => {

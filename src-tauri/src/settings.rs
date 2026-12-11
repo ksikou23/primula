@@ -281,6 +281,9 @@ pub(crate) struct RemoteSettings {
     /// Shows a notification on the PC when a paired device connects.
     #[serde(default = "default_notify_connections")]
     pub(crate) notify_connections: bool,
+    /// Shares only other PCs' games, as their hub, and not this PC's.
+    #[serde(default)]
+    pub(crate) hub_only: bool,
 }
 
 fn default_notify_connections() -> bool {
@@ -293,6 +296,7 @@ impl Default for RemoteSettings {
             enabled: false,
             origin: String::new(),
             notify_connections: default_notify_connections(),
+            hub_only: false,
         }
     }
 }
@@ -708,6 +712,18 @@ pub(crate) fn set_remote_connection_notifications(
     })
 }
 
+/// Takes effect the next time the remote starts.
+#[tauri::command]
+pub(crate) fn set_remote_hub_only(
+    state: State<'_, SettingsState>,
+    hub_only: bool,
+) -> Result<(), String> {
+    state.update(|current| {
+        current.remote.hub_only = hub_only;
+        Ok(())
+    })
+}
+
 #[tauri::command]
 pub(crate) fn set_remote_port(
     state: State<'_, SettingsState>,
@@ -889,6 +905,14 @@ mod tests {
             })
             .unwrap();
         assert!(!load_settings(&path).unwrap().remote.notify_connections);
+        assert!(!load_settings(&path).unwrap().remote.hub_only);
+        state
+            .update(|settings| {
+                settings.remote.hub_only = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(load_settings(&path).unwrap().remote.hub_only);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(directory).unwrap();
     }

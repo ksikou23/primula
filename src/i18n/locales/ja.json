@@ -310,6 +310,15 @@
   "remoteAdmin": {
     "title": "リモート",
     "overview": "スマートフォンや別のPCなど、ブラウザーとTailscaleを利用できる端末を登録すると、その端末からこのPCのゲームを起動し、映像・音声を受信しながら操作できます。端末やブラウザーによっては利用できない場合があります。PWAの利用に必要なHTTPS接続を提供するため、Tailscale Serveを使用します。",
+    "mode": "このPCの使い方",
+    "modes": {
+      "stream": "このPCのゲームを配信する",
+      "hub": "ほかのPCのゲームだけをまとめる（ハブ専用）"
+    },
+    "modeDescriptions": {
+      "stream": "GStreamerが必要です。ほかのPCのゲームも一覧にまとめられます。",
+      "hub": "GStreamerは不要です。このPCのゲームは端末の一覧に表示しません。"
+    },
     "requiredSoftware": "必要な外部ソフト",
     "tailscaleRequirement": "このPCとリモート操作する端末にインストールし、Tailscaleネットワークに接続してください。",
     "gstreamerRequirement": "映像・音声の配信に使用します。このPCにWindows向けの「MSVC x86_64」をインストールしてください。",

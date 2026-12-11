@@ -6,6 +6,7 @@ import { ExternalLink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { useRunningGamesSnapshot } from "@/features/games/runningGames";
 import { RemoteAccess } from "./RemoteAccess";
 import { remoteErrorKey } from "./remoteError";
@@ -16,10 +17,12 @@ type Session = {
   origin: string;
   streamError: string | null;
   focusFailed: boolean;
-  /** Without GStreamer, the remote streams other PCs' games but not this PC's. */
+  /** The remote streams other PCs' games but not this PC's: it is set to, or GStreamer is missing. */
   hubOnly: boolean;
 };
-type RemoteSettingsValue = { enabled: boolean; origin: string; notifyConnections: boolean };
+type RemoteSettingsValue = { enabled: boolean; origin: string; notifyConnections: boolean; hubOnly: boolean };
+
+const modes = ["stream", "hub"] as const;
 
 const requiredSoftware = [
   { name: "Tailscale", url: "https://tailscale.com/download", description: "remoteAdmin.tailscaleRequirement" },
@@ -158,6 +161,7 @@ export function RemoteSettings() {
     }
   }
 
+  const hubOnly = remoteSettings?.hubOnly ?? false;
   const validPort = /^[0-9]+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
   const parsedPort = Number(port);
   const portChanged = savedPort !== undefined && validPort && parsedPort !== savedPort;
@@ -206,7 +210,7 @@ export function RemoteSettings() {
     <section className="space-y-4 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm">
       <p className="text-sm text-muted-foreground">{t("remoteAdmin.overview")}</p>
       <p className="text-sm text-muted-foreground">{t("remoteAdmin.webrtcRoute")}</p>
-      <p className="text-sm text-muted-foreground">{t("remoteAdmin.foregroundNudge")}</p>
+      {!hubOnly && <p className="text-sm text-muted-foreground">{t("remoteAdmin.foregroundNudge")}</p>}
       {settingsLoadError && (
         <div role="alert" className="text-sm text-destructive">
           {t("remoteAdmin.settingsLoadError")}: {settingsLoadError}{" "}
@@ -215,10 +219,40 @@ export function RemoteSettings() {
           </Button>
         </div>
       )}
+      {!session && (
+        <section className="space-y-3 border-t pt-4">
+          <h3 id="remote-mode" className="text-sm font-semibold">
+            {t("remoteAdmin.mode")}
+          </h3>
+          <RadioGroup
+            aria-labelledby="remote-mode"
+            value={remoteSettings ? (hubOnly ? "hub" : "stream") : null}
+            disabled={busy || !loaded || !remoteSettings}
+            onValueChange={(mode) =>
+              void run(async () => {
+                await invoke("set_remote_hub_only", { hubOnly: mode === "hub" });
+                setRemoteSettings((current) => current && { ...current, hubOnly: mode === "hub" });
+              })
+            }
+          >
+            {modes.map((mode) => (
+              <div key={mode} className="flex items-start gap-3">
+                <RadioGroupItem id={`remote-mode-${mode}`} value={mode} className="mt-0.5" />
+                <div className="space-y-1">
+                  <label htmlFor={`remote-mode-${mode}`} className="text-sm">
+                    {t(`remoteAdmin.modes.${mode}`)}
+                  </label>
+                  <p className="text-sm text-muted-foreground">{t(`remoteAdmin.modeDescriptions.${mode}`)}</p>
+                </div>
+              </div>
+            ))}
+          </RadioGroup>
+        </section>
+      )}
       <section className="space-y-2 border-t pt-4">
         <h3 className="text-sm font-semibold">{t("remoteAdmin.requiredSoftware")}</h3>
         <ul className="space-y-2 text-sm">
-          {requiredSoftware.map((software) => (
+          {(hubOnly ? requiredSoftware.slice(0, 1) : requiredSoftware).map((software) => (
             <li key={software.name}>
               <p className="font-medium">{software.name}</p>
               <p className="text-muted-foreground">{t(software.description)}</p>
@@ -255,9 +289,9 @@ export function RemoteSettings() {
                 {games.find((game) => game.gameId === session.gameId)?.title || session.gameId}
               </p>
             ) : (
-              <p className="text-sm">{t("remoteAdmin.pairingOnlyActive")}</p>
+              <p className="text-sm">{t(hubOnly ? "remoteAdmin.modes.hub" : "remoteAdmin.pairingOnlyActive")}</p>
             )}
-            {session.hubOnly && <p className="text-sm text-muted-foreground">{t("remoteAdmin.hubOnly")}</p>}
+            {session.hubOnly && !hubOnly && <p className="text-sm text-muted-foreground">{t("remoteAdmin.hubOnly")}</p>}
             {session.gameId && runningGames.status === "error" && (
               <p role="alert" className="text-sm text-destructive">
                 {t("remoteAdmin.gamesError")}
