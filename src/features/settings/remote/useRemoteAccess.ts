@@ -125,8 +125,11 @@ export function useRemoteAccess(relay: boolean) {
 
   useEffect(() => {
     mounted.current = true;
-    void refresh();
-    void loadPeersInBackground();
+    // This PC's remote answers one command at a time, and checking the other PCs can take seconds,
+    // so the devices and passkeys are loaded first.
+    void refresh().then(() => {
+      if (mounted.current) void loadPeersInBackground();
+    });
     // A relay is asked over the network, so less often than this PC's own remote.
     const refreshEvery = relay ? 5 : 1;
     let ticks = 0;

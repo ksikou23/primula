@@ -886,6 +886,33 @@ it("shows when each device last connected and saves the connection notification 
   }
 });
 
+it("shows the passkeys before checking the other PCs, which can take seconds", async () => {
+  const loaded: string[] = [];
+  mocks.invoke.mockImplementation(async (command: string) => {
+    loaded.push(command);
+    if (command === "get_remote_status")
+      return { gameId: null, origin: "https://device.tailnet.ts.net", port: 4321, streamError: null };
+    if (command === "list_remote_devices") return [];
+    if (command === "list_remote_passkeys") return [{ id: "p", name: "Phone", created_at: 1, last_used_at: null }];
+    if (command === "get_remote_last_connected") return {};
+    if (command === "list_remote_peers") return new Promise(() => {});
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteSettings />));
+    expect(container.textContent).toContain("remoteAdmin.passkeyName");
+    expect(loaded.indexOf("list_remote_passkeys")).toBeGreaterThan(-1);
+    expect(loaded.indexOf("list_remote_peers")).toBeGreaterThan(loaded.indexOf("list_remote_passkeys"));
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("adds other PCs with a hub PIN, shows whether they answer, and removes them", async () => {
   let peers: { id: string; name: string; origin: string; status: string }[] = [];
   mocks.invoke.mockImplementation(async (command: string, args?: Record<string, string>) => {
