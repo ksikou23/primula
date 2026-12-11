@@ -8,6 +8,7 @@ import { thumbnailDisplay } from "../games/thumbnailDisplay";
 import { normalizeSearchText, searchIndex, type SearchTerm } from "../search/searchIndex";
 import type { StreamQuality } from "./deviceSettings";
 import { post, remoteTitle } from "./sessionApi";
+import { readStoredThumbnail, removeStoredThumbnail, retainStoredThumbnails, storeThumbnail } from "./thumbnailStore";
 import { useModalDialog } from "./useModalDialog";
 
 type Game = {
@@ -37,7 +38,13 @@ type GameStatus = {
   incomplete: boolean;
   streamGameId: string | null;
 };
-type Thumbnail = { data: string; source: ThumbnailSource | null; wide: boolean };
+type Thumbnail = {
+  data: string;
+  source: ThumbnailSource | null;
+  wide: boolean;
+  /** Names this image, to ask the PC whether it changed. Older PCs do not send it. */
+  version?: string | null;
+};
 type SortPreferences = { sort: GameSort; reversed: boolean };
 const WINDOW_WAIT_MS = 60_000;
 const WINDOW_RETRY_MS = 1_000;
@@ -141,7 +148,8 @@ function isThumbnail(value: unknown): value is Thumbnail {
     !value.data.startsWith("data:image/jpeg;base64,") ||
     !("wide" in value) ||
     typeof value.wide !== "boolean" ||
-    !("source" in value)
+    !("source" in value) ||
+    ("version" in value && !optionalString(value.version))
   )
     return false;
   return (
@@ -373,7 +381,7 @@ export function RemoteGames({
   const terminateDialog = useRef<HTMLDialogElement>(null);
   const imageCache = useRef<Record<string, Thumbnail | null>>({});
   const imageRequests = useRef(new Set<string>());
-  const imageQueue = useRef<string[]>([]);
+  const imageQueue = useRef<{ gameId: string; stored: Thumbnail | null }[]>([]);
   const imageLoading = useRef(false);
   const imageController = useRef(new AbortController());
   const imageObserver = useRef<IntersectionObserver | null>(null);
@@ -471,6 +479,8 @@ export function RemoteGames({
       setStreamGameId(latestStream);
       setFailedPcs(failed);
       setListError("");
+      // The games of a PC that did not answer are missing from the list, not removed.
+      if (failed.length === 0) void retainStoredThumbnails(new Set(loaded.keys()));
     } catch (reason) {
       if (signal.aborted || !active.current) return;
       console.error("Failed to load remote games:", reason);
@@ -573,11 +583,20 @@ export function RemoteGames({
     imageLoading.current = true;
     const signal = imageController.current.signal;
     try {
-      for (let gameId = imageQueue.current.shift(); gameId !== undefined; gameId = imageQueue.current.shift()) {
+      for (let next = imageQueue.current.shift(); next !== undefined; next = imageQueue.current.shift()) {
         if (signal.aborted) return;
+        const { gameId, stored } = next;
         try {
-          const value = await requestRef.current("/api/games/thumbnail", { gameId }, signal);
+          const value = await requestRef.current(
+            "/api/games/thumbnail",
+            stored?.version ? { gameId, version: stored.version } : { gameId },
+            signal,
+          );
           if (signal.aborted) return;
+          if (stored && value && typeof value === "object" && "unchanged" in value && value.unchanged === true) {
+            imageCache.current[gameId] = stored;
+            continue;
+          }
           if (
             !value ||
             typeof value !== "object" ||
@@ -589,6 +608,8 @@ export function RemoteGames({
           const image = value.image;
           imageCache.current[gameId] = image;
           setImages((current) => ({ ...current, [gameId]: image }));
+          if (image?.version) void storeThumbnail(gameId, image);
+          else if (stored) void removeStoredThumbnail(gameId);
         } catch (reason) {
           if (signal.aborted) return;
           imageRequests.current.delete(gameId);
@@ -601,10 +622,15 @@ export function RemoteGames({
   }, []);
 
   const requestImage = useCallback(
-    (gameId: string) => {
+    async (gameId: string) => {
       if (gameId in imageCache.current || imageRequests.current.has(gameId)) return;
       imageRequests.current.add(gameId);
-      imageQueue.current.push(gameId);
+      const signal = imageController.current.signal;
+      const value = await readStoredThumbnail(gameId);
+      if (signal.aborted) return;
+      const stored = isThumbnail(value) ? value : null;
+      if (stored) setImages((current) => ({ ...current, [gameId]: stored }));
+      imageQueue.current.push({ gameId, stored });
       void loadQueuedImages();
     },
     [loadQueuedImages],
@@ -615,14 +641,14 @@ export function RemoteGames({
       const gameId = node?.dataset.gameId;
       if (!node || !gameId) return;
       if (typeof IntersectionObserver === "undefined") {
-        requestImage(gameId);
+        void requestImage(gameId);
         return;
       }
       imageObserver.current ??= new IntersectionObserver(
         (entries) => {
           for (const entry of entries) {
             const id = entry.target instanceof HTMLElement ? entry.target.dataset.gameId : undefined;
-            if (entry.isIntersecting && id) requestImage(id);
+            if (entry.isIntersecting && id) void requestImage(id);
           }
         },
         { rootMargin: "50% 0px" },

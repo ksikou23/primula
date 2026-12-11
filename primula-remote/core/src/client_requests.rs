@@ -54,6 +54,9 @@ pub(crate) enum ClientAction {
     GameStatus {},
     Thumbnail {
         game_id: String,
+        /// The version of the image the device already has, which is not sent again.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
     },
     Launch {
         game_id: String,

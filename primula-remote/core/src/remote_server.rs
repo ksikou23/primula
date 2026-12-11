@@ -518,6 +518,13 @@ struct GameRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ThumbnailRequest {
+    game_id: String,
+    version: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StartStreamRequest {
     game_id: String,
     quality: StreamQuality,
@@ -1546,7 +1553,7 @@ async fn game_client(state: &AppState, headers: &HeaderMap) -> Result<Device, Re
 /// The game an action is for, when it names one.
 fn action_game_id(action: &ClientAction) -> Option<&str> {
     match action {
-        ClientAction::Thumbnail { game_id }
+        ClientAction::Thumbnail { game_id, .. }
         | ClientAction::Launch { game_id }
         | ClientAction::TerminateGame { game_id }
         | ClientAction::PrepareStream { game_id, .. }
@@ -2608,8 +2615,9 @@ impl AuthServer {
                 .route("/api/games/status", post(game_status))
                 .route(
                     "/api/games/thumbnail",
-                    client_route(|request: GameRequest| ClientAction::Thumbnail {
+                    client_route(|request: ThumbnailRequest| ClientAction::Thumbnail {
                         game_id: request.game_id,
+                        version: request.version,
                     }),
                 )
                 .route(

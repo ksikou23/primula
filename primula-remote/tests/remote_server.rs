@@ -664,13 +664,16 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
         json!({})
     );
 
-    let thumbnail = send("/api/games/thumbnail", r#"{"gameId":"registered-id"}"#);
+    let thumbnail = send(
+        "/api/games/thumbnail",
+        r#"{"gameId":"registered-id","version":"v1"}"#,
+    );
     let mut line = String::new();
     server.output.read_line(&mut line).unwrap();
     let event: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(
         event["request"],
-        json!({"action":"thumbnail","game_id":"registered-id"})
+        json!({"action":"thumbnail","game_id":"registered-id","version":"v1"})
     );
     assert_eq!(
         server.parent(json!({"action":"client_claim","id":event["id"]}))["ok"],
@@ -678,13 +681,13 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
     );
     assert_eq!(
         server.parent(
-            json!({"action":"client_complete","id":event["id"],"ok":true,"data":{"image":null}})
+            json!({"action":"client_complete","id":event["id"],"ok":true,"data":{"unchanged":true}})
         )["ok"],
         true
     );
     assert_eq!(
         serde_json::from_str::<Value>(&thumbnail.join().unwrap().body).unwrap(),
-        json!({"image":null})
+        json!({"unchanged":true})
     );
 
     let status = send("/api/games/status", "{}");

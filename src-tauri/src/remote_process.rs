@@ -202,6 +202,7 @@ enum ClientAction {
     GameStatus {},
     Thumbnail {
         game_id: String,
+        version: Option<String>,
     },
     Launch {
         game_id: String,
@@ -1468,12 +1469,16 @@ fn run_client_action(
                 .ok_or("Remote session is missing")?;
             crate::games::remote_game_status(app, session.game_id.as_deref())
         }
-        ClientAction::Thumbnail { game_id } => {
+        ClientAction::Thumbnail { game_id, version } => {
             uuid::Uuid::parse_str(&game_id).map_err(|_| "not_found")?;
             if !crate::games::remote_game_exists(app, &game_id)? {
                 return Err("not_found".to_owned());
             }
             let image = crate::erogamescape::thumbnail::remote_cached_thumbnail(app, &game_id)?;
+            // The device already has this image, so it is not sent again.
+            if version.is_some() && image.as_ref().map(|image| &image.version) == version.as_ref() {
+                return Ok(serde_json::json!({ "unchanged": true }));
+            }
             Ok(serde_json::json!({ "image": image }))
         }
         ClientAction::Launch { game_id } => {

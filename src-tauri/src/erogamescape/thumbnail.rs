@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -1174,6 +1175,14 @@ pub(crate) struct RemoteThumbnail {
     data: String,
     source: Option<ThumbnailSource>,
     wide: bool,
+    /// Changes with the image and how it is shown, so that devices can keep it until then.
+    pub(crate) version: String,
+}
+
+fn remote_thumbnail_version(data: &str, source: Option<ThumbnailSource>, wide: bool) -> String {
+    let mut hasher = DefaultHasher::new();
+    (data, source, wide).hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 pub(crate) fn remote_cached_thumbnail(
@@ -1189,6 +1198,7 @@ pub(crate) fn remote_cached_thumbnail(
         .map(|data| {
             let (data, wide) = remote_thumbnail_image(&data)?;
             Ok(RemoteThumbnail {
+                version: remote_thumbnail_version(&data, cache.source, wide),
                 data,
                 source: cache.source,
                 wide,
@@ -1282,6 +1292,23 @@ mod tests {
         );
         assert!(remote_thumbnail_image(&data).unwrap().1);
         assert!(remote_thumbnail_image("invalid").is_err());
+    }
+
+    #[test]
+    fn remote_thumbnail_version_changes_with_what_is_shown() {
+        let version = remote_thumbnail_version("a", Some(ThumbnailSource::Dlsite), false);
+        assert_eq!(
+            version,
+            remote_thumbnail_version("a", Some(ThumbnailSource::Dlsite), false)
+        );
+        for other in [
+            remote_thumbnail_version("b", Some(ThumbnailSource::Dlsite), false),
+            remote_thumbnail_version("a", Some(ThumbnailSource::Exe), false),
+            remote_thumbnail_version("a", None, false),
+            remote_thumbnail_version("a", Some(ThumbnailSource::Dlsite), true),
+        ] {
+            assert_ne!(version, other);
+        }
     }
 
     fn invalidate_cache(

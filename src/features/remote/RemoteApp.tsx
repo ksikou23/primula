@@ -34,6 +34,7 @@ import {
   webkitPictureInPicture,
   type WebKitPresentationVideo,
 } from "./browserSupport";
+import { clearStoredThumbnails } from "./thumbnailStore";
 import { useKeyboardFrame } from "./useKeyboardFrame";
 import { useKeepTopOnRotate } from "./useKeepTopOnRotate";
 import { GameExitDialog, useGameExit } from "./GameExit";
@@ -306,6 +307,11 @@ export function RemoteApp() {
     setScreen("library");
     setSettingsOpen(false);
   }, [disconnect]);
+
+  // A device that is no longer paired keeps none of the PC's covers.
+  useEffect(() => {
+    if (registration === "pair") void clearStoredThumbnails();
+  }, [registration]);
 
   /** Shows the lock screen. `autoUnlock` asks for the passkey at once, for when the owner has just opened the app. */
   const showLock = useCallback(

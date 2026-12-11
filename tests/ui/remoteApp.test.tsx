@@ -7,7 +7,20 @@ import { loadSettings, resolveLanguage } from "../../src/features/remote/deviceS
 import { RemoteApp } from "../../src/features/remote/RemoteApp";
 import type { RemoteConnectionEvents } from "../../src/features/remote/remoteConnection";
 
-const mocks = vi.hoisted(() => ({ connect: vi.fn(), t: (key: string) => key }));
+const mocks = vi.hoisted(() => ({
+  connect: vi.fn(),
+  t: (key: string) => key,
+  thumbnails: new Map<string, unknown>(),
+}));
+vi.mock("../../src/features/remote/thumbnailStore", () => ({
+  readStoredThumbnail: async (gameId: string) => mocks.thumbnails.get(gameId),
+  storeThumbnail: async (gameId: string, thumbnail: object) => void mocks.thumbnails.set(gameId, thumbnail),
+  removeStoredThumbnail: async (gameId: string) => void mocks.thumbnails.delete(gameId),
+  retainStoredThumbnails: async (gameIds: ReadonlySet<string>) => {
+    for (const gameId of mocks.thumbnails.keys()) if (!gameIds.has(gameId)) mocks.thumbnails.delete(gameId);
+  },
+  clearStoredThumbnails: async () => mocks.thumbnails.clear(),
+}));
 vi.mock("../../src/features/remote/remoteConnection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/features/remote/remoteConnection")>()),
   connectRemote: mocks.connect,
@@ -391,6 +404,86 @@ it("uses the desktop thumbnail display rules for each source and orientation", a
   } finally {
     await act(async () => root.unmount());
     container.remove();
+  }
+});
+
+it("shows stored covers at once and loads only the changed ones", async () => {
+  const cover = (data: string, version: string) => ({
+    data: `data:image/jpeg;base64,${data}`,
+    source: "fanza",
+    wide: false,
+    version,
+  });
+  mocks.thumbnails.set("same", cover("c2FtZQ==", "v1"));
+  mocks.thumbnails.set("changed", cover("b2xk", "v1"));
+  mocks.thumbnails.set("lost", cover("bG9zdA==", "v1"));
+  mocks.thumbnails.set("removed", cover("Z29uZQ==", "v1"));
+  const answers: Record<string, object> = {
+    same: { unchanged: true },
+    changed: { image: cover("bmV3", "v2") },
+    lost: { image: null },
+    added: { image: cover("YWRk", "v1") },
+  };
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  const requests: object[] = [];
+  let paired = true;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, options: RequestInit) => {
+      if (!paired) return { ok: false, status: 401, json: async () => ({}) };
+      if (path === "/api/games")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: Object.keys(answers).map((gameId) => ({ gameId, title: gameId, running: false })),
+            more: false,
+            streamGameId: null,
+          }),
+        };
+      if (path === "/api/games/thumbnail") {
+        const body = JSON.parse(String(options.body));
+        requests.push(body);
+        await answered;
+        return { ok: true, status: 200, json: async () => answers[body.gameId] };
+      }
+      return successResponse(false);
+    }),
+  );
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const shown = () =>
+    [...container.querySelectorAll(".remote-game-cover img")].map((image) => image.getAttribute("src")).sort();
+  const sources = (...data: string[]) => data.map((value) => `data:image/jpeg;base64,${value}`).sort();
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    expect(shown()).toEqual(sources("c2FtZQ==", "b2xk", "bG9zdA=="));
+    await act(async () => answer());
+    expect(shown()).toEqual(sources("c2FtZQ==", "bmV3", "YWRk"));
+    expect(requests).toHaveLength(4);
+    expect(requests).toEqual(
+      expect.arrayContaining([
+        { gameId: "same", version: "v1" },
+        { gameId: "changed", version: "v1" },
+        { gameId: "lost", version: "v1" },
+        { gameId: "added" },
+      ]),
+    );
+    expect([...mocks.thumbnails.keys()].sort()).toEqual(["added", "changed", "same"]);
+    expect(mocks.thumbnails.get("changed")).toEqual(cover("bmV3", "v2"));
+    // A device that is no longer paired keeps none of them.
+    paired = false;
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(mocks.thumbnails.size).toBe(0);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    mocks.thumbnails.clear();
   }
 });
 
