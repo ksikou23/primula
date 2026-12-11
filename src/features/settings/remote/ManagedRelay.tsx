@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsIndicator, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ConfirmButton } from "./ConfirmButton";
 import { DeviceLockSettings } from "./DeviceLockSettings";
 import { RemoteAuditLog } from "./RemoteAuditLog";
 import { remoteErrorKey } from "./remoteError";
@@ -182,15 +183,13 @@ export function ManagedRelay({
                             onBackgroundLockChange={(seconds) => void access.setBackgroundLock(device.id, seconds)}
                           />
                         </div>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
+                        <ConfirmButton
+                          label={t("remoteAdmin.revoke")}
+                          title={t("remoteAdmin.confirm.revokeTitle", { name: device.name })}
+                          description={t("remoteAdmin.confirm.revokeDevice")}
                           disabled={disabled}
-                          onClick={() => void access.revokeDevice(device.id)}
-                        >
-                          {t("remoteAdmin.revoke")}
-                        </Button>
+                          onConfirm={() => void access.revokeDevice(device.id)}
+                        />
                       </div>
                     </details>
                   </li>
@@ -237,15 +236,13 @@ export function ManagedRelay({
                         })}
                       </p>
                     </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
+                    <ConfirmButton
+                      label={t("remoteAdmin.deletePasskey")}
+                      title={t("remoteAdmin.confirm.deletePasskeyTitle", { name: passkey.name })}
+                      description={t("remoteAdmin.confirm.deletePasskey")}
                       disabled={disabled}
-                      onClick={() => void access.deletePasskey(passkey.id)}
-                    >
-                      {t("remoteAdmin.deletePasskey")}
-                    </Button>
+                      onConfirm={() => void access.deletePasskey(passkey.id)}
+                    />
                   </li>
                 ))}
               </ul>
@@ -338,15 +335,13 @@ export function ManagedRelay({
                         {t(peerStatusKey(peer.status))}
                       </p>
                     </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
+                    <ConfirmButton
+                      label={t("remoteAdmin.removePeer")}
+                      title={t("remoteAdmin.confirm.removePeerTitle", { name: peer.name })}
+                      description={t("remoteAdmin.confirm.removePeer")}
                       disabled={disabled}
-                      onClick={() => void access.removePeer(peer.id)}
-                    >
-                      {t("remoteAdmin.removePeer")}
-                    </Button>
+                      onConfirm={() => void access.removePeer(peer.id)}
+                    />
                   </li>
                 ))}
               </ul>
@@ -373,15 +368,13 @@ export function ManagedRelay({
                       <p className="break-all font-medium">{admin.name}</p>
                       <p className="text-xs text-muted-foreground">{lastSeen(admin.id)}</p>
                     </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
+                    <ConfirmButton
+                      label={t("remoteAdmin.revoke")}
+                      title={t("remoteAdmin.confirm.revokeTitle", { name: admin.name })}
+                      description={t("remoteAdmin.confirm.revokeAdmin", { name: admin.name })}
                       disabled={disabled}
-                      onClick={() => void access.revokeDevice(admin.id)}
-                    >
-                      {t("remoteAdmin.revoke")}
-                    </Button>
+                      onConfirm={() => void access.revokeDevice(admin.id)}
+                    />
                   </li>
                 ))}
               </ul>
@@ -390,9 +383,13 @@ export function ManagedRelay({
           <ActionSection
             title={t("relayAdmin.thisPc")}
             action={
-              <Button type="button" variant="outline" size="sm" disabled={forgetting} onClick={onForget}>
-                {t("relayAdmin.forget")}
-              </Button>
+              <ConfirmButton
+                label={t("relayAdmin.forget")}
+                title={t("relayAdmin.forgetConfirmation")}
+                description={t("relayAdmin.forgetDescription")}
+                disabled={forgetting}
+                onConfirm={onForget}
+              />
             }
           >
             <p className="text-muted-foreground">{t("relayAdmin.forgetDescription")}</p>

@@ -404,6 +404,16 @@
     "passkeyDates": "登録: {{created}}・最終使用: {{used}}",
     "passkeyNeverUsed": "未使用",
     "deletePasskey": "削除",
+    "confirm": {
+      "revokeTitle": "「{{name}}」の登録を解除しますか？",
+      "revokeDevice": "この端末からリモートを使えなくなります。もう一度使うには、新しいPINでの登録が必要です。",
+      "revokeHub": "このハブの一覧に、このPCのゲームが表示されなくなります。もう一度表示するには、新しいハブ登録PINでの登録が必要です。",
+      "revokeAdmin": "「{{name}}」からこのハブを管理できなくなります。もう一度管理するには、新しい管理用PINが必要です。",
+      "removePeerTitle": "「{{name}}」を削除しますか？",
+      "removePeer": "このPCのゲームが一覧に表示されなくなります。もう一度登録するには、新しいハブ登録PINが必要です。",
+      "deletePasskeyTitle": "「{{name}}」で登録したパスキーを削除しますか？",
+      "deletePasskey": "このパスキーでは確認できなくなります。端末に保存されたパスキーは残るため、不要なら端末側でも削除してください。"
+    },
     "auditLog": {
       "title": "接続履歴",
       "description": "端末の登録・接続と、PCの状態を変える主な操作の記録です。通常の記録は90日、警告は1年たつと削除されます。",
@@ -1185,6 +1195,7 @@
     "adminPin": "管理用PIN",
     "pair": "接続",
     "forget": "管理をやめる",
+    "forgetConfirmation": "このハブの管理をやめますか？",
     "forgetDescription": "管理をやめると、ハブの登録済み端末からこのPCを削除します。もう一度管理するには、管理用PINが必要です。",
     "error": "ハブの操作に失敗しました",
     "connected": "接続済み",

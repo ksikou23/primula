@@ -405,6 +405,16 @@
     "passkeyDates": "Registered {{created}} · Last used {{used}}",
     "passkeyNeverUsed": "never",
     "deletePasskey": "Delete",
+    "confirm": {
+      "revokeTitle": "Remove \"{{name}}\"?",
+      "revokeDevice": "The device can no longer use the remote. Using it again needs registering with a new PIN.",
+      "revokeHub": "This hub no longer lists this PC's games. Listing them again needs registering with a new hub registration PIN.",
+      "revokeAdmin": "\"{{name}}\" can no longer manage this hub. Managing it again needs a new admin PIN.",
+      "removePeerTitle": "Remove \"{{name}}\"?",
+      "removePeer": "This PC's games are no longer listed. Registering it again needs a new hub registration PIN.",
+      "deletePasskeyTitle": "Delete the passkey registered on \"{{name}}\"?",
+      "deletePasskey": "This passkey can no longer confirm a device. It remains saved on the device, so delete it there too if you no longer need it."
+    },
     "auditLog": {
       "title": "Connection history",
       "description": "A record of device registration, connections, and the main actions that change the PC. Regular entries are deleted after 90 days and warnings after a year.",
@@ -1180,6 +1190,7 @@
     "adminPin": "Admin PIN",
     "pair": "Connect",
     "forget": "Stop managing",
+    "forgetConfirmation": "Stop managing this hub?",
     "forgetDescription": "Stopping removes this PC from the hub's registered devices. Managing the hub again needs a new admin PIN.",
     "error": "The hub operation failed",
     "connected": "Connected",

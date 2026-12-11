@@ -47,6 +47,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** Confirms in the dialog that a removal button opens. */
+async function confirm() {
+  const buttons = document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button');
+  await act(async () => buttons[buttons.length - 1].click());
+}
+
 it("opens official software download pages and reports failures", async () => {
   mocks.invoke.mockResolvedValue(null);
   mocks.openUrl.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("open failed"));
@@ -413,12 +419,14 @@ it("starts the service without a game, manages pairing, and disables it", async 
         .filter((item) => item.textContent === "remoteAdmin.revoke")[1]
         .click(),
     );
+    await confirm();
     expect(mocks.invoke).toHaveBeenCalledWith("revoke_remote_device", {
       id: "fedcba9876543210fedcba9876543210",
       relay: false,
     });
     expect(container.textContent).not.toContain("remoteAdmin.hubDevice");
     await act(async () => button("remoteAdmin.revoke").click());
+    await confirm();
     expect(mocks.invoke).toHaveBeenCalledWith("revoke_remote_device", {
       id: "0123456789abcdef0123456789abcdef",
       relay: false,
@@ -860,6 +868,7 @@ it("adds other PCs with a hub PIN, shows whether they answer, and removes them",
     await act(async () => button("remoteAdmin.checkPeers").click());
     expect(container.textContent).toContain("remoteAdmin.peerStatus.peer_protocol_mismatch");
     await act(async () => button("remoteAdmin.removePeer").click());
+    await confirm();
     expect(mocks.invoke).toHaveBeenCalledWith("remove_remote_peer", {
       id: "0123456789abcdef0123456789abcdef",
       relay: false,

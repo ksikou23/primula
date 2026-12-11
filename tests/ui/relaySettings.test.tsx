@@ -22,6 +22,12 @@ afterEach(() => {
 
 const RELAY = "https://relay.tailnet.ts.net";
 
+/** Confirms in the dialog that a removal button opens. */
+async function confirm() {
+  const buttons = document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button');
+  await act(async () => buttons[buttons.length - 1].click());
+}
+
 it("connects with an admin PIN, manages the relay's devices, and stops managing it", async () => {
   let relay: string | null = null;
   let devices = [
@@ -114,6 +120,12 @@ it("connects with an admin PIN, manages the relay's devices, and stops managing 
     expect(container.textContent).not.toContain("654321");
 
     await act(async () => button("remoteAdmin.revoke").click());
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("remoteAdmin.confirm.revokeDevice");
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="alertdialog"] button')!.click());
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("revoke_remote_device", expect.anything());
+    await act(async () => button("remoteAdmin.revoke").click());
+    await confirm();
     expect(mocks.invoke).toHaveBeenCalledWith("revoke_remote_device", {
       id: "0123456789abcdef0123456789abcdef",
       relay: true,
@@ -149,7 +161,13 @@ it("connects with an admin PIN, manages the relay's devices, and stops managing 
     await act(async () => button("relayAdmin.addAdmin").click());
     expect(mocks.invoke).toHaveBeenCalledWith("begin_remote_pairing", { kind: "admin", relay: true });
     expect(container.textContent).toContain("relayAdmin.adminPin: 654321");
+    await act(async () => button("remoteAdmin.revoke").click());
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("remoteAdmin.confirm.revokeAdmin");
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="alertdialog"] button')!.click());
+    expect(container.textContent).toContain("Desk PC");
+
     await act(async () => button("relayAdmin.forget").click());
+    await confirm();
     expect(mocks.invoke).toHaveBeenCalledWith("forget_managed_relay");
     expect(container.querySelector("#relay-origin")).not.toBeNull();
     expect(container.textContent).not.toContain("Desk PC");
