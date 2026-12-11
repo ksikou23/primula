@@ -867,7 +867,7 @@ it("adds other PCs with a hub PIN, shows whether they answer, and removes them",
     peers = [{ ...peers[0], status: "peer_protocol_mismatch" }];
     await act(async () => button("remoteAdmin.checkPeers").click());
     expect(container.textContent).toContain("remoteAdmin.peerStatus.peer_protocol_mismatch");
-    await act(async () => button("remoteAdmin.removePeer").click());
+    await act(async () => button("remoteAdmin.revoke").click());
     await confirm();
     expect(mocks.invoke).toHaveBeenCalledWith("remove_remote_peer", {
       id: "0123456789abcdef0123456789abcdef",

@@ -376,7 +376,6 @@
     "peerOrigin": "PCのHTTPSアドレス",
     "addPeer": "登録",
     "noPeers": "登録したPCはありません。",
-    "removePeer": "削除",
     "checkPeers": "接続を確認",
     "peerStatus": {
       "ok": "接続できます",
@@ -403,16 +402,14 @@
     "passkeyName": "{{name}}で登録",
     "passkeyDates": "登録: {{created}}・最終使用: {{used}}",
     "passkeyNeverUsed": "未使用",
-    "deletePasskey": "削除",
     "confirm": {
       "revokeTitle": "「{{name}}」の登録を解除しますか？",
       "revokeDevice": "この端末からリモートを使えなくなります。もう一度使うには、新しいPINでの登録が必要です。",
       "revokeHub": "このハブの一覧に、このPCのゲームが表示されなくなります。もう一度表示するには、新しいハブ登録PINでの登録が必要です。",
       "revokeAdmin": "「{{name}}」からこのハブを管理できなくなります。もう一度管理するには、新しい管理用PINが必要です。",
-      "removePeerTitle": "「{{name}}」を削除しますか？",
       "removePeer": "このPCのゲームが一覧に表示されなくなります。もう一度登録するには、新しいハブ登録PINが必要です。",
-      "deletePasskeyTitle": "「{{name}}」で登録したパスキーを削除しますか？",
-      "deletePasskey": "このパスキーでは確認できなくなります。端末に保存されたパスキーは残るため、不要なら端末側でも削除してください。"
+      "deletePasskeyTitle": "「{{name}}」のパスキーの登録を解除しますか？",
+      "deletePasskey": "このパスキーでは確認できなくなります。端末に保存されたパスキーは残ります。不要なら、端末の設定で削除してください。"
     },
     "auditLog": {
       "title": "接続履歴",
@@ -449,14 +446,14 @@
         "passkey_registration_opened": "パスキーの登録を受付",
         "passkey_registered": "パスキーを登録",
         "passkey_registration_failed": "パスキーの登録に失敗",
-        "passkey_deleted": "パスキーを削除",
+        "passkey_deleted": "パスキーの登録を解除",
         "unlocked": "パスキーで確認",
         "unlock_failed": "パスキーでの確認に失敗",
         "stream_connected": "配信に接続",
         "stream_ended": "配信が終了",
         "operation": "操作",
         "peer_added": "PCを登録",
-        "peer_removed": "PCを削除",
+        "peer_removed": "PCの登録を解除",
         "admin_command": "管理用PCからの操作"
       },
       "actions": {
@@ -1196,7 +1193,7 @@
     "pair": "接続",
     "forget": "管理をやめる",
     "forgetConfirmation": "このハブの管理をやめますか？",
-    "forgetDescription": "管理をやめると、ハブの登録済み端末からこのPCを削除します。もう一度管理するには、管理用PINが必要です。",
+    "forgetDescription": "管理をやめると、ハブの管理用PCから、このPCの登録が解除されます。もう一度管理するには、管理用PINが必要です。",
     "error": "ハブの操作に失敗しました",
     "connected": "接続済み",
     "connecting": "確認中",
@@ -1209,8 +1206,8 @@
     "peers": "ゲームを表示するPC",
     "addPeer": "PCを登録",
     "admins": "管理用PC",
-    "addAdmin": "管理用PCを追加",
-    "adminSteps": "追加するPCのPrimulaで「Linuxハブ」を開き、次のアドレスとPINを入力してください。",
+    "addAdmin": "管理用PCを登録",
+    "adminSteps": "登録するPCのPrimulaで「Linuxハブ」を開き、次のアドレスとPINを入力してください。",
     "thisPc": "このPCでの管理",
     "relaySource": "ハブ",
     "peersDescription": "ゲームをハブの一覧に表示するPCを登録します。そのPCの「リモート」で「ハブ登録PINを発行」し、そのPCのHTTPSアドレスとPINを入力してください。",
@@ -1220,14 +1217,14 @@
       "set_unlock": "パスキーでの確認の設定を変更",
       "set_background_lock": "バックグラウンドでのロックまでの時間を変更",
       "accept_passkey": "パスキーの登録を受付",
-      "delete_passkey": "パスキーを削除",
+      "delete_passkey": "パスキーの登録を解除",
       "add_peer": "PCを登録",
-      "remove_peer": "PCを削除"
+      "remove_peer": "PCの登録を解除"
     },
     "adminActionFailed": "失敗",
     "errors": {
       "relay_unreachable": "ハブに接続できません。ハブの電源、Tailscale、primula-relayが動いているかを確認してください。",
-      "relay_rejected": "このPCはハブの管理用PCから外されています。「管理をやめる」を押し、管理用PINでもう一度接続してください。",
+      "relay_rejected": "ハブで、このPCの登録が解除されています。「管理をやめる」を押し、管理用PINでもう一度接続してください。",
       "relay_protocol_mismatch": "Primulaとprimula-relayのバージョンが合いません。古いほうを更新してください。",
       "relay_unavailable": "ハブのprimula-relayが停止しています。",
       "relay_not_relay": "このアドレスはLinuxハブではありません。WindowsのPCは、そのPCの「リモート」で管理してください。",

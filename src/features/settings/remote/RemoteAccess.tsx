@@ -140,8 +140,8 @@ export function RemoteAccess() {
                 </p>
               </div>
               <ConfirmButton
-                label={t("remoteAdmin.removePeer")}
-                title={t("remoteAdmin.confirm.removePeerTitle", { name: peer.name })}
+                label={t("remoteAdmin.revoke")}
+                title={t("remoteAdmin.confirm.revokeTitle", { name: peer.name })}
                 description={t("remoteAdmin.confirm.removePeer")}
                 disabled={busy}
                 onConfirm={() => void access.removePeer(peer.id)}
@@ -181,7 +181,7 @@ export function RemoteAccess() {
                 </p>
               </div>
               <ConfirmButton
-                label={t("remoteAdmin.deletePasskey")}
+                label={t("remoteAdmin.revoke")}
                 title={t("remoteAdmin.confirm.deletePasskeyTitle", { name: passkey.name })}
                 description={t("remoteAdmin.confirm.deletePasskey")}
                 disabled={busy}

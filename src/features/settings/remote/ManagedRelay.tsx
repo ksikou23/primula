@@ -237,7 +237,7 @@ export function ManagedRelay({
                       </p>
                     </div>
                     <ConfirmButton
-                      label={t("remoteAdmin.deletePasskey")}
+                      label={t("remoteAdmin.revoke")}
                       title={t("remoteAdmin.confirm.deletePasskeyTitle", { name: passkey.name })}
                       description={t("remoteAdmin.confirm.deletePasskey")}
                       disabled={disabled}
@@ -336,8 +336,8 @@ export function ManagedRelay({
                       </p>
                     </div>
                     <ConfirmButton
-                      label={t("remoteAdmin.removePeer")}
-                      title={t("remoteAdmin.confirm.removePeerTitle", { name: peer.name })}
+                      label={t("remoteAdmin.revoke")}
+                      title={t("remoteAdmin.confirm.revokeTitle", { name: peer.name })}
                       description={t("remoteAdmin.confirm.removePeer")}
                       disabled={disabled}
                       onConfirm={() => void access.removePeer(peer.id)}
