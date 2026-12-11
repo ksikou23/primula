@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { LanguagePreference } from "../../i18n";
 import type { Position } from "./remoteInput";
 
 export type AutoDisplay = "none" | "expanded" | "fullscreen";
@@ -20,6 +21,7 @@ export type RemoteSettings = {
   threeFingerDisplay: AutoDisplay;
   middleHoldDisplay: AutoDisplay;
   streamQuality: StreamQuality;
+  language: LanguagePreference;
 };
 export type DisplaySettingKey = "autoDisplay" | "threeFingerDisplay" | "middleHoldDisplay";
 
@@ -27,6 +29,7 @@ const SETTINGS_STORAGE_KEY = "primula.remote.settings";
 export const AUTO_DISPLAYS: readonly AutoDisplay[] = ["none", "expanded", "fullscreen"];
 export const BLACK_BAR_TARGETS: readonly BlackBarTarget[] = ["center", "nearest"];
 export const STREAM_QUALITIES: readonly StreamQuality[] = ["standard", "saver"];
+export const LANGUAGES: readonly LanguagePreference[] = ["system", "en", "ja"];
 export const DEFAULT_SETTINGS: RemoteSettings = {
   blackBarClick: true,
   blackBarTarget: "center",
@@ -39,6 +42,7 @@ export const DEFAULT_SETTINGS: RemoteSettings = {
   threeFingerDisplay: "none",
   middleHoldDisplay: "none",
   streamQuality: "standard",
+  language: "system",
 };
 export const DISPLAY_SETTINGS: readonly DisplaySettingKey[] = [
   "autoDisplay",
@@ -65,13 +69,16 @@ function storedPoints(value: unknown): Record<string, BlackBarPoint> {
   );
 }
 
-function loadSettings(): RemoteSettings {
+export function loadSettings(): RemoteSettings {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) ?? "null");
     if (value && typeof value === "object") {
       const stored = value as Record<string, unknown>;
       const flag = (
-        key: Exclude<keyof RemoteSettings, DisplaySettingKey | "blackBarTarget" | "blackBarPoints" | "streamQuality">,
+        key: Exclude<
+          keyof RemoteSettings,
+          DisplaySettingKey | "blackBarTarget" | "blackBarPoints" | "streamQuality" | "language"
+        >,
       ) => (typeof stored[key] === "boolean" ? stored[key] : DEFAULT_SETTINGS[key]);
       const display = (key: DisplaySettingKey) =>
         AUTO_DISPLAYS.includes(stored[key] as AutoDisplay) ? (stored[key] as AutoDisplay) : DEFAULT_SETTINGS[key];
@@ -91,6 +98,9 @@ function loadSettings(): RemoteSettings {
         streamQuality: STREAM_QUALITIES.includes(stored.streamQuality as StreamQuality)
           ? (stored.streamQuality as StreamQuality)
           : DEFAULT_SETTINGS.streamQuality,
+        language: LANGUAGES.includes(stored.language as LanguagePreference)
+          ? (stored.language as LanguagePreference)
+          : DEFAULT_SETTINGS.language,
       };
     }
   } catch (reason) {
@@ -105,6 +115,17 @@ function saveSettings(settings: RemoteSettings) {
   } catch (reason) {
     console.error("Failed to save remote settings:", reason);
   }
+}
+
+/** The language to show, which follows this browser's languages unless one was chosen. */
+export function resolveLanguage(preference: LanguagePreference): "en" | "ja" {
+  if (preference !== "system") return preference;
+  return (navigator.languages.length ? navigator.languages : [navigator.language])
+    .map((value) => value.toLowerCase())
+    .find((value) => value.startsWith("ja") || value.startsWith("en"))
+    ?.startsWith("ja")
+    ? "ja"
+    : "en";
 }
 
 export function isDefaultSettings(settings: RemoteSettings): boolean {
@@ -132,7 +153,12 @@ export function useDeviceSettings(canFullscreen: boolean): [RemoteSettings, (cha
       middleHoldDisplay: supported(loaded.middleHoldDisplay),
     };
   });
-  useEffect(() => saveSettings(settings), [settings]);
+  const shownLanguage = useRef(resolveLanguage(settings.language));
+  useEffect(() => {
+    saveSettings(settings);
+    // Titles and messages already on the screen are in the old language, so the page starts again in the new one.
+    if (resolveLanguage(settings.language) !== shownLanguage.current) window.location.reload();
+  }, [settings]);
   const update = useCallback((change: SettingsChange) => {
     setSettings((current) => {
       const values = typeof change === "function" ? change(current) : change;

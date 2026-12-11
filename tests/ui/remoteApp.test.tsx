@@ -3,6 +3,7 @@ import { act } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import { loadSettings, resolveLanguage } from "../../src/features/remote/deviceSettings";
 import { RemoteApp } from "../../src/features/remote/RemoteApp";
 import type { RemoteConnectionEvents } from "../../src/features/remote/remoteConnection";
 
@@ -482,6 +483,7 @@ it("opens remote settings over the stream and keeps input settings on this devic
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
       streamQuality: "standard",
+      language: "system",
     });
     await act(async () => button(container, "remote.closeSettings").click());
     expect(settings.hidden).toBe(true);
@@ -507,6 +509,8 @@ it("resets every remote setting to its default after confirmation", async () => 
     threeFingerDisplay: "expanded",
     middleHoldDisplay: "expanded",
     streamQuality: "saver",
+    // The language this browser already has, so that resetting does not reload the page.
+    language: "en",
   };
   localStorage.setItem("primula.remote.settings", JSON.stringify(saved));
   vi.stubGlobal(
@@ -543,6 +547,7 @@ it("resets every remote setting to its default after confirmation", async () => 
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
       streamQuality: "standard",
+      language: "system",
     });
     expect(container.querySelector<HTMLInputElement>('input[name="remote-three-finger-display"]:checked')?.value).toBe(
       "none",
@@ -552,6 +557,49 @@ it("resets every remote setting to its default after confirmation", async () => 
     await act(async () => root.unmount());
     container.remove();
   }
+});
+
+it("saves the language chosen on this device and reloads the page only when the shown language changes", async () => {
+  vi.spyOn(navigator, "languages", "get").mockReturnValue(["fr-FR", "ja-JP", "en-US"]);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(false)),
+  );
+  const stored = () => JSON.parse(localStorage.getItem("primula.remote.settings")!).language;
+  const reload = vi.fn(() => stored());
+  vi.stubGlobal("location", { reload });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const choice = (language: string) =>
+    container.querySelector<HTMLInputElement>(`input[name="remote-language"][value="${language}"]`)!;
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    expect(choice("system").checked).toBe(true);
+    await act(async () => choice("ja").click());
+    expect(stored()).toBe("ja");
+    expect(reload).not.toHaveBeenCalled();
+    await act(async () => choice("en").click());
+    expect(reload).toHaveBeenCalledTimes(1);
+    // The choice is saved before the page goes away.
+    expect(reload).toHaveReturnedWith("en");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it.each([
+  ["system", ["fr-FR", "ja-JP", "en-US"], "ja"],
+  ["system", ["fr-FR"], "en"],
+  ["en", ["ja-JP"], "en"],
+  ["ja", ["en-US"], "ja"],
+  ["invalid", ["ja-JP"], "ja"],
+])("shows the saved language %s in a browser set to %s as %s", (language, languages, shown) => {
+  vi.spyOn(navigator, "languages", "get").mockReturnValue(languages);
+  localStorage.setItem("primula.remote.settings", JSON.stringify({ language }));
+  expect(resolveLanguage(loadSettings().language)).toBe(shown);
 });
 
 it.each([

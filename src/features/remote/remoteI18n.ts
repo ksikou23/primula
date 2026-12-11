@@ -2,13 +2,9 @@ import { createInstance } from "i18next";
 import { initReactI18next } from "react-i18next";
 import en from "../../i18n/locales/en.json";
 import ja from "../../i18n/locales/ja.json";
+import { loadSettings, resolveLanguage } from "./deviceSettings";
 
-const language = (navigator.languages.length ? navigator.languages : [navigator.language])
-  .map((value) => value.toLowerCase())
-  .find((value) => value.startsWith("ja") || value.startsWith("en"))
-  ?.startsWith("ja")
-  ? "ja"
-  : "en";
+const language = resolveLanguage(loadSettings().language);
 document.documentElement.lang = language;
 
 export const remoteI18n = createInstance();

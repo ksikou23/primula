@@ -7,12 +7,19 @@ import {
   DEFAULT_SETTINGS,
   DISPLAY_SETTINGS,
   isDefaultSettings,
+  LANGUAGES,
   STREAM_QUALITIES,
   type RemoteSettings,
   type SettingsChange,
 } from "./deviceSettings";
 import type { StreamGame } from "./sessionApi";
 import { useModalDialog } from "./useModalDialog";
+
+const LANGUAGE_LABELS = {
+  system: "settings.general.language.system",
+  en: "settings.general.language.english",
+  ja: "settings.general.language.japanese",
+} as const;
 
 function kebab(value: string): string {
   return value.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
@@ -276,6 +283,23 @@ export function RemoteSettingsPanel({
           {t("remote.streamQualityCurrent", { quality: t(`remote.streamQualities.${streamGame.quality}`) })}
         </p>
       )}
+      <hr className="remote-settings-divider" />
+      <h3 id="remote-language-title">{t("settings.general.language.title")}</h3>
+      <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-language-title">
+        {LANGUAGES.map((language) => (
+          <label key={language} className="remote-choice">
+            <input
+              type="radio"
+              name="remote-language"
+              value={language}
+              checked={settings.language === language}
+              onChange={() => onChange({ language })}
+            />
+            <span>{t(LANGUAGE_LABELS[language])}</span>
+          </label>
+        ))}
+      </div>
+      <p className="remote-settings-note">{t("remote.languageHint")}</p>
       <button
         type="button"
         className="remote-settings-reset"

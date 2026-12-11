@@ -26,10 +26,11 @@
     "middleHoldDisplay": "Display opened by holding the middle mouse button",
     "resetSettings": "Reset all settings",
     "resetSettingsConfirmation": "Reset all remote settings?",
-    "resetSettingsHint": "All control, display and quality settings saved on this device return to their defaults.",
+    "resetSettingsHint": "All control, display, quality and language settings saved on this device return to their defaults.",
     "resetSettingsAction": "Reset",
     "cancelResetSettings": "Cancel",
     "fullscreenNotSupported": "Fullscreen is not available in this device's browser.",
+    "languageHint": "Saved on this device only. When the displayed language changes, the page reloads automatically to show it, which may take a moment. If you are watching a stream, you return to the game list.",
     "streamQuality": "Stream quality",
     "streamQualities": {
       "standard": "Standard quality",
