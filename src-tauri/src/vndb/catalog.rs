@@ -208,7 +208,7 @@ fn fetch_page(state: &VndbState, after: i64) -> Result<(bool, Vec<Vn>), String> 
         "results": PAGE_SIZE,
     });
     state
-        .post(&mut gate, &body, API_URL)
+        .post(&mut gate, &body, API_URL, super::parse_response)
         .map_err(|error| format!("{error:?}"))
 }
 

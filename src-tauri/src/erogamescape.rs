@@ -595,6 +595,7 @@ fn save_brand(connection: &Connection, brand: &Brand) -> Result<(), String> {
     Ok(())
 }
 
+/// Saves the game. A VNDB ID found elsewhere stays while ErogameScape has none.
 fn save_game(connection: &Connection, game: &RemoteGame) -> Result<(), String> {
     connection.execute(
         "INSERT INTO erogamescape_games
@@ -608,7 +609,8 @@ fn save_game(connection: &Connection, game: &RemoteGame) -> Result<(), String> {
          dlsite_domain = excluded.dlsite_domain, dlsite_id = excluded.dlsite_id,
          fanza_genre = excluded.fanza_genre, fanza_subgenre = excluded.fanza_subgenre,
          fanza_id = excluded.fanza_id, steam_id = excluded.steam_id,
-         booth_subdomain = excluded.booth_subdomain, booth_id = excluded.booth_id, vndb_id = excluded.vndb_id,
+         booth_subdomain = excluded.booth_subdomain, booth_id = excluded.booth_id,
+         vndb_id = COALESCE(excluded.vndb_id, vndb_id),
          model = excluded.model, erogame = excluded.erogame",
         params![game.id, game.brand_id, game.fields[0], game.fields[1], game.fields[2],
             game.fields[3], game.fields[4], game.fields[5], game.fields[6], game.fields[7],
@@ -891,7 +893,7 @@ fn link_game(app: &tauri::AppHandle, game_id: &str, id: i64) -> Result<LinkVndbR
     } else {
         Vec::new()
     };
-    finish_link(
+    let result = finish_link(
         || {
             commit_games_with_thumbnails(
                 app,
@@ -903,7 +905,18 @@ fn link_game(app: &tauri::AppHandle, game_id: &str, id: i64) -> Result<LinkVndbR
         },
         game.fields[11].clone(),
         |vndb_id| crate::vndb::update(app, vec![vndb_id], |_, _| Ok(())),
-    )
+    )?;
+    if matches!(result, LinkVndbResult::Success | LinkVndbResult::Failed) {
+        return Ok(result);
+    }
+    match crate::vndb::find_missing_ids(app, &connection, Some(id)) {
+        Ok(0) => Ok(result),
+        Ok(_) => Ok(LinkVndbResult::Success),
+        Err(error) => {
+            eprintln!("Failed to find the VNDB ID after linking: {error}");
+            Ok(LinkVndbResult::Failed)
+        }
+    }
 }
 
 fn finish_link(
@@ -970,6 +983,9 @@ fn update_all(app: &tauri::AppHandle) -> Result<(), String> {
     let counts = crate::vndb::update(app, ids, |counts, total| {
         state.coordinator.vndb_progress(counts, total)
     })?;
+    if counts.failed == 0 && counts.unprocessed == 0 {
+        crate::vndb::find_missing_ids(app, &connection, None)?;
+    }
     if counts.invalid > 0 || counts.failed > 0 || counts.unprocessed > 0 {
         return Err("VNDB information could not be fully updated".into());
     }
@@ -1479,6 +1495,24 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!((stored.0.as_str(), stored.1), expected);
+        }
+    }
+
+    #[test]
+    fn vndb_id_stays_until_erogamescape_has_one() {
+        let connection = test_database();
+        let mut row = vec![String::new(); GAME_COLUMNS.len()];
+        row[0] = "5".into();
+        for (id, expected) in [("v1", "v1"), ("", "v1"), ("v2", "v2")] {
+            row[13] = id.into();
+            let game = parse_games(vec![row.clone()]).unwrap().remove(0);
+            save_game(&connection, &game).unwrap();
+            let stored: String = connection
+                .query_row("SELECT vndb_id FROM erogamescape_games", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(stored, expected);
         }
     }
 

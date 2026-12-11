@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
 const API_URL: &str = "https://api.vndb.org/kana/vn";
+const RELEASE_API_URL: &str = "https://api.vndb.org/kana/release";
 const FIELDS: &str = "title,alttitle,aliases,titles{lang,title,latin},released,platforms,image.url,developers{id,name,original}";
 const BATCH_SIZE: usize = 100;
 const MAX_GROUP_REQUESTS: usize = 20;
@@ -81,6 +82,30 @@ struct Producer {
     id: String,
     name: String,
     original: Option<String>,
+}
+
+/// One edition of a game, or of several sold together.
+#[derive(Debug, Deserialize)]
+struct Release {
+    vns: Vec<ReleaseVn>,
+    extlinks: Vec<ReleaseLink>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReleaseVn {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReleaseLink {
+    name: String,
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReleasePage {
+    more: bool,
+    results: Vec<Release>,
 }
 
 impl Vn {
@@ -281,17 +306,55 @@ impl VndbState {
             "results": 100,
             "page": page,
         });
-        let (more, games) = self.post(gate, &body, api_url)?;
+        let (more, games) = self.post(gate, &body, api_url, parse_response)?;
         check_requested(&games, ids).map_err(FetchError::Other)?;
         Ok((more, games))
     }
 
-    fn post(
+    /// Fetches the releases VNDB links to the games on ErogameScape.
+    fn fetch_releases(
+        &self,
+        gate: &mut Gate,
+        erogamescape_ids: &[i64],
+        api_url: &str,
+    ) -> Result<Vec<Release>, FetchError> {
+        let mut filters = vec![serde_json::json!("or")];
+        filters.extend(
+            erogamescape_ids
+                .iter()
+                .map(|id| serde_json::json!(["extlink", "=", ["egs", id.to_string()]])),
+        );
+        let mut releases = Vec::new();
+        for page in 1.. {
+            let body = serde_json::json!({
+                "filters": filters,
+                "fields": "vns.id,extlinks{name,id}",
+                "results": 100,
+                "page": page,
+            });
+            let response = self.post(gate, &body, api_url, |bytes| {
+                serde_json::from_slice::<ReleasePage>(bytes).map_err(|error| error.to_string())
+            })?;
+            if response.more && response.results.is_empty() {
+                return Err(FetchError::Other(
+                    "Empty VNDB page with more results".into(),
+                ));
+            }
+            releases.extend(response.results);
+            if !response.more {
+                break;
+            }
+        }
+        Ok(releases)
+    }
+
+    fn post<T>(
         &self,
         gate: &mut Gate,
         body: &serde_json::Value,
         api_url: &str,
-    ) -> Result<(bool, Vec<Vn>), FetchError> {
+        parse: impl Fn(&[u8]) -> Result<T, String>,
+    ) -> Result<T, FetchError> {
         for attempt in 0..3 {
             self.wait_for_request(gate)?;
             let response = self
@@ -342,7 +405,7 @@ impl VndbState {
             if !status.is_success() {
                 return Err(FetchError::Other(format!("VNDB request failed: {status}")));
             }
-            return parse_response(&bytes).map_err(FetchError::Other);
+            return parse(&bytes).map_err(FetchError::Other);
         }
         Err(FetchError::Other("VNDB retries exhausted".into()))
     }
@@ -479,6 +542,115 @@ pub(crate) fn update(
     result
 }
 
+/// Gives games on ErogameScape the VNDB ID that VNDB's own links to ErogameScape tell, where
+/// ErogameScape has none or one VNDB no longer knows. With an ID, only that game is looked up.
+/// Returns how many were found.
+pub(crate) fn find_missing_ids(
+    app: &tauri::AppHandle,
+    connection: &Connection,
+    erogamescape_id: Option<i64>,
+) -> Result<usize, String> {
+    let wanted = games_without_vndb(connection, erogamescape_id)?;
+    let mut releases = Vec::new();
+    for ids in wanted.chunks(BATCH_SIZE) {
+        let state = app.state::<VndbState>();
+        let mut gate = state.gate.lock().map_err(|e| e.to_string())?;
+        releases.extend(
+            state
+                .fetch_releases(&mut gate, ids, RELEASE_API_URL)
+                .map_err(|error| format!("{error:?}"))?,
+        );
+    }
+    let matches = match_releases(&releases, &wanted);
+    if matches.is_empty() {
+        return Ok(0);
+    }
+    let ids = matches.iter().map(|(_, id)| id.clone()).collect();
+    let counts = update(app, ids, |_, _| Ok(()))?;
+    let (found, game_ids) = save_matches(connection, &matches)?;
+    crate::erogamescape::expire_thumbnails(app, game_ids)?;
+    if counts.failed > 0 || counts.unprocessed > 0 {
+        return Err(format!("Some games were not retrieved: {counts:?}"));
+    }
+    Ok(found)
+}
+
+fn games_without_vndb(
+    connection: &Connection,
+    erogamescape_id: Option<i64>,
+) -> Result<Vec<i64>, String> {
+    connection
+        .prepare(
+            "SELECT e.erogamescape_game_id FROM erogamescape_games e
+             LEFT JOIN vndb_vn v ON v.id = e.vndb_id
+             WHERE v.id IS NULL AND (?1 IS NULL OR e.erogamescape_game_id = ?1)",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map([erogamescape_id], |row| row.get(0))?
+                .collect()
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// The VNDB ID of each wanted game on ErogameScape. Games sold together with others are left out,
+/// as nothing tells which of them is meant.
+fn match_releases(releases: &[Release], wanted: &[i64]) -> Vec<(i64, String)> {
+    wanted
+        .iter()
+        .filter_map(|&wanted| {
+            let id = wanted.to_string();
+            let games: HashSet<&str> = releases
+                .iter()
+                .filter(|release| {
+                    release
+                        .extlinks
+                        .iter()
+                        .any(|link| link.name == "egs" && link.id == id)
+                })
+                .flat_map(|release| release.vns.iter().map(|game| game.id.as_str()))
+                .collect();
+            match Vec::from_iter(games)[..] {
+                [game] => Some((wanted, game.to_owned())),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Saves the IDs whose games were retrieved. Returns how many, and the registered games they are
+/// of.
+fn save_matches(
+    connection: &Connection,
+    matches: &[(i64, String)],
+) -> Result<(usize, Vec<String>), String> {
+    let mut found = 0;
+    let mut game_ids = Vec::new();
+    for (erogamescape_id, id) in matches {
+        let saved = connection
+            .execute(
+                "UPDATE erogamescape_games SET vndb_id = ?2
+                 WHERE erogamescape_game_id = ?1 AND EXISTS (SELECT 1 FROM vndb_vn WHERE id = ?2)",
+                params![erogamescape_id, id],
+            )
+            .map_err(|e| e.to_string())?;
+        if saved == 0 {
+            continue;
+        }
+        found += 1;
+        let linked: Vec<String> = connection
+            .prepare("SELECT game_id FROM game_erogamescape_links WHERE erogamescape_game_id = ?1")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([erogamescape_id], |row| row.get(0))?
+                    .collect()
+            })
+            .map_err(|e| e.to_string())?;
+        game_ids.extend(linked);
+    }
+    Ok((found, game_ids))
+}
+
 /// The cover on VNDB of each game.
 fn game_covers(connection: &Connection) -> Result<HashMap<String, Option<String>>, String> {
     connection
@@ -540,7 +712,7 @@ fn search_online(app: &tauri::AppHandle, query: &str) -> Result<Vec<SearchResult
         "sort": "searchrank",
         "results": 50,
     });
-    let (_, games) = state.post(&mut gate, &body, API_URL)?;
+    let (_, games) = state.post(&mut gate, &body, API_URL, parse_response)?;
     Ok(games.iter().map(SearchResult::from).collect())
 }
 
@@ -891,6 +1063,81 @@ mod tests {
             assert!(request.contains(FIELDS));
             assert!(request.contains(r#""page":1"#));
         }
+    }
+
+    #[test]
+    fn releases_of_games_on_erogamescape_are_fetched_page_by_page() {
+        let page = |more: bool, id: &str| {
+            let body = format!(
+                r#"{{"more":{more},"results":[{{"id":"r1","vns":[{{"id":"{id}"}}],"extlinks":[{{"name":"egs","id":"5"}}]}}]}}"#
+            );
+            http_response("200 OK", "Content-Type: application/json\r\n", &body)
+        };
+        let (url, server) = mock_server(vec![page(true, "v1"), page(false, "v2")]);
+        let releases = test_state()
+            .fetch_releases(&mut Gate::default(), &[5, 6], &url)
+            .unwrap();
+        let ids: Vec<_> = releases.iter().map(|release| &release.vns[0].id).collect();
+        assert_eq!(ids, ["v1", "v2"]);
+        let requests = server.join().unwrap();
+        assert!(
+            requests[0]
+                .contains(r#"["or",["extlink","=",["egs","5"]],["extlink","=",["egs","6"]]]"#)
+        );
+        assert!(requests[1].contains(r#""page":2"#));
+    }
+
+    #[test]
+    fn releases_match_only_games_they_are_the_only_one_of() {
+        let release = |games: &[&str], links: &[(&str, &str)]| Release {
+            vns: games
+                .iter()
+                .map(|&id| ReleaseVn { id: id.into() })
+                .collect(),
+            extlinks: links
+                .iter()
+                .map(|&(name, id)| ReleaseLink {
+                    name: name.into(),
+                    id: id.into(),
+                })
+                .collect(),
+        };
+        let releases = [
+            release(&["v1"], &[("egs", "1"), ("steam", "4")]),
+            release(&["v1"], &[("egs", "1")]),
+            release(&["v2", "v3"], &[("egs", "2")]),
+            release(&["v4"], &[("egs", "3")]),
+            release(&["v5"], &[("egs", "3")]),
+            release(&["v6"], &[("egs", "5")]),
+        ];
+        assert_eq!(
+            match_releases(&releases, &[1, 2, 3, 4]),
+            [(1, "v1".to_owned())]
+        );
+    }
+
+    #[test]
+    fn missing_ids_are_saved_for_games_that_were_retrieved() {
+        let mut db = database();
+        db.execute_batch(
+            "DROP TABLE erogamescape_games;
+             CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER PRIMARY KEY, vndb_id TEXT);
+             CREATE TABLE game_erogamescape_links (game_id TEXT, erogamescape_game_id INTEGER);
+             INSERT INTO erogamescape_games VALUES (1, 'v1'), (2, NULL), (3, 'v30'), (4, NULL);
+             INSERT INTO game_erogamescape_links VALUES ('known', 1), ('none', 2), ('gone', 3);",
+        )
+        .unwrap();
+        save_games(&mut db, &[game("v1"), game("v2"), game("v3")]).unwrap();
+        assert_eq!(games_without_vndb(&db, None).unwrap(), [2, 3, 4]);
+        assert_eq!(games_without_vndb(&db, Some(3)).unwrap(), [3]);
+        assert!(games_without_vndb(&db, Some(1)).unwrap().is_empty());
+
+        let matches = [(2, "v2".into()), (3, "v3".into()), (4, "v4".into())];
+        assert_eq!(
+            save_matches(&db, &matches).unwrap(),
+            (2, vec!["none".into(), "gone".into()])
+        );
+        assert_eq!(games_without_vndb(&db, None).unwrap(), [4]);
     }
 
     #[test]
