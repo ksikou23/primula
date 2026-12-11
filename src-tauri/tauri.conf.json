@@ -27,7 +27,8 @@
     "targets": ["nsis"],
     "windows": {
       "nsis": {
-        "installMode": "perMachine"
+        "installMode": "perMachine",
+        "languages": ["English", "Japanese"]
       }
     },
     "licenseFile": "../LICENSE",
