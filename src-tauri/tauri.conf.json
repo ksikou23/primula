@@ -24,7 +24,12 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine"
+      }
+    },
     "licenseFile": "../LICENSE",
     "copyright": "Copyright (C) 2026 ksikou23",
     "icon": [
