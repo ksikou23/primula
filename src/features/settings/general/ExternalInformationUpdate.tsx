@@ -30,9 +30,11 @@ export function ExternalInformationUpdate() {
           className={update.status === "failed" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}
         >
           {t(
-            update.status === "failed" && update.stage === "vndb"
-              ? "erogamescape.vndbUpdateError"
-              : `erogamescape.updateStatus.${update.status}`,
+            update.status === "failed" && update.erogamescapeFailed
+              ? "erogamescape.erogamescapeUpdateError"
+              : update.status === "failed" && update.stage === "vndb"
+                ? "erogamescape.vndbUpdateError"
+                : `erogamescape.updateStatus.${update.status}`,
           )}
         </p>
       )}

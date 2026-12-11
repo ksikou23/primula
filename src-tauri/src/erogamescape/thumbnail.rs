@@ -68,7 +68,6 @@ fn build_client() -> Result<Client, reqwest::Error> {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct ImageInfo {
-    id: i64,
     fanza_genre: Option<String>,
     fanza_subgenre: Option<String>,
     fanza_id: Option<String>,
@@ -577,7 +576,7 @@ where
 #[derive(Clone)]
 struct GameImageInfo {
     executable_path: String,
-    remote: Option<ImageInfo>,
+    remote: ImageInfo,
 }
 
 fn image_info(app: &tauri::AppHandle, game_id: &str) -> Result<GameImageInfo, String> {
@@ -593,27 +592,24 @@ fn query_image_info(
 ) -> Result<GameImageInfo, String> {
     connection
         .query_row(
-            "SELECT g.executable_path, e.erogamescape_game_id, e.fanza_genre, e.fanza_subgenre, e.fanza_id, e.booth_id, e.dlsite_id, e.steam_id, v.cover_url
+            "SELECT g.executable_path, e.fanza_genre, e.fanza_subgenre, e.fanza_id, e.booth_id, e.dlsite_id, e.steam_id, v.cover_url
              FROM games g
              LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
              LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
-             LEFT JOIN vndb_vn v ON v.id = e.vndb_id
+             LEFT JOIN game_vndb_links d ON d.game_id = g.game_id
+             LEFT JOIN vndb_vn v ON v.id = COALESCE(d.vndb_id, e.vndb_id)
              WHERE g.game_id = ?1",
             [game_id],
             |row| Ok(GameImageInfo {
                 executable_path: row.get(0)?,
-                remote: match row.get::<_, Option<i64>>(1)? {
-                    Some(id) => Some(ImageInfo {
-                        id,
-                        fanza_genre: row.get(2)?,
-                        fanza_subgenre: row.get(3)?,
-                        fanza_id: row.get(4)?,
-                        booth_id: row.get(5)?,
-                        dlsite_id: row.get(6)?,
-                        steam_id: row.get(7)?,
-                        vndb_cover_url: row.get(8)?,
-                    }),
-                    None => None,
+                remote: ImageInfo {
+                    fanza_genre: row.get(1)?,
+                    fanza_subgenre: row.get(2)?,
+                    fanza_id: row.get(3)?,
+                    booth_id: row.get(4)?,
+                    dlsite_id: row.get(5)?,
+                    steam_id: row.get(6)?,
+                    vndb_cover_url: row.get(7)?,
                 },
             }),
         )
@@ -906,15 +902,13 @@ async fn thumbnail(app: &tauri::AppHandle, game_id: &str) -> Result<ThumbnailRes
                         })
                         .await
                         .map_err(|error| error.to_string())?
-                    } else if let Some(info) = &game.remote {
-                        match source_url(info, source)? {
+                    } else {
+                        match source_url(&game.remote, source)? {
                             Some(url) => {
                                 fetch_image(state, source, &url, rank, game_id, revision).await
                             }
                             None => Ok(None),
                         }
-                    } else {
-                        Ok(None)
                     }
                 }
             })
@@ -1307,7 +1301,6 @@ mod tests {
 
     fn info() -> ImageInfo {
         ImageInfo {
-            id: 5,
             fanza_genre: Some("digital".into()),
             fanza_subgenre: Some("pcgame".into()),
             fanza_id: Some("abcd_0001".into()),
@@ -1467,27 +1460,42 @@ mod tests {
              CREATE TABLE game_erogamescape_links (game_id TEXT, erogamescape_game_id INTEGER);
              CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, fanza_genre TEXT,
                  fanza_subgenre TEXT, fanza_id TEXT, booth_id TEXT, dlsite_id TEXT, steam_id TEXT, vndb_id TEXT);
+             CREATE TABLE game_vndb_links (game_id TEXT, vndb_id TEXT);
              CREATE TABLE vndb_vn (id TEXT, cover_url TEXT);
              INSERT INTO games VALUES ('unlinked', 'C:\\unlinked.exe'),
                  ('first', 'C:\\first.exe'), ('second', 'C:\\second.exe');
              INSERT INTO erogamescape_games (erogamescape_game_id, vndb_id) VALUES (10, 'v1');
-             INSERT INTO vndb_vn VALUES ('v1', 'https://t.vndb.org/cv/01/1.jpg');
+             INSERT INTO vndb_vn VALUES ('v1', 'https://t.vndb.org/cv/01/1.jpg'),
+                 ('v2', 'https://t.vndb.org/cv/02/2.jpg');
              INSERT INTO game_erogamescape_links VALUES ('first', 10), ('second', 10);",
         )
         .unwrap();
         let unlinked = query_image_info(&db, "unlinked").unwrap();
         assert_eq!(unlinked.executable_path, "C:\\unlinked.exe");
-        assert!(unlinked.remote.is_none());
+        assert_eq!(unlinked.remote.vndb_cover_url, None);
         let first = query_image_info(&db, "first").unwrap();
         let second = query_image_info(&db, "second").unwrap();
-        let first_remote = first.remote.unwrap();
         assert_eq!(
-            first_remote.vndb_cover_url.as_deref(),
+            first.remote.vndb_cover_url.as_deref(),
             Some("https://t.vndb.org/cv/01/1.jpg")
         );
-        assert_eq!(first_remote.id, second.remote.unwrap().id);
+        assert_eq!(first.remote, second.remote);
         assert_ne!(first.executable_path, second.executable_path);
         assert!(query_image_info(&db, "missing").is_err());
+
+        // A game chosen on VNDB comes before the one ErogameScape names, and needs no link there.
+        db.execute_batch("INSERT INTO game_vndb_links VALUES ('first', 'v2'), ('unlinked', 'v2');")
+            .unwrap();
+        for game in ["first", "unlinked"] {
+            assert_eq!(
+                query_image_info(&db, game)
+                    .unwrap()
+                    .remote
+                    .vndb_cover_url
+                    .as_deref(),
+                Some("https://t.vndb.org/cv/02/2.jpg")
+            );
+        }
     }
 
     #[test]

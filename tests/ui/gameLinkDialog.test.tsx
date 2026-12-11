@@ -3,12 +3,14 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../src/components/ui/tooltip";
-import { ErogamescapeLinkDialog } from "../../src/features/games/ErogamescapeLinkDialog";
+import { GameLinkDialog } from "../../src/features/games/GameLinkDialog";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), notice: vi.fn(), waiting: false }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), notice: vi.fn(), waiting: false, language: "ja" }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: mocks.language } }),
+}));
 vi.mock("../../src/features/games/useGameTitlesChanged", () => ({
   useGameTitlesChanged: () => ({ initialized: true, revision: 0 }),
 }));
@@ -22,6 +24,7 @@ afterEach(() => {
   mocks.invoke.mockReset();
   mocks.notice.mockReset();
   mocks.waiting = false;
+  mocks.language = "ja";
   vi.unstubAllGlobals();
 });
 
@@ -62,7 +65,7 @@ it("shows VNDB throttling while keeping the link dialog non-cancellable", async 
   const render = () =>
     root.render(
       <TooltipProvider>
-        <ErogamescapeLinkDialog gameId="game" onClose={onClose} />
+        <GameLinkDialog gameId="game" onClose={onClose} />
       </TooltipProvider>,
     );
   try {
@@ -130,7 +133,7 @@ it("closes a successful ErogameScape link and reports the separate VNDB failure"
     await act(async () => {
       root.render(
         <TooltipProvider>
-          <ErogamescapeLinkDialog gameId="game" onClose={onClose} onChanged={onChanged} />
+          <GameLinkDialog gameId="game" onClose={onClose} onChanged={onChanged} />
         </TooltipProvider>,
       );
     });
@@ -144,6 +147,69 @@ it("closes a successful ErogameScape link and reports the separate VNDB failure"
     expect(mocks.invoke).toHaveBeenCalledWith("link_erogamescape", { gameId: "game", id: 5 });
     expect(mocks.notice).toHaveBeenCalledWith("failed");
     expect(onChanged).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("starts on VNDB outside Japanese and switches to ErogameScape", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  mocks.language = "en";
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_vndb_link") return { searchTitle: "Window", linked: null };
+    if (command === "search_vndb")
+      return [
+        {
+          id: "v1",
+          title: "Taitoru",
+          originalTitle: "タイトル",
+          englishTitle: null,
+          brand: "Brand",
+          originalBrand: "ブランド",
+          releaseDate: "2025-10",
+        },
+      ];
+    if (command === "link_vndb") return null;
+    if (command === "get_erogamescape_link") return { searchTitle: "Window", linkedId: null };
+    if (command === "search_erogamescape")
+      return [{ id: 5, title: "Japanese", brand: "", releaseDate: "", label: null }];
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const onClose = vi.fn();
+  const button = (text: string) =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((item) => item.textContent?.includes(text));
+  try {
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <GameLinkDialog gameId="game" onClose={onClose} />
+        </TooltipProvider>,
+      );
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("search_vndb", { query: "Window", gameId: "game" });
+    expect(button("Taitoru")!.textContent).toContain("Brand");
+    expect(button("Taitoru")!.textContent).toContain("タイトル");
+    await act(async () => button("ErogameScape")!.click());
+    expect(button("Taitoru")).toBeUndefined();
+    expect(button("Japanese")).toBeDefined();
+    await act(async () => button("VNDB")!.click());
+    expect(button("Japanese")).toBeUndefined();
+    await act(async () => button("Taitoru")!.click());
+    expect(mocks.invoke).toHaveBeenCalledWith("link_vndb", { gameId: "game", id: "v1" });
+    expect(mocks.notice).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());

@@ -180,11 +180,11 @@ fn selector(value: &str) -> Selector {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SearchResult {
-    id: i64,
-    title: String,
-    label: Option<String>,
-    brand: String,
-    release_date: String,
+    pub(crate) id: i64,
+    pub(crate) title: String,
+    pub(crate) label: Option<String>,
+    pub(crate) brand: String,
+    pub(crate) release_date: String,
 }
 
 fn parse_search(html: &str, query: &str) -> Result<Vec<SearchResult>, String> {
@@ -417,7 +417,7 @@ impl ErogamescapeState {
 }
 
 /// What a registered game's executable tells about it, to put the games it points to first.
-fn search_hints(app: &tauri::AppHandle, game_id: &str) -> catalog::SearchHints {
+pub(crate) fn search_hints(app: &tauri::AppHandle, game_id: &str) -> catalog::SearchHints {
     let path: Result<Option<String>, String> = database(app).and_then(|connection| {
         connection
             .query_row(
@@ -565,7 +565,7 @@ fn parse_games(rows: Vec<Vec<String>>) -> Result<Vec<RemoteGame>, String> {
         .collect()
 }
 
-fn database(app: &tauri::AppHandle) -> Result<Connection, String> {
+pub(crate) fn database(app: &tauri::AppHandle) -> Result<Connection, String> {
     let path = crate::games::storage::database_path(app).map_err(|e| e.to_string())?;
     crate::games::storage::open_existing_database(&path)
         .map(|(connection, _)| connection)
@@ -831,12 +831,20 @@ pub(crate) async fn unlink_erogamescape(
 ) -> Result<(), String> {
     let state = app.state::<ErogamescapeState>();
     let _operation = state.coordinator.begin_operation()?;
-    thumbnail::with_invalidated_cache(&app, Some(&game_id), || {
-        let connection = database(&app)?;
-        unlink_game(&connection, &game_id, expected_id)
-    })?;
-    notify_game_titles_changed(&app);
-    notify_thumbnail_invalidated(&app, std::slice::from_ref(&game_id));
+    change_link(&app, game_id, |connection, game_id| {
+        unlink_game(connection, game_id, expected_id)
+    })
+}
+
+/// Changes what a game is linked to, and updates what is shown for it.
+pub(crate) fn change_link(
+    app: &tauri::AppHandle,
+    game_id: String,
+    change: impl FnOnce(&Connection, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    thumbnail::with_invalidated_cache(app, Some(&game_id), || change(&database(app)?, &game_id))?;
+    notify_game_titles_changed(app);
+    notify_thumbnail_invalidated(app, std::slice::from_ref(&game_id));
     thumbnail::refresh_in_background(app.clone(), game_id);
     Ok(())
 }
@@ -944,14 +952,19 @@ fn update_all(app: &tauri::AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let mut connection = database(app)?;
-    update_batches(
+    // VNDB is updated even when ErogameScape cannot be reached, as from outside Japan.
+    let erogamescape = update_batches(
         &mut connection,
         |table, columns, ids| state.fetch_rows(table, columns, ids, Priority::Background),
         |connection, games, brands| {
             commit_games_with_thumbnails(app, connection, games, brands, None)
         },
         |stage, completed, total| state.coordinator.progress(stage, completed, total),
-    )?;
+    );
+    if let Err(error) = &erogamescape {
+        eprintln!("Failed to update ErogameScape information: {error}");
+        state.coordinator.erogamescape_failed()?;
+    }
     state.coordinator.progress("vndb", 0, 0)?;
     let ids = crate::vndb::all_ids(&connection)?;
     let counts = crate::vndb::update(app, ids, |counts, total| {
@@ -960,7 +973,7 @@ fn update_all(app: &tauri::AppHandle) -> Result<(), String> {
     if counts.invalid > 0 || counts.failed > 0 || counts.unprocessed > 0 {
         return Err("VNDB information could not be fully updated".into());
     }
-    Ok(())
+    erogamescape
 }
 
 fn update_batches(

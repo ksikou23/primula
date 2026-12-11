@@ -9,7 +9,7 @@ import { trackErogamescapeOperation } from "@/features/settings/general/erogames
 import { Button } from "@/components/ui/button";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { gameRegistrationEvents } from "../games/gameRegistrationEvents";
-import { ErogamescapeLinkDialog } from "../games/ErogamescapeLinkDialog";
+import { GameLinkDialog } from "../games/GameLinkDialog";
 import { HiddenExecutablesDialog } from "./HiddenExecutablesDialog";
 import { WindowListItem } from "./WindowListItem";
 import { useHiddenExecutables } from "./useHiddenExecutables";
@@ -192,7 +192,7 @@ function WindowList({ onClose }: { onClose: () => void }) {
           </AlertDialog.Popup>
         </AlertDialog.Portal>
       </AlertDialog.Root>
-      {linkGameId && <ErogamescapeLinkDialog gameId={linkGameId} onClose={() => setLinkGameId(null)} />}
+      {linkGameId && <GameLinkDialog gameId={linkGameId} onClose={() => setLinkGameId(null)} />}
       <div className="flex items-center justify-between gap-4">
         <h2 className="text-lg font-semibold">{t("home.addFromWindowTitle")}</h2>
         <Button type="button" variant="outline" size="sm" autoFocus onClick={onClose}>

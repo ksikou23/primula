@@ -58,7 +58,7 @@ export function BrandLink({
       </button>
       {error && (
         <span role="alert" className="text-xs text-destructive">
-          {t("erogamescape.openGamePageError")}
+          {t("erogamescape.openGamePageError", { site: "ErogameScape" })}
         </span>
       )}
     </span>

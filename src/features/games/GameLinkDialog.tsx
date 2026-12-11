@@ -1,38 +1,41 @@
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ExternalLink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsIndicator, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   reportVndbLinkNotice,
   trackErogamescapeOperation,
   useErogamescapeUpdate,
 } from "@/features/settings/general/erogamescapeUpdate";
+import { showsRomanized } from "./gameLanguage";
+import { GameUnlink } from "./GameUnlink";
 import {
   displaySearchResults,
-  erogamescapeGameUrl,
   linkedMetadataChanged,
   retainUnlinkedResult,
   type LinkInfo,
   type SearchResult,
-} from "./erogamescapeResults";
-import { ErogamescapeUnlink } from "./ErogamescapeUnlink";
+} from "./linkResults";
+import { linkSite, type LinkSite, type LinkSiteKind } from "./linkSites";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
 function SearchResultItem({
+  site,
   result,
   linked,
   busy,
   onChoose,
 }: {
+  site: LinkSite;
   result: SearchResult;
   linked?: boolean;
   busy: boolean;
-  onChoose: (id: number) => void;
+  onChoose: (id: SearchResult["id"]) => void;
 }) {
   const { t } = useTranslation();
   const titleRef = useRef<HTMLSpanElement>(null);
@@ -43,9 +46,9 @@ function SearchResultItem({
   async function openGamePage() {
     setOpenError(false);
     try {
-      await openUrl(erogamescapeGameUrl(result.id));
+      await openUrl(site.gameUrl(result.id));
     } catch (reason) {
-      console.error("Failed to open ErogameScape game page:", reason);
+      console.error(`Failed to open ${site.name} game page:`, reason);
       setOpenError(true);
     }
   }
@@ -106,21 +109,21 @@ function SearchResultItem({
         type="button"
         disabled={busy}
         onClick={() => void openGamePage()}
-        aria-label={t("erogamescape.openGamePage", { title: result.title, id: result.id })}
+        aria-label={t("erogamescape.openGamePage", { site: site.name, title: result.title, id: result.id })}
         className="col-start-1 row-start-3 z-10 inline-flex w-fit min-w-0 items-center gap-1 self-start px-3 pb-3 text-sm text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 @max-[400px]:pr-1"
       >
         ID: {result.id} <ExternalLink aria-hidden="true" className="size-3.5" />
       </button>
       {openError && (
         <p role="alert" className="col-span-3 row-start-4 px-3 pb-3 text-sm text-destructive">
-          {t("erogamescape.openGamePageError")}
+          {t("erogamescape.openGamePageError", { site: site.name })}
         </p>
       )}
     </div>
   );
 }
 
-export function ErogamescapeLinkDialog({
+export function GameLinkDialog({
   gameId,
   onClose,
   onChanged,
@@ -129,7 +132,10 @@ export function ErogamescapeLinkDialog({
   onClose: () => void;
   onChanged?: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const language = i18n.resolvedLanguage ?? i18n.language;
+  const [siteKind, setSiteKind] = useState<LinkSiteKind>(showsRomanized(language) ? "vndb" : "erogamescape");
+  const site = linkSite(siteKind, language, t("erogamescape.unknownType"));
   const titleChanges = useGameTitlesChanged();
   const { update, statusError } = useErogamescapeUpdate();
   const [query, setQuery] = useState("");
@@ -151,7 +157,7 @@ export function ErogamescapeLinkDialog({
   const pendingUnlink = useRef<SearchResult | null>(null);
   const initializedGame = useRef<string | null>(null);
   const previousInfo = useRef<LinkInfo | null>(null);
-  const displayed = displaySearchResults(info, results, t("erogamescape.unknownType"), preferSaved);
+  const displayed = displaySearchResults(info, results, preferSaved);
   const linked = displayed.linked;
   const retainedResult = linked ? null : retained;
   const others = retainUnlinkedResult(retainedResult, displayed.others);
@@ -159,7 +165,7 @@ export function ErogamescapeLinkDialog({
 
   function applyInfo(next: LinkInfo) {
     if (pendingUnlink.current) {
-      if (next.linkedId === null) setRetained(pendingUnlink.current);
+      if (next.linked === null) setRetained(pendingUnlink.current);
       pendingUnlink.current = null;
     }
     if (previousInfo.current && linkedMetadataChanged(previousInfo.current, next)) setPreferSaved(true);
@@ -184,13 +190,10 @@ export function ErogamescapeLinkDialog({
     setRetained(null);
     pendingUnlink.current = null;
     try {
-      const found = await invoke<SearchResult[]>("search_erogamescape", {
-        query: value,
-        gameId: hintGameId ?? null,
-      });
+      const found = await site.search(value, hintGameId ?? null);
       if (request === sequence.current) setResults(found);
     } catch (reason) {
-      console.error("ErogameScape search failed:", reason);
+      console.error(`${site.name} search failed:`, reason);
       if (request === sequence.current) setError(true);
     } finally {
       if (request === sequence.current) setBusy(false);
@@ -214,7 +217,7 @@ export function ErogamescapeLinkDialog({
     return () => {
       sequence.current += 1;
     };
-  }, [gameId]);
+  }, [gameId, siteKind]);
 
   useEffect(() => {
     if (unlinking) return;
@@ -223,16 +226,17 @@ export function ErogamescapeLinkDialog({
     setInfoLoading(true);
     function failInfo(reason: unknown) {
       if (!active || request !== infoSequence.current) return;
-      console.error("Failed to load ErogameScape link:", reason);
+      console.error(`Failed to load ${site.name} link:`, reason);
       setInfoError(true);
       setInfoLoading(false);
       if (initializedGame.current !== gameId) setBusy(false);
     }
     const timer = window.setTimeout(() => {
-      failInfo(new Error("ErogameScape link request timed out"));
+      failInfo(new Error("Link request timed out"));
       active = false;
     }, 10_000);
-    invoke<LinkInfo>("get_erogamescape_link", { gameId })
+    site
+      .getLink(gameId)
       .then((next) => {
         if (!active || request !== infoSequence.current) return;
         window.clearTimeout(timer);
@@ -252,11 +256,11 @@ export function ErogamescapeLinkDialog({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [gameId, infoRetry, titleChanges.initialized, titleChanges.revision, unlinking]);
+  }, [gameId, siteKind, infoRetry, titleChanges.initialized, titleChanges.revision, unlinking]);
 
-  async function choose(id: number) {
+  async function choose(id: SearchResult["id"]) {
     if (selectionDisabled) return;
-    if (id === info?.linkedId) {
+    if (id === info?.linked?.id) {
       onClose();
       return;
     }
@@ -264,14 +268,12 @@ export function ErogamescapeLinkDialog({
     setLinking(true);
     setError(false);
     try {
-      const result = await trackErogamescapeOperation(() =>
-        invoke<"success" | "no_id" | "not_found" | "invalid_id" | "failed">("link_erogamescape", { gameId, id }),
-      );
-      if (result === "not_found" || result === "invalid_id" || result === "failed") reportVndbLinkNotice(result);
+      const notice = await trackErogamescapeOperation(() => site.link(gameId, id));
+      if (notice) reportVndbLinkNotice(notice);
       onChanged?.();
       onClose();
     } catch (reason) {
-      console.error("Failed to link ErogameScape:", reason);
+      console.error(`Failed to link ${site.name}:`, reason);
       setError(true);
       setBusy(false);
       setLinking(false);
@@ -292,6 +294,17 @@ export function ErogamescapeLinkDialog({
           <Dialog.Description className="text-sm text-muted-foreground">
             {t("erogamescape.linkDescription")}
           </Dialog.Description>
+          <Tabs value={siteKind} onValueChange={(value) => setSiteKind(value as LinkSiteKind)}>
+            <TabsList variant="line" className="relative w-fit">
+              <TabsTrigger value="erogamescape" disabled={linking || unlinking} className="flex-none px-3">
+                ErogameScape
+              </TabsTrigger>
+              <TabsTrigger value="vndb" disabled={linking || unlinking} className="flex-none px-3">
+                VNDB
+              </TabsTrigger>
+              <TabsIndicator />
+            </TabsList>
+          </Tabs>
           <form
             className="flex gap-2"
             onSubmit={(event) => {
@@ -326,7 +339,7 @@ export function ErogamescapeLinkDialog({
           )}
           {(error || infoError) && (
             <p role="alert" className="text-sm text-destructive">
-              {t("erogamescape.operationError")}
+              {t("erogamescape.operationError", { site: site.name })}
             </p>
           )}
           {infoError && (
@@ -349,6 +362,7 @@ export function ErogamescapeLinkDialog({
                       {t("erogamescape.linked")}
                     </span>
                     <SearchResultItem
+                      site={site}
                       result={linked}
                       linked
                       busy={selectionDisabled}
@@ -359,6 +373,7 @@ export function ErogamescapeLinkDialog({
                 {retainedResult && (
                   <li key={retainedResult.id} className="col-span-3 grid grid-cols-subgrid">
                     <SearchResultItem
+                      site={site}
                       result={retainedResult}
                       busy={selectionDisabled}
                       onChoose={(id) => void choose(id)}
@@ -367,7 +382,12 @@ export function ErogamescapeLinkDialog({
                 )}
                 {others.slice(0, visible).map((result) => (
                   <li key={result.id} className="col-span-3 grid grid-cols-subgrid">
-                    <SearchResultItem result={result} busy={selectionDisabled} onChoose={(id) => void choose(id)} />
+                    <SearchResultItem
+                      site={site}
+                      result={result}
+                      busy={selectionDisabled}
+                      onChoose={(id) => void choose(id)}
+                    />
                   </li>
                 ))}
               </ul>
@@ -386,7 +406,8 @@ export function ErogamescapeLinkDialog({
           )}
           <div className="flex flex-wrap justify-end gap-2">
             {linked && (
-              <ErogamescapeUnlink
+              <GameUnlink
+                site={site}
                 gameId={gameId}
                 linkedId={linked.id}
                 title={linked.title}

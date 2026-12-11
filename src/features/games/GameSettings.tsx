@@ -15,7 +15,7 @@ import {
 } from "./GameBackgroundMuteSettings";
 import { GamePlaytimeMode } from "./GamePlaytimeMode";
 import { GameSandboxieSettings } from "./GameSandboxieSettings";
-import { ErogamescapeLinkDialog } from "./ErogamescapeLinkDialog";
+import { GameLinkDialog } from "./GameLinkDialog";
 import { gameRegistrationEvents } from "./gameRegistrationEvents";
 import type { PlaytimeGame, PlaytimeMode } from "../playtime/playtime";
 
@@ -292,7 +292,7 @@ export function GameSettings({
         </Dialog.Portal>
       </Dialog.Root>
       {dialog === "link" && (
-        <ErogamescapeLinkDialog
+        <GameLinkDialog
           gameId={gameId}
           onChanged={onLinkChanged}
           onClose={() => {

@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { watchBackendChanges } from "@/lib/backendChanges";
 import { useSettingsSnapshot } from "@/settings";
 import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
-import { ErogamescapeLinkDialog } from "../games/ErogamescapeLinkDialog";
+import { GameLinkDialog } from "../games/GameLinkDialog";
 import { gameRegistrationEvents } from "../games/gameRegistrationEvents";
 import { formatPlaytime } from "../playtime/playtime";
 
@@ -113,7 +113,7 @@ export function ProvisionalGames() {
 
   return (
     <>
-      {linkGameId && <ErogamescapeLinkDialog gameId={linkGameId} onClose={() => setLinkGameId(null)} />}
+      {linkGameId && <GameLinkDialog gameId={linkGameId} onClose={() => setLinkGameId(null)} />}
       {games.length > 0 && (
         <section className="space-y-4">
           <h2 className="text-lg font-semibold">{t("home.provisional.title")}</h2>

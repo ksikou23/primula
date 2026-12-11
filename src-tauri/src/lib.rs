@@ -8,6 +8,8 @@ mod bulk_update;
 mod erogamescape;
 #[cfg(target_os = "windows")]
 mod foreground;
+#[cfg(target_os = "windows")]
+mod game_catalogs;
 mod games;
 #[cfg(target_os = "windows")]
 mod input_activity;
@@ -100,6 +102,7 @@ fn get_erogamescape_update_status() -> serde_json::Value {
         "completed": 0,
         "total": 0,
         "generation": 0,
+        "erogamescapeFailed": false,
         "vndbWaiting": false,
         "vndbCountsReady": false,
         "vndbFound": 0,
@@ -271,10 +274,7 @@ pub fn run() {
                 erogamescape::thumbnail::start(app.handle().clone())
             );
             #[cfg(target_os = "windows")]
-            startup_step!(
-                "erogamescape catalog",
-                erogamescape::catalog::ensure_fresh(app.handle())
-            );
+            startup_step!("game catalogs", game_catalogs::refresh(app.handle()));
             #[cfg(debug_assertions)]
             eprintln!(
                 "[startup/native] setup complete: {:.1} ms after run",
@@ -372,6 +372,14 @@ pub fn run() {
             erogamescape::link_erogamescape,
             #[cfg(target_os = "windows")]
             erogamescape::unlink_erogamescape,
+            #[cfg(target_os = "windows")]
+            vndb::search_vndb,
+            #[cfg(target_os = "windows")]
+            vndb::get_vndb_link,
+            #[cfg(target_os = "windows")]
+            vndb::link_vndb,
+            #[cfg(target_os = "windows")]
+            vndb::unlink_vndb,
             #[cfg(target_os = "windows")]
             erogamescape::update_erogamescape,
             #[cfg(target_os = "windows")]

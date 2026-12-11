@@ -464,7 +464,9 @@ mod tests {
             "CREATE TABLE games (game_id TEXT, user_title TEXT, registered_window_title TEXT,
              latest_window_title TEXT, executable_path TEXT, registered_at TEXT);
              CREATE TABLE game_erogamescape_links (game_id TEXT, erogamescape_game_id INTEGER);
-             CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, game_name TEXT);
+             CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, game_name TEXT, vndb_id TEXT);
+             CREATE TABLE game_vndb_links (game_id TEXT, vndb_id TEXT);
+             CREATE TABLE vndb_vn (id TEXT, title TEXT, alttitle TEXT);
              CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER, activity_minutes BLOB);
              INSERT INTO games VALUES ('a', NULL, 'Alpha', NULL, 'a.exe', '2026-01-01');
              INSERT INTO games VALUES ('z', NULL, 'Zeta', NULL, 'z.exe', '2026-01-01');
@@ -495,7 +497,9 @@ mod tests {
             "CREATE TABLE games (game_id TEXT, user_title TEXT, registered_window_title TEXT,
              latest_window_title TEXT, executable_path TEXT, registered_at TEXT);
              CREATE TABLE game_erogamescape_links (game_id TEXT, erogamescape_game_id INTEGER);
-             CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, game_name TEXT);
+             CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, game_name TEXT, vndb_id TEXT);
+             CREATE TABLE game_vndb_links (game_id TEXT, vndb_id TEXT);
+             CREATE TABLE vndb_vn (id TEXT, title TEXT, alttitle TEXT);
              CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER, activity_minutes BLOB);
              INSERT INTO games VALUES ('missing', NULL, '　', NULL, 'a.exe', '2026-01-01');
              INSERT INTO games VALUES ('other', NULL, 'Other', NULL, 'b.exe', '2026-01-01');
@@ -518,7 +522,9 @@ mod tests {
             "CREATE TABLE games (game_id TEXT, user_title TEXT, registered_window_title TEXT,
              latest_window_title TEXT, executable_path TEXT, registered_at TEXT);
              CREATE TABLE game_erogamescape_links (game_id TEXT, erogamescape_game_id INTEGER);
-             CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, game_name TEXT);
+             CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, game_name TEXT, vndb_id TEXT);
+             CREATE TABLE game_vndb_links (game_id TEXT, vndb_id TEXT);
+             CREATE TABLE vndb_vn (id TEXT, title TEXT, alttitle TEXT);
              CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER, activity_minutes BLOB);
              INSERT INTO games VALUES ('a', NULL, 'Alpha', NULL, 'a.exe', '2026-01-01');
              INSERT INTO games VALUES ('b', NULL, 'Beta', NULL, 'b.exe', '2026-01-01');

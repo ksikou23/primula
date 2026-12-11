@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useSettingsSnapshot } from "@/settings";
 import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
-import { ErogamescapeLinkDialog } from "./ErogamescapeLinkDialog";
+import { GameLinkDialog } from "./GameLinkDialog";
 import { gameRegistrationEvents } from "./gameRegistrationEvents";
 import {
   GameFileRequest,
@@ -138,7 +138,7 @@ export function GameFileRegistration() {
           <p className="text-lg font-semibold">{t("home.gameFile.dropHint")}</p>
         </div>
       )}
-      {linkGameId && <ErogamescapeLinkDialog gameId={linkGameId} onClose={() => setLinkGameId(null)} />}
+      {linkGameId && <GameLinkDialog gameId={linkGameId} onClose={() => setLinkGameId(null)} />}
       <Dialog.Root
         open={state !== null}
         onOpenChange={(open) => {

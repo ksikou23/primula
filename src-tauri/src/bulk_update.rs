@@ -10,6 +10,7 @@ pub(crate) struct UpdateStatus {
     completed: usize,
     total: usize,
     generation: u64,
+    erogamescape_failed: bool,
     pub(crate) vndb_waiting: bool,
     vndb_counts_ready: bool,
     vndb_found: usize,
@@ -27,6 +28,7 @@ impl Default for UpdateStatus {
             completed: 0,
             total: 0,
             generation: 0,
+            erogamescape_failed: false,
             vndb_waiting: false,
             vndb_counts_ready: false,
             vndb_found: 0,
@@ -114,6 +116,12 @@ impl Coordinator {
         state.update.stage = stage;
         state.update.completed = completed;
         state.update.total = total;
+        Ok(())
+    }
+
+    pub(crate) fn erogamescape_failed(&self) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(|error| error.to_string())?;
+        state.update.erogamescape_failed = true;
         Ok(())
     }
 

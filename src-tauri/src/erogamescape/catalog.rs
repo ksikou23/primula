@@ -127,13 +127,17 @@ pub(crate) struct SearchHints {
     pub(crate) brands: Vec<String>,
 }
 
+/// Whether a copy was ever wanted on this PC.
+pub(crate) fn exists(app: &tauri::AppHandle) -> Result<bool, String> {
+    database_path(app)?.try_exists().map_err(|e| e.to_string())
+}
+
 /// Opens the copy, or `None` when there is none yet.
 fn open_existing(app: &tauri::AppHandle) -> Result<Option<Connection>, String> {
-    let path = database_path(app)?;
-    if !path.try_exists().map_err(|e| e.to_string())? {
+    if !exists(app)? {
         return Ok(None);
     }
-    open_at(&path).map(Some)
+    open_at(&database_path(app)?).map(Some)
 }
 
 /// Searches the copy. `None` means it cannot answer: no full copy has been saved yet, or the
@@ -543,7 +547,7 @@ const ROMAN_NUMERALS: [&str; 20] = [
 /// The form a title is compared in: full-width ASCII as half-width, lower case, Roman numerals
 /// as digits, and no spaces or symbols. Window titles and ErogameScape often differ in exactly
 /// these, as in `風の灯台３` and `風の灯台III`.
-fn search_key(title: &str) -> String {
+pub(crate) fn search_key(title: &str) -> String {
     let chars: Vec<char> = title
         .chars()
         .map(|c| match c {
@@ -595,7 +599,7 @@ fn subtitle_family(c: char) -> Option<u8> {
 /// The title without a subtitle at its end wrapped in `～…～` or `-…-`, as in
 /// `タイトル ～サブタイトル～`. Returns the title as it is when it has no such subtitle, or when
 /// nothing would be left.
-fn without_subtitle(title: &str) -> &str {
+pub(crate) fn without_subtitle(title: &str) -> &str {
     let title = title.trim();
     let mut chars = title.char_indices().rev();
     let Some((end, family)) = chars
@@ -654,14 +658,28 @@ fn similarity(a: &[(char, char)], b: &[(char, char)]) -> u32 {
     (shared as u64 * 2_000_000 / total as u64) as u32
 }
 
-struct KeyedGame {
-    result: SearchResult,
+pub(crate) struct KeyedGame {
+    pub(crate) result: SearchResult,
     erogame: Option<bool>,
     dlsite_id: Option<String>,
     name_key: String,
     main_key: String,
     name_pairs: Vec<(char, char)>,
     main_pairs: Vec<(char, char)>,
+}
+
+impl KeyedGame {
+    pub(crate) fn new(result: SearchResult, name_key: String, main_key: String) -> Self {
+        Self {
+            result,
+            erogame: None,
+            dlsite_id: None,
+            name_pairs: character_pairs(&name_key),
+            main_pairs: character_pairs(&main_key),
+            name_key,
+            main_key,
+        }
+    }
 }
 
 struct Candidate<'a> {
@@ -786,7 +804,7 @@ fn exact_title_in(
 }
 
 /// Whether the title is one word of ASCII letters and digits, with any symbols around it.
-fn is_single_word(title: &str) -> bool {
+pub(crate) fn is_single_word(title: &str) -> bool {
     search_key(title).is_ascii()
         && title
             .split(|c: char| !c.is_alphanumeric())
@@ -812,20 +830,17 @@ fn load_games(connection: &Connection) -> Result<Vec<KeyedGame>, String> {
                     let erogame: Option<bool> = row.get(5)?;
                     let name_key: String = row.get(6)?;
                     let main_key: String = row.get(7)?;
+                    let result = SearchResult {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        label: label(model.as_deref(), erogame),
+                        brand: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                        release_date: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    };
                     Ok(KeyedGame {
                         erogame,
                         dlsite_id: row.get(8)?,
-                        result: SearchResult {
-                            id: row.get(0)?,
-                            title: row.get(1)?,
-                            label: label(model.as_deref(), erogame),
-                            brand: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                            release_date: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                        },
-                        name_pairs: character_pairs(&name_key),
-                        main_pairs: character_pairs(&main_key),
-                        name_key,
-                        main_key,
+                        ..KeyedGame::new(result, name_key, main_key)
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()
@@ -844,7 +859,11 @@ fn load_games(connection: &Connection) -> Result<Vec<KeyedGame>, String> {
 ///
 /// Games with one of the hints' DLsite product IDs come before all of them, whatever their names,
 /// and among names that match alike, games of a brand the hints name come first.
-fn rank_games(games: &[KeyedGame], query: &str, hints: &SearchHints) -> Option<Vec<usize>> {
+pub(crate) fn rank_games(
+    games: &[KeyedGame],
+    query: &str,
+    hints: &SearchHints,
+) -> Option<Vec<usize>> {
     let key = search_key(query);
     if key.is_empty() {
         return None;

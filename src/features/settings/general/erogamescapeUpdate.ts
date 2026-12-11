@@ -8,6 +8,7 @@ type UpdateStatus = {
   completed: number;
   total: number;
   generation: number;
+  erogamescapeFailed: boolean;
   vndbWaiting: boolean;
   vndbCountsReady: boolean;
   vndbFound: number;
@@ -37,6 +38,7 @@ let snapshot: Snapshot = {
     completed: 0,
     total: 0,
     generation: 0,
+    erogamescapeFailed: false,
     vndbWaiting: false,
     vndbCountsReady: false,
     vndbFound: 0,
@@ -140,7 +142,10 @@ export function refreshErogamescapeUpdateStatus(): Promise<UpdateStatus | null> 
       }
       const starting = snapshot.starting && update.generation <= startingGeneration;
       const newVndbFailure =
-        update.status === "failed" && update.stage === "vndb" && update.generation > noticedVndbFailureGeneration;
+        update.status === "failed" &&
+        update.stage === "vndb" &&
+        !update.erogamescapeFailed &&
+        update.generation > noticedVndbFailureGeneration;
       if (newVndbFailure) noticedVndbFailureGeneration = update.generation;
       if (!starting && startTimer !== undefined) {
         clearTimeout(startTimer);

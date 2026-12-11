@@ -18,6 +18,8 @@ export type Game = {
   title: string | null;
   executablePath: string;
   linkedId: number | null;
+  /** The game on VNDB: the one linked, or the one its ErogameScape game names. */
+  vndbId?: string | null;
   /** The title for people who may not read Japanese, when it differs from the title. */
   romanizedTitle?: string | null;
   furigana: string | null;

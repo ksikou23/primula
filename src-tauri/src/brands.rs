@@ -139,7 +139,8 @@ pub(crate) mod storage {
              LEFT JOIN game_brand_overrides o ON o.game_id = g.game_id
              LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
              LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
-             LEFT JOIN vndb_vn v ON v.id = e.vndb_id"
+             LEFT JOIN game_vndb_links d ON d.game_id = g.game_id
+             LEFT JOIN vndb_vn v ON v.id = COALESCE(d.vndb_id, e.vndb_id)"
         ).map_err(error)?;
         let games = statement
             .query_map([], |row| {
@@ -318,6 +319,7 @@ pub(crate) mod storage {
                  CREATE TABLE vndb_vn (id TEXT PRIMARY KEY, developer_id TEXT);
                  CREATE TABLE vndb_producers (id TEXT PRIMARY KEY, name TEXT NOT NULL, original TEXT);
                  CREATE TABLE game_erogamescape_links (game_id TEXT PRIMARY KEY, erogamescape_game_id INTEGER);
+                 CREATE TABLE game_vndb_links (game_id TEXT PRIMARY KEY, vndb_id TEXT);
                  CREATE TABLE local_brands (brand_id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE, furigana TEXT);
                  CREATE TABLE game_brand_overrides (
                    game_id TEXT PRIMARY KEY, local_brand_id TEXT, erogamescape_brand_id INTEGER,

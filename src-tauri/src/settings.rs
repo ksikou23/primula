@@ -359,6 +359,14 @@ impl AppSettings {
         &self.ui.hidden_executables
     }
 
+    pub(crate) fn shows_japanese(&self) -> bool {
+        match self.ui.language {
+            Language::System => windows_is_japanese(),
+            Language::En => false,
+            Language::Ja => true,
+        }
+    }
+
     pub(crate) fn detect_games(&self) -> bool {
         self.ui.detect_games
     }

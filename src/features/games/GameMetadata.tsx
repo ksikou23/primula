@@ -13,7 +13,8 @@ import {
   type BrandSelection,
   type InitialGameBrand,
 } from "../brands/brands";
-import { ErogamescapeLink } from "./ErogamescapeLink";
+import { GamePageLink } from "./GamePageLink";
+import { erogamescapeGameUrl, vndbGameUrl } from "./linkResults";
 
 export function GameMetadata({
   gameId,
@@ -53,6 +54,7 @@ export function GameMetadata({
     }
   }
 
+  const linked = data?.gamesById.get(gameId);
   const game = snapshot?.games.find((item) => item.gameId === gameId);
   const displayedBrand = error ? undefined : snapshot ? gameBrandFromSnapshot(snapshot, gameId) : initialBrand;
   const effective = displayedBrand?.status === "assigned" ? displayedBrand.brand : null;
@@ -171,10 +173,35 @@ export function GameMetadata({
       </div>
       <p className="break-all text-sm text-muted-foreground">{executablePath}</p>
       <div className="flex flex-wrap items-start gap-x-4 gap-y-1 text-sm">
-        <span className="text-muted-foreground">ErogameScape:</span>
-        <ErogamescapeLink gameId={gameId} />
+        {linked && linked.linkedId === null && !linked.vndbId && (
+          <p className="text-muted-foreground">{t("erogamescape.notLinked")}</p>
+        )}
+        {linked && linked.linkedId !== null && (
+          <>
+            <span className="text-muted-foreground">ErogameScape:</span>
+            <GamePageLink
+              key={linked.linkedId}
+              site="ErogameScape"
+              id={linked.linkedId}
+              title={linked.title?.trim() || String(linked.linkedId)}
+              url={erogamescapeGameUrl(linked.linkedId)}
+            />
+          </>
+        )}
         {effective?.kind === "erogamescape" && (
           <BrandLink key={brandKey(effective)} brand={effective} label={t("brands.gameBrand")} />
+        )}
+        {linked?.vndbId && (
+          <>
+            <span className="text-muted-foreground">VNDB:</span>
+            <GamePageLink
+              key={linked.vndbId}
+              site="VNDB"
+              id={linked.vndbId}
+              title={linked.title?.trim() || linked.vndbId}
+              url={vndbGameUrl(linked.vndbId)}
+            />
+          </>
         )}
       </div>
     </>

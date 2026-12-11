@@ -1,12 +1,13 @@
 import { useRef, useState } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
-import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
-import type { LinkInfo } from "./erogamescapeResults";
+import type { LinkInfo, SearchResult } from "./linkResults";
+import type { LinkSite } from "./linkSites";
 
-export function ErogamescapeUnlink({
+export function GameUnlink({
+  site,
   gameId,
   linkedId,
   title,
@@ -15,16 +16,17 @@ export function ErogamescapeUnlink({
   onStart,
   onSettled,
 }: {
+  site: LinkSite;
   gameId: string;
-  linkedId: number;
+  linkedId: SearchResult["id"];
   title: string;
   disabled?: boolean;
   destructive?: boolean;
-  onStart: (id: number) => void;
+  onStart: (id: SearchResult["id"]) => void;
   onSettled: (info: LinkInfo | null, failed: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const [target, setTarget] = useState<{ id: number; title: string } | null>(null);
+  const [target, setTarget] = useState<{ id: SearchResult["id"]; title: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
 
@@ -35,14 +37,9 @@ export function ErogamescapeUnlink({
     onStart(target.id);
     let failed = false;
     try {
-      await trackErogamescapeOperation(() =>
-        invoke("unlink_erogamescape", {
-          gameId,
-          expectedId: target.id,
-        }),
-      );
+      await trackErogamescapeOperation(() => site.unlink(gameId, target.id));
     } catch (error) {
-      console.error("Failed to unlink ErogameScape:", error);
+      console.error(`Failed to unlink ${site.name}:`, error);
       failed = true;
     }
 
@@ -50,14 +47,14 @@ export function ErogamescapeUnlink({
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       info = await Promise.race([
-        invoke<LinkInfo>("get_erogamescape_link", { gameId }),
+        site.getLink(gameId),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error("ErogameScape link request timed out")), 10_000);
+          timer = setTimeout(() => reject(new Error("Link request timed out")), 10_000);
         }),
       ]);
-      if (info.linkedId !== null) failed = true;
+      if (info.linked) failed = true;
     } catch (error) {
-      console.error("Failed to verify ErogameScape link:", error);
+      console.error(`Failed to verify ${site.name} link:`, error);
       failed = true;
     } finally {
       if (timer !== undefined) clearTimeout(timer);

@@ -8,7 +8,7 @@ export function ErogamescapeSettings() {
 
   return (
     <section className="space-y-4 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm">
-      <h2 className="text-base font-semibold">ErogameScape</h2>
+      <h2 className="text-base font-semibold">{t("erogamescape.linkTitle")}</h2>
       <div className="flex items-center justify-between gap-4">
         <label htmlFor="erogamescape-registration" className="text-sm">
           {t("erogamescape.onRegistration")}
