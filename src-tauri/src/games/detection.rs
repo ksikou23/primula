@@ -14,7 +14,7 @@ use super::install_hints::{self, InstallHints, without_version};
 use super::paths::{normalize_path, path_in_directory};
 use super::provisional_storage::{self as storage, Detection, ProvisionalGame, TitleMatch};
 use super::{GameResult, games_registered_or_deleted, inspect_sandboxie};
-use crate::erogamescape::catalog;
+use crate::game_catalogs;
 use crate::running_games::RunningGamesState;
 
 /// When a program that came to the front is looked at. Those only passed by are not, and the
@@ -257,13 +257,13 @@ impl Detector {
 
         let names = window_names(&titles);
         let any_engine = evidence.engine.is_some();
-        let mut matched = catalog::exact_title(app, &names, any_engine)?
+        let mut matched = game_catalogs::exact_title(app, &names, any_engine)?
             .map(|index| (names[index].clone(), TitleMatch::Window));
         if matched.is_none() && watch.game.is_none() {
             let hints = evidence
                 .hints
                 .get_or_insert_with(|| install_hints::read(&watch.path));
-            matched = catalog::exact_title(app, &hints.titles, any_engine)?
+            matched = game_catalogs::exact_title(app, &hints.titles, any_engine)?
                 .map(|index| (hints.titles[index].clone(), TitleMatch::Installation));
         }
         if matched.is_none() && !certain {
@@ -369,7 +369,7 @@ fn guess_title(
     path: &str,
 ) -> String {
     let candidates = title_candidates(windows, &hints.titles, settled);
-    match catalog::suggested_title(app, &candidates, &hints.dlsite_ids) {
+    match game_catalogs::suggested_title(app, &candidates, &hints.dlsite_ids) {
         Ok(Some(title)) if !title.trim().is_empty() => return title.trim().to_owned(),
         Ok(_) => {}
         Err(error) => eprintln!("Failed to suggest a title from the game list: {error}"),

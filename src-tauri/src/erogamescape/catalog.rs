@@ -132,6 +132,14 @@ pub(crate) fn exists(app: &tauri::AppHandle) -> Result<bool, String> {
     database_path(app)?.try_exists().map_err(|e| e.to_string())
 }
 
+/// Whether a full copy has been saved, so that it can answer.
+pub(crate) fn is_available(app: &tauri::AppHandle) -> Result<bool, String> {
+    match open_existing(app)? {
+        Some(connection) => is_complete(&connection),
+        None => Ok(false),
+    }
+}
+
 /// Opens the copy, or `None` when there is none yet.
 fn open_existing(app: &tauri::AppHandle) -> Result<Option<Connection>, String> {
     if !exists(app)? {

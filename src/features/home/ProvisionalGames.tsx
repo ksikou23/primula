@@ -17,7 +17,7 @@ type ProvisionalGame = {
   title: string;
   executablePath: string;
   engine: string | null;
-  /** Where the title that is in ErogameScape's game list was found. */
+  /** Where the title that is in the game list searched was found. */
   titleMatch: "window" | "installation" | null;
   totalSeconds: number;
 };

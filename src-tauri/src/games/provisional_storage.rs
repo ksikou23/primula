@@ -40,7 +40,7 @@ CREATE TABLE detection_exclusions (
     excluded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );";
 
-/// What named the game as one in ErogameScape's list.
+/// What named the game as one in the game list searched.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum TitleMatch {
     Window,

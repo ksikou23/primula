@@ -17,11 +17,11 @@ use tauri::Manager;
 
 use super::{API_URL, FIELDS, REQUEST_INTERVAL, SearchResult, Vn, VndbState};
 use crate::erogamescape::catalog::{
-    KeyedGame, SearchHints, rank_games, search_key, without_subtitle,
+    KeyedGame, SearchHints, is_single_word, rank_games, search_key, without_subtitle,
 };
 
 const DATABASE_NAME: &str = "vndb-catalog.sqlite3";
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const PAGE_SIZE: usize = 100;
 const FULL_REFRESH_DAYS: i64 = 30;
 const NEW_GAMES_CHECK_HOURS: i64 = 24;
@@ -42,9 +42,11 @@ CREATE TABLE catalog_names (
     id INTEGER NOT NULL,
     name_key TEXT NOT NULL,
     main_key TEXT NOT NULL,
+    is_title INTEGER NOT NULL CHECK (is_title IN (0, 1)),
     PRIMARY KEY (id, name_key),
     FOREIGN KEY (id) REFERENCES catalog_games(id) ON DELETE CASCADE
 ) WITHOUT ROWID;
+CREATE INDEX catalog_titles ON catalog_names (name_key) WHERE is_title = 1;
 CREATE TABLE catalog_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     refresh INTEGER NOT NULL,
@@ -113,6 +115,20 @@ pub(crate) fn search(
         return Ok(None);
     }
     search_in(&open(app)?, query, hints)
+}
+
+/// The position of the first title that is exactly a game's title, besides spaces, symbols and
+/// widths. Other names, such as abbreviations, are too often those of other programs, and so are
+/// single English words, which only count with `single_words`. `None` when the copy cannot tell.
+pub(crate) fn exact_title(
+    app: &tauri::AppHandle,
+    titles: &[String],
+    single_words: bool,
+) -> Result<Option<usize>, String> {
+    if !exists(app)? {
+        return Ok(None);
+    }
+    exact_title_in(&open(app)?, titles, single_words)
 }
 
 fn database_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
@@ -345,22 +361,37 @@ fn save_game(
             result.release_date,
             refresh,
         ])?;
-    let names = std::iter::once(&game.title)
-        .chain(&game.alttitle)
-        .chain(
-            game.titles
-                .iter()
-                .flat_map(|title| std::iter::once(&title.title).chain(&title.latin)),
-        )
-        .chain(&game.aliases);
+    // A name listed twice is kept as a title, as those come first.
+    let titles = [
+        Some(result.title.as_str()),
+        result.original_title.as_deref(),
+        result.english_title.as_deref(),
+    ];
+    let others = game
+        .titles
+        .iter()
+        .flat_map(|title| std::iter::once(&title.title).chain(&title.latin))
+        .chain(&game.aliases)
+        .map(String::as_str);
+    let names = titles
+        .into_iter()
+        .flatten()
+        .map(|name| (name, true))
+        .chain(others.map(|name| (name, false)));
     let mut statement = transaction.prepare_cached(
-        "INSERT OR IGNORE INTO catalog_names (id, name_key, main_key) VALUES (?1, ?2, ?3)",
+        "INSERT OR IGNORE INTO catalog_names (id, name_key, main_key, is_title)
+             VALUES (?1, ?2, ?3, ?4)",
     )?;
-    for name in names {
+    for (name, is_title) in names {
         let key = search_key(name);
         // A single character names too many things.
         if key.chars().count() > 1 {
-            statement.execute(params![id, key, search_key(without_subtitle(name))])?;
+            statement.execute(params![
+                id,
+                key,
+                search_key(without_subtitle(name)),
+                is_title
+            ])?;
         }
     }
     Ok(())
@@ -417,6 +448,31 @@ fn search_in(
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
         .map_err(|e| e.to_string())
+}
+
+fn exact_title_in(
+    connection: &Connection,
+    titles: &[String],
+    single_words: bool,
+) -> Result<Option<usize>, String> {
+    if !is_complete(connection)? {
+        return Ok(None);
+    }
+    let mut statement = connection
+        .prepare("SELECT EXISTS(SELECT 1 FROM catalog_names WHERE name_key = ?1 AND is_title = 1)")
+        .map_err(|e| e.to_string())?;
+    for (index, title) in titles.iter().enumerate() {
+        if !single_words && is_single_word(title) {
+            continue;
+        }
+        let found: bool = statement
+            .query_row([search_key(title)], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        if found {
+            return Ok(Some(index));
+        }
+    }
+    Ok(None)
 }
 
 fn load_names(connection: &Connection) -> rusqlite::Result<Vec<KeyedGame>> {
@@ -540,6 +596,38 @@ mod tests {
                 release_date: Some("2025-10".into()),
             }]
         );
+    }
+
+    #[test]
+    fn exact_titles_leave_out_other_names_and_single_words() {
+        let mut db = database();
+        let exact = |db: &Connection, title: &str, single_words| {
+            exact_title_in(db, &["Unknown".into(), title.into()], single_words).unwrap()
+        };
+        assert_eq!(exact(&db, "Kaze no Toudai", false), None);
+        sync(
+            &mut db,
+            || day(100),
+            |_| {
+                let mut first = game(1, "Kaze no Toudai");
+                first.alttitle = Some("風の灯台".into());
+                first.titles = vec![VnTitle {
+                    lang: "en".into(),
+                    title: "Lighthouse of the Wind".into(),
+                    latin: None,
+                }];
+                first.aliases = vec!["Kaze Tou".into(), "風の灯台".into()];
+                Ok((false, vec![first, game(2, "Lantern")]))
+            },
+        )
+        .unwrap();
+        for title in ["KAZE no Toudai", "風の灯台", "Lighthouse of the Wind"] {
+            assert_eq!(exact(&db, title, false), Some(1), "{title}");
+        }
+        assert_eq!(exact(&db, "Kaze Tou", false), None);
+        assert_eq!(exact(&db, "Kaze no", false), None);
+        assert_eq!(exact(&db, "Lantern", false), None);
+        assert_eq!(exact(&db, "Lantern", true), Some(1));
     }
 
     #[test]

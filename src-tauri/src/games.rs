@@ -3957,7 +3957,7 @@ pub(crate) async fn pick_game_file(
 
 /// Reads which executable a chosen or dropped file registers, and the title suggested for it:
 /// the name of the game it was downloaded as from DLsite, or else the first of its candidates
-/// the local copy of ErogameScape's game list finds, so that linking it finds the game.
+/// the local copy of a game list finds, so that linking it finds the game.
 #[tauri::command]
 pub(crate) async fn inspect_game_file(
     app: tauri::AppHandle,
@@ -3967,7 +3967,7 @@ pub(crate) async fn inspect_game_file(
     {
         let file = tauri::async_runtime::spawn_blocking(move || {
             let mut file = game_file::resolve(&path)?;
-            match crate::erogamescape::catalog::suggested_title(
+            match crate::game_catalogs::suggested_title(
                 &app,
                 &file.title_candidates,
                 &file.dlsite_ids,
