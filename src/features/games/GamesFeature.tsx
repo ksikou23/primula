@@ -226,9 +226,11 @@ export function GamesFeature({
         <>
           <div className="flex flex-wrap items-center gap-3 text-sm">
             <label htmlFor="games-sort">{t("games.sortBy")}</label>
-            <span id={furiganaDescriptionId} className="sr-only">
-              {t("games.sort.furiganaDescription")}
-            </span>
+            {!showsRomanized(language) && (
+              <span id={furiganaDescriptionId} className="sr-only">
+                {t("games.sort.furiganaDescription")}
+              </span>
+            )}
             <Select.Root
               value={shownSort}
               disabled={sortSaving}
