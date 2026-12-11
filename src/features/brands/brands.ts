@@ -1,15 +1,24 @@
-export type BrandSelection = { kind: "auto" } | { kind: "local" | "erogamescape"; id: string };
+/** A VNDB brand is only ever the automatic brand of a game, never chosen by hand. */
+export type BrandSelection = { kind: "auto" } | { kind: "local" | "erogamescape" | "vndb"; id: string };
 
 export type Brand = {
-  kind: "local" | "erogamescape";
+  kind: "local" | "erogamescape" | "vndb";
   id: string;
   name: string | null;
+  /** The name for people who may not read Japanese, when it differs from the name. */
+  romanizedName?: string | null;
   furigana: string | null;
 };
 
 export type BrandSnapshot = {
   brands: Brand[];
-  games: { gameId: string; selection: BrandSelection; effective: BrandSelection | null }[];
+  games: {
+    gameId: string;
+    selection: BrandSelection;
+    effective: BrandSelection | null;
+    /** The brand for people who may not read Japanese, when it differs from the effective one. */
+    romanizedEffective?: BrandSelection | null;
+  }[];
 };
 
 export type InitialGameBrand =

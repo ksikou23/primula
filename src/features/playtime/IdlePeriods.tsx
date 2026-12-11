@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { watchBackendChanges } from "@/lib/backendChanges";
 import { useSettingsSnapshot } from "@/settings";
+import { useGameTitle } from "../games/useGameTitle";
 import {
   formatClock,
   formatPlaytime,
@@ -58,9 +59,10 @@ function formatDuration(seconds: number, settings: PlaytimeSettings | undefined,
 function usePeriodText(period: IdlePeriod) {
   const { t, i18n } = useTranslation();
   const settings = usePlaytimeSettings();
+  const gameTitle = useGameTitle();
   const locale = i18n.resolvedLanguage ?? i18n.language;
   return {
-    title: period.title ?? t("games.unknownTitle"),
+    title: gameTitle(period.gameId, period.title) ?? t("games.unknownTitle"),
     lastInput: formatClock(period.lastInputAt, locale),
     start: formatClock(period.startedAt, locale),
     end: formatClock(period.endedAt, locale),

@@ -16,6 +16,9 @@ use crate::settings::{SettingsState, ThumbnailSource};
 
 const CACHE_SECONDS: u64 = 180 * 24 * 60 * 60;
 const RETRY_SECONDS: u64 = 10 * 60;
+/// How long to wait before trying a source that failed again, when another one had an image. Some
+/// sources cannot be reached from some countries at all.
+const RETRY_WITH_IMAGE_SECONDS: u64 = 24 * 60 * 60;
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PAGE_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -72,6 +75,7 @@ struct ImageInfo {
     booth_id: Option<String>,
     dlsite_id: Option<String>,
     steam_id: Option<String>,
+    vndb_cover_url: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -192,6 +196,7 @@ fn source_url(info: &ImageInfo, source: ThumbnailSource) -> Result<Option<String
                 "https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_600x900.jpg"
             )))
         }
+        ThumbnailSource::Vndb => Ok(info.vndb_cover_url.clone()),
         ThumbnailSource::Exe => Err("Executable icon is not a remote source".into()),
     }
 }
@@ -430,6 +435,7 @@ where
                     | "pics.dmm.co.jp"
                     | "img.dlsite.jp"
                     | "cdn.cloudflare.steamstatic.com"
+                    | "t.vndb.org"
             )
             || url.port_or_known_default() != Some(443)
             || !url.username().is_empty()
@@ -587,10 +593,11 @@ fn query_image_info(
 ) -> Result<GameImageInfo, String> {
     connection
         .query_row(
-            "SELECT g.executable_path, e.erogamescape_game_id, e.fanza_genre, e.fanza_subgenre, e.fanza_id, e.booth_id, e.dlsite_id, e.steam_id
+            "SELECT g.executable_path, e.erogamescape_game_id, e.fanza_genre, e.fanza_subgenre, e.fanza_id, e.booth_id, e.dlsite_id, e.steam_id, v.cover_url
              FROM games g
              LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
              LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
+             LEFT JOIN vndb_vn v ON v.id = e.vndb_id
              WHERE g.game_id = ?1",
             [game_id],
             |row| Ok(GameImageInfo {
@@ -604,6 +611,7 @@ fn query_image_info(
                         booth_id: row.get(5)?,
                         dlsite_id: row.get(6)?,
                         steam_id: row.get(7)?,
+                        vndb_cover_url: row.get(8)?,
                     }),
                     None => None,
                 },
@@ -686,6 +694,11 @@ fn cache_selection(
     now: u64,
 ) -> Cache {
     let refreshed = image.is_some() || !failed;
+    let lifetime = match &image {
+        _ if !failed => CACHE_SECONDS,
+        Some((_, source)) if *source != ThumbnailSource::Exe => RETRY_WITH_IMAGE_SECONDS,
+        _ => RETRY_SECONDS,
+    };
     let (image, source) = if let Some((image, source)) = image {
         (Some(image), Some(source))
     } else if failed {
@@ -695,7 +708,7 @@ fn cache_selection(
         (None, None)
     };
     Cache {
-        expires_at: now + if failed { RETRY_SECONDS } else { CACHE_SECONDS },
+        expires_at: now + lifetime,
         image,
         source,
         failed,
@@ -1301,6 +1314,7 @@ mod tests {
             booth_id: Some("1234567".into()),
             dlsite_id: Some("RJ01234567".into()),
             steam_id: Some("1234560".into()),
+            vndb_cover_url: Some("https://t.vndb.org/cv/01/1.jpg".into()),
         }
     }
 
@@ -1311,6 +1325,7 @@ mod tests {
             booth_id: Some("6335131".into()),
             dlsite_id: Some("RJ01318457".into()),
             steam_id: Some("3101040".into()),
+            vndb_cover_url: None,
             ..info()
         }
     }
@@ -1338,6 +1353,10 @@ mod tests {
             source_url(&game, ThumbnailSource::Dlsite).unwrap().unwrap(),
             "https://img.dlsite.jp/modpub/images2/work/professional/VJ012000/VJ012000_img_main.jpg"
         );
+        assert_eq!(
+            source_url(&game, ThumbnailSource::Vndb).unwrap().unwrap(),
+            "https://t.vndb.org/cv/01/1.jpg"
+        );
         game.fanza_id = Some("../unexpected".into());
         assert!(source_url(&game, ThumbnailSource::Fanza).is_err());
     }
@@ -1356,7 +1375,9 @@ mod tests {
                 ThumbnailSource::Fanza => Ok(None),
                 ThumbnailSource::Booth => Err("offline".into()),
                 ThumbnailSource::Steam => Ok(Some("steam image".into())),
-                ThumbnailSource::Dlsite | ThumbnailSource::Exe => unreachable!(),
+                ThumbnailSource::Dlsite | ThumbnailSource::Vndb | ThumbnailSource::Exe => {
+                    unreachable!()
+                }
             })
         })
         .await
@@ -1445,10 +1466,12 @@ mod tests {
             "CREATE TABLE games (game_id TEXT, executable_path TEXT);
              CREATE TABLE game_erogamescape_links (game_id TEXT, erogamescape_game_id INTEGER);
              CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, fanza_genre TEXT,
-                 fanza_subgenre TEXT, fanza_id TEXT, booth_id TEXT, dlsite_id TEXT, steam_id TEXT);
+                 fanza_subgenre TEXT, fanza_id TEXT, booth_id TEXT, dlsite_id TEXT, steam_id TEXT, vndb_id TEXT);
+             CREATE TABLE vndb_vn (id TEXT, cover_url TEXT);
              INSERT INTO games VALUES ('unlinked', 'C:\\unlinked.exe'),
                  ('first', 'C:\\first.exe'), ('second', 'C:\\second.exe');
-             INSERT INTO erogamescape_games (erogamescape_game_id) VALUES (10);
+             INSERT INTO erogamescape_games (erogamescape_game_id, vndb_id) VALUES (10, 'v1');
+             INSERT INTO vndb_vn VALUES ('v1', 'https://t.vndb.org/cv/01/1.jpg');
              INSERT INTO game_erogamescape_links VALUES ('first', 10), ('second', 10);",
         )
         .unwrap();
@@ -1457,7 +1480,12 @@ mod tests {
         assert!(unlinked.remote.is_none());
         let first = query_image_info(&db, "first").unwrap();
         let second = query_image_info(&db, "second").unwrap();
-        assert_eq!(first.remote.unwrap().id, second.remote.unwrap().id);
+        let first_remote = first.remote.unwrap();
+        assert_eq!(
+            first_remote.vndb_cover_url.as_deref(),
+            Some("https://t.vndb.org/cv/01/1.jpg")
+        );
+        assert_eq!(first_remote.id, second.remote.unwrap().id);
         assert_ne!(first.executable_path, second.executable_path);
         assert!(query_image_info(&db, "missing").is_err());
     }
@@ -1788,6 +1816,10 @@ mod tests {
         );
         assert!(fallback.failed);
         assert!(fallback.refreshed);
+        assert!(fallback.is_current(400 + RETRY_WITH_IMAGE_SECONDS - 1));
+        assert!(!fallback.is_current(400 + RETRY_WITH_IMAGE_SECONDS));
+        let icon = cache_selection(None, Some(("icon".into(), ThumbnailSource::Exe)), true, 500);
+        assert!(!icon.is_current(500 + RETRY_SECONDS));
     }
 
     #[test]

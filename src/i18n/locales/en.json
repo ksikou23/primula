@@ -594,7 +594,7 @@
     "changeBrand": "Change brand",
     "selectTitle": "Set brand",
     "selectDescription": "Choose automatic or select a brand.",
-    "automaticOption": "Automatic (from ErogameScape game)",
+    "automaticOption": "Automatic (from the linked game)",
     "selected": "Selected"
   },
   "erogamescape": {
@@ -1050,7 +1050,9 @@
         "sourceCode": "Source code",
         "loading": "Loading…",
         "loadError": "Could not load the license information.",
-        "openSourceError": "Could not open the source code page."
+        "vndbNotice": "Some game information comes from VNDB, which is made available under the Open Database License (ODbL).",
+        "databaseLicense": "ODbL",
+        "openPageError": "Could not open the page."
       },
       "detection": {
         "title": "Game detection",

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { watchBackendChanges } from "@/lib/backendChanges";
 import { refreshSandboxieSettings, useSettingsSnapshot } from "@/settings";
+import { useGameTitle } from "./useGameTitle";
 
 type Notice = {
   key: string;
@@ -17,6 +18,7 @@ type Notice = {
 
 export function SandboxieNotifications() {
   const { t } = useTranslation();
+  const gameTitle = useGameTitle();
   const { sandboxie } = useSettingsSnapshot();
   const [notices, setNotices] = useState<Notice[]>([]);
   const [failed, setFailed] = useState(false);
@@ -118,7 +120,7 @@ export function SandboxieNotifications() {
             >
               <span>
                 {t(notice.kind === "switch" ? "sandboxieNotices.switchDescription" : "sandboxieNotices.multipleBoxes", {
-                  title: notice.title,
+                  title: gameTitle(notice.gameId, notice.title),
                   boxes: notice.boxes.join(", "),
                 })}
               </span>
@@ -155,7 +157,10 @@ export function SandboxieNotifications() {
               {t("sandboxieNotices.confirmTitle")}
             </AlertDialog.Title>
             <AlertDialog.Description className="text-sm text-muted-foreground">
-              {t("sandboxieNotices.confirmDescription", { title: selected?.title, boxes: selected?.boxes.join(", ") })}
+              {t("sandboxieNotices.confirmDescription", {
+                title: selected && gameTitle(selected.gameId, selected.title),
+                boxes: selected?.boxes.join(", "),
+              })}
             </AlertDialog.Description>
             {actionError && (
               <p role="alert" className="text-sm text-destructive">

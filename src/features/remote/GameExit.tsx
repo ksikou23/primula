@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { remoteTitle } from "./sessionApi";
 import { useModalDialog } from "./useModalDialog";
 
 export type GameExitTarget = { targetId: string; title: string | null };
@@ -64,7 +65,7 @@ export function useGameExit({
       ) {
         throw new Error("Invalid game exit target");
       }
-      setTarget({ targetId: value.targetId, title: value.title });
+      setTarget({ targetId: value.targetId, title: remoteTitle({ ...value, title: value.title }) });
     } catch (reason) {
       if (current === generation.current) reportError(reason);
     } finally {

@@ -2,11 +2,12 @@ import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState,
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, Play, Power, RefreshCw, Search, X } from "lucide-react";
 import type { GameSort, ThumbnailSource } from "../../settings";
+import { showsRomanized, sortForLanguage } from "../games/gameLanguage";
 import { prioritizeRunningGames, sortGames } from "../games/gameSorting";
 import { thumbnailDisplay } from "../games/thumbnailDisplay";
 import { normalizeSearchText, searchIndex, type SearchTerm } from "../search/searchIndex";
 import type { StreamQuality } from "./deviceSettings";
-import { post } from "./sessionApi";
+import { post, remoteTitle } from "./sessionApi";
 import { useModalDialog } from "./useModalDialog";
 
 type Game = {
@@ -149,6 +150,7 @@ function isThumbnail(value: unknown): value is Thumbnail {
     value.source === "booth" ||
     value.source === "dlsite" ||
     value.source === "steam" ||
+    value.source === "vndb" ||
     value.source === "exe"
   );
 }
@@ -254,7 +256,7 @@ function gamePage(value: unknown): GamePage {
     }
     return {
       gameId: game.gameId,
-      title: game.title,
+      title: remoteTitle({ ...game, title: game.title }),
       running: game.running,
       furigana: furigana ?? null,
       releaseDate: releaseDate ?? null,
@@ -635,7 +637,13 @@ export function RemoteGames({
   const locale = document.documentElement.lang || navigator.language;
   const displayedGames = useMemo(() => {
     if (!games) return null;
-    const sorted = sortGames(games, preferences.sort, locale, preferences.reversed, t("games.unknownTitle"));
+    const sorted = sortGames(
+      games,
+      sortForLanguage(preferences.sort, locale),
+      locale,
+      preferences.reversed,
+      t("games.unknownTitle"),
+    );
     // Like the desktop list, keep a previously running game prioritized while its state is uncertain.
     const previous = retainedRunning.current;
     const running = new Set(
@@ -991,13 +999,13 @@ export function RemoteGames({
               <label className="remote-sort">
                 <span>{t("games.sortBy")}</span>
                 <select
-                  value={preferences.sort}
+                  value={sortForLanguage(preferences.sort, locale)}
                   onChange={(event) => {
                     if (isGameSort(event.target.value))
                       updatePreferences({ ...preferences, sort: event.target.value, reversed: false });
                   }}
                 >
-                  {SORTS.map((sort) => (
+                  {SORTS.filter((sort) => sort !== "furigana" || !showsRomanized(locale)).map((sort) => (
                     <option key={sort} value={sort}>
                       {t(SORT_LABELS[sort])}
                     </option>

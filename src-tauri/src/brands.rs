@@ -4,8 +4,16 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum BrandSelection {
     Auto,
-    Local { id: String },
-    Erogamescape { id: String },
+    Local {
+        id: String,
+    },
+    Erogamescape {
+        id: String,
+    },
+    /// Only ever the automatic brand of a game, never chosen by hand.
+    Vndb {
+        id: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -14,6 +22,8 @@ pub(crate) struct Brand {
     kind: &'static str,
     id: String,
     name: Option<String>,
+    /// The name for people who do not read Japanese, when it differs from `name`.
+    romanized_name: Option<String>,
     furigana: Option<String>,
 }
 
@@ -23,6 +33,8 @@ pub(crate) struct GameBrand {
     game_id: String,
     selection: BrandSelection,
     effective: Option<BrandSelection>,
+    /// The brand for people who do not read Japanese, when it differs from `effective`.
+    romanized_effective: Option<BrandSelection>,
 }
 
 #[derive(Serialize)]
@@ -72,6 +84,7 @@ pub(crate) mod storage {
                     kind: "local",
                     id: row.get(0)?,
                     name: row.get(1)?,
+                    romanized_name: None,
                     furigana: row.get(2)?,
                 })
             })
@@ -88,6 +101,7 @@ pub(crate) mod storage {
                     kind: "erogamescape",
                     id: row.get::<_, i64>(0)?.to_string(),
                     name: row.get(1)?,
+                    romanized_name: None,
                     furigana: row.get(2)?,
                 })
             })
@@ -95,18 +109,46 @@ pub(crate) mod storage {
         {
             brands.push(row.map_err(error)?);
         }
+        let mut vndb = connection
+            .prepare("SELECT id, name, original FROM vndb_producers")
+            .map_err(error)?;
+        for row in vndb
+            .query_map([], |row| {
+                let name: String = row.get(1)?;
+                let original: Option<String> = row.get(2)?;
+                let (name, romanized_name) = match original {
+                    Some(original) if original != name => (original, Some(name)),
+                    _ => (name, None),
+                };
+                Ok(Brand {
+                    kind: "vndb",
+                    id: row.get(0)?,
+                    name: Some(name),
+                    romanized_name,
+                    furigana: None,
+                })
+            })
+            .map_err(error)?
+        {
+            brands.push(row.map_err(error)?);
+        }
         let mut statement = connection.prepare(
-            "SELECT g.game_id, o.local_brand_id, o.erogamescape_brand_id, e.erogamescape_brand_id
+            "SELECT g.game_id, o.local_brand_id, o.erogamescape_brand_id, e.erogamescape_brand_id,
+                    v.developer_id
              FROM games g
              LEFT JOIN game_brand_overrides o ON o.game_id = g.game_id
              LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
-             LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id"
+             LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
+             LEFT JOIN vndb_vn v ON v.id = e.vndb_id"
         ).map_err(error)?;
         let games = statement
             .query_map([], |row| {
                 let local: Option<String> = row.get(1)?;
                 let manual: Option<i64> = row.get(2)?;
                 let automatic: Option<i64> = row.get(3)?;
+                let developer = row
+                    .get::<_, Option<String>>(4)?
+                    .map(|id| BrandSelection::Vndb { id });
                 let selection = if let Some(id) = local {
                     BrandSelection::Local { id }
                 } else if let Some(id) = manual {
@@ -114,15 +156,20 @@ pub(crate) mod storage {
                 } else {
                     BrandSelection::Auto
                 };
-                let effective = match &selection {
-                    BrandSelection::Auto => {
-                        automatic.map(|id| BrandSelection::Erogamescape { id: id.to_string() })
-                    }
-                    other => Some(other.clone()),
+                let (effective, romanized_effective) = match &selection {
+                    BrandSelection::Auto => (
+                        automatic
+                            .map(|id| BrandSelection::Erogamescape { id: id.to_string() })
+                            .or_else(|| developer.clone()),
+                        developer,
+                    ),
+                    other => (Some(other.clone()), None),
                 };
                 Ok(GameBrand {
                     game_id: row.get(0)?,
                     selection,
+                    romanized_effective: romanized_effective
+                        .filter(|brand| effective.as_ref() != Some(brand)),
                     effective,
                 })
             })
@@ -215,6 +262,7 @@ pub(crate) mod storage {
             return Err("not_found".to_owned());
         }
         match selection {
+            BrandSelection::Vndb { .. } => return Err("invalid_brand".to_owned()),
             BrandSelection::Auto => {
                 transaction
                     .execute(
@@ -266,7 +314,9 @@ pub(crate) mod storage {
                 "PRAGMA foreign_keys = ON;
                  CREATE TABLE games (game_id TEXT PRIMARY KEY);
                  CREATE TABLE erogamescape_brands (erogamescape_brand_id INTEGER PRIMARY KEY, brand_name TEXT, furigana TEXT);
-                 CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER PRIMARY KEY, erogamescape_brand_id INTEGER);
+                 CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER PRIMARY KEY, erogamescape_brand_id INTEGER, vndb_id TEXT);
+                 CREATE TABLE vndb_vn (id TEXT PRIMARY KEY, developer_id TEXT);
+                 CREATE TABLE vndb_producers (id TEXT PRIMARY KEY, name TEXT NOT NULL, original TEXT);
                  CREATE TABLE game_erogamescape_links (game_id TEXT PRIMARY KEY, erogamescape_game_id INTEGER);
                  CREATE TABLE local_brands (brand_id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE, furigana TEXT);
                  CREATE TABLE game_brand_overrides (
@@ -277,7 +327,7 @@ pub(crate) mod storage {
                    FOREIGN KEY (erogamescape_brand_id) REFERENCES erogamescape_brands(erogamescape_brand_id) ON DELETE RESTRICT);
                  INSERT INTO games VALUES ('linked'), ('unlinked');
                  INSERT INTO erogamescape_brands VALUES (1, 'External', NULL), (2, 'Other', NULL);
-                 INSERT INTO erogamescape_games VALUES (10, 1);
+                 INSERT INTO erogamescape_games VALUES (10, 1, NULL);
                  INSERT INTO game_erogamescape_links VALUES ('linked', 10);"
             ).unwrap();
             db
@@ -392,6 +442,54 @@ pub(crate) mod storage {
                     .effective,
                 Some(BrandSelection::Erogamescape { id: "2".into() })
             );
+        }
+
+        #[test]
+        fn vndb_developers_stand_in_for_missing_brands_and_name_them_in_latin_script() {
+            let mut db = database();
+            db.execute_batch(
+                "INSERT INTO vndb_producers VALUES ('p1', 'Brand', 'ブランド');
+                 INSERT INTO vndb_vn VALUES ('v1', 'p1');
+                 UPDATE erogamescape_games SET vndb_id = 'v1';",
+            )
+            .unwrap();
+            let vndb = Some(BrandSelection::Vndb { id: "p1".into() });
+            let linked = |db: &mut Connection| {
+                snapshot(db)
+                    .unwrap()
+                    .games
+                    .into_iter()
+                    .find(|game| game.game_id == "linked")
+                    .unwrap()
+            };
+            let game = linked(&mut db);
+            assert_eq!(
+                game.effective,
+                Some(BrandSelection::Erogamescape { id: "1".into() })
+            );
+            assert_eq!(game.romanized_effective, vndb);
+            let brands = snapshot(&mut db).unwrap().brands;
+            let brand = brands.iter().find(|brand| brand.kind == "vndb").unwrap();
+            assert_eq!(brand.name.as_deref(), Some("ブランド"));
+            assert_eq!(brand.romanized_name.as_deref(), Some("Brand"));
+
+            db.execute(
+                "UPDATE erogamescape_games SET erogamescape_brand_id = NULL",
+                [],
+            )
+            .unwrap();
+            let game = linked(&mut db);
+            assert_eq!(game.effective, vndb);
+            assert_eq!(game.romanized_effective, None);
+
+            assign(
+                &mut db,
+                "linked",
+                BrandSelection::Erogamescape { id: "2".into() },
+            )
+            .unwrap();
+            assert_eq!(linked(&mut db).romanized_effective, None);
+            assert!(assign(&mut db, "linked", BrandSelection::Vndb { id: "p1".into() }).is_err());
         }
 
         #[test]

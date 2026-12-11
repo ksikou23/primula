@@ -121,6 +121,7 @@ it("shows brand, executable path, and game and brand links in order", async () =
 
     brands.games[0].selection = { kind: "local", id: "local-1" };
     brands.games[0].effective = { kind: "local", id: "local-1" };
+    await act(async () => refreshGameData());
     await act(async () => render("local"));
     expect(container.textContent).toContain("Local Brand");
     const localButton = Array.from(container.querySelectorAll("button")).find((button) =>
@@ -136,11 +137,13 @@ it("shows brand, executable path, and game and brand links in order", async () =
 
     brands.games[0].selection = { kind: "auto" };
     brands.games[0].effective = null;
+    await act(async () => refreshGameData());
     await act(async () => render("unassigned"));
     const unassignedRow = container.querySelector("h1")!.nextElementSibling!;
     expect(unassignedRow.textContent).toContain("brands.unassigned");
     expect(unassignedRow.querySelector("button")).toBeNull();
-    expect(mocks.invoke.mock.calls.filter(([command]) => command === "get_game_data_snapshot")).toHaveLength(1);
+    // The first load and the two refreshes above: showing a game loads nothing by itself.
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "get_game_data_snapshot")).toHaveLength(3);
     expect(
       mocks.invoke.mock.calls.some(([command]) =>
         ["get_game", "get_brands", "get_erogamescape_link", "get_game_total_playtime"].includes(command),

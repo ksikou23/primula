@@ -1,7 +1,9 @@
+import i18n from "i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import type { BrandSnapshot } from "./features/brands/brands";
+import { localizeGameData } from "./features/games/gameLanguage";
 import type { DailyActivity, History } from "./features/playtime/PlaytimeHistory";
 import { localToday } from "./features/playtime/activity";
 import {
@@ -16,6 +18,8 @@ export type Game = {
   title: string | null;
   executablePath: string;
   linkedId: number | null;
+  /** The title for people who may not read Japanese, when it differs from the title. */
+  romanizedTitle?: string | null;
   furigana: string | null;
   vndbAliases: string[];
   releaseDate: string | null;
@@ -53,6 +57,8 @@ let changeVersion = 0;
 let session = 0;
 // The last snapshot as received, so an unchanged reload does not make every screen that shows the games render again.
 let loadedJson: string | undefined;
+// The last snapshot before its titles were chosen for the language.
+let loadedData: GameData | undefined;
 
 function notify() {
   for (const listener of listeners) listener();
@@ -82,6 +88,30 @@ function keepUnchangedGames(games: Game[], previous: ReadonlyMap<string, Game> |
   });
 }
 
+/** Shows the received data in the current language. */
+function localizedSnapshot(received: GameData): GameDataSnapshot {
+  const data = localizeGameData(received, i18n.resolvedLanguage ?? i18n.language ?? "ja");
+  const games = keepUnchangedGames(data.games, state.data?.gamesById);
+  return {
+    ...data,
+    games,
+    gamesById: new Map(games.map((game) => [game.gameId, game])),
+    historyById: new Map(data.latestHistory.map((item) => [item.gameId, item.record])),
+    playtimeRevision: getPlaytimeSaved().revision,
+  };
+}
+
+function onLanguageChanged() {
+  if (!loadedData || !state.data) return;
+  const { playtimeRevision } = state.data;
+  state = {
+    ...state,
+    revision: state.revision + 1,
+    data: { ...localizedSnapshot(loadedData), playtimeRevision },
+  };
+  notify();
+}
+
 export function refreshGameData(): Promise<void> {
   changeVersion++;
   if (request) return request;
@@ -96,18 +126,12 @@ export function refreshGameData(): Promise<void> {
         const json = JSON.stringify(data);
         if (json === loadedJson && state.data && state.error === null) return;
         loadedJson = json;
-        const games = keepUnchangedGames(data.games, state.data?.gamesById);
+        loadedData = data;
         state = {
           ...state,
           error: null,
           revision: state.revision + 1,
-          data: {
-            ...data,
-            games,
-            gamesById: new Map(games.map((game) => [game.gameId, game])),
-            historyById: new Map(data.latestHistory.map((item) => [item.gameId, item.record])),
-            playtimeRevision: getPlaytimeSaved().revision,
-          },
+          data: localizedSnapshot(data),
         };
         notify();
         return;
@@ -132,6 +156,7 @@ export function disposeGameData() {
   dispose = undefined;
   request = undefined;
   loadedJson = undefined;
+  loadedData = undefined;
   resetPlaytimeSaved();
 }
 
@@ -196,9 +221,11 @@ export async function initializeGameData() {
   }
   const timer = window.setInterval(reload, 60_000);
   window.addEventListener("focus", onVisible);
+  i18n.on("languageChanged", onLanguageChanged);
   document.addEventListener("visibilitychange", onVisible);
   dispose = () => {
     window.clearInterval(timer);
+    i18n.off("languageChanged", onLanguageChanged);
     window.removeEventListener("focus", onVisible);
     document.removeEventListener("visibilitychange", onVisible);
     for (const retry of retries) clearTimeout(retry);

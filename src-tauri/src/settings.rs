@@ -39,6 +39,7 @@ pub(crate) enum ThumbnailSource {
     Booth,
     Dlsite,
     Steam,
+    Vndb,
     Exe,
 }
 
@@ -63,13 +64,13 @@ pub(crate) enum StartupBehavior {
 }
 
 fn valid_thumbnail_priority(sources: &[ThumbnailSource]) -> bool {
-    sources.len() == 5
+    sources.len() == 6
         && sources
             .iter()
             .copied()
             .collect::<std::collections::HashSet<_>>()
             .len()
-            == 5
+            == 6
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -111,6 +112,7 @@ impl Default for UiSettings {
                 ThumbnailSource::Booth,
                 ThumbnailSource::Dlsite,
                 ThumbnailSource::Steam,
+                ThumbnailSource::Vndb,
                 ThumbnailSource::Exe,
             ],
             game_sort: GameSort::default(),
@@ -384,10 +386,41 @@ pub(crate) struct SettingsState {
     settings: Mutex<Result<AppSettings, String>>,
 }
 
+#[cfg(target_os = "windows")]
+fn windows_is_japanese() -> bool {
+    const LANG_JAPANESE: u16 = 0x11;
+    let language = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    language & 0x3ff == LANG_JAPANESE
+}
+
+#[cfg(not(target_os = "windows"))]
+fn windows_is_japanese() -> bool {
+    false
+}
+
+/// The settings of a new installation. Outside Japan the Japanese stores may not be reachable, so
+/// the sources that are come first there.
+fn new_settings(japanese: bool) -> AppSettings {
+    let mut settings = AppSettings::default();
+    if !japanese {
+        settings.ui.thumbnail_priority = vec![
+            ThumbnailSource::Vndb,
+            ThumbnailSource::Steam,
+            ThumbnailSource::Booth,
+            ThumbnailSource::Dlsite,
+            ThumbnailSource::Fanza,
+            ThumbnailSource::Exe,
+        ];
+    }
+    settings
+}
+
 fn load_settings(path: &Path) -> io::Result<AppSettings> {
     let mut value: serde_json::Value = match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(AppSettings::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(new_settings(windows_is_japanese()));
+        }
         Err(error) => return Err(error),
     };
     let migrated = if let Some(ui) = value
@@ -408,16 +441,22 @@ fn load_settings(path: &Path) -> io::Result<AppSettings> {
             let previous: Result<Vec<ThumbnailSource>, _> =
                 serde_json::from_value(serde_json::Value::Array(priority.clone()));
             if let Ok(previous) = previous {
-                if previous.len() == 4
-                    && previous
+                let mut sources = previous.clone();
+                if !sources.contains(&ThumbnailSource::Exe) {
+                    sources.push(ThumbnailSource::Exe);
+                }
+                if !sources.contains(&ThumbnailSource::Vndb) {
+                    let exe = sources
                         .iter()
-                        .copied()
-                        .collect::<std::collections::HashSet<_>>()
-                        .len()
-                        == 4
-                    && !previous.contains(&ThumbnailSource::Exe)
-                {
-                    priority.push(serde_json::json!("exe"));
+                        .position(|source| *source == ThumbnailSource::Exe);
+                    sources.insert(exe.unwrap_or(sources.len()), ThumbnailSource::Vndb);
+                }
+                if sources != previous {
+                    *priority = sources
+                        .iter()
+                        .map(serde_json::to_value)
+                        .collect::<Result<_, _>>()
+                        .map_err(io::Error::other)?;
                     true
                 } else {
                     false
@@ -857,6 +896,17 @@ mod tests {
     }
 
     #[test]
+    fn new_settings_outside_japan_start_with_the_sources_reachable_there() {
+        let overseas = new_settings(false).ui.thumbnail_priority;
+        assert!(valid_thumbnail_priority(&overseas));
+        assert_eq!(overseas[0], ThumbnailSource::Vndb);
+        assert_eq!(
+            new_settings(true).ui.thumbnail_priority,
+            UiSettings::default().thumbnail_priority
+        );
+    }
+
+    #[test]
     fn missing_thumbnail_priority_is_migrated_without_losing_other_settings() {
         let path =
             std::env::temp_dir().join(format!("primula-settings-{}.json", uuid::Uuid::new_v4()));
@@ -893,7 +943,7 @@ mod tests {
         assert_eq!(saved["ui"]["futureValue"], "preserved");
         assert_eq!(
             saved["ui"]["thumbnailPriority"],
-            serde_json::json!(["fanza", "booth", "dlsite", "steam", "exe"])
+            serde_json::json!(["fanza", "booth", "dlsite", "steam", "vndb", "exe"])
         );
         assert!(!load_settings(&path).unwrap().tray_enabled);
         std::fs::remove_file(path).unwrap();
@@ -935,7 +985,7 @@ mod tests {
     }
 
     #[test]
-    fn existing_thumbnail_priority_is_preserved_when_executable_icon_is_added() {
+    fn existing_thumbnail_priority_is_preserved_when_sources_are_added() {
         let path =
             std::env::temp_dir().join(format!("primula-settings-{}.json", uuid::Uuid::new_v4()));
         let mut old = serde_json::to_value(AppSettings::default()).unwrap();
@@ -949,6 +999,7 @@ mod tests {
                 ThumbnailSource::Dlsite,
                 ThumbnailSource::Fanza,
                 ThumbnailSource::Booth,
+                ThumbnailSource::Vndb,
                 ThumbnailSource::Exe,
             ]
         );
@@ -956,7 +1007,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             saved["ui"]["thumbnailPriority"],
-            serde_json::json!(["steam", "dlsite", "fanza", "booth", "exe"])
+            serde_json::json!(["steam", "dlsite", "fanza", "booth", "vndb", "exe"])
         );
         std::fs::remove_file(path).unwrap();
     }

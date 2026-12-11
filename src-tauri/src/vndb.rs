@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +10,8 @@ use serde::Deserialize;
 use tauri::Manager;
 
 const API_URL: &str = "https://api.vndb.org/kana/vn";
+const FIELDS: &str =
+    "title,alttitle,aliases,titles{lang,title},released,image.url,developers{id,name,original}";
 const BATCH_SIZE: usize = 100;
 const MAX_GROUP_REQUESTS: usize = 20;
 const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
@@ -52,6 +54,44 @@ struct Vn {
     title: String,
     alttitle: Option<String>,
     aliases: Vec<String>,
+    titles: Vec<VnTitle>,
+    released: Option<String>,
+    image: Option<VnImage>,
+    developers: Vec<Producer>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VnTitle {
+    lang: String,
+    title: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct VnImage {
+    url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Producer {
+    id: String,
+    name: String,
+    original: Option<String>,
+}
+
+impl Vn {
+    fn english_title(&self) -> Option<&str> {
+        self.titles
+            .iter()
+            .find(|title| title.lang == "en")
+            .map(|title| title.title.as_str())
+    }
+
+    /// The release date, which may be only a year or a month. `None` while it is to be announced.
+    fn release_date(&self) -> Option<&str> {
+        self.released
+            .as_deref()
+            .filter(|date| date.starts_with(|c: char| c.is_ascii_digit()))
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -115,9 +155,18 @@ fn parse_response(body: &[u8], ids: &[String]) -> Result<(bool, Vec<Vn>), String
     let mut games = Vec::with_capacity(results.len());
     for result in results {
         let fields = result.as_object().ok_or("Invalid VNDB result")?;
-        if !["id", "title", "alttitle", "aliases"]
-            .iter()
-            .all(|key| fields.contains_key(*key))
+        if ![
+            "id",
+            "title",
+            "alttitle",
+            "aliases",
+            "titles",
+            "released",
+            "image",
+            "developers",
+        ]
+        .iter()
+        .all(|key| fields.contains_key(*key))
         {
             return Err("Missing VNDB result field".into());
         }
@@ -216,7 +265,7 @@ impl VndbState {
         };
         let body = serde_json::json!({
             "filters": filter,
-            "fields": "title,alttitle,aliases",
+            "fields": FIELDS,
             "results": 100,
             "page": page,
         })
@@ -281,13 +330,35 @@ impl VndbState {
 fn save_games(connection: &mut Connection, games: &[Vn]) -> Result<(), String> {
     let transaction = connection.transaction().map_err(|e| e.to_string())?;
     for game in games {
+        // A game has one brand in this app, so only the first developer is kept.
+        if let Some(developer) = game.developers.first() {
+            transaction
+                .execute(
+                    "INSERT INTO vndb_producers (id, name, original) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, original = excluded.original",
+                    params![developer.id, developer.name, developer.original],
+                )
+                .map_err(|e| e.to_string())?;
+        }
         let aliases = serde_json::to_string(&game.aliases).map_err(|e| e.to_string())?;
         transaction
             .execute(
-                "INSERT INTO vndb_vn (id, title, alttitle, aliases) VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO vndb_vn (id, title, alttitle, aliases, english_title, release_date,
+                 cover_url, developer_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET title = excluded.title,
-             alttitle = excluded.alttitle, aliases = excluded.aliases",
-                params![game.id, game.title, game.alttitle, aliases],
+             alttitle = excluded.alttitle, aliases = excluded.aliases,
+             english_title = excluded.english_title, release_date = excluded.release_date,
+             cover_url = excluded.cover_url, developer_id = excluded.developer_id",
+                params![
+                    game.id,
+                    game.title,
+                    game.alttitle,
+                    aliases,
+                    game.english_title(),
+                    game.release_date(),
+                    game.image.as_ref().map(|image| &image.url),
+                    game.developers.first().map(|developer| &developer.id),
+                ],
             )
             .map_err(|e| e.to_string())?;
     }
@@ -371,12 +442,36 @@ pub(crate) fn update(
     let path = crate::games::storage::database_path(app).map_err(|e| e.to_string())?;
     let (mut connection, _) =
         crate::games::storage::open_existing_database(&path).map_err(|e| e.to_string())?;
-    synchronize(
+    let covers = game_covers(&connection)?;
+    let result = synchronize(
         &mut connection,
         ids,
         |ids| state.fetch(&mut gate, ids),
         progress,
-    )
+    );
+    let changed: Vec<String> = game_covers(&connection)?
+        .into_iter()
+        .filter(|(game_id, cover)| covers.get(game_id) != Some(cover))
+        .map(|(game_id, _)| game_id)
+        .collect();
+    crate::erogamescape::expire_thumbnails(app, changed)?;
+    result
+}
+
+/// The cover on VNDB of each game linked to a game there.
+fn game_covers(connection: &Connection) -> Result<HashMap<String, Option<String>>, String> {
+    connection
+        .prepare(
+            "SELECT l.game_id, v.cover_url FROM game_erogamescape_links l
+             JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
+             LEFT JOIN vndb_vn v ON v.id = e.vndb_id",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+        })
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) fn all_ids(connection: &Connection) -> Result<Vec<String>, String> {
@@ -405,6 +500,9 @@ mod tests {
             .execute_batch(crate::games::storage::VNDB_SCHEMA)
             .unwrap();
         connection
+            .execute_batch(crate::games::storage::VNDB_DETAILS_SCHEMA)
+            .unwrap();
+        connection
             .execute_batch("CREATE TABLE erogamescape_games (vndb_id TEXT);")
             .unwrap();
         connection
@@ -416,6 +514,10 @@ mod tests {
             title: format!("Title {id}"),
             alttitle: None,
             aliases: vec!["Alias".into()],
+            titles: Vec::new(),
+            released: None,
+            image: None,
+            developers: Vec::new(),
         }
     }
 
@@ -496,7 +598,7 @@ mod tests {
 
     #[test]
     fn http_rate_limit_retries_and_sends_requested_fields() {
-        let body = r#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":[]}]}"#;
+        let body = r#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":[],"titles":[],"released":null,"image":null,"developers":[]}]}"#;
         let (url, server) = mock_server(vec![
             http_response("429 Too Many Requests", "Retry-After: 0\r\n", ""),
             http_response("200 OK", "Content-Type: application/json\r\n", body),
@@ -511,7 +613,7 @@ mod tests {
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 2);
         for request in requests {
-            assert!(request.contains("title,alttitle,aliases"));
+            assert!(request.contains(FIELDS));
             assert!(request.contains(r#""page":1"#));
         }
     }
@@ -542,7 +644,7 @@ mod tests {
 
     #[test]
     fn long_rate_limit_cooldown_blocks_a_following_operation() {
-        let body = r#"{"more":false,"results":[{"id":"v2","title":"Title","alttitle":null,"aliases":[]}]}"#;
+        let body = r#"{"more":false,"results":[{"id":"v2","title":"Title","alttitle":null,"aliases":[],"titles":[],"released":null,"image":null,"developers":[]}]}"#;
         let (url, server) = mock_server(vec![
             http_response("429 Too Many Requests", "Retry-After: 120\r\n", ""),
             http_response("200 OK", "Content-Type: application/json\r\n", body),
@@ -644,7 +746,7 @@ mod tests {
     fn union_and_sync_preserve_missing_and_failed_entries() {
         let mut connection = database();
         connection.execute_batch(
-            "INSERT INTO vndb_vn VALUES ('v1', 'old', NULL, '[]'), ('v2', 'keep', 'alt', '[\"old\"]');
+            "INSERT INTO vndb_vn (id, title, alttitle, aliases) VALUES ('v1', 'old', NULL, '[]'), ('v2', 'keep', 'alt', '[\"old\"]');
              INSERT INTO erogamescape_games VALUES ('v1'), ('v3'), ('v3'), ('bad'), (NULL), ('');",
         ).unwrap();
         let ids = all_ids(&connection).unwrap();
@@ -801,7 +903,7 @@ mod tests {
         let mut connection = database();
         connection
             .execute_batch(
-                "INSERT INTO vndb_vn VALUES ('v1', 'old', NULL, '[]');
+                "INSERT INTO vndb_vn (id, title, alttitle, aliases) VALUES ('v1', 'old', NULL, '[]');
              CREATE TRIGGER reject_update BEFORE INSERT ON vndb_vn
              BEGIN SELECT RAISE(FAIL, 'storage failed'); END;",
             )
@@ -834,17 +936,59 @@ mod tests {
     #[test]
     fn response_validation_rejects_missing_fields_unexpected_and_duplicate_ids() {
         let ids = vec!["v1".to_owned(), "v2".to_owned()];
-        let valid = br#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":[]}]}"#;
+        let valid = br#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":[],"titles":[],"released":null,"image":null,"developers":[]}]}"#;
         assert_eq!(parse_response(valid, &ids).unwrap().1.len(), 1);
         for invalid in [
-            r#"{"more":false,"results":[{"id":"v1","title":"Title","aliases":[]}]}"#,
-            r#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":null}]}"#,
-            r#"{"more":false,"results":[{"id":"v3","title":"Title","alttitle":null,"aliases":[]}]}"#,
-            r#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":[]},{"id":"v1","title":"Title","alttitle":null,"aliases":[]}]}"#,
+            r#"{"more":false,"results":[{"id":"v1","title":"Title","aliases":[],"titles":[],"released":null,"image":null,"developers":[]}]}"#,
+            r#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":null,"titles":[],"released":null,"image":null,"developers":[]}]}"#,
+            r#"{"more":false,"results":[{"id":"v3","title":"Title","alttitle":null,"aliases":[],"titles":[],"released":null,"image":null,"developers":[]}]}"#,
+            r#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":[],"titles":[],"released":null,"image":null,"developers":[]},{"id":"v1","title":"Title","alttitle":null,"aliases":[],"titles":[],"released":null,"image":null,"developers":[]}]}"#,
+            r#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":[]}]}"#,
             r#"{"results":[]}"#,
         ] {
             assert!(parse_response(invalid.as_bytes(), &ids).is_err());
         }
+    }
+
+    #[test]
+    fn details_are_saved_and_unannounced_dates_left_out() {
+        let body = r#"{"more":false,"results":[
+            {"id":"v1","title":"Taitoru","alttitle":"タイトル","aliases":[],
+             "titles":[{"lang":"ja","title":"タイトル"},{"lang":"en","title":"The Title"}],
+             "released":"2025-10","image":{"url":"https://t.vndb.org/cv/01/1.jpg"},
+             "developers":[{"id":"p1","name":"Brand","original":"ブランド"},{"id":"p2","name":"Other","original":null}]},
+            {"id":"v2","title":"Title","alttitle":null,"aliases":[],"titles":[],
+             "released":"TBA","image":null,"developers":[]}]}"#;
+        let (_, games) = parse_response(body.as_bytes(), &["v1".into(), "v2".into()]).unwrap();
+        let mut connection = database();
+        save_games(&mut connection, &games).unwrap();
+        let details = |id: &str| -> [Option<String>; 4] {
+            connection
+                .query_row(
+                    "SELECT english_title, release_date, cover_url, developer_id
+                     FROM vndb_vn WHERE id = ?1",
+                    [id],
+                    |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
+                )
+                .unwrap()
+        };
+        assert_eq!(
+            details("v1"),
+            [
+                "The Title",
+                "2025-10",
+                "https://t.vndb.org/cv/01/1.jpg",
+                "p1"
+            ]
+            .map(|value| Some(value.to_owned()))
+        );
+        assert_eq!(details("v2"), [None, None, None, None]);
+        let producers: (String, String) = connection
+            .query_row("SELECT name, original FROM vndb_producers", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(producers, ("Brand".into(), "ブランド".into()));
     }
 
     #[test]

@@ -20,6 +20,7 @@ import {
   visibleAxisRange,
   type ActivityRange,
 } from "./activity";
+import { useGameTitle } from "../games/useGameTitle";
 import { formatPlaytime, type PlaytimeSettings } from "./playtime";
 import type { DailyActivity } from "./PlaytimeHistory";
 
@@ -43,6 +44,7 @@ export function ActivityChart({
   showGameTitles?: boolean;
 }) {
   const { t } = useTranslation();
+  const gameTitle = useGameTitle();
   const [zoom, setZoom] = useState(1);
   const [tooltip, setTooltip] = useState<Tooltip | null>(null);
   const [viewport, setViewport] = useState<{ left: number; width: number; axisWidth: number } | null>(null);
@@ -231,8 +233,11 @@ export function ActivityChart({
                   style={{ maxWidth: viewport ? `${viewport.width}px` : "100%" }}
                 >
                   {showGameTitles && (
-                    <span className="min-w-0 truncate font-medium" title={row.title ?? t("games.unknownTitle")}>
-                      {row.title ?? t("games.unknownTitle")}
+                    <span
+                      className="min-w-0 truncate font-medium"
+                      title={gameTitle(row.gameId, row.title) ?? t("games.unknownTitle")}
+                    >
+                      {gameTitle(row.gameId, row.title) ?? t("games.unknownTitle")}
                     </span>
                   )}
                   <span className="text-muted-foreground">
@@ -246,7 +251,9 @@ export function ActivityChart({
                   viewBox="0 0 1440 28"
                   preserveAspectRatio="none"
                   role="img"
-                  aria-label={t("history.chartFor", { title: row.title ?? t("games.unknownTitle") })}
+                  aria-label={t("history.chartFor", {
+                    title: gameTitle(row.gameId, row.title) ?? t("games.unknownTitle"),
+                  })}
                   onPointerMove={(event) => showTooltip(event, row.ranges)}
                   onPointerLeave={() => setTooltip(null)}
                 >

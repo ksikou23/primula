@@ -9,7 +9,14 @@ export function ThumbnailSettings() {
   const { values, saving } = useSettingsSnapshot();
   const { refreshing, progress, result: refreshResult } = useThumbnailRefreshSnapshot();
   const priority = values.thumbnailPriority;
-  const names = { fanza: "FANZA", booth: "BOOTH", dlsite: "DLsite", steam: "Steam", exe: t("thumbnail.exe") };
+  const names = {
+    fanza: "FANZA",
+    booth: "BOOTH",
+    dlsite: "DLsite",
+    steam: "Steam",
+    vndb: "VNDB",
+    exe: t("thumbnail.exe"),
+  };
 
   function move(index: number, direction: number) {
     const next = [...priority];

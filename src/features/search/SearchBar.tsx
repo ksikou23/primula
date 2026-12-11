@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Game, GameData } from "../../gameData";
+import { brandKey } from "../brands/brands";
 import { japaneseReading } from "./japaneseReading";
 import { buildSearchIndex, searchIndex, type SearchCandidate } from "./searchIndex";
 
@@ -36,6 +37,7 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBa
       JSON.stringify([
         data.games.map((game) => [game.gameId, game.title, game.furigana, game.vndbAliases]),
         data.brands.brands.map((brand) => [brand.kind, brand.id, brand.name, brand.furigana]),
+        data.brands.games.map((game) => game.effective && brandKey(game.effective)),
       ]),
     [data],
   );

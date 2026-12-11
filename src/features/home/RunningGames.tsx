@@ -8,6 +8,7 @@ import { useSettingsSnapshot } from "@/settings";
 import { watchBackendChanges } from "@/lib/backendChanges";
 import { refreshRunningGames, useRunningGamesSnapshot, type RunningGame } from "../games/runningGames";
 import { GameThumbnail } from "../games/GameThumbnail";
+import { useGameTitle } from "../games/useGameTitle";
 import { RunningGameAudio, type RunningGameAudioReading, type RunningGameAudioState } from "./RunningGameAudio";
 import type { InitialGameDetails } from "../games/GameDetailFeature";
 import { formatClock, formatPlaytime, type PlaytimeStatus } from "../playtime/playtime";
@@ -26,6 +27,7 @@ export function RunningGames({
 }) {
   const { t, i18n } = useTranslation();
   const state = useRunningGamesSnapshot();
+  const gameTitle = useGameTitle();
   const { playtime: settings } = useSettingsSnapshot();
   const [playtime, setPlaytime] = useState<PlaytimeStatus | null>(null);
   const [playtimeError, setPlaytimeError] = useState(false);
@@ -211,7 +213,7 @@ export function RunningGames({
       setFocusErrors((current) => ({
         ...current,
         [game.gameId]: {
-          title: game.title ?? t("games.unknownTitle"),
+          title: gameTitle(game.gameId, game.title) ?? t("games.unknownTitle"),
           message:
             error === "not_found"
               ? "games.launchNotFound"
@@ -290,6 +292,7 @@ export function RunningGames({
             <ul className="space-y-2">
               {state.result.games.map((game) => {
                 const time = playtime?.games.find((item) => item.gameId === game.gameId);
+                const title = gameTitle(game.gameId, game.title);
                 return (
                   <li
                     key={game.gameId}
@@ -306,14 +309,14 @@ export function RunningGames({
                         className="break-words text-left underline-offset-4 hover:underline focus-visible:underline"
                         onClick={() =>
                           onOpenGame(game.gameId, {
-                            title: game.title,
+                            title,
                             executablePath: game.executablePath,
                             linkedId: game.linkedId,
                             initialRunning: true,
                           })
                         }
                       >
-                        {game.title ?? t("games.unknownTitle")}
+                        {title ?? t("games.unknownTitle")}
                       </button>
                       {!playtimeError &&
                         (time && settings ? (
@@ -350,13 +353,13 @@ export function RunningGames({
                         size="sm"
                         disabled={focusing.has(game.gameId)}
                         onClick={() => void showGame(game)}
-                        aria-label={t("home.showGame", { title: game.title ?? t("games.unknownTitle") })}
+                        aria-label={t("home.showGame", { title: title ?? t("games.unknownTitle") })}
                       >
                         {t("home.showGameLabel")}
                       </Button>
                       <RunningGameAudio
                         gameId={game.gameId}
-                        title={game.title ?? t("games.unknownTitle")}
+                        title={title ?? t("games.unknownTitle")}
                         reading={audioReadings[game.gameId]}
                       />
                     </div>

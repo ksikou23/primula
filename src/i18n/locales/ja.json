@@ -592,7 +592,7 @@
     "changeBrand": "ブランドを変更",
     "selectTitle": "ブランドを設定",
     "selectDescription": "自動、またはブランドを選択してください。",
-    "automaticOption": "自動（ErogameScapeの作品に従う）",
+    "automaticOption": "自動（紐づけた作品に従う）",
     "selected": "選択中"
   },
   "erogamescape": {
@@ -1055,7 +1055,9 @@
         "sourceCode": "ソースコード",
         "loading": "読み込み中…",
         "loadError": "ライセンス情報を読み込めませんでした。",
-        "openSourceError": "ソースコードのページを開けませんでした。"
+        "vndbNotice": "ゲーム情報の一部にVNDBのデータを使用しています。VNDBのデータは、Open Database License（ODbL）の条件で提供されています。",
+        "databaseLicense": "ODbL",
+        "openPageError": "ページを開けませんでした。"
       },
       "detection": {
         "title": "ゲームの検出",

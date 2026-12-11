@@ -10,6 +10,7 @@ import { setUiSetting, useSettingsSnapshot } from "@/settings";
 import { useGameData, type Game } from "@/gameData";
 import { GameCover } from "./GameCover";
 import type { InitialGameDetails } from "./GameDetailFeature";
+import { showsRomanized, sortForLanguage } from "./gameLanguage";
 import { prioritizeRunningGames, sortGames } from "./gameSorting";
 import { useRetainedRunningGames, useRunningGames } from "./runningGames";
 import { visibleThumbnailCount } from "./thumbnailTargets";
@@ -58,6 +59,8 @@ export function GamesFeature({
   const furiganaDescriptionId = useId();
   const prioritizeRunningId = useId();
 
+  const language = i18n.resolvedLanguage ?? i18n.language;
+  const shownSort = sortForLanguage(sortSelection, language);
   const sortOptions = [
     { value: "recently_registered", label: t("games.sort.recentlyRegistered") },
     { value: "recently_played", label: t("games.sort.recentlyPlayed") },
@@ -65,7 +68,7 @@ export function GamesFeature({
     { value: "furigana", label: t("games.sort.furigana") },
     { value: "release_date_descending", label: t("games.sort.releaseDate") },
     { value: "total_playtime_descending", label: t("games.sort.totalPlaytime") },
-  ];
+  ].filter((option) => option.value !== "furigana" || !showsRomanized(language));
 
   useEffect(() => setSortSelection(values.gameSort), [values.gameSort]);
   useEffect(() => setSortReversed(values.gameSortReversed), [values.gameSortReversed]);
@@ -78,7 +81,7 @@ export function GamesFeature({
     const games = gameIds ? state.games.filter((game) => gameIds.has(game.gameId)) : state.games;
     const sorted = sortGames(
       games,
-      sortSelection,
+      sortForLanguage(sortSelection, sortLocale),
       sortLocale,
       sortReversed,
       i18n.getFixedT(sortLocale)("games.unknownTitle"),
@@ -227,7 +230,7 @@ export function GamesFeature({
               {t("games.sort.furiganaDescription")}
             </span>
             <Select.Root
-              value={sortSelection}
+              value={shownSort}
               disabled={sortSaving}
               onValueChange={(value) => {
                 if (value !== null) handleSortChange(value);

@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 
 const copyright = "Copyright (C) 2026 ksikou23";
 const sourceCodeUrl = "https://github.com/ksikou23/primula";
+const vndbUrl = "https://vndb.org/";
+const databaseLicenseUrl = "https://opendatacommons.org/licenses/odbl/1.0/";
 
 async function loadThirdPartyNotices() {
   const response = await fetch("/third-party-notices.txt");
@@ -102,12 +104,12 @@ export function LicenseInformation() {
   const [dialog, setDialog] = useState<"license" | "thirdParty" | null>(null);
   const [openError, setOpenError] = useState(false);
 
-  async function openSourceCode() {
+  async function openPage(url: string) {
     setOpenError(false);
     try {
-      await openUrl(sourceCodeUrl);
+      await openUrl(url);
     } catch (reason) {
-      console.error("Failed to open source code page:", reason);
+      console.error("Failed to open license page:", reason);
       setOpenError(true);
     }
   }
@@ -123,13 +125,22 @@ export function LicenseInformation() {
         <Button type="button" variant="outline" onClick={() => setDialog("thirdParty")}>
           {t("settings.general.license.viewThirdParty")}
         </Button>
-        <Button type="button" variant="outline" onClick={() => void openSourceCode()}>
+        <Button type="button" variant="outline" onClick={() => void openPage(sourceCodeUrl)}>
           {t("settings.general.license.sourceCode")} <ExternalLink aria-hidden="true" />
+        </Button>
+      </div>
+      <p className="text-muted-foreground">{t("settings.general.license.vndbNotice")}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" onClick={() => void openPage(vndbUrl)}>
+          VNDB <ExternalLink aria-hidden="true" />
+        </Button>
+        <Button type="button" variant="outline" onClick={() => void openPage(databaseLicenseUrl)}>
+          {t("settings.general.license.databaseLicense")} <ExternalLink aria-hidden="true" />
         </Button>
       </div>
       {openError && (
         <p role="alert" className="text-destructive">
-          {t("settings.general.license.openSourceError")}
+          {t("settings.general.license.openPageError")}
         </p>
       )}
       {dialog === "license" && (

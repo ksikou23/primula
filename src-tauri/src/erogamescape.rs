@@ -710,6 +710,27 @@ fn commit_games_with_thumbnails(
     Ok(())
 }
 
+/// Fetches the games' thumbnails again, after the information they come from changed.
+pub(crate) fn expire_thumbnails(
+    app: &tauri::AppHandle,
+    game_ids: Vec<String>,
+) -> Result<(), String> {
+    if game_ids.is_empty() {
+        return Ok(());
+    }
+    thumbnail::with_cache_changes(app, |cache| {
+        for game_id in &game_ids {
+            cache.expire(game_id)?;
+        }
+        Ok(())
+    })?;
+    notify_thumbnail_invalidated(app, &game_ids);
+    for game_id in game_ids {
+        thumbnail::refresh_in_background(app.clone(), game_id);
+    }
+    Ok(())
+}
+
 fn notify_thumbnail_invalidated(app: &tauri::AppHandle, game_ids: &[String]) {
     if !game_ids.is_empty() {
         if let Err(error) = app.emit("thumbnail-invalidated", game_ids) {

@@ -1543,14 +1543,15 @@ fn run_client_action(
             };
             let title = match crate::games::remote_game_title(app, &game_id) {
                 Ok(title) => title,
-                Err(error) if error == "not_found" => None,
+                Err(error) if error == "not_found" => Default::default(),
                 Err(error) => return Err(error),
             };
             // Games may ignore the injected wheel input when no mouse with a wheel is connected.
             let mouse_wheel = unsafe { GetSystemMetrics(SM_MOUSEWHEELPRESENT) } != 0;
             Ok(serde_json::json!({
                 "gameId": game_id,
-                "title": title,
+                "title": title.title,
+                "romanizedTitle": title.romanized_title,
                 "quality": quality,
                 "mouseWheel": mouse_wheel,
             }))
@@ -1561,7 +1562,11 @@ fn run_client_action(
                     Ok((target.id, game_id.to_owned()))
                 })?;
             let title = crate::games::remote_game_title(app, &game_id)?;
-            Ok(serde_json::json!({ "targetId": target_id.to_string(), "title": title }))
+            Ok(serde_json::json!({
+                "targetId": target_id.to_string(),
+                "title": title.title,
+                "romanizedTitle": title.romanized_title,
+            }))
         }
         ClientAction::GameVolume {} => game_volume(
             app,

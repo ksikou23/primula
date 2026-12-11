@@ -52,7 +52,10 @@ pub(crate) struct GameListItem {
     title: Option<String>,
     executable_path: String,
     linked_id: Option<i64>,
+    /// The title for people who do not read Japanese, when it differs from `title`.
+    romanized_title: Option<String>,
     furigana: Option<String>,
+    /// The names VNDB has for the game besides the title, to search by.
     vndb_aliases: Vec<String>,
     release_date: Option<String>,
     last_played_at: Option<String>,
@@ -71,6 +74,7 @@ const REMOTE_STATUS_GAME_IDS: usize = 500;
 pub(crate) struct RemoteGame {
     game_id: String,
     title: Option<String>,
+    romanized_title: Option<String>,
     furigana: Option<String>,
     release_date: Option<String>,
     last_played_at: Option<String>,
@@ -184,6 +188,7 @@ fn remote_game_page(
             search_terms: terms,
             game_id: game.game_id,
             title: game.title.map(remote_text),
+            romanized_title: game.romanized_title.map(remote_text),
             furigana: game.furigana.map(remote_text),
             release_date: game.release_date,
             last_played_at: game.last_played_at,
@@ -287,10 +292,17 @@ pub(crate) fn remote_game_exists(app: &tauri::AppHandle, game_id: &str) -> Resul
 }
 
 #[cfg(target_os = "windows")]
+#[derive(Default)]
+pub(crate) struct RemoteTitle {
+    pub(crate) title: Option<String>,
+    pub(crate) romanized_title: Option<String>,
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) fn remote_game_title(
     app: &tauri::AppHandle,
     game_id: &str,
-) -> Result<Option<String>, String> {
+) -> Result<RemoteTitle, String> {
     let games = storage::list_for_display(app).map_err(|error| {
         eprintln!("Failed to retrieve remote game title: {error}");
         "database_error".to_owned()
@@ -299,7 +311,11 @@ pub(crate) fn remote_game_title(
         .into_iter()
         .find(|game| game.game_id == game_id)
         .ok_or("not_found")?;
-    Ok(game.title.map(|title| title.chars().take(256).collect()))
+    let shorten = |title: String| title.chars().take(256).collect();
+    Ok(RemoteTitle {
+        title: game.title.map(shorten),
+        romanized_title: game.romanized_title.map(shorten),
+    })
 }
 
 #[derive(Clone, Default, PartialEq, serde::Serialize)]
@@ -395,6 +411,7 @@ mod remote_tests {
             title: Some(title),
             executable_path: String::new(),
             linked_id: None,
+            romanized_title: None,
             furigana: Some("ふりがな".repeat(100)),
             vndb_aliases: Vec::new(),
             release_date: Some("2024-01-02".to_owned()),
@@ -739,7 +756,7 @@ pub(crate) mod storage {
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 13;
+    const SCHEMA_VERSION: i64 = 14;
 
     const LAUNCHER_SCHEMA: &str = "
 CREATE TABLE game_launcher_steps (
@@ -766,6 +783,18 @@ CREATE TABLE vndb_vn (
     alttitle TEXT,
     aliases TEXT NOT NULL
 );";
+
+    /// What VNDB tells about a game besides its names.
+    pub(crate) const VNDB_DETAILS_SCHEMA: &str = "
+CREATE TABLE vndb_producers (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    original TEXT
+);
+ALTER TABLE vndb_vn ADD COLUMN english_title TEXT;
+ALTER TABLE vndb_vn ADD COLUMN release_date TEXT;
+ALTER TABLE vndb_vn ADD COLUMN cover_url TEXT;
+ALTER TABLE vndb_vn ADD COLUMN developer_id TEXT;";
 
     const BRAND_SCHEMA: &str = "
 CREATE TABLE local_brands (
@@ -891,7 +920,7 @@ CREATE TABLE game_erogamescape_links (
                      ALTER TABLE erogamescape_games ADD COLUMN erogame INTEGER CHECK (erogame IN (0, 1));",
                 )?;
             }
-            8..=12 => {}
+            8..=13 => {}
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
         }
@@ -909,6 +938,9 @@ CREATE TABLE game_erogamescape_links (
         }
         if version < 13 {
             transaction.execute_batch(super::provisional_storage::PROVISIONAL_SCHEMA)?;
+        }
+        if version < 14 {
+            transaction.execute_batch(VNDB_DETAILS_SCHEMA)?;
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         transaction.commit()?;
@@ -1119,10 +1151,11 @@ CREATE TABLE game_erogamescape_links (
         let mut sort_data = std::collections::HashMap::new();
         {
             let mut statement = connection.prepare(
-                "SELECT g.game_id, g.last_played_at, e.furigana, e.release_date,
+                "SELECT g.game_id, g.last_played_at, e.furigana,
+                        COALESCE(e.release_date, v.release_date),
                         COALESCE((SELECT SUM(playtime_seconds) FROM daily_playtimes
                                   WHERE daily_playtimes.game_id = g.game_id), 0),
-                        v.aliases
+                        v.aliases, v.title, v.alttitle, v.english_title, g.user_title
                  FROM games g
                  LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
                  LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
@@ -1130,7 +1163,7 @@ CREATE TABLE game_erogamescape_links (
             )?;
             let rows = statement.query_map([], |row| {
                 let aliases_json = row.get::<_, Option<String>>(5)?;
-                let vndb_aliases = aliases_json
+                let mut vndb_aliases: Vec<String> = aliases_json
                     .map(|json| {
                         serde_json::from_str(&json).map_err(|error| {
                             rusqlite::Error::FromSqlConversionFailure(
@@ -1142,6 +1175,21 @@ CREATE TABLE game_erogamescape_links (
                     })
                     .transpose()?
                     .unwrap_or_default();
+                let vndb_title = row.get::<_, Option<String>>(6)?;
+                for title in [vndb_title.clone(), row.get(7)?, row.get(8)?]
+                    .into_iter()
+                    .flatten()
+                {
+                    if !vndb_aliases.contains(&title) {
+                        vndb_aliases.push(title);
+                    }
+                }
+                // A title the user gave is shown in every language.
+                let user_title = row.get::<_, Option<String>>(9)?;
+                let romanized_title = match super::select_title(&[user_title.as_deref()]) {
+                    Some(_) => None,
+                    None => super::select_title(&[vndb_title.as_deref()]),
+                };
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
@@ -1149,6 +1197,7 @@ CREATE TABLE game_erogamescape_links (
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, i64>(4)?,
                     vndb_aliases,
+                    romanized_title,
                 ))
             })?;
             for row in rows {
@@ -1159,6 +1208,7 @@ CREATE TABLE game_erogamescape_links (
                     release_date,
                     total_playtime_seconds,
                     vndb_aliases,
+                    romanized_title,
                 ) = row?;
                 sort_data.insert(
                     game_id,
@@ -1168,6 +1218,7 @@ CREATE TABLE game_erogamescape_links (
                         release_date,
                         u64::try_from(total_playtime_seconds)?,
                         vndb_aliases,
+                        romanized_title,
                     ),
                 );
             }
@@ -1175,15 +1226,23 @@ CREATE TABLE game_erogamescape_links (
         let display_games = games
             .into_iter()
             .map(|game| {
-                let (last_played_at, furigana, release_date, total_playtime_seconds, vndb_aliases) =
-                    sort_data
-                        .remove(&game.game_id)
-                        .ok_or("Missing game sort data")?;
+                let (
+                    last_played_at,
+                    furigana,
+                    release_date,
+                    total_playtime_seconds,
+                    vndb_aliases,
+                    romanized_title,
+                ) = sort_data
+                    .remove(&game.game_id)
+                    .ok_or("Missing game sort data")?;
                 Ok(GameListItem {
                     game_id: game.game_id,
-                    title: game.title,
                     executable_path: game.executable_path,
                     linked_id: game.linked_id,
+                    romanized_title: romanized_title
+                        .filter(|title| game.title.as_ref() != Some(title)),
+                    title: game.title,
                     furigana,
                     vndb_aliases,
                     release_date,
@@ -1568,6 +1627,11 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE provisional_daily_playtimes;
                  DROP TABLE provisional_games;
                  DROP TABLE detection_exclusions;
+                 DROP TABLE vndb_producers;
+                 ALTER TABLE vndb_vn DROP COLUMN english_title;
+                 ALTER TABLE vndb_vn DROP COLUMN release_date;
+                 ALTER TABLE vndb_vn DROP COLUMN cover_url;
+                 ALTER TABLE vndb_vn DROP COLUMN developer_id;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -1597,6 +1661,11 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE provisional_daily_playtimes;
                  DROP TABLE provisional_games;
                  DROP TABLE detection_exclusions;
+                 DROP TABLE vndb_producers;
+                 ALTER TABLE vndb_vn DROP COLUMN english_title;
+                 ALTER TABLE vndb_vn DROP COLUMN release_date;
+                 ALTER TABLE vndb_vn DROP COLUMN cover_url;
+                 ALTER TABLE vndb_vn DROP COLUMN developer_id;
                  PRAGMA user_version = 11;",
             )
             .unwrap();
@@ -1625,6 +1694,11 @@ CREATE TABLE game_erogamescape_links (
                 "DROP TABLE provisional_daily_playtimes;
                  DROP TABLE provisional_games;
                  DROP TABLE detection_exclusions;
+                 DROP TABLE vndb_producers;
+                 ALTER TABLE vndb_vn DROP COLUMN english_title;
+                 ALTER TABLE vndb_vn DROP COLUMN release_date;
+                 ALTER TABLE vndb_vn DROP COLUMN cover_url;
+                 ALTER TABLE vndb_vn DROP COLUMN developer_id;
                  PRAGMA user_version = 12;",
             )
             .unwrap();
@@ -1639,6 +1713,28 @@ CREATE TABLE game_erogamescape_links (
                 .unwrap(),
                 1
             );
+        }
+
+        #[test]
+        fn migrates_schema_thirteen_keeping_vndb_names() {
+            let (db, _) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            db.execute_batch(
+                "INSERT INTO vndb_vn (id, title, aliases) VALUES ('v17', 'VN title', '[]');
+                 DROP TABLE vndb_producers;
+                 ALTER TABLE vndb_vn DROP COLUMN english_title;
+                 ALTER TABLE vndb_vn DROP COLUMN release_date;
+                 ALTER TABLE vndb_vn DROP COLUMN cover_url;
+                 ALTER TABLE vndb_vn DROP COLUMN developer_id;
+                 PRAGMA user_version = 13;",
+            )
+            .unwrap();
+            let (db, _) = prepare_connection(db).unwrap();
+            let (title, cover): (String, Option<String>) = db
+                .query_row("SELECT title, cover_url FROM vndb_vn", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .unwrap();
+            assert_eq!((title.as_str(), cover), ("VN title", None));
         }
 
         #[test]
@@ -1659,6 +1755,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE provisional_daily_playtimes;
                  DROP TABLE provisional_games;
                  DROP TABLE detection_exclusions;
+                 DROP TABLE vndb_producers;
                  PRAGMA user_version = 8;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -1693,6 +1790,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE provisional_daily_playtimes;
                  DROP TABLE provisional_games;
                  DROP TABLE detection_exclusions;
+                 DROP TABLE vndb_producers;
                  PRAGMA user_version = 9;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -2775,8 +2873,9 @@ CREATE TABLE game_erogamescape_links (
                 "INSERT INTO erogamescape_brands (erogamescape_brand_id, brand_name) VALUES (10, 'Brand');
                  INSERT INTO erogamescape_games (erogamescape_game_id, game_name, erogamescape_brand_id, vndb_id)
                  VALUES (123, 'Linked title', 10, 'v17');
-                 INSERT INTO vndb_vn (id, title, alttitle, aliases)
-                 VALUES ('v17', 'VN title', NULL, '[\"VN alias\", \"Another alias\"]');",
+                 INSERT INTO vndb_producers VALUES ('p1', 'Romanized brand', 'ブランド');
+                 INSERT INTO vndb_vn (id, title, alttitle, aliases, release_date, developer_id)
+                 VALUES ('v17', 'VN title', NULL, '[\"VN alias\", \"Another alias\"]', '2025-10', 'p1');",
             ).unwrap();
             db.execute(
                 "INSERT INTO game_erogamescape_links VALUES (?1, 123)",
@@ -2806,8 +2905,19 @@ CREATE TABLE game_erogamescape_links (
             assert_eq!(game["linkedId"], 123);
             assert_eq!(
                 game["vndbAliases"],
-                serde_json::json!(["VN alias", "Another alias"])
+                serde_json::json!(["VN alias", "Another alias", "VN title"])
             );
+            assert_eq!(game["romanizedTitle"], "VN title");
+            assert_eq!(game["releaseDate"], "2025-10");
+            db.execute(
+                "UPDATE games SET user_title = 'My title' WHERE game_id = ?1",
+                [&id],
+            )
+            .unwrap();
+            let named = read_display_snapshot(&db).unwrap();
+            let named = named.iter().find(|game| game.game_id == id).unwrap();
+            assert_eq!(named.title.as_deref(), Some("My title"));
+            assert_eq!(named.romanized_title, None);
             assert_eq!(game["totalPlaytimeSeconds"], 50);
             let brand = json["brands"]["games"]
                 .as_array()
@@ -2818,6 +2928,10 @@ CREATE TABLE game_erogamescape_links (
             assert_eq!(
                 brand["effective"],
                 serde_json::json!({"kind": "erogamescape", "id": "10"})
+            );
+            assert_eq!(
+                brand["romanizedEffective"],
+                serde_json::json!({"kind": "vndb", "id": "p1"})
             );
             let history = json["latestHistory"].as_array().unwrap();
             assert_eq!(history.len(), 2);

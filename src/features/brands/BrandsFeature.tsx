@@ -26,6 +26,7 @@ import type { InitialGameDetails } from "../games/GameDetailFeature";
 import { useGameData, reloadGameData, type Game } from "@/gameData";
 import { GameThumbnail } from "../games/GameThumbnail";
 import { visibleThumbnailCount } from "../games/thumbnailTargets";
+import { showsRomanized } from "../games/gameLanguage";
 import { GamesFeature } from "../games/GamesFeature";
 import { formatPlaytime } from "../playtime/playtime";
 import { setVisibleThumbnailTargets } from "../games/useThumbnailCache";
@@ -447,8 +448,11 @@ export function BrandsFeature({
                   <Select.Portal>
                     <Select.Positioner sideOffset={4} align="start" alignItemWithTrigger={false} className="z-50">
                       <Select.Popup className="min-w-44 rounded-md border border-input bg-popover p-1 text-popover-foreground shadow-md">
-                        {(["games", "recentlyPlayed", "title", "furigana", "releaseDate", "playtime"] as const).map(
-                          (value) => (
+                        {(["games", "recentlyPlayed", "title", "furigana", "releaseDate", "playtime"] as const)
+                          .filter(
+                            (value) => value !== "furigana" || !showsRomanized(i18n.resolvedLanguage ?? i18n.language),
+                          )
+                          .map((value) => (
                             <Select.Item
                               key={value}
                               value={value}
@@ -459,8 +463,7 @@ export function BrandsFeature({
                                 <Check aria-hidden="true" className="size-4" />
                               </Select.ItemIndicator>
                             </Select.Item>
-                          ),
-                        )}
+                          ))}
                       </Select.Popup>
                     </Select.Positioner>
                   </Select.Portal>

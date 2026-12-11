@@ -4,7 +4,7 @@ import type { PlaytimeSettings } from "./features/playtime/playtime";
 import type { LanguagePreference } from "./i18n";
 import type { ThemeMode } from "./theme";
 
-export type ThumbnailSource = "fanza" | "booth" | "dlsite" | "steam" | "exe";
+export type ThumbnailSource = "fanza" | "booth" | "dlsite" | "steam" | "vndb" | "exe";
 export type GameSort =
   | "recently_registered"
   | "recently_played"

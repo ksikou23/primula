@@ -107,7 +107,10 @@ export async function buildSearchIndex(
     candidates.push({ kind: "game", id: game.gameId, title: game.title, game, terms });
   }
 
+  const usedBrands = new Set(data.brands.games.flatMap((game) => (game.effective ? [brandKey(game.effective)] : [])));
   for (const brand of data.brands.brands) {
+    // The brand screen leaves out the same brands.
+    if (brand.kind !== "local" && !usedBrands.has(brandKey(brand))) continue;
     const terms: SearchTerm[] = [];
     const priorities = new Map<string, number>();
     addTerm(terms, priorities, brand.name, 0);

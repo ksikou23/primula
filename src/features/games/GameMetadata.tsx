@@ -56,7 +56,11 @@ export function GameMetadata({
   const game = snapshot?.games.find((item) => item.gameId === gameId);
   const displayedBrand = error ? undefined : snapshot ? gameBrandFromSnapshot(snapshot, gameId) : initialBrand;
   const effective = displayedBrand?.status === "assigned" ? displayedBrand.brand : null;
-  const sorted = sortBrands(snapshot?.brands ?? [], i18n.resolvedLanguage ?? i18n.language, t("brands.unknownName"));
+  const sorted = sortBrands(
+    (snapshot?.brands ?? []).filter((brand) => brand.kind !== "vndb"),
+    i18n.resolvedLanguage ?? i18n.language,
+    t("brands.unknownName"),
+  );
 
   return (
     <>

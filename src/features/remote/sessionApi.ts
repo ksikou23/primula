@@ -1,3 +1,4 @@
+import { titleForLanguage } from "../games/gameLanguage";
 import { STREAM_QUALITIES, type StreamQuality } from "./deviceSettings";
 
 // The quality is the one the stream was started with, which may differ from this browser's setting.
@@ -8,6 +9,12 @@ export type StreamGame = {
   quality: StreamQuality | null;
   wheelMissing: boolean;
 };
+
+/** The title in this browser's language. Older PCs do not send a romanized one. */
+export function remoteTitle(value: object & { title: string | null }): string | null {
+  const romanized = "romanizedTitle" in value && typeof value.romanizedTitle === "string" ? value.romanizedTitle : null;
+  return titleForLanguage(value.title, romanized, document.documentElement.lang);
+}
 
 export function parseStreamGame(value: unknown): StreamGame | null {
   if (!value || typeof value !== "object" || !("gameId" in value) || !("title" in value)) {
@@ -21,7 +28,7 @@ export function parseStreamGame(value: unknown): StreamGame | null {
   const quality =
     "quality" in value && STREAM_QUALITIES.includes(value.quality as StreamQuality) ? value.quality : null;
   const wheelMissing = "mouseWheel" in value && value.mouseWheel === false;
-  return { gameId, title, quality: quality as StreamQuality | null, wheelMissing };
+  return { gameId, title: remoteTitle({ ...value, title }), quality: quality as StreamQuality | null, wheelMissing };
 }
 
 export async function post(path: string, body: object, signal?: AbortSignal): Promise<Response> {

@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   refresh: vi.fn(),
   t: (key: string) => key,
+  language: "en",
   vndbUpdateError: false,
   pending: 0,
 }));
@@ -32,13 +33,14 @@ afterEach(() => {
   disposeGameData();
   mocks.vndbUpdateError = false;
   mocks.pending = 0;
+  mocks.language = "en";
   mocks.refresh.mockClear();
 });
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: mocks.t, i18n: { language: "en" } }),
+  useTranslation: () => ({ t: mocks.t, i18n: { language: mocks.language } }),
 }));
 vi.mock("@/components/ui/sidebar", () => ({
   SidebarProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -626,6 +628,7 @@ it("opens the selected brand's game list from a game detail", async () => {
 });
 
 it("sorts brands by game count and switches the sort direction", async () => {
+  mocks.language = "ja";
   const sortGames = [
     {
       ...games[0],
