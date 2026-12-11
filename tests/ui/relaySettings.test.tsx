@@ -72,7 +72,9 @@ it("connects with an admin PIN, manages the relay's devices, and stops managing 
   document.body.appendChild(container);
   const root = createRoot(container);
   const button = (text: string) =>
-    Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
+    Array.from(container.querySelectorAll("button")).find(
+      (item) => item.textContent === text && !item.closest("[hidden]"),
+    )!;
   const type = async (selector: string, value: string) => {
     const input = container.querySelector<HTMLInputElement>(selector)!;
     await act(async () => {
@@ -134,18 +136,18 @@ it("connects with an admin PIN, manages the relay's devices, and stops managing 
 
     // A wrong PIN keeps what was entered for the PC.
     await act(async () => button("relayAdmin.tabs.peers").click());
-    expect(container.querySelector("#relay-peer-origin")).toBeNull();
+    expect(container.querySelector("#peer-origin")).toBeNull();
     await act(async () => button("relayAdmin.addPeer").click());
-    await type("#relay-peer-origin", "https://desk.tailnet.ts.net");
-    expect(container.querySelector<HTMLInputElement>("#relay-peer-pin")?.maxLength).toBe(6);
-    await type("#relay-peer-pin", "000000");
+    await type("#peer-origin", "https://desk.tailnet.ts.net");
+    expect(container.querySelector<HTMLInputElement>("#peer-pin")?.maxLength).toBe(6);
+    await type("#peer-pin", "000000");
     await act(async () => button("remoteAdmin.addPeer").click());
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("remoteAdmin.peerError.peer_rejected");
-    expect(container.querySelector<HTMLInputElement>("#relay-peer-origin")?.value).toBe("https://desk.tailnet.ts.net");
-    await type("#relay-peer-pin", "123456");
+    expect(container.querySelector<HTMLInputElement>("#peer-origin")?.value).toBe("https://desk.tailnet.ts.net");
+    await type("#peer-pin", "123456");
     await act(async () => button("remoteAdmin.addPeer").click());
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.querySelector("#relay-peer-origin")).toBeNull();
+    expect(container.querySelector("#peer-origin")).toBeNull();
     expect(container.textContent).toContain("Game PC");
 
     expect(mocks.invoke).not.toHaveBeenCalledWith("list_remote_events", expect.anything());

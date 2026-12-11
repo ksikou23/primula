@@ -28,6 +28,7 @@ vi.mock("react-i18next", () => ({
     i18n: { language: "en" },
   }),
 }));
+vi.mock("../../src/gameData", () => ({ useGameData: () => ({ data: { gamesById: new Map() } }) }));
 vi.mock("../../src/features/games/runningGames", () => ({
   useRunningGamesSnapshot: () =>
     mocks.gamesError
@@ -46,6 +47,14 @@ afterEach(() => {
   mocks.gamesError = false;
   vi.restoreAllMocks();
 });
+
+/** Opens a tab. Some hidden tabs stay in the document, so look for buttons in the one shown. */
+async function openTab(container: HTMLElement, title: string) {
+  const tab = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]')).find(
+    (item) => item.textContent === title,
+  )!;
+  await act(async () => tab.click());
+}
 
 /** Confirms in the dialog that a removal button opens. */
 async function confirm() {
@@ -120,11 +129,13 @@ it("loads and saves the address, and can disable startup after a failed automati
     Array.from(container.querySelectorAll("button")).find((item) => item.textContent === key)!;
   try {
     await act(async () => root.render(<RemoteSettings />));
-    const rootSection = container.querySelector("section")!;
-    const intro = Array.from(rootSection.children)
-      .filter((element) => element.tagName === "P")
-      .map((element) => element.textContent);
-    expect(intro).toEqual(["remoteAdmin.overview", "remoteAdmin.webrtcRoute", "remoteAdmin.foregroundNudge"]);
+    const steps = Array.from(container.querySelectorAll("ol h2")).map((heading) => heading.textContent);
+    expect(steps).toEqual([
+      "1remoteAdmin.steps.software",
+      "2remoteAdmin.steps.address",
+      "3remoteAdmin.steps.serve",
+      "4remoteAdmin.steps.enable",
+    ]);
     const input = container.querySelector<HTMLInputElement>("#remote-origin")!;
     expect(input.value).toBe("https://old.tailnet.ts.net");
     await act(async () => {
@@ -244,9 +255,7 @@ it("reports a port loading error and allows retry", async () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector<HTMLInputElement>("#remote-port")?.value).toBe("4321");
     expect(container.querySelector<HTMLInputElement>("#remote-port")?.disabled).toBe(false);
-    expect(container.querySelector<HTMLInputElement>("#remote-serve-command")?.value).toBe(
-      "tailscale serve --bg --https=443 http://127.0.0.1:4321",
-    );
+    expect(container.querySelector("code")?.textContent).toBe("tailscale serve --bg --https=443 http://127.0.0.1:4321");
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -279,24 +288,23 @@ it("copies the Serve command using saved settings and reports clipboard errors",
   };
   try {
     await act(async () => root.render(<RemoteSettings />));
-    const command = container.querySelector<HTMLInputElement>("#remote-serve-command")!;
-    expect(command.readOnly).toBe(true);
-    expect(command.value).toBe("tailscale serve --bg --https=8443 http://127.0.0.1:4321");
+    const command = () => container.querySelector("code")!.textContent;
+    expect(command()).toBe("tailscale serve --bg --https=8443 http://127.0.0.1:4321");
     expect(container.textContent).not.toContain("remoteAdmin.serveCommandUnsaved");
     await change(container.querySelector<HTMLInputElement>("#remote-port")!, "6789");
     await change(container.querySelector<HTMLInputElement>("#remote-origin")!, "https://device.tailnet.ts.net:9443");
-    expect(command.value).toBe("tailscale serve --bg --https=8443 http://127.0.0.1:4321");
+    expect(command()).toBe("tailscale serve --bg --https=8443 http://127.0.0.1:4321");
     expect(container.textContent).toContain("remoteAdmin.serveCommandUnsaved");
     await act(async () => button("remoteAdmin.copyCommand").click());
-    expect(writeText).toHaveBeenCalledWith(command.value);
+    expect(writeText).toHaveBeenCalledWith(command());
     expect(container.textContent).toContain("remoteAdmin.commandCopied");
     await act(async () => button("remoteAdmin.copyCommand").click());
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("remoteAdmin.commandCopyError");
     await act(async () => button("remoteAdmin.savePort").click());
-    expect(command.value).toBe("tailscale serve --bg --https=8443 http://127.0.0.1:6789");
+    expect(command()).toBe("tailscale serve --bg --https=8443 http://127.0.0.1:6789");
     expect(container.textContent).not.toContain("remoteAdmin.commandCopyError");
     await act(async () => button("remoteAdmin.saveOrigin").click());
-    expect(command.value).toBe("tailscale serve --bg --https=9443 http://127.0.0.1:6789");
+    expect(command()).toBe("tailscale serve --bg --https=9443 http://127.0.0.1:6789");
     expect(container.textContent).not.toContain("remoteAdmin.serveCommandUnsaved");
   } finally {
     await act(async () => root.unmount());
@@ -315,7 +323,7 @@ it("does not produce a Serve command for an invalid saved origin", async () => {
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteSettings />));
-    expect(container.querySelector("#remote-serve-command")).toBeNull();
+    expect(container.querySelector("code")).toBeNull();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("remoteAdmin.serveCommandUnavailable");
   } finally {
     await act(async () => root.unmount());
@@ -329,6 +337,8 @@ it("uses the active session address and port for the Serve command", async () =>
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "get_remote_status")
       return { gameId: null, origin: "https://device.tailnet.ts.net:9443", port: 4321 };
+    if (command === "get_remote_audio_settings") return { isolate: false, deviceId: null };
+    if (command === "list_output_devices") return [];
     if (command === "list_remote_devices") return [];
     if (command === "list_remote_peers") return [];
     throw new Error(`Unexpected command: ${command}`);
@@ -339,7 +349,8 @@ it("uses the active session address and port for the Serve command", async () =>
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteSettings />));
-    expect(container.querySelector<HTMLInputElement>("#remote-serve-command")?.value).toBe(
+    await openTab(container, "remoteAdmin.tabs.settings");
+    expect(container.querySelector("code")?.textContent).toBe(
       "tailscale serve --bg --https=9443 http://127.0.0.1:4321",
     );
     expect(container.querySelector("#remote-port")).toBeNull();
@@ -385,7 +396,9 @@ it("starts the service without a game, manages pairing, and disables it", async 
   document.body.appendChild(container);
   const root = createRoot(container);
   const button = (text: string) =>
-    Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
+    Array.from(container.querySelectorAll("button")).find(
+      (item) => item.textContent === text && !item.closest("[hidden]"),
+    )!;
   try {
     await act(async () => root.render(<RemoteSettings />));
     const input = container.querySelector<HTMLInputElement>("#remote-origin")!;
@@ -401,30 +414,32 @@ it("starts the service without a game, manages pairing, and disables it", async 
       gameId: null,
       origin: "https://device.tailnet.ts.net",
     });
-    expect(container.textContent).toContain("127.0.0.1:4321");
-    expect(container.textContent).toContain("Phone");
-    expect(container.textContent).toContain("remoteAdmin.lastSeenUnknown");
-    expect(container.textContent).toContain("remoteAdmin.pairingDescription");
-    // A hub has no lock of its own, so it has no passkey setting.
-    expect(container.textContent).toContain("remoteAdmin.hubDevice");
+    const shown = () => container.querySelector('[role="tabpanel"]:not([hidden])')!.textContent;
+    expect(shown()).toContain("Phone");
+    expect(shown()).toContain("remoteAdmin.lastSeenUnknown");
+    // A hub is listed with the other PCs. It has no lock of its own, so it has no passkey setting.
+    expect(container.querySelectorAll('[role="tabpanel"]:not([hidden]) summary')).toHaveLength(1);
     expect(container.textContent.match(/remoteAdmin\.requirePasskey/g)).toHaveLength(1);
+    await act(async () => button("relayAdmin.addDevice").click());
+    expect(mocks.invoke).toHaveBeenCalledWith("begin_remote_pairing", { kind: "device", relay: false });
+    expect(shown()).toContain("relayAdmin.pairingSteps");
+    expect(shown()).toContain("remoteAdmin.pin: 123456");
+    await openTab(container, "remoteAdmin.tabs.peers");
+    expect(shown()).not.toContain("Phone");
     await act(async () => button("remoteAdmin.createHubPin").click());
     expect(mocks.invoke).toHaveBeenCalledWith("begin_remote_pairing", { kind: "hub", relay: false });
-    expect(container.textContent).toContain("remoteAdmin.hubPin: 654321");
-    await act(async () => button("remoteAdmin.createPin").click());
-    expect(mocks.invoke).toHaveBeenCalledWith("begin_remote_pairing", { kind: "device", relay: false });
-    expect(container.textContent).toContain("remoteAdmin.pin: 123456");
-    await act(async () =>
-      Array.from(container.querySelectorAll("button"))
-        .filter((item) => item.textContent === "remoteAdmin.revoke")[1]
-        .click(),
-    );
+    expect(shown()).toContain("remoteAdmin.hubPinSteps");
+    expect(shown()).toContain("remoteAdmin.hubPin: 654321");
+    expect(shown()).not.toContain("remoteAdmin.noHubs");
+    await act(async () => button("remoteAdmin.revoke").click());
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("remoteAdmin.confirm.revokeHub");
     await confirm();
     expect(mocks.invoke).toHaveBeenCalledWith("revoke_remote_device", {
       id: "fedcba9876543210fedcba9876543210",
       relay: false,
     });
-    expect(container.textContent).not.toContain("remoteAdmin.hubDevice");
+    expect(shown()).toContain("remoteAdmin.noHubs");
+    await openTab(container, "relayAdmin.tabs.devices");
     await act(async () => button("remoteAdmin.revoke").click());
     await confirm();
     expect(mocks.invoke).toHaveBeenCalledWith("revoke_remote_device", {
@@ -433,8 +448,7 @@ it("starts the service without a game, manages pairing, and disables it", async 
     });
     expect(container.textContent).not.toContain("Phone");
     await act(async () => button("remoteAdmin.stop").click());
-    expect(container.textContent).not.toContain("123456");
-    expect(container.querySelector("#remote-game")).toBeNull();
+    expect(container.textContent).toContain("remoteAdmin.steps.enable");
     expect(container.querySelector<HTMLInputElement>("#remote-port")?.disabled).toBe(false);
     expect(container.textContent).toContain("remoteAdmin.savePort");
   } finally {
@@ -464,12 +478,12 @@ it("reports an unexpected process exit instead of showing an active session", as
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteSettings />));
-    expect(container.textContent).toContain("127.0.0.1:4321");
+    expect(container.textContent).toContain("https://device.tailnet.ts.net");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Remote process exited unexpectedly");
-    expect(container.textContent).not.toContain("127.0.0.1:4321");
+    expect(container.textContent).not.toContain("https://device.tailnet.ts.net");
     expect(container.textContent).toContain("remoteAdmin.stop");
   } finally {
     await act(async () => root.unmount());
@@ -519,7 +533,7 @@ it("hides an expired pairing PIN", async () => {
   try {
     await act(async () => root.render(<RemoteSettings />));
     const pair = Array.from(container.querySelectorAll("button")).find(
-      (item) => item.textContent === "remoteAdmin.createPin",
+      (item) => item.textContent === "relayAdmin.addDevice",
     )!;
     await act(async () => pair.click());
     expect(container.textContent).toContain("123456");
@@ -651,7 +665,7 @@ it("starts registration without selecting a game", async () => {
       origin: "https://device.tailnet.ts.net",
     });
     expect(container.textContent).toContain("remoteAdmin.pairingOnlyActive");
-    expect(container.textContent).toContain("remoteAdmin.createPin");
+    expect(container.textContent).toContain("relayAdmin.addDevice");
     expect(container.textContent).not.toContain("remoteAdmin.activeGame");
   } finally {
     await act(async () => root.unmount());
@@ -664,7 +678,8 @@ it("shows stream changes as information without stream controls", async () => {
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "get_remote_status")
       return { gameId, origin: "https://device.tailnet.ts.net", port: 4321, streamError: null };
-    if (command === "list_remote_devices") return [{ id: "0123456789abcdef0123456789abcdef", name: "Phone" }];
+    if (command === "list_remote_devices")
+      return [{ id: "0123456789abcdef0123456789abcdef", name: "Phone", kind: "device" }];
     if (command === "list_remote_peers") return [];
     if (command === "list_remote_passkeys") return [];
     throw new Error(`Unexpected command: ${command}`);
@@ -690,7 +705,6 @@ it("shows stream changes as information without stream controls", async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
     expect(container.textContent).toContain("remoteAdmin.pairingOnlyActive");
-    expect(container.textContent).toContain("127.0.0.1:4321");
     expect(container.textContent).toContain("Phone");
     expect(mocks.invoke).not.toHaveBeenCalledWith("stop_remote");
   } finally {
@@ -825,6 +839,13 @@ it("can be set to be only a hub, which needs no GStreamer", async () => {
     expect(container.textContent).toContain("remoteAdmin.modes.hub");
     expect(container.textContent).not.toContain("remoteAdmin.hubOnly");
     expect(radios()).toEqual([]);
+    // There are no games here for another hub to list, nor any game audio.
+    await openTab(container, "remoteAdmin.tabs.peers");
+    expect(container.textContent).toContain("remoteAdmin.noPeers");
+    expect(container.textContent).not.toContain("remoteAdmin.createHubPin");
+    await openTab(container, "remoteAdmin.tabs.settings");
+    expect(container.textContent).toContain("remoteAdmin.notifyConnections");
+    expect(container.textContent).not.toContain("remoteAdmin.audioIsolation");
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -835,11 +856,14 @@ it("shows when each device last connected and saves the connection notification 
   const lastSeenAt = Date.UTC(2026, 0, 2, 3, 4) / 1000;
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "get_remote_status") return { gameId: null, origin: "https://device.tailnet.ts.net", port: 4321 };
-    if (command === "list_remote_devices") return [{ id: "0123456789abcdef0123456789abcdef", name: "Phone" }];
+    if (command === "list_remote_devices")
+      return [{ id: "0123456789abcdef0123456789abcdef", name: "Phone", kind: "device" }];
     if (command === "list_remote_peers") return [];
     if (command === "list_remote_passkeys") return [];
     if (command === "get_remote_last_connected") return { "0123456789abcdef0123456789abcdef": lastSeenAt };
     if (command === "set_remote_connection_notifications") return;
+    if (command === "get_remote_audio_settings") return { isolate: false, deviceId: null };
+    if (command === "list_output_devices") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -850,6 +874,7 @@ it("shows when each device last connected and saves the connection notification 
     await act(async () => root.render(<RemoteSettings />));
     const time = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(lastSeenAt * 1000);
     expect(container.textContent).toContain(`remoteAdmin.lastSeen ${JSON.stringify({ time })}`);
+    await openTab(container, "remoteAdmin.tabs.settings");
     const toggle = container.querySelector<HTMLElement>('[role="switch"]')!;
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     await act(async () => toggle.click());
@@ -886,7 +911,9 @@ it("adds other PCs with a hub PIN, shows whether they answer, and removes them",
   document.body.appendChild(container);
   const root = createRoot(container);
   const button = (text: string) =>
-    Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text)!;
+    Array.from(container.querySelectorAll("button")).find(
+      (item) => item.textContent === text && !item.closest("[hidden]"),
+    )!;
   const type = async (selector: string, value: string) => {
     const input = container.querySelector<HTMLInputElement>(selector)!;
     await act(async () => {
@@ -896,13 +923,19 @@ it("adds other PCs with a hub PIN, shows whether they answer, and removes them",
   };
   try {
     await act(async () => root.render(<RemoteSettings />));
+    await openTab(container, "remoteAdmin.tabs.peers");
     expect(container.textContent).toContain("remoteAdmin.noPeers");
+    await act(async () => button("relayAdmin.addPeer").click());
     expect(button("remoteAdmin.addPeer").disabled).toBe(true);
-    await type("#remote-peer-origin", "https://pc-b.tailnet.ts.net");
-    await type("#remote-peer-pin", "000000");
+    await type("#peer-origin", "https://pc-b.tailnet.ts.net");
+    await type("#peer-pin", "000000");
     await act(async () => button("remoteAdmin.addPeer").click());
     expect(container.textContent).toContain("remoteAdmin.peerError.peer_rejected");
-    await type("#remote-peer-pin", "123456");
+    // What was entered is still there after looking at another tab.
+    await openTab(container, "relayAdmin.tabs.devices");
+    await openTab(container, "remoteAdmin.tabs.peers");
+    expect(container.querySelector<HTMLInputElement>("#peer-origin")?.value).toBe("https://pc-b.tailnet.ts.net");
+    await type("#peer-pin", "123456");
     await act(async () => button("remoteAdmin.addPeer").click());
     expect(mocks.invoke).toHaveBeenCalledWith("add_remote_peer", {
       origin: "https://pc-b.tailnet.ts.net",
@@ -911,7 +944,7 @@ it("adds other PCs with a hub PIN, shows whether they answer, and removes them",
     });
     expect(container.textContent).toContain("pc-b");
     expect(container.textContent).toContain("remoteAdmin.peerStatus.ok");
-    expect(container.querySelector<HTMLInputElement>("#remote-peer-pin")!.value).toBe("");
+    expect(container.querySelector("#peer-pin")).toBeNull();
     peers = [{ ...peers[0], status: "peer_protocol_mismatch" }];
     await act(async () => button("remoteAdmin.checkPeers").click());
     expect(container.textContent).toContain("remoteAdmin.peerStatus.peer_protocol_mismatch");

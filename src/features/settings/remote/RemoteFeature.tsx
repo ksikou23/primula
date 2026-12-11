@@ -1,6 +1,4 @@
 import { useTranslation } from "react-i18next";
-import { RemoteAudioSettings } from "./RemoteAudioSettings";
-import { RemoteAuditLog } from "./RemoteAuditLog";
 import { RemoteSettings } from "./RemoteSettings";
 
 export function RemoteFeature() {
@@ -11,11 +9,7 @@ export function RemoteFeature() {
       <header>
         <h1 className="text-2xl font-semibold tracking-tight">{t("remoteAdmin.title")}</h1>
       </header>
-      <div className="space-y-4">
-        <RemoteSettings />
-        <RemoteAudioSettings />
-        <RemoteAuditLog relay={false} />
-      </div>
+      <RemoteSettings />
     </section>
   );
 }

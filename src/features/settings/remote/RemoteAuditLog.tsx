@@ -107,10 +107,7 @@ function text(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
-/**
- * The audit log of this PC's remote, or, with `relay`, of the relay this PC manages, which has a tab
- * of its own and so needs no card and no limit on its height.
- */
+/** The audit log of this PC's remote, or, with `relay`, of the relay this PC manages. */
 export function RemoteAuditLog({ relay }: { relay: boolean }) {
   const { t, i18n } = useTranslation();
   const warningsOnlyId = useId();
@@ -315,13 +312,7 @@ export function RemoteAuditLog({ relay }: { relay: boolean }) {
   }
 
   return (
-    <section
-      className={
-        relay
-          ? "space-y-3"
-          : "space-y-3 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm"
-      }
-    >
+    <section className="space-y-3">
       <div className="flex items-start justify-between gap-4">
         <div className="space-y-1">
           <h3 className="text-base font-semibold">{t("remoteAdmin.auditLog.title")}</h3>
@@ -348,7 +339,7 @@ export function RemoteAuditLog({ relay }: { relay: boolean }) {
       )}
       {page?.events.length === 0 && <p className="text-sm text-muted-foreground">{t("remoteAdmin.auditLog.empty")}</p>}
       {page && page.events.length > 0 && (
-        <div className={relay ? "overflow-hidden rounded-md border" : "max-h-96 overflow-y-auto rounded-md border"}>
+        <div className="overflow-hidden rounded-md border">
           {byDay(page.events).map((day) => (
             <section key={day.key}>
               <h4 className="sticky top-0 border-b bg-muted px-3 py-1 text-xs font-semibold">

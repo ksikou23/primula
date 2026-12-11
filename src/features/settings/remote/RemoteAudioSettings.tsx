@@ -3,6 +3,7 @@ import { Switch } from "@base-ui/react/switch";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { Disclosure } from "./RemoteSections";
 
 export type RemoteAudioSettingsValue = { isolate: boolean; deviceId: string | null };
 export type OutputDevice = { id: string; name: string; isDefault: boolean; isCommunications: boolean };
@@ -79,7 +80,7 @@ export function RemoteAudioSettings() {
   }
 
   return (
-    <section className="space-y-3 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm">
+    <section className="space-y-3">
       <div className="flex items-center justify-between gap-4">
         <div className="space-y-1">
           <label htmlFor={isolateId} className="text-base font-semibold">
@@ -129,7 +130,9 @@ export function RemoteAudioSettings() {
           </div>
         </div>
         <p className="text-sm text-muted-foreground">{t("remoteAdmin.audioIsolation.deviceDescription")}</p>
-        <p className="text-sm text-muted-foreground">{t("remoteAdmin.audioIsolation.virtualDeviceHint")}</p>
+        <Disclosure summary={t("remoteAdmin.audioIsolation.noFreeDevice")}>
+          <p className="text-muted-foreground">{t("remoteAdmin.audioIsolation.virtualDeviceHint")}</p>
+        </Disclosure>
       </div>
       {settings?.isolate && selectedIsDefault && (
         <p role="alert" className="text-sm text-destructive">

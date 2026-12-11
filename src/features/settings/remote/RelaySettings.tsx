@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ChevronRight, ExternalLink } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CopyableCommand } from "./CopyableCommand";
 import { ManagedRelay } from "./ManagedRelay";
+import { Disclosure } from "./RemoteSections";
 import { remoteErrorKey } from "./remoteError";
 
 /** The packages, with how to install them. Primula's own releases are in the same list. */
@@ -140,19 +141,10 @@ export function RelaySettings() {
                 {t("relayAdmin.pair")}
               </Button>
             </div>
-            <details className="group/pin text-sm">
-              <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
-                <ChevronRight
-                  aria-hidden="true"
-                  className="size-4 shrink-0 transition-transform group-open/pin:rotate-90"
-                />
-                {t("relayAdmin.noPin")}
-              </summary>
-              <div className="space-y-2 pt-2">
-                <p className="text-muted-foreground">{t("relayAdmin.noPinDescription")}</p>
-                <CopyableCommand command="sudo primula-relay admin-pin" />
-              </div>
-            </details>
+            <Disclosure summary={t("relayAdmin.noPin")}>
+              <p className="text-muted-foreground">{t("relayAdmin.noPinDescription")}</p>
+              <CopyableCommand command="sudo primula-relay admin-pin" />
+            </Disclosure>
           </section>
         </section>
       )}
