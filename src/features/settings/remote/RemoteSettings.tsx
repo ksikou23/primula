@@ -459,7 +459,7 @@ export function RemoteSettings() {
         )}
         <p className="text-sm text-muted-foreground">{t("remoteAdmin.serve")}</p>
       </section>
-      {session && loaded && <RemoteAccess relay={false} />}
+      {session && loaded && <RemoteAccess />}
       {error && (
         <p role="alert" className="break-all text-sm text-destructive">
           {t("remoteAdmin.error")}: {errorKey ? t(errorKey) : error}

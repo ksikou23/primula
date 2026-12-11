@@ -1538,6 +1538,7 @@ export function RemoteApp() {
                 required
                 pattern="[0-9]{6}"
                 inputMode="numeric"
+                maxLength={6}
                 autoComplete="off"
               />
             </label>
