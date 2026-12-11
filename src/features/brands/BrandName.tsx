@@ -37,9 +37,7 @@ export function BrandLink({
   async function openBrand() {
     setError(false);
     try {
-      await openUrl(
-        `https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/brand.php?brand=${encodeURIComponent(brand.id)}`,
-      );
+      await openUrl(`https://erogamescape.org/~ap2/ero/toukei_kaiseki/brand.php?brand=${encodeURIComponent(brand.id)}`);
     } catch (reason) {
       console.error("Failed to open ErogameScape brand page:", reason);
       setError(true);

@@ -13,7 +13,7 @@ use tauri::{Emitter, Manager, State};
 pub(crate) mod catalog;
 pub(crate) mod thumbnail;
 
-const BASE: &str = "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/";
+const BASE: &str = "https://erogamescape.org/~ap2/ero/toukei_kaiseki/";
 const BATCH_SIZE: usize = 1000;
 /// The release date ErogameScape gives games whose release date is unknown.
 const UNKNOWN_RELEASE_DATE: &str = "2050-01-01";

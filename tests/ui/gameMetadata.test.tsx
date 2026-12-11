@@ -116,12 +116,8 @@ it("shows brand, executable path, and game and brand links in order", async () =
       brandLink.click();
     });
     expect(openBrand).toHaveBeenCalledTimes(1);
-    expect(mocks.openUrl).toHaveBeenCalledWith(
-      "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/game.php?game=123",
-    );
-    expect(mocks.openUrl).toHaveBeenCalledWith(
-      "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/brand.php?brand=10",
-    );
+    expect(mocks.openUrl).toHaveBeenCalledWith("https://erogamescape.org/~ap2/ero/toukei_kaiseki/game.php?game=123");
+    expect(mocks.openUrl).toHaveBeenCalledWith("https://erogamescape.org/~ap2/ero/toukei_kaiseki/brand.php?brand=10");
 
     brands.games[0].selection = { kind: "local", id: "local-1" };
     brands.games[0].effective = { kind: "local", id: "local-1" };

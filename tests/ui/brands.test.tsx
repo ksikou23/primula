@@ -157,9 +157,7 @@ it("opens a brand page from the list without selecting the brand and reports fai
     await act(async () => {
       link.click();
     });
-    expect(mocks.openUrl).toHaveBeenCalledWith(
-      "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/brand.php?brand=10",
-    );
+    expect(mocks.openUrl).toHaveBeenCalledWith("https://erogamescape.org/~ap2/ero/toukei_kaiseki/brand.php?brand=10");
     expect(select).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("erogamescape.openGamePageError");
     await act(async () => {
@@ -418,9 +416,7 @@ it("keeps a selected remote brand visible after its last game is reassigned", as
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[aria-label="brands.openBrandPage"]')!.click();
     });
-    expect(mocks.openUrl).toHaveBeenCalledWith(
-      "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/brand.php?brand=10",
-    );
+    expect(mocks.openUrl).toHaveBeenCalledWith("https://erogamescape.org/~ap2/ero/toukei_kaiseki/brand.php?brand=10");
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -523,9 +519,7 @@ it("allows a game without a work link to use a cached ErogameScape brand", async
     await act(async () => {
       link.click();
     });
-    expect(mocks.openUrl).toHaveBeenCalledWith(
-      "https://erogamescape.dyndns.org/~ap2/ero/toukei_kaiseki/brand.php?brand=20",
-    );
+    expect(mocks.openUrl).toHaveBeenCalledWith("https://erogamescape.org/~ap2/ero/toukei_kaiseki/brand.php?brand=20");
     expect(mocks.invoke).not.toHaveBeenCalledWith("set_game_brand", expect.anything());
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     await act(async () => {
