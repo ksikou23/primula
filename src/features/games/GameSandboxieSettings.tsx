@@ -247,8 +247,9 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
 
   return (
     <>
+      {/* Opened once loaded, or the switch would visibly turn on. */}
       <Dialog.Root
-        open
+        open={settings !== null || loadError}
         onOpenChange={(open) => {
           if (!open) void closeDialog();
         }}
