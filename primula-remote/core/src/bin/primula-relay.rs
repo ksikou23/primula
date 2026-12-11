@@ -172,7 +172,7 @@ fn setup(data: &Path, https_port: u16, port: u16) -> Result<(), Box<dyn Error>> 
         pin["expires_in_seconds"]
     );
     println!(
-        "In Primula on the PC that manages the relay, open Settings > Linux hub and enter the address and this PIN."
+        "In Primula on the PC that manages the relay, open Linux hub in the side menu and enter the address and this PIN."
     );
     println!("For a new PIN later, run: sudo primula-relay admin-pin");
     Ok(())

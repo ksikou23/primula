@@ -1,10 +1,6 @@
 import { AppearanceSettings } from "./appearance/AppearanceSettings";
 import { GeneralSettings } from "./general/GeneralSettings";
 import { GameLaunchSettings } from "./launch/GameLaunchSettings";
-import { RemoteAudioSettings } from "./remote/RemoteAudioSettings";
-import { RemoteAuditLog } from "./remote/RemoteAuditLog";
-import { RelaySettings } from "./remote/RelaySettings";
-import { RemoteSettings } from "./remote/RemoteSettings";
 import { Tabs, TabsIndicator, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Separator } from "@/components/ui/separator";
 import { useTranslation } from "react-i18next";
@@ -25,27 +21,7 @@ const settingsTabs = [
     titleKey: "settings.launch.title",
     Component: GameLaunchSettings,
   },
-  {
-    value: "remote",
-    titleKey: "remoteAdmin.title",
-    Component: RemoteSettingsPage,
-  },
-  {
-    value: "relay",
-    titleKey: "relayAdmin.title",
-    Component: RelaySettings,
-  },
 ] as const;
-
-function RemoteSettingsPage() {
-  return (
-    <div className="space-y-4">
-      <RemoteSettings />
-      <RemoteAudioSettings />
-      <RemoteAuditLog relay={false} />
-    </div>
-  );
-}
 
 export function SettingsFeature() {
   const { t } = useTranslation();

@@ -204,7 +204,6 @@ export function RemoteSettings() {
 
   return (
     <section className="space-y-4 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm">
-      <h2 className="text-base font-semibold">{t("remoteAdmin.title")}</h2>
       <p className="text-sm text-muted-foreground">{t("remoteAdmin.overview")}</p>
       <p className="text-sm text-muted-foreground">{t("remoteAdmin.webrtcRoute")}</p>
       <p className="text-sm text-muted-foreground">{t("remoteAdmin.foregroundNudge")}</p>

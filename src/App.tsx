@@ -70,7 +70,7 @@ function App() {
   }, [update.ready, update.starting, update.update.status, update.pending]);
 
   function selectFeature(feature: FeatureId) {
-    if (feature === "games" || feature === "brands") pendingScrollY.current = 0;
+    if (feature !== "home" && feature !== "review") pendingScrollY.current = 0;
     if (feature === "brands") {
       brandListScrollY.current = null;
       setSelectedBrand(null);

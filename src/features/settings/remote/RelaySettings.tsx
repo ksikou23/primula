@@ -73,7 +73,6 @@ export function RelaySettings() {
   return (
     <div className="space-y-4">
       <section className="space-y-4 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm">
-        <h2 className="text-base font-semibold">{t("relayAdmin.title")}</h2>
         <p className="text-sm text-muted-foreground">{t("relayAdmin.overview")}</p>
         {relay === null && (
           <section className="space-y-2 border-t pt-4">

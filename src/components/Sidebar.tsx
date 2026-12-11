@@ -20,6 +20,32 @@ interface SidebarProps {
 export function Sidebar({ activeFeature, onFeatureSelect }: SidebarProps) {
   const { t } = useTranslation();
 
+  const renderMenu = (bottom: boolean) => (
+    <SidebarMenu className="gap-1">
+      {featureRegistry
+        .filter((feature) => feature.bottom === bottom)
+        .map((feature) => {
+          const Icon = feature.icon;
+          const label = t(feature.labelKey);
+
+          return (
+            <SidebarMenuItem key={feature.id}>
+              <SidebarMenuButton
+                isActive={activeFeature === feature.id}
+                tooltip={label}
+                className="h-10 group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:mx-auto"
+                aria-current={activeFeature === feature.id ? "page" : undefined}
+                onClick={() => onFeatureSelect(feature.id)}
+              >
+                <Icon />
+                <span className="group-data-[collapsible=icon]:hidden">{label}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          );
+        })}
+    </SidebarMenu>
+  );
+
   return (
     <ShadcnSidebar collapsible="icon">
       <SidebarHeader className="p-3">
@@ -32,32 +58,11 @@ export function Sidebar({ activeFeature, onFeatureSelect }: SidebarProps) {
       </SidebarHeader>
 
       <SidebarContent>
-        <SidebarGroup className="mt-4 p-2">
-          <SidebarMenu className="gap-1">
-            {featureRegistry.map((feature) => {
-              const Icon = feature.icon;
-              const label = t(feature.labelKey);
-
-              return (
-                <SidebarMenuItem key={feature.id}>
-                  <SidebarMenuButton
-                    isActive={activeFeature === feature.id}
-                    tooltip={label}
-                    className="h-10 group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:mx-auto"
-                    aria-current={activeFeature === feature.id ? "page" : undefined}
-                    onClick={() => onFeatureSelect(feature.id)}
-                  >
-                    <Icon />
-                    <span className="group-data-[collapsible=icon]:hidden">{label}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              );
-            })}
-          </SidebarMenu>
-        </SidebarGroup>
+        <SidebarGroup className="mt-4 p-2">{renderMenu(false)}</SidebarGroup>
       </SidebarContent>
 
       <SidebarFooter className="p-2">
+        {renderMenu(true)}
         <SidebarTrigger
           aria-label={t("navigation.toggleSidebar")}
           title={t("navigation.toggleSidebar")}
