@@ -213,7 +213,7 @@ export function ManagedRelay({
               </Button>
             }
           >
-            <p className="text-muted-foreground">{t("relayAdmin.passkeysDescription")}</p>
+            <p className="[word-break:auto-phrase] text-muted-foreground">{t("remoteAdmin.passkeysDescription")}</p>
             {passkeySeconds > 0 && (
               <p className="rounded-md border border-primary/60 p-4">
                 {t("remoteAdmin.passkeyRegistrationOpen", { seconds: passkeySeconds })}

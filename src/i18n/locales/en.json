@@ -396,7 +396,7 @@
       "peer_invalid_response": "The other PC's response could not be read."
     },
     "passkeys": "Passkeys",
-    "passkeysDescription": "Devices with \"Confirm with a passkey when opened\" turned on ask for Face ID or a similar check each time the remote is opened. Any registered passkey works on every device. A passkey synced through iCloud Keychain or a similar service also works on the devices it syncs to.",
+    "passkeysDescription": "An additional lock that checks that you are the one using the device, for when you lend a device or in case you lose one. Even without a passkey, every connection is checked to come from a registered device, using Tailscale and the credential issued at registration. A registered passkey works on any device with \"Confirm with a passkey when opened\" turned on.",
     "acceptPasskey": "Accept a passkey registration",
     "passkeyRegistrationOpen": "Tap \"Register passkey\" in the remote on the device ({{seconds}} seconds left).",
     "noPasskeys": "No passkeys are registered.",
@@ -1197,7 +1197,6 @@
     "addDevice": "Register a device",
     "pairingSteps": "Open this address on the device you want to use, and enter the PIN.",
     "addPasskey": "Register a passkey",
-    "passkeysDescription": "Used by devices with \"Confirm with a passkey when opened\" turned on. A registered passkey can confirm any device.",
     "peers": "PCs whose games are shown",
     "addPeer": "Register a PC",
     "admins": "Admin PCs",

@@ -157,7 +157,7 @@ export function RemoteAccess() {
       </section>
       <section className="space-y-2 border-t pt-4">
         <h3 className="text-sm font-semibold">{t("remoteAdmin.passkeys")}</h3>
-        <p className="text-sm text-muted-foreground">{t("remoteAdmin.passkeysDescription")}</p>
+        <p className="text-sm [word-break:auto-phrase] text-muted-foreground">{t("remoteAdmin.passkeysDescription")}</p>
         <Button type="button" disabled={busy} onClick={() => void access.acceptPasskey()}>
           {t("remoteAdmin.acceptPasskey")}
         </Button>
