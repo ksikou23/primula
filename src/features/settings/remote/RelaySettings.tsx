@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CopyableCommand } from "./CopyableCommand";
+import { HubDiagram } from "./HubDiagram";
 import { ManagedRelay } from "./ManagedRelay";
 import { Disclosure } from "./RemoteSections";
 import { remoteErrorKey } from "./remoteError";
@@ -71,8 +72,11 @@ export function RelaySettings() {
     <div className="space-y-4">
       {relay === null && (
         <section className="space-y-4 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm">
+          <p className="text-sm text-muted-foreground">{t("relayAdmin.overview")}</p>
+          <div className="text-sm">
+            <HubDiagram kind="relay" />
+          </div>
           <div className="space-y-2 text-sm text-muted-foreground">
-            <p>{t("relayAdmin.overview")}</p>
             <ul className="list-disc space-y-1 pl-5">
               <li>{t("relayAdmin.benefits.alwaysOn")}</li>
               <li>{t("relayAdmin.benefits.registerOnce")}</li>
@@ -101,6 +105,7 @@ export function RelaySettings() {
           <section className="space-y-2 border-t pt-4">
             <h2 className="text-base font-semibold">{t("relayAdmin.connect")}</h2>
             <p className="text-sm text-muted-foreground">{t("relayAdmin.connectDescription")}</p>
+            <p className="text-sm text-muted-foreground">{t("relayAdmin.connectResult")}</p>
             <div className="flex flex-wrap items-center gap-2">
               <Input
                 id="relay-origin"

@@ -275,11 +275,20 @@ export function DeviceSections({ access, disabled, origin }: { access: Access; d
 export function PeerSection({
   access,
   disabled,
+  title,
   description,
+  empty,
+  children,
 }: {
   access: Access;
   disabled: boolean;
+  title: string;
+  /** How to register a PC. */
   description: string;
+  /** Shown while no PC is registered. */
+  empty: string;
+  /** What registering PCs does, shown above them. */
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const { peers } = access;
@@ -289,7 +298,7 @@ export function PeerSection({
 
   return (
     <ActionSection
-      title={t("relayAdmin.peers")}
+      title={title}
       action={
         <div className="flex gap-2">
           {peers && peers.length > 0 && (
@@ -310,6 +319,7 @@ export function PeerSection({
         </div>
       }
     >
+      {children}
       {adding && (
         <form
           className="space-y-3 rounded-md border border-primary/60 p-4"
@@ -354,7 +364,7 @@ export function PeerSection({
           </div>
         </form>
       )}
-      {peers?.length === 0 && <p className="text-muted-foreground">{t("remoteAdmin.noPeers")}</p>}
+      {peers?.length === 0 && <p className="text-muted-foreground">{empty}</p>}
       {peers && peers.length > 0 && (
         <ul className="divide-y rounded-md border">
           {peers.map((peer) => (

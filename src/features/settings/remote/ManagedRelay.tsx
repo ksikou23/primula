@@ -85,7 +85,13 @@ export function ManagedRelay({
 
         {/* Kept, so that an address entered here is still there after looking at another tab. */}
         <TabsContent value="peers" className="p-2" keepMounted>
-          <PeerSection access={access} disabled={disabled} description={t("relayAdmin.peersDescription")} />
+          <PeerSection
+            access={access}
+            disabled={disabled}
+            title={t("relayAdmin.peers")}
+            description={t("relayAdmin.peersDescription")}
+            empty={t("relayAdmin.noPeers")}
+          />
         </TabsContent>
 
         <TabsContent value="admin" className="space-y-8 p-2">

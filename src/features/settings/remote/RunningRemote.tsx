@@ -3,6 +3,7 @@ import { Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { TabsContent } from "@/components/ui/tabs";
+import { HubDiagram } from "./HubDiagram";
 import { RemoteAuditLog } from "./RemoteAuditLog";
 import { ActionSection, DeviceSections, PeerSection, PinSteps, RegisteredPcs, SectionTabs } from "./RemoteSections";
 import { RemoteNotes } from "./RemoteSetup";
@@ -52,7 +53,16 @@ export function RunningRemote({
 
         {/* Kept, so that an address entered here is still there after looking at another tab. */}
         <TabsContent value="peers" className="space-y-8 p-2" keepMounted>
-          <PeerSection access={access} disabled={busy} description={t("remoteAdmin.peersDescription")} />
+          <PeerSection
+            access={access}
+            disabled={busy}
+            title={t("remoteAdmin.ownHub")}
+            description={t("remoteAdmin.peersDescription")}
+            empty={t("remoteAdmin.noPeers")}
+          >
+            <p className="text-muted-foreground">{t("remoteAdmin.ownHubDescription")}</p>
+            <HubDiagram kind="ownHub" />
+          </PeerSection>
           {/* A hub registered before this PC became only a hub can still be removed. */}
           {(!hubOnly || (hubs && hubs.length > 0)) && (
             <ActionSection
@@ -72,7 +82,12 @@ export function RunningRemote({
                 )
               }
             >
-              <p className="text-muted-foreground">{t("remoteAdmin.hubsDescription")}</p>
+              {!hubOnly && (
+                <>
+                  <p className="text-muted-foreground">{t("remoteAdmin.hubsDescription")}</p>
+                  <HubDiagram kind="otherHub" />
+                </>
+              )}
               <PinSteps access={access} kind="hub" origin={origin} />
               {hubs?.length === 0 && <p className="text-muted-foreground">{t("remoteAdmin.noHubs")}</p>}
               <RegisteredPcs
