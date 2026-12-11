@@ -85,7 +85,8 @@ export function RunningRemote({
           )}
         </TabsContent>
 
-        <TabsContent value="settings" className="space-y-8 p-2">
+        {/* Kept, so that its settings are already loaded when it is opened. */}
+        <TabsContent value="settings" className="space-y-8 p-2" keepMounted>
           {children}
           <ActionSection title={t("remoteAdmin.connectionSettings")}>
             <p className="text-muted-foreground">{t("remoteAdmin.changeWhileStopped")}</p>

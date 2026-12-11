@@ -17,9 +17,13 @@ vi.mock("@tauri-apps/api/core", () => ({
       ? mocks.getRemotePort()
       : command === "get_remote_settings"
         ? mocks.getRemoteSettings()
-        : args === undefined
-          ? mocks.invoke(command)
-          : mocks.invoke(command, args),
+        : command === "get_remote_audio_settings"
+          ? Promise.resolve({ isolate: true, deviceId: "display" })
+          : command === "list_output_devices"
+            ? Promise.resolve([{ id: "display", name: "Display", isDefault: false, isCommunications: false }])
+            : args === undefined
+              ? mocks.invoke(command)
+              : mocks.invoke(command, args),
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mocks.openUrl }));
 vi.mock("react-i18next", () => ({
@@ -337,8 +341,6 @@ it("uses the active session address and port for the Serve command", async () =>
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "get_remote_status")
       return { gameId: null, origin: "https://device.tailnet.ts.net:9443", port: 4321 };
-    if (command === "get_remote_audio_settings") return { isolate: false, deviceId: null };
-    if (command === "list_output_devices") return [];
     if (command === "list_remote_devices") return [];
     if (command === "list_remote_peers") return [];
     throw new Error(`Unexpected command: ${command}`);
@@ -862,8 +864,6 @@ it("shows when each device last connected and saves the connection notification 
     if (command === "list_remote_passkeys") return [];
     if (command === "get_remote_last_connected") return { "0123456789abcdef0123456789abcdef": lastSeenAt };
     if (command === "set_remote_connection_notifications") return;
-    if (command === "get_remote_audio_settings") return { isolate: false, deviceId: null };
-    if (command === "list_output_devices") return [];
     throw new Error(`Unexpected command: ${command}`);
   });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -874,6 +874,9 @@ it("shows when each device last connected and saves the connection notification 
     await act(async () => root.render(<RemoteSettings />));
     const time = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(lastSeenAt * 1000);
     expect(container.textContent).toContain(`remoteAdmin.lastSeen ${JSON.stringify({ time })}`);
+    // The game audio switch is already on before the tab is opened, so it does not turn on in view.
+    const switches = Array.from(container.querySelectorAll('[role="tabpanel"][hidden] [role="switch"]'));
+    expect(switches.map((item) => item.getAttribute("aria-checked"))).toEqual(["true", "true"]);
     await openTab(container, "remoteAdmin.tabs.settings");
     const toggle = container.querySelector<HTMLElement>('[role="switch"]')!;
     expect(toggle.getAttribute("aria-checked")).toBe("true");

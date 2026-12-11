@@ -202,7 +202,9 @@ export function RemoteSettings() {
           </Button>
         )}
       </div>
-      {running?.hubOnly && !hubOnly && <p className="text-sm text-muted-foreground">{t("remoteAdmin.hubOnly")}</p>}
+      {running?.hubOnly && remoteSettings && !hubOnly && (
+        <p className="text-sm text-muted-foreground">{t("remoteAdmin.hubOnly")}</p>
+      )}
       {running?.gameId && runningGames.status === "error" && (
         <p role="alert" className="text-sm text-destructive">
           {t("remoteAdmin.gamesError")}
@@ -264,7 +266,8 @@ export function RemoteSettings() {
               onPortSaved={setSavedPort}
             />
           </TabsContent>
-          <TabsContent value="settings" className="space-y-8 p-2">
+          {/* Kept, so that its settings are already loaded when it is opened. */}
+          <TabsContent value="settings" className="space-y-8 p-2" keepMounted>
             {commonSettings}
           </TabsContent>
           <TabsContent value="log" className="p-2">
