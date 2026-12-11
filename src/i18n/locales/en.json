@@ -216,12 +216,12 @@
     "gameExitError": "Could not exit the game. Check the PC.",
     "inputError": "Input could not be sent",
     "focusErrors": {
-      "foreground_request_denied": "Windows did not accept the request to bring the game to the foreground.",
-      "foreground_activation_timeout": "The game did not become the foreground window after the request.",
+      "foreground_request_denied": "Windows did not accept the request to bring the game to the foreground. If the PC is locked, unlock it on the PC.",
+      "foreground_activation_timeout": "The game did not become the foreground window after the request. If the PC is locked, unlock it on the PC.",
       "foreground_lost": "The game was no longer in the foreground before input was sent.",
       "foreground_mouse_busy": "Cannot retry foreground activation while a PC mouse button is pressed.",
-      "foreground_cursor_unavailable": "Cannot safely determine the PC cursor position to retry foreground activation.",
-      "foreground_input_failed": "The mouse movement for foreground activation failed. Check the PC cursor."
+      "foreground_cursor_unavailable": "Cannot safely determine the PC cursor position to retry foreground activation. If the PC is locked, unlock it on the PC.",
+      "foreground_input_failed": "The mouse movement for foreground activation failed. Check the PC cursor. If the PC is locked, unlock it on the PC."
     },
     "connectionError": "Connection error",
     "connectionStalled": "The connection did not complete. Closing and reopening the app may fix it.",
@@ -341,6 +341,7 @@
     "notifyConnections": "Notify on the PC when a device connects",
     "notifyConnectionsDescription": "Shows a Windows notification when a registered device connects to the remote. A device is notified again only after it has not connected for a while.",
     "connectionNotification": "Connected to Primula remote",
+    "lockedPc": "While the PC is locked, Windows does not let the remote control it. Games can be launched, but the PC cannot be unlocked from the remote. Leave the PC unlocked if you will use the remote while away.",
     "foregroundNudge": "The game window may be brought to the front so that it receives input, which can interrupt work on this PC. If it cannot be brought to the front, the cursor may be moved slightly and back. This can trigger mouse-over behavior or affect PC idle detection.",
     "autoStartDescription": "From then on, it starts automatically with Primula. Games and streams are not started automatically.",
     "autoStartError": "Could not automatically start the remote service. Check the Remote screen",
@@ -363,7 +364,7 @@
     "hubOnly": "GStreamer was not found, so this PC's games can't be streamed. Other PCs' games can still be launched and streamed from this PC's remote.",
     "stop": "Disable remote access",
     "streamError": "Stream stopped",
-    "focusFailed": "Could not bring the game to the foreground automatically. Bring it to the foreground on the PC to control it.",
+    "focusFailed": "Could not bring the game to the foreground automatically. Bring it to the foreground on the PC to control it. This is not possible while the PC is locked.",
     "activeGame": "Streaming game",
     "localPort": "Local forwarding address",
     "serve": "This remains configured when remote access is disabled. Run the command again if you change the port, and remove the configuration manually when no longer needed.",

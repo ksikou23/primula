@@ -233,7 +233,12 @@ export function RemoteNotes({ hubOnly }: { hubOnly: boolean }) {
       <h2 className="text-base font-semibold">{t("remoteAdmin.notes")}</h2>
       <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
         <li>{t("remoteAdmin.security")}</li>
-        {!hubOnly && <li>{t("remoteAdmin.foregroundNudge")}</li>}
+        {!hubOnly && (
+          <>
+            <li>{t("remoteAdmin.lockedPc")}</li>
+            <li>{t("remoteAdmin.foregroundNudge")}</li>
+          </>
+        )}
       </ul>
     </section>
   );
