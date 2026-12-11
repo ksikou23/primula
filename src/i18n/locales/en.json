@@ -410,6 +410,8 @@
       "description": "A record of device registration, connections, and the main actions that change the PC. Regular entries are deleted after 90 days and warnings after a year.",
       "warningsOnly": "Show warnings only",
       "refresh": "Reload",
+      "context": "Events before and after",
+      "contextEmpty": "No events remain before or after this one.",
       "loadMore": "Load more",
       "empty": "No entries.",
       "loadError": "Could not load the connection history.",

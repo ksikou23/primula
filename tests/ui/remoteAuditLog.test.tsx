@@ -210,3 +210,58 @@ it("reads a relay's log from the relay, naming the admin PC behind each change",
     await view.unmount();
   }
 });
+
+it("shows what was recorded before and after a warning while only warnings are listed", async () => {
+  const log = Array.from({ length: 20 }, (_, index): RemoteEvent => {
+    const id = 20 - index;
+    const warning = id === 10 || id === 1;
+    return {
+      ...base,
+      id,
+      occurredAt: id * 10,
+      severity: warning ? "warning" : "info",
+      kind: warning ? "pair_failed" : "connected",
+      source: `source-${id}`,
+    };
+  });
+  mocks.invoke.mockImplementation(
+    async (_: string, { warningsOnly, beforeId }: { warningsOnly: boolean; beforeId: number | null }) => ({
+      events: log.filter(
+        (event) =>
+          (!warningsOnly || event.severity === "warning") &&
+          (beforeId === null || event.id < beforeId) &&
+          // Nothing but the warning itself remains around the oldest one.
+          (beforeId !== 7 || event.id === 1),
+      ),
+      more: false,
+    }),
+  );
+  const view = await render(true);
+  const toggles = () => Array.from(view.container.querySelectorAll<HTMLButtonElement>("button[aria-expanded]"));
+  try {
+    expect(toggles()).toHaveLength(0);
+    await act(async () => view.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    expect(toggles()).toHaveLength(2);
+
+    await act(async () => toggles()[0].click());
+    expect(mocks.invoke).toHaveBeenLastCalledWith("list_remote_events", {
+      warningsOnly: false,
+      beforeId: 16,
+      relay: true,
+    });
+    const around = Array.from(view.container.querySelectorAll("li li"));
+    expect(around.map((row) => row.textContent?.match(/source-(\d+)/)?.[1])).toEqual(
+      [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5].map(String),
+    );
+    expect(around.filter((row) => row.getAttribute("aria-current")).map((row) => row.textContent)).toEqual([
+      expect.stringContaining("source-10"),
+    ]);
+    await act(async () => toggles()[0].click());
+    expect(view.container.querySelectorAll("li li")).toHaveLength(0);
+
+    await act(async () => toggles()[1].click());
+    expect(view.container.textContent).toContain("remoteAdmin.auditLog.contextEmpty");
+  } finally {
+    await view.unmount();
+  }
+});
