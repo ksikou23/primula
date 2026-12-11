@@ -1200,7 +1200,7 @@
     "title": "Linux hub",
     "overview": "Make an always-on Linux PC a hub (primula-relay) to use the games of several PCs from one address.",
     "benefits": {
-      "alwaysOn": "Whichever PC is off, you can use the games of the PCs that are on. With a Windows PC as the hub, the other PCs' games are unavailable while that PC is off.",
+      "alwaysOn": "Even if some PCs are off, you can use the games of the PCs that are on. With a Windows PC as the hub, the other PCs' games are unavailable while that PC is off.",
       "registerOnce": "Register devices and passkeys once with the hub instead of with each PC.",
       "lightweight": "Video and audio go directly between the PC and the device, not through the hub, so a low-powered Linux PC is enough."
     },
