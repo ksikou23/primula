@@ -343,6 +343,7 @@ export function RemoteGames({
   const [streamGameId, setStreamGameId] = useState<string | null>(null);
   const [preferences, setPreferences] = useState(loadSortPreferences);
   const [query, setQuery] = useState("");
+  const [selectedPc, setSelectedPc] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [listError, setListError] = useState("");
@@ -669,10 +670,19 @@ export function RemoteGames({
     [games],
   );
   const searching = normalizeSearchText(query).length > 0;
+  // A PC that does not answer stays a choice, so that choosing it is not undone while it is away.
+  const pcs = useMemo(
+    () => [...new Set([...(games ?? []).flatMap((game) => game.pc?.name ?? []), ...failedPcs])],
+    [games, failedPcs],
+  );
+  const pcFilter = pcs.length > 1 && selectedPc !== null && pcs.includes(selectedPc) ? selectedPc : null;
   const visibleGames = useMemo(() => {
-    if (!displayedGames || !searching) return displayedGames;
-    return searchIndex(searchCandidates, query, locale, Number.POSITIVE_INFINITY).map((candidate) => candidate.game);
-  }, [displayedGames, locale, query, searchCandidates, searching]);
+    const found =
+      displayedGames && searching
+        ? searchIndex(searchCandidates, query, locale, Number.POSITIVE_INFINITY).map((candidate) => candidate.game)
+        : displayedGames;
+    return pcFilter === null ? found : (found?.filter((game) => game.pc?.name === pcFilter) ?? null);
+  }, [displayedGames, locale, pcFilter, query, searchCandidates, searching]);
 
   function updatePreferences(next: SortPreferences) {
     setPreferences(next);
@@ -994,35 +1004,52 @@ export function RemoteGames({
               </button>
             )}
           </div>
-          {!searching && (
+          {(pcs.length > 1 || !searching) && (
             <div className="remote-games-toolbar">
-              <label className="remote-sort">
-                <span>{t("games.sortBy")}</span>
-                <select
-                  value={sortForLanguage(preferences.sort, locale)}
-                  onChange={(event) => {
-                    if (isGameSort(event.target.value))
-                      updatePreferences({ ...preferences, sort: event.target.value, reversed: false });
-                  }}
-                >
-                  {SORTS.filter((sort) => sort !== "furigana" || !showsRomanized(locale)).map((sort) => (
-                    <option key={sort} value={sort}>
-                      {t(SORT_LABELS[sort])}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="button"
-                onClick={() => updatePreferences({ ...preferences, reversed: !preferences.reversed })}
-                aria-label={t(ascending ? "games.sort.switchToDescending" : "games.sort.switchToAscending")}
-              >
-                {ascending ? <ArrowUp aria-hidden="true" /> : <ArrowDown aria-hidden="true" />}
-                {t(ascending ? "games.sort.ascending" : "games.sort.descending")}
-              </button>
+              {pcs.length > 1 && (
+                <label className="remote-sort remote-pc-filter">
+                  <span>{t("remote.pcFilter")}</span>
+                  <select value={pcFilter ?? ""} onChange={(event) => setSelectedPc(event.target.value || null)}>
+                    <option value="">{t("remote.allPcs")}</option>
+                    {pcs.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {!searching && (
+                <>
+                  <label className="remote-sort">
+                    <span>{t("games.sortBy")}</span>
+                    <select
+                      value={sortForLanguage(preferences.sort, locale)}
+                      onChange={(event) => {
+                        if (isGameSort(event.target.value))
+                          updatePreferences({ ...preferences, sort: event.target.value, reversed: false });
+                      }}
+                    >
+                      {SORTS.filter((sort) => sort !== "furigana" || !showsRomanized(locale)).map((sort) => (
+                        <option key={sort} value={sort}>
+                          {t(SORT_LABELS[sort])}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => updatePreferences({ ...preferences, reversed: !preferences.reversed })}
+                    aria-label={t(ascending ? "games.sort.switchToDescending" : "games.sort.switchToAscending")}
+                  >
+                    {ascending ? <ArrowUp aria-hidden="true" /> : <ArrowDown aria-hidden="true" />}
+                    {t(ascending ? "games.sort.ascending" : "games.sort.descending")}
+                  </button>
+                </>
+              )}
             </div>
           )}
-          {searching && visibleGames.length === 0 && <p role="status">{t("remote.searchNoResults")}</p>}
+          {visibleGames.length === 0 && <p role="status">{t("remote.searchNoResults")}</p>}
           <ul className="remote-game-grid">
             {visibleGames.map((game) => {
               const item = { ...game, running: runningState(game, status) };

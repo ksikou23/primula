@@ -243,6 +243,8 @@
     "gameUnknown": "起動状態を確認できません",
     "pcsUnavailable": "{{names}}に接続できないため、そのPCのゲームは表示していません。",
     "pcNameSeparator": "、",
+    "pcFilter": "PC",
+    "allPcs": "すべてのPC",
     "preparingStream": "配信を準備しています…",
     "switchConfirmation": "別の端末が視聴中です。ゲームを切り替えると、その端末の配信が停止します。続行しますか？",
     "cancelSwitch": "キャンセル",

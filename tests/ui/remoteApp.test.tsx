@@ -5346,6 +5346,87 @@ it("lists the games of other PCs after this PC's, and names the PCs that do not 
   }
 });
 
+it("filters the games by PC, also while searching and while the chosen PC does not answer", async () => {
+  let peerAnswers = true;
+  const own = { gameId: "game-1", title: "Local", running: false };
+  let hub = true;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, init?: RequestInit) => {
+      if (path !== "/api/games") return successResponse(false);
+      const { source } = JSON.parse(String(init?.body)) as { source?: string };
+      const page = !hub
+        ? { games: [own], more: false, streamGameId: null }
+        : source === undefined
+          ? { games: [{ ...own, pc: { name: "pc-a" } }], more: true, streamGameId: null, nextSource: "pc-b-id" }
+          : peerAnswers
+            ? {
+                games: [{ gameId: "peer:pc-b-id:game-2", title: "Remote", running: false, pc: { name: "pc-b" } }],
+                more: false,
+                streamGameId: null,
+              }
+            : {
+                games: [],
+                more: false,
+                streamGameId: null,
+                sourceError: { name: "pc-b", error: "peer_unreachable" },
+              };
+      return { ok: true, status: 200, json: async () => page };
+    }),
+  );
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const titles = () => [...container.querySelectorAll(".remote-game-title")].map((title) => title.textContent);
+  const filter = () => container.querySelector<HTMLSelectElement>(".remote-pc-filter select");
+  const choose = (name: string) =>
+    act(async () => {
+      filter()!.value = name;
+      filter()!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  const search = (text: string) =>
+    act(async () => {
+      const input = container.querySelector<HTMLInputElement>(".remote-search input")!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const refresh = () =>
+    act(async () => container.querySelector<HTMLButtonElement>('[aria-label="remote.refreshGames"]')!.click());
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    expect([...filter()!.options].map((option) => option.value)).toEqual(["", "pc-a", "pc-b"]);
+    expect(titles()).toHaveLength(2);
+    await choose("pc-b");
+    expect(titles()).toEqual(["Remote"]);
+
+    await search("Local");
+    expect(titles()).toEqual([]);
+    expect(container.textContent).toContain("remote.searchNoResults");
+    await choose("");
+    expect(titles()).toEqual(["Local"]);
+    await search("");
+
+    await choose("pc-b");
+    peerAnswers = false;
+    await refresh();
+    expect(filter()!.value).toBe("pc-b");
+    expect(titles()).toEqual([]);
+    peerAnswers = true;
+    await refresh();
+    expect(titles()).toEqual(["Remote"]);
+
+    // Without other PCs there is nothing to filter by.
+    hub = false;
+    await refresh();
+    expect(filter()).toBeNull();
+    expect(titles()).toEqual(["Local"]);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("shows games while another PC is slow to answer, and asks again until that PC answers", async () => {
   vi.useFakeTimers();
   const json = (value: object) => ({ ok: true, status: 200, json: async () => value });

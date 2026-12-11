@@ -243,6 +243,8 @@
     "gameUnknown": "Running state unavailable",
     "pcsUnavailable": "Games on {{names}} are not shown because the PC could not be reached.",
     "pcNameSeparator": ", ",
+    "pcFilter": "PC",
+    "allPcs": "All PCs",
     "preparingStream": "Preparing stream…",
     "switchConfirmation": "Another device is watching. Switching games will stop its stream. Continue?",
     "cancelSwitch": "Cancel",

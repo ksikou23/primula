@@ -163,6 +163,7 @@ button svg {
 }
 .remote-games-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   margin-top: 1rem;
@@ -224,11 +225,14 @@ button svg {
 }
 .remote-games .remote-sort {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   align-items: center;
   gap: 0.5rem;
   min-width: 0;
   margin: 0;
+}
+.remote-games .remote-pc-filter {
+  flex-basis: 100%;
 }
 .remote-sort > span {
   flex: none;
