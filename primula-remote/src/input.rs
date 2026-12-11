@@ -14,6 +14,10 @@ use windows_sys::Win32::{
     Graphics::Gdi::{
         ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
     },
+    System::RemoteDesktop::{
+        WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSFreeMemory,
+        WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
+    },
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
         Input::KeyboardAndMouse::{
@@ -233,12 +237,44 @@ fn raise_foreground_window(hwnd: HWND, pid: u32) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Whether the PC is locked, when no window but the lock screen's can be in the foreground.
+fn pc_locked() -> bool {
+    let mut info = std::ptr::null_mut();
+    let mut length = 0;
+    if unsafe {
+        WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut info,
+            &mut length,
+        )
+    } == 0
+    {
+        eprintln!(
+            "Failed to check whether the PC is locked: {}",
+            io::Error::last_os_error()
+        );
+        return false;
+    }
+    let locked = length as usize >= size_of::<WTSINFOEXW>() && {
+        let info = unsafe { &*info.cast::<WTSINFOEXW>() };
+        info.Level == 1
+            && unsafe { info.Data.WTSInfoExLevel1 }.SessionFlags == WTS_SESSIONSTATE_LOCK as i32
+    };
+    unsafe { WTSFreeMemory(info.cast()) };
+    locked
+}
+
 fn activate(
     hwnd: HWND,
     pid: u32,
     validate: impl Fn() -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     if unsafe { GetForegroundWindow() } != hwnd {
+        if pc_locked() {
+            return Err("pc_locked".into());
+        }
         request_foreground(
             || {
                 validate()?;

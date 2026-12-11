@@ -1119,6 +1119,7 @@ export function RemoteApp() {
               return;
             }
             const focusErrors = [
+              "pc_locked",
               "foreground_request_denied",
               "foreground_activation_timeout",
               "foreground_lost",

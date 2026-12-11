@@ -216,12 +216,13 @@
     "gameExitError": "ゲームを終了できませんでした。PC側の状態を確認してください。",
     "inputError": "操作を実行できませんでした",
     "focusErrors": {
-      "foreground_request_denied": "Windowsがゲームの前面化要求を受け付けませんでした。PCがロックされている場合は、PCでロックを解除してください。",
-      "foreground_activation_timeout": "前面化を要求しましたが、ゲームが前面になることを確認できませんでした。PCがロックされている場合は、PCでロックを解除してください。",
+      "pc_locked": "PCがロックされています。PCでロックを解除してください。",
+      "foreground_request_denied": "Windowsがゲームの前面化要求を受け付けませんでした。",
+      "foreground_activation_timeout": "前面化を要求しましたが、ゲームが前面になることを確認できませんでした。",
       "foreground_lost": "操作前にゲームが前面ではなくなりました。",
       "foreground_mouse_busy": "PCのマウスボタンが押されているため、前面化を再試行できません。",
-      "foreground_cursor_unavailable": "PCのマウス位置を安全に確認できないため、前面化を再試行できません。PCがロックされている場合は、PCでロックを解除してください。",
-      "foreground_input_failed": "前面化のためのマウス移動に失敗しました。PCのマウス状態を確認してください。PCがロックされている場合は、PCでロックを解除してください。"
+      "foreground_cursor_unavailable": "PCのマウス位置を安全に確認できないため、前面化を再試行できません。",
+      "foreground_input_failed": "前面化のためのマウス移動に失敗しました。PCのマウス状態を確認してください。"
     },
     "connectionError": "接続エラー",
     "connectionStalled": "接続が完了しません。アプリを終了して開き直すと直ることがあります。",

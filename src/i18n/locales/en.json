@@ -216,12 +216,13 @@
     "gameExitError": "Could not exit the game. Check the PC.",
     "inputError": "Input could not be sent",
     "focusErrors": {
-      "foreground_request_denied": "Windows did not accept the request to bring the game to the foreground. If the PC is locked, unlock it on the PC.",
-      "foreground_activation_timeout": "The game did not become the foreground window after the request. If the PC is locked, unlock it on the PC.",
+      "pc_locked": "The PC is locked. Unlock it on the PC.",
+      "foreground_request_denied": "Windows did not accept the request to bring the game to the foreground.",
+      "foreground_activation_timeout": "The game did not become the foreground window after the request.",
       "foreground_lost": "The game was no longer in the foreground before input was sent.",
       "foreground_mouse_busy": "Cannot retry foreground activation while a PC mouse button is pressed.",
-      "foreground_cursor_unavailable": "Cannot safely determine the PC cursor position to retry foreground activation. If the PC is locked, unlock it on the PC.",
-      "foreground_input_failed": "The mouse movement for foreground activation failed. Check the PC cursor. If the PC is locked, unlock it on the PC."
+      "foreground_cursor_unavailable": "Cannot safely determine the PC cursor position to retry foreground activation.",
+      "foreground_input_failed": "The mouse movement for foreground activation failed. Check the PC cursor."
     },
     "connectionError": "Connection error",
     "connectionStalled": "The connection did not complete. Closing and reopening the app may fix it.",

@@ -2987,6 +2987,7 @@ it("shows which foreground check failed above the video", async () => {
     });
     const video = container.querySelector("video")!;
     for (const code of [
+      "pc_locked",
       "foreground_request_denied",
       "foreground_activation_timeout",
       "foreground_lost",
