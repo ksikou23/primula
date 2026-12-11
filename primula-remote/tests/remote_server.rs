@@ -625,6 +625,7 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
             request(port, path, &headers, body)
         })
     };
+    // With no other PCs registered, games are listed without a PC name.
     let first = send("/api/games", r#"{"offset":20}"#);
     let second = send("/api/games/launch", r#"{"gameId":"registered-id"}"#);
     let mut events = Vec::new();
@@ -644,7 +645,7 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
         );
         let data = if event["request"]["action"] == "games" {
             assert_eq!(event["request"]["offset"], 20);
-            json!({"games": [], "more": false, "streamGameId": "registered-id"})
+            json!({"games": [{"gameId": "registered-id"}], "more": false, "streamGameId": "registered-id"})
         } else {
             assert_eq!(event["request"]["game_id"], "registered-id");
             json!({})
@@ -656,7 +657,7 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
     }
     assert_eq!(
         serde_json::from_str::<Value>(&first.join().unwrap().body).unwrap(),
-        json!({"games": [], "more": false, "streamGameId": "registered-id"})
+        json!({"games": [{"gameId": "registered-id"}], "more": false, "streamGameId": "registered-id"})
     );
     assert_eq!(
         serde_json::from_str::<Value>(&second.join().unwrap().body).unwrap(),
@@ -1140,13 +1141,18 @@ fn the_game_list_goes_on_to_other_pcs_and_reports_those_that_do_not_answer() {
     answer_client_request(
         &mut server,
         json!({ "action": "games", "offset": 0 }),
-        json!({ "games": [], "more": false, "streamGameId": "game-1" }),
+        json!({ "games": [{ "gameId": "game-1" }], "more": false, "streamGameId": "game-1" }),
     );
     assert_eq!(
         body(page),
         (
             200,
-            json!({ "games": [], "more": true, "streamGameId": "game-1", "nextSource": peer_id })
+            json!({
+                "games": [{ "gameId": "game-1", "pc": { "name": "primula" } }],
+                "more": true,
+                "streamGameId": "game-1",
+                "nextSource": peer_id,
+            })
         )
     );
     assert_eq!(

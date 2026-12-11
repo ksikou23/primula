@@ -19,7 +19,7 @@ type Game = {
   totalPlaytimeSeconds: number;
   running: boolean | null;
   searchTerms: SearchTerm[] | null;
-  /** The other PC the game is on, when this PC lists it as their hub. */
+  /** The PC the game is on, when this PC lists other PCs' games as their hub. */
   pc: { name: string } | null;
 };
 type GamePage = {
@@ -193,7 +193,7 @@ function sandboxieReminder(value: unknown): SandboxieReminder {
   return { open: true, image: value.image, message: value.message, continuable: value.continuable };
 }
 
-/** The other PC a listed game is on, from the hub's answer. */
+/** The PC a listed game is on, from the hub's answer. */
 function gamePc(value: unknown): Game["pc"] {
   if (value === null || value === undefined) return null;
   if (typeof value !== "object" || !("name" in value) || typeof value.name !== "string") {

@@ -5285,7 +5285,7 @@ it("lists the games of other PCs after this PC's, and names the PCs that do not 
       const page =
         body.source === undefined
           ? {
-              games: [{ gameId: "game-1", title: "Local", running: false }],
+              games: [{ gameId: "game-1", title: "Local", running: false, pc: { name: "pc-a" } }],
               more: true,
               streamGameId: null,
               nextSource: "pc-b-id",
@@ -5324,7 +5324,16 @@ it("lists the games of other PCs after this PC's, and names the PCs that do not 
     expect(requests).toEqual([{ offset: 0 }, { offset: 0, source: "pc-b-id" }, { offset: 0, source: "pc-c-id" }]);
     expect(container.textContent).toContain("Local");
     expect(container.textContent).toContain("Remote");
-    expect(container.querySelector(".remote-game-pc")?.textContent).toBe("pc-b");
+    // Each game names its PC, with the running one first.
+    expect(
+      [...container.querySelectorAll(".remote-game-pc")].map((pc) => [
+        pc.previousElementSibling?.textContent,
+        pc.textContent,
+      ]),
+    ).toEqual([
+      ["Remote", "pc-b"],
+      ["Local", "pc-a"],
+    ]);
     expect(container.textContent).toContain("remote.pcsUnavailable");
     // A game on another PC is launched and exited through this PC like its own.
     expect(container.querySelectorAll("button.remote-game-cover")).toHaveLength(2);

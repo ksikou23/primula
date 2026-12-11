@@ -1729,6 +1729,13 @@ async fn games(
         {
             page.insert("streamGameId".to_owned(), Value::Null);
         }
+        // Without other PCs there is nothing to tell this PC's games apart from.
+        if !peers.is_empty() {
+            match peers::host_label(state.origin.origin()) {
+                Ok(name) => hub::name_own_games(&mut page, &name),
+                Err(error) => return server_error(error),
+            }
+        }
         hub::continue_with(&mut page, peers.first().map(|(peer, _)| peer));
         return Json(page).into_response();
     };

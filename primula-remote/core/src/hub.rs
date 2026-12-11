@@ -29,6 +29,14 @@ pub(crate) fn continue_with(page: &mut Value, next: Option<&Peer>) {
     }
 }
 
+/// Shows this PC's name on each of its own games, as `peer_page` does for another PC's.
+pub(crate) fn name_own_games(page: &mut Value, name: &str) {
+    let games = page.get_mut("games").and_then(Value::as_array_mut);
+    for game in games.into_iter().flatten().filter_map(Value::as_object_mut) {
+        game.insert("pc".to_owned(), serde_json::json!({ "name": name }));
+    }
+}
+
 /// A page of another PC's games as the hub lists them: with IDs that name the PC, the PC shown on
 /// each game, and the PC's stream when the device `watches` it.
 pub(crate) fn peer_page(page: Value, peer: &Peer, watches: bool) -> Result<Value, PeerError> {
@@ -179,6 +187,16 @@ mod tests {
         assert_eq!(
             page,
             json!({ "games": [], "more": true, "streamGameId": "game-1", "nextSource": "b" })
+        );
+    }
+
+    #[test]
+    fn own_games_are_named_like_those_of_other_pcs() {
+        let mut page = json!({ "games": [{ "gameId": "game-1" }], "more": false });
+        name_own_games(&mut page, "pc-a");
+        assert_eq!(
+            page,
+            json!({ "games": [{ "gameId": "game-1", "pc": { "name": "pc-a" } }], "more": false })
         );
     }
 
