@@ -251,6 +251,14 @@ test("VNDB update failure is globally visible and stays dismissed until another 
   assert.equal(service.getErogamescapeUpdateSnapshot().vndbUpdateError, true);
 });
 
+test("an ErogameScape update failure is not reported as one of VNDB", async () => {
+  let status: typeof idle & { erogamescapeFailed?: boolean } = idle;
+  const service = await setup("erogamescape-update-failure", async () => status);
+  status = { ...idle, generation: 1, status: "failed", stage: "vndb", erogamescapeFailed: true };
+  await service.refreshErogamescapeUpdateStatus();
+  assert.equal(service.getErogamescapeUpdateSnapshot().vndbUpdateError, false);
+});
+
 test("a stale wait status cannot leak into a later operation", async () => {
   const first = deferred<void>();
   const second = deferred<void>();

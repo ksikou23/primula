@@ -189,6 +189,44 @@ it("keeps the loaded brand, path, and game link when a refresh fails", async () 
   }
 });
 
+it("links to VNDB alone when the game has no ErogameScape link", async () => {
+  const linked = { ...games[0], linkedId: null, vndbId: "v1" };
+  const brands: BrandSnapshot = {
+    brands: [],
+    games: [{ gameId: "game", selection: { kind: "auto" }, effective: null }],
+  };
+  mocks.invoke.mockResolvedValue(gameDataFixture([linked], brands));
+  mocks.openUrl.mockResolvedValue(undefined);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await initializeGameData();
+    await act(async () =>
+      root.render(
+        <GameDetailFeature
+          gameId="game"
+          initialGame={linked}
+          backLabel="Back"
+          onBack={() => {}}
+          onOpenBrand={() => {}}
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("VNDB:");
+    expect(container.textContent).not.toContain("ErogameScape:");
+    expect(container.textContent).not.toContain("erogamescape.notLinked");
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="erogamescape.openGamePage"]')!.click(),
+    );
+    expect(mocks.openUrl).toHaveBeenCalledWith("https://vndb.org/v1");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("changes the brand through the game settings menu", async () => {
   const brands = snapshot();
   mocks.invoke.mockImplementation(async (command: string, args?: { selection: { kind: "local"; id: string } }) => {
