@@ -8,7 +8,7 @@ use super::paths::{
     ExecutableIndex, check_comparison, compare_paths, normalize_path, path_in_directory,
 };
 use super::storage::{database_path, open_existing_database, read_games, update_latest_titles};
-use super::{Game, GameResult, LaunchedProcesses, RunningGames};
+use super::{Game, GameResult, LaunchedProcesses, RunningGames, provisional_storage};
 use crate::windows::processes::launched_descendants;
 use crate::windows::{
     ExecutablePathError, enumerate_windows, executable_path, process_creation_time, processes,
@@ -74,6 +74,7 @@ pub(super) fn find_running_games(
         title_update_failed: false,
         titles_changed: false,
         uncertain_game_ids,
+        provisional: Vec::new(),
         launched_processes: Default::default(),
     })
 }
@@ -143,41 +144,28 @@ pub(super) fn list_running(app: &tauri::AppHandle) -> GameResult<RunningGames> {
 
 pub(super) fn list_running_at(path: &Path) -> GameResult<RunningGames> {
     if !path.try_exists()? {
-        return Ok(RunningGames {
-            games: Vec::new(),
-            incomplete: false,
-            title_update_failed: false,
-            titles_changed: false,
-            uncertain_game_ids: Vec::new(),
-            launched_processes: Default::default(),
-        });
+        return Ok(RunningGames::default());
     }
     let (connection, comparison_failed) = open_existing_database(path)?;
     let games = read_games(&connection)?;
+    let provisional = provisional_storage::read_for_monitor(&connection)?;
     check_comparison(&comparison_failed)?;
     drop(connection);
-    if games.is_empty() {
-        return Ok(RunningGames {
-            games,
-            incomplete: false,
-            title_update_failed: false,
-            titles_changed: false,
-            uncertain_game_ids: Vec::new(),
-            launched_processes: Default::default(),
-        });
+    if games.is_empty() && provisional.is_empty() {
+        return Ok(RunningGames::default());
     }
     let processes = processes::list_processes()?;
     let mut running = find_running_games(games, &processes, executable_path)?;
-    if !running.games.is_empty() {
-        match find_launched_processes(
-            &running.games,
-            &processes,
-            executable_path,
-            process_creation_time,
-        ) {
+    // Not being able to tell whether a provisional game runs only leaves a gap in its playtime.
+    running.provisional = find_running_games(provisional, &processes, executable_path)?.games;
+    let all = [running.games.as_slice(), &running.provisional].concat();
+    if !all.is_empty() {
+        match find_launched_processes(&all, &processes, executable_path, process_creation_time) {
             Ok(launched) => running.launched_processes = launched,
             Err(error) => eprintln!("Failed to find processes launched by running games: {error}"),
         }
+    }
+    if !running.games.is_empty() {
         let result = (|| -> GameResult<(bool, bool)> {
             let windows = enumerate_windows().map_err(std::io::Error::other)?;
             let (mut connection, comparison_failed) = open_existing_database(path)?;

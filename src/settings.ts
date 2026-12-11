@@ -27,6 +27,7 @@ type UiSettings = {
   startupBehavior: StartupBehavior;
   prioritizeRunningGames: boolean;
   hiddenExecutables: string[];
+  detectGames: boolean;
 };
 
 export type BackgroundMuteSettings = {

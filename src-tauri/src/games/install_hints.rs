@@ -249,7 +249,7 @@ fn dlsite_ids(path: &str) -> Vec<String> {
 
 /// A product's name without the version its installer added, as in `タイトル 1.0.0` or
 /// `タイトル バージョン 1.00`.
-fn without_version(name: &str) -> &str {
+pub(super) fn without_version(name: &str) -> &str {
     let is_version = |word: &str| {
         let lower = word.to_lowercase();
         let number = ["version", "ver.", "ver", "v"]
@@ -272,7 +272,8 @@ fn without_version(name: &str) -> &str {
     }
     name = before.trim_end();
     if let Some((before, word)) = name.rsplit_once(char::is_whitespace)
-        && ["バージョン", "version", "ver", "ver."].contains(&word.to_lowercase().as_str())
+        && ["バージョン", "version", "ver", "ver."]
+            .contains(&word.trim_end_matches(':').to_lowercase().as_str())
     {
         name = before.trim_end();
     }

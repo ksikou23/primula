@@ -94,6 +94,9 @@ function App() {
         console.error("Failed to update remote notification language:", error);
       },
     );
+    invoke("set_detection_notification_text", { text: t("home.provisional.notification") }).catch((error: unknown) => {
+      console.error("Failed to update detection notification language:", error);
+    });
   }, [t]);
 
   return (

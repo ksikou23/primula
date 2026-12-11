@@ -204,6 +204,7 @@ fn read_playtime_games(connection: &Connection) -> StorageResult<Vec<PlaytimeGam
             mode,
             total_seconds: u64::try_from(seconds)
                 .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, seconds))?,
+            provisional: false,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -218,48 +219,75 @@ pub(super) fn playtime_games(app: &tauri::AppHandle) -> StorageResult<Vec<Playti
     read_playtime_games(&connection)
 }
 
+/// The registered and the provisional games.
+pub(super) fn tracked_games(app: &tauri::AppHandle) -> StorageResult<Vec<PlaytimeGame>> {
+    let path = database_path(app)?;
+    if !path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let (connection, _) = open_existing_database(&path)?;
+    let mut games = read_playtime_games(&connection)?;
+    games.extend(super::provisional_storage::read_playtime_games(
+        &connection,
+    )?);
+    Ok(games)
+}
+
 pub(super) fn write_playtime(
     connection: &mut Connection,
     updates: &[PlaytimeUpdate],
     last_played: &[LastPlayedUpdate],
 ) -> StorageResult<()> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    for update in updates {
-        let stored: Option<Vec<u8>> = transaction
+    // Each game is in one of the tables, and the statements for the other change nothing. A game
+    // confirmed since its playtime was counted has moved along with its ID.
+    for (playtimes, games) in [
+        ("daily_playtimes", "games"),
+        ("provisional_daily_playtimes", "provisional_games"),
+    ] {
+        for update in updates {
+            let stored: Option<Vec<u8>> = transaction
             .query_row(
-                "SELECT activity_minutes FROM daily_playtimes WHERE game_id = ?1 AND local_date = ?2",
+                &format!(
+                    "SELECT activity_minutes FROM {playtimes} WHERE game_id = ?1 AND local_date = ?2"
+                ),
                 params![update.game_id, update.local_date],
                 |row| row.get(0),
             )
             .optional()?;
-        let mut activity = match stored {
-            Some(bytes) => <[u8; ACTIVITY_BITMAP_BYTES]>::try_from(bytes)
-                .map_err(|_| "Invalid daily activity bitmap length")?,
-            None => [0; ACTIVITY_BITMAP_BYTES],
-        };
-        for (byte, new_bits) in activity.iter_mut().zip(update.activity_minutes) {
-            *byte |= new_bits;
+            let mut activity = match stored {
+                Some(bytes) => <[u8; ACTIVITY_BITMAP_BYTES]>::try_from(bytes)
+                    .map_err(|_| "Invalid daily activity bitmap length")?,
+                None => [0; ACTIVITY_BITMAP_BYTES],
+            };
+            for (byte, new_bits) in activity.iter_mut().zip(update.activity_minutes) {
+                *byte |= new_bits;
+            }
+            transaction.execute(
+                &format!(
+                "INSERT INTO {playtimes} (game_id, local_date, playtime_seconds, activity_minutes)
+                 SELECT game_id, ?2, ?3, ?4 FROM {games} WHERE game_id = ?1
+                 ON CONFLICT(game_id, local_date) DO UPDATE SET
+                    playtime_seconds = {playtimes}.playtime_seconds + excluded.playtime_seconds,
+                    activity_minutes = excluded.activity_minutes"
+            ),
+                params![
+                    update.game_id,
+                    update.local_date,
+                    update.seconds,
+                    &activity[..]
+                ],
+            )?;
         }
-        transaction.execute(
-            "INSERT INTO daily_playtimes (game_id, local_date, playtime_seconds, activity_minutes)
-             SELECT game_id, ?2, ?3, ?4 FROM games WHERE game_id = ?1
-             ON CONFLICT(game_id, local_date) DO UPDATE SET
-                playtime_seconds = daily_playtimes.playtime_seconds + excluded.playtime_seconds,
-                activity_minutes = excluded.activity_minutes",
-            params![
-                update.game_id,
-                update.local_date,
-                update.seconds,
-                &activity[..]
-            ],
-        )?;
-    }
-    for update in last_played {
-        transaction.execute(
-            "UPDATE games SET last_played_at = ?2
-             WHERE game_id = ?1 AND (last_played_at IS NULL OR last_played_at < ?2)",
-            params![update.game_id, update.timestamp],
-        )?;
+        for update in last_played {
+            transaction.execute(
+                &format!(
+                    "UPDATE {games} SET last_played_at = ?2
+                 WHERE game_id = ?1 AND (last_played_at IS NULL OR last_played_at < ?2)"
+                ),
+                params![update.game_id, update.timestamp],
+            )?;
+        }
     }
     transaction.commit()?;
     Ok(())

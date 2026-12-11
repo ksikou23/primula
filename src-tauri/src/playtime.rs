@@ -580,6 +580,8 @@ fn active_only(settings: &PlaytimeSettings, mode: PlaytimeMode) -> bool {
 pub(crate) struct Tracker {
     last_clock: Option<Clock>,
     sessions: HashMap<String, GameSession>,
+    /// Games the user has not confirmed yet, for which periods without input are not stored.
+    provisional: HashSet<String>,
     pending: BTreeMap<(String, String), PendingPlaytime>,
     tentative: Vec<TentativeInterval>,
     last_input_seen: Option<Duration>,
@@ -598,6 +600,7 @@ impl Tracker {
         Self {
             last_clock: None,
             sessions: HashMap::new(),
+            provisional: HashSet::new(),
             pending: BTreeMap::new(),
             tentative: Vec::new(),
             last_input_seen: None,
@@ -981,6 +984,22 @@ mod tests {
         assert_eq!(closed[0].ended_at, sample(20, 20).wall);
         assert_eq!(closed[0].slot_milliseconds.iter().sum::<u16>(), 15_000);
         assert!(tracker.idle_periods.is_empty());
+    }
+
+    #[test]
+    fn idle_time_of_provisional_games_is_counted_or_left_out_without_a_period() {
+        for (handling, counted) in [(IdleHandling::Exclude, 5), (IdleHandling::Include, 20)] {
+            let mut tracker = Tracker::new();
+            tracker.provisional.insert("game".to_owned());
+            let game = [observation("game", true, Some(true))];
+            let config = idle_config(10, 0, handling, true);
+            tracker.advance(sample(0, 0), &game, activity_with(0, config));
+            tracker.advance(sample(5, 5), &game, activity_with(2, config));
+            tracker.advance(sample(12, 12), &game, activity_with(2, config));
+            tracker.advance(sample(20, 20), &game, activity_with(2, config));
+            assert!(tracker.idle_periods.is_empty());
+            assert_eq!(pending_total(&tracker), Duration::from_secs(counted));
+        }
     }
 
     #[test]
@@ -1566,6 +1585,7 @@ impl Tracker {
             let running = running.as_ref().map_err(Clone::clone)?;
             let watch_input = IdleConfig::from_settings(&settings).filter(|_| {
                 !running.games.is_empty()
+                    || !running.provisional.is_empty()
                     || !self.tentative.is_empty()
                     || self.idle_periods.iter().any(|period| !period.closed)
             });
@@ -1576,6 +1596,7 @@ impl Tracker {
                     && running
                         .games
                         .iter()
+                        .chain(&running.provisional)
                         .any(|running| running.game_id == game.game_id)
             });
             let foreground = if active_needed {
@@ -1614,6 +1635,7 @@ impl Tracker {
         let running_ids: HashSet<_> = running
             .games
             .iter()
+            .chain(&running.provisional)
             .map(|game| game.game_id.as_str())
             .collect();
         let uncertain: HashSet<_> = running
@@ -1665,6 +1687,11 @@ impl Tracker {
                 countable,
             });
         }
+        self.provisional = games
+            .iter()
+            .filter(|game| game.provisional)
+            .map(|game| game.game_id.clone())
+            .collect();
         let (game_times, save_now) = self.advance(now, &observations, activity);
         self.note_detection(app, incomplete);
         let shared = app.state::<PlaytimeShared>();
@@ -1891,6 +1918,14 @@ impl Tracker {
         start: DateTime<Utc>,
         duration: Duration,
     ) {
+        // Periods are reviewed in a game's history, which a provisional game does not have, so its
+        // time is counted or left out for good.
+        if self.provisional.contains(game_id) {
+            if idle.policy.handling == IdleHandling::Include {
+                self.add_interval(game_id, start, duration, &Local);
+            }
+            return;
+        }
         let index = match self
             .idle_periods
             .iter()

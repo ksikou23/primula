@@ -291,7 +291,10 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     #[cfg(target_os = "windows")]
     if let Some(foreground) = app.try_state::<crate::foreground::ForegroundMonitor>() {
         let handle = app.handle().clone();
-        foreground.set_recorded_listener(move || notify_changed(&handle));
+        foreground.set_recorded_listener(move || {
+            notify_changed(&handle);
+            games::detection::foreground_changed(&handle);
+        });
     }
     Ok(())
 }

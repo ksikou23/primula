@@ -244,6 +244,8 @@ pub fn run() {
             app.manage(remote_process::RemoteSupervisor::default());
             #[cfg(target_os = "windows")]
             app.manage(remote_notification::ConnectionNotificationText::default());
+            #[cfg(target_os = "windows")]
+            app.manage(games::detection::DetectionNotificationText::default());
             app.manage(games::RemoteSearchTerms::default());
             #[cfg(target_os = "windows")]
             app.manage(games::sandboxie_monitor::SandboxieNotices::new(
@@ -256,6 +258,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             startup_step!("audio", audio::setup(app))?;
             startup_step!("running games monitor", running_games::setup(app))?;
+            #[cfg(target_os = "windows")]
+            startup_step!("game detection", games::detection::setup(app))?;
             #[cfg(target_os = "windows")]
             startup_step!(
                 "remote startup",
@@ -328,6 +332,18 @@ pub fn run() {
             games::sandboxie_monitor::dismiss_sandboxie_notice,
             #[cfg(target_os = "windows")]
             games::sandboxie_monitor::accept_sandboxie_notice,
+            #[cfg(target_os = "windows")]
+            games::detection::list_provisional_games,
+            #[cfg(target_os = "windows")]
+            games::detection::confirm_provisional_game,
+            #[cfg(target_os = "windows")]
+            games::detection::dismiss_provisional_game,
+            #[cfg(target_os = "windows")]
+            games::detection::list_detection_exclusions,
+            #[cfg(target_os = "windows")]
+            games::detection::remove_detection_exclusion,
+            #[cfg(target_os = "windows")]
+            games::detection::set_detection_notification_text,
             games::list_games,
             games::get_game_data_snapshot,
             games::get_game,

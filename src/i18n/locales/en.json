@@ -904,6 +904,30 @@
         "default": "Could not control the game audio."
       }
     },
+    "provisional": {
+      "title": "Games to confirm",
+      "description": "These games were found while running. Their playtime is being recorded. Register them to show them in your games.",
+      "engine": "Game engine: {{engine}}",
+      "titleMatch": {
+        "window": "Window title matches a game on ErogameScape",
+        "installation": "Folder or installation name matches a game on ErogameScape"
+      },
+      "playtime": "Playtime: {{time}}",
+      "register": "Register",
+      "registerLabel": "Register {{title}}",
+      "registerTitle": "Register game",
+      "dismiss": "Not a game",
+      "dismissLabel": "{{title}} is not a game",
+      "dismissTitle": "Remove this game?",
+      "dismissDescription": "\"{{title}}\" and its recorded playtime will be deleted, and this executable will no longer be detected. You can undo this under Game detection in the settings.",
+      "notification": "Found a game and is recording its playtime. You can register it on the home screen.",
+      "errors": {
+        "duplicate": "This executable is already registered.",
+        "invalid_title": "Enter a title.",
+        "not_found": "This game has already been removed.",
+        "default": "Something went wrong. Try again."
+      }
+    },
     "gameFile": {
       "title": "Add a game from a file",
       "description": "Choose a game's executable or a shortcut to it.\nYou can also drop the file on the Primula window.",
@@ -1027,6 +1051,18 @@
         "loading": "Loading…",
         "loadError": "Could not load the license information.",
         "openSourceError": "Could not open the source code page."
+      },
+      "detection": {
+        "title": "Game detection",
+        "enabled": "Detect games that are not registered",
+        "description": "Finds games you play by their game engine or title and starts recording their playtime. You choose whether to register them on the home screen.",
+        "exclusions": "Executables not detected",
+        "exclusionsDescription": "Executables you marked as not a game, and games you deleted.",
+        "noExclusions": "All executables can be detected.",
+        "allow": "Detect",
+        "allowLabel": "Detect {{path}}",
+        "loadError": "Could not load the list.",
+        "saveError": "Could not save the change. Try again."
       },
       "tray": {
         "title": "Keep in system tray",

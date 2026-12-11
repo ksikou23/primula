@@ -1,6 +1,7 @@
 import { AppInformation } from "./AppInformation";
 import { LanguageSettings } from "./LanguageSettings";
 import { TrayAndStartupSettings } from "./TrayAndStartupSettings";
+import { DetectionSettings } from "./DetectionSettings";
 import { PlaytimeSettings } from "./PlaytimeSettings";
 import { ErogamescapeSettings } from "./ErogamescapeSettings";
 import { ExternalInformationUpdate } from "./ExternalInformationUpdate";
@@ -12,6 +13,7 @@ export function GeneralSettings() {
       <LanguageSettings />
       <TrayAndStartupSettings />
       <PlaytimeSettings />
+      <DetectionSettings />
       <ErogamescapeSettings />
       <ExternalInformationUpdate />
       <ThumbnailSettings />

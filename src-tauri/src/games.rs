@@ -3,6 +3,10 @@ pub(super) mod audio_restore_storage;
 #[cfg(target_os = "windows")]
 mod background_mute_storage;
 #[cfg(target_os = "windows")]
+pub(crate) mod detection;
+#[cfg(target_os = "windows")]
+mod engine;
+#[cfg(target_os = "windows")]
 mod game_file;
 #[cfg(target_os = "windows")]
 pub(crate) mod install_hints;
@@ -21,6 +25,8 @@ mod game_data;
 pub(crate) mod idle_period_storage;
 #[cfg(target_os = "windows")]
 mod playtime_storage;
+#[cfg(target_os = "windows")]
+mod provisional_storage;
 #[cfg(target_os = "windows")]
 mod running;
 #[cfg(target_os = "windows")]
@@ -305,6 +311,9 @@ pub(crate) struct RunningGames {
     #[serde(skip)]
     pub(crate) titles_changed: bool,
     pub(crate) uncertain_game_ids: Vec<String>,
+    /// Running games the user has not confirmed yet, for which only playtime is recorded.
+    #[serde(skip)]
+    pub(crate) provisional: Vec<Game>,
     #[serde(skip)]
     pub(crate) launched_processes: LaunchedProcesses,
 }
@@ -364,6 +373,7 @@ mod running_games_serialization_tests {
             title_update_failed: false,
             titles_changed: false,
             uncertain_game_ids: vec!["game-a".to_owned()],
+            provisional: vec![],
             launched_processes: Default::default(),
         };
         let serialized = serde_json::to_value(snapshot).unwrap();
@@ -410,6 +420,7 @@ mod remote_tests {
                 title_update_failed: false,
                 titles_changed: false,
                 uncertain_game_ids: uncertain,
+                provisional: Vec::new(),
                 launched_processes: Default::default(),
             },
             foreground_tracking_failed: false,
@@ -546,6 +557,9 @@ pub(crate) struct PlaytimeGame {
     pub(crate) executable_path: String,
     pub(crate) mode: PlaytimeMode,
     pub(crate) total_seconds: u64,
+    /// Whether the user has not confirmed the game yet.
+    #[serde(skip)]
+    pub(crate) provisional: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -725,7 +739,7 @@ pub(crate) mod storage {
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 12;
+    const SCHEMA_VERSION: i64 = 13;
 
     const LAUNCHER_SCHEMA: &str = "
 CREATE TABLE game_launcher_steps (
@@ -877,7 +891,7 @@ CREATE TABLE game_erogamescape_links (
                      ALTER TABLE erogamescape_games ADD COLUMN erogame INTEGER CHECK (erogame IN (0, 1));",
                 )?;
             }
-            8..=11 => {}
+            8..=12 => {}
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
         }
@@ -892,6 +906,9 @@ CREATE TABLE game_erogamescape_links (
         }
         if version < 12 {
             transaction.execute_batch(super::idle_period_storage::IDLE_PERIOD_SCHEMA)?;
+        }
+        if version < 13 {
+            transaction.execute_batch(super::provisional_storage::PROVISIONAL_SCHEMA)?;
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         transaction.commit()?;
@@ -970,7 +987,7 @@ CREATE TABLE game_erogamescape_links (
         insert_game(connection, comparison_failed, path, title, None)
     }
 
-    fn insert_game(
+    pub(super) fn insert_game(
         connection: &mut Connection,
         comparison_failed: &AtomicBool,
         path: &str,
@@ -991,7 +1008,8 @@ CREATE TABLE game_erogamescape_links (
         if duplicate {
             return Ok(None);
         }
-        let id = uuid::Uuid::new_v4().to_string();
+        let id = super::provisional_storage::id_at(&transaction, path)?
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         transaction.execute(
             "INSERT INTO games (game_id, executable_path, registered_window_title, latest_window_title)
              VALUES (?1, ?2, ?3, ?3)",
@@ -1000,6 +1018,7 @@ CREATE TABLE game_erogamescape_links (
         if let Some(settings) = sandboxie {
             super::launcher_storage::insert_sandboxie(&transaction, &id, settings)?;
         }
+        super::provisional_storage::complete_registration(&transaction, &id, path)?;
         check_comparison(comparison_failed)?;
         transaction.commit()?;
         Ok(Some(id))
@@ -1291,12 +1310,13 @@ CREATE TABLE game_erogamescape_links (
         Ok((incomplete, titles_changed))
     }
 
-    fn remove_game(
+    pub(super) fn remove_game(
         connection: &mut Connection,
         comparison_failed: &AtomicBool,
         game_id: &str,
     ) -> StorageResult<bool> {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        super::provisional_storage::exclude_registered(&transaction, game_id)?;
         let removed = transaction.execute("DELETE FROM games WHERE game_id = ?1", [game_id])? > 0;
         check_comparison(comparison_failed)?;
         transaction.commit()?;
@@ -1545,6 +1565,9 @@ CREATE TABLE game_erogamescape_links (
                 "DROP TABLE game_sandboxie_settings;
                  DROP TABLE game_launcher_steps;
                  DROP TABLE idle_periods;
+                 DROP TABLE provisional_daily_playtimes;
+                 DROP TABLE provisional_games;
+                 DROP TABLE detection_exclusions;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -1571,6 +1594,9 @@ CREATE TABLE game_erogamescape_links (
                 .unwrap();
             db.execute_batch(
                 "DROP TABLE idle_periods;
+                 DROP TABLE provisional_daily_playtimes;
+                 DROP TABLE provisional_games;
+                 DROP TABLE detection_exclusions;
                  PRAGMA user_version = 11;",
             )
             .unwrap();
@@ -1590,6 +1616,32 @@ CREATE TABLE game_erogamescape_links (
         }
 
         #[test]
+        fn migrates_schema_twelve_adding_provisional_games() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let game = insert_plain_game(&mut db, &flag, r"C:\Games\game.exe", "Game")
+                .unwrap()
+                .unwrap();
+            db.execute_batch(
+                "DROP TABLE provisional_daily_playtimes;
+                 DROP TABLE provisional_games;
+                 DROP TABLE detection_exclusions;
+                 PRAGMA user_version = 12;",
+            )
+            .unwrap();
+            let (mut db, flag) = prepare_connection(db).unwrap();
+            assert_eq!(read_games(&db).unwrap()[0].game_id, game);
+            assert!(remove_game(&mut db, &flag, &game).unwrap());
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM detection_exclusions", [], |row| row
+                    .get::<_, i64>(
+                    0
+                ))
+                .unwrap(),
+                1
+            );
+        }
+
+        #[test]
         fn migrates_schema_eight_preserving_games_and_erogamescape_links() {
             let (db, _) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             db.execute_batch(
@@ -1604,6 +1656,9 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE game_sandboxie_settings;
                  DROP TABLE game_launcher_steps;
                  DROP TABLE idle_periods;
+                 DROP TABLE provisional_daily_playtimes;
+                 DROP TABLE provisional_games;
+                 DROP TABLE detection_exclusions;
                  PRAGMA user_version = 8;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -1635,6 +1690,9 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE game_sandboxie_settings;
                  DROP TABLE game_launcher_steps;
                  DROP TABLE idle_periods;
+                 DROP TABLE provisional_daily_playtimes;
+                 DROP TABLE provisional_games;
+                 DROP TABLE detection_exclusions;
                  PRAGMA user_version = 9;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -3343,10 +3401,11 @@ pub(crate) async fn get_playtime_history(
     }
 }
 
+/// The games playtime is recorded for, including those the user has not confirmed yet.
 pub(crate) fn playtime_games(app: &tauri::AppHandle) -> Result<Vec<PlaytimeGame>, String> {
     #[cfg(target_os = "windows")]
     {
-        playtime_storage::playtime_games(app).map_err(|error| error.to_string())
+        playtime_storage::tracked_games(app).map_err(|error| error.to_string())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -3612,53 +3671,15 @@ pub(crate) async fn register_game(
             use tauri::Manager;
             let state = app.state::<crate::erogamescape::ErogamescapeState>();
             let _operation = state.coordinator.begin_operation()?;
-            let config = app
-                .state::<crate::settings::SettingsState>()
-                .get()?
-                .sandboxie;
-            let sandboxie = if config.enabled {
-                let detected =
-                    (|| -> Result<Option<launcher_storage::SandboxieConfiguration>, String> {
-                        let pid = process_id.ok_or("Window process is unavailable")?;
-                        let current = crate::windows::executable_path(pid).map_err(|error| {
-                            format!("Failed to inspect window process: {error:?}")
-                        })?;
-                        if !same_executable(&current, &exe_path)? {
-                            return Err("Window process executable has changed".into());
-                        }
-                        let result = crate::sandboxie::inspect_process(
-                            config.install_dir.as_deref(),
-                            pid,
-                            &current,
-                        )
-                        .map_err(|error| error.to_string())?;
-                        let current_after =
-                            crate::windows::executable_path(pid).map_err(|error| {
-                                format!("Failed to recheck window process: {error:?}")
-                            })?;
-                        if !same_executable(&current_after, &exe_path)? {
-                            return Err("Window process executable has changed".into());
-                        }
-                        Ok(
-                            result.map(|process| launcher_storage::SandboxieConfiguration {
-                                box_name: Some(process.box_name),
-                                virtual_executable_path: process.virtual_executable_path,
-                            }),
-                        )
-                    })();
-                match detected {
-                    Ok(result) => result,
-                    Err(error) => {
-                        eprintln!("Failed to inspect Sandboxie window: {error}");
-                        if allow_unverified.unwrap_or(false) {
-                            None
-                        } else {
-                            return Err("sandboxie_detection_error".to_owned());
-                        }
+            let sandboxie = match inspect_sandboxie(&app, process_id, &exe_path) {
+                Ok(result) => result,
+                Err(error) => {
+                    eprintln!("Failed to inspect Sandboxie window: {error}");
+                    if !allow_unverified.unwrap_or(false) {
+                        return Err("sandboxie_detection_error".to_owned());
                     }
+                    None
                 }
-            } else {
-                None
             };
             let id = storage::register(&app, &exe_path, &title, sandboxie.as_ref())?;
             games_registered_or_deleted(&app);
@@ -3678,8 +3699,46 @@ pub(crate) async fn register_game(
     }
 }
 
+/// The sandbox the process runs in, which must be running the executable.
+#[cfg(target_os = "windows")]
+fn inspect_sandboxie(
+    app: &tauri::AppHandle,
+    process_id: Option<u32>,
+    exe_path: &str,
+) -> Result<Option<launcher_storage::SandboxieConfiguration>, String> {
+    use tauri::Manager;
+    let config = app
+        .state::<crate::settings::SettingsState>()
+        .get()?
+        .sandboxie;
+    if !config.enabled {
+        return Ok(None);
+    }
+    let pid = process_id.ok_or("Window process is unavailable")?;
+    let current = crate::windows::executable_path(pid)
+        .map_err(|error| format!("Failed to inspect window process: {error:?}"))?;
+    if !same_executable(&current, exe_path)? {
+        return Err("Window process executable has changed".into());
+    }
+    let result = crate::sandboxie::inspect_process(config.install_dir.as_deref(), pid, &current)
+        .map_err(|error| error.to_string())?;
+    let current_after = crate::windows::executable_path(pid)
+        .map_err(|error| format!("Failed to recheck window process: {error:?}"))?;
+    if !same_executable(&current_after, exe_path)? {
+        return Err("Window process executable has changed".into());
+    }
+    Ok(
+        result.map(|process| launcher_storage::SandboxieConfiguration {
+            box_name: Some(process.box_name),
+            virtual_executable_path: process.virtual_executable_path,
+        }),
+    )
+}
+
 #[cfg(target_os = "windows")]
 fn games_registered_or_deleted(app: &tauri::AppHandle) {
+    // Registering a provisional game another way removes it from them.
+    detection::notify_changed(app);
     crate::audio::games_changed(app);
     notify_game_data_changed(app);
     crate::running_games::request_refresh(app);

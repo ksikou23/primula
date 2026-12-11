@@ -89,6 +89,13 @@ pub(crate) struct UiSettings {
     startup_behavior: StartupBehavior,
     prioritize_running_games: bool,
     hidden_executables: Vec<String>,
+    /// Whether games found in front that are not registered are registered provisionally.
+    #[serde(default = "default_detect_games")]
+    detect_games: bool,
+}
+
+fn default_detect_games() -> bool {
+    true
 }
 
 impl Default for UiSettings {
@@ -111,27 +118,73 @@ impl Default for UiSettings {
             startup_behavior: StartupBehavior::default(),
             prioritize_running_games: false,
             hidden_executables: [
+                // This app
                 "primula.exe",
+                // Windows
                 "explorer.exe",
                 "taskmgr.exe",
                 "systemsettings.exe",
                 "windowsterminal.exe",
+                "applicationframehost.exe",
+                "textinputhost.exe",
+                "sndvol.exe",
                 "notepad.exe",
+                "calculatorapp.exe",
+                "snippingtool.exe",
+                "mspaint.exe",
+                "photos.exe",
+                // Browsers
                 "msedge.exe",
                 "chrome.exe",
                 "brave.exe",
                 "firefox.exe",
+                "vivaldi.exe",
+                "opera.exe",
+                // Microsoft Office
                 "winword.exe",
                 "excel.exe",
                 "powerpnt.exe",
                 "outlook.exe",
+                "olk.exe",
                 "onenote.exe",
                 "msaccess.exe",
                 "mspub.exe",
+                // Video and music
+                "vlc.exe",
+                "mpc-hc64.exe",
+                "mpc-be64.exe",
+                "potplayermini64.exe",
+                "wmplayer.exe",
+                "itunes.exe",
+                "spotify.exe",
+                "foobar2000.exe",
+                // Chat and meetings
+                "discord.exe",
+                "slack.exe",
+                "ms-teams.exe",
+                "zoom.exe",
+                // Files and documents
+                "7zfm.exe",
+                "winrar.exe",
+                "everything.exe",
+                "acrobat.exe",
+                // Development and editing
+                "code.exe",
+                "devenv.exe",
+                "notepad++.exe",
+                "winmergeu.exe",
+                "winscp.exe",
+                "ttermpro.exe",
+                // Game launchers and tools
+                "steamwebhelper.exe",
+                "epicgameslauncher.exe",
+                "obs64.exe",
+                "sandman.exe",
             ]
             .into_iter()
             .map(str::to_owned)
             .collect(),
+            detect_games: default_detect_games(),
         }
     }
 }
@@ -299,6 +352,14 @@ impl AppSettings {
     pub(crate) fn thumbnail_priority(&self) -> &[ThumbnailSource] {
         &self.ui.thumbnail_priority
     }
+
+    pub(crate) fn hidden_executables(&self) -> &[String] {
+        &self.ui.hidden_executables
+    }
+
+    pub(crate) fn detect_games(&self) -> bool {
+        self.ui.detect_games
+    }
 }
 
 #[derive(Deserialize)]
@@ -315,6 +376,7 @@ pub(crate) enum UiSetting {
     StartupBehavior(StartupBehavior),
     PrioritizeRunningGames(bool),
     HiddenExecutables(Vec<String>),
+    DetectGames(bool),
 }
 
 pub(crate) struct SettingsState {
@@ -522,6 +584,7 @@ pub(crate) fn set_ui_setting(
                     settings.ui.prioritize_running_games = value
                 }
                 UiSetting::HiddenExecutables(value) => settings.ui.hidden_executables = value,
+                UiSetting::DetectGames(value) => settings.ui.detect_games = value,
             }
             Ok(())
         })
@@ -940,6 +1003,7 @@ mod tests {
         assert!(loaded.ui.prioritize_running_games);
         assert_eq!(loaded.ui.accent_color, "#8563d6");
         assert!(loaded.ui.auto_refresh);
+        assert!(loaded.ui.detect_games);
         assert!(!loaded.ui.hidden_executables.is_empty());
         assert!(!loaded.background_mute.enabled);
         assert_eq!(loaded.background_mute.delay_seconds, 5);
@@ -1099,6 +1163,9 @@ mod tests {
         let setting: UiSetting =
             serde_json::from_str(r#"{"key":"prioritizeRunningGames","value":true}"#).unwrap();
         assert!(matches!(setting, UiSetting::PrioritizeRunningGames(true)));
+        let setting: UiSetting =
+            serde_json::from_str(r#"{"key":"detectGames","value":false}"#).unwrap();
+        assert!(matches!(setting, UiSetting::DetectGames(false)));
         assert!(
             serde_json::from_str::<UiSetting>(r#"{"key":"language","value":"unsupported"}"#)
                 .is_err()

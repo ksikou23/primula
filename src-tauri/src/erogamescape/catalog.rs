@@ -163,6 +163,21 @@ pub(crate) fn suggested_title(
     }
 }
 
+/// The position of the first title that is exactly a game's name, besides spaces, symbols and
+/// widths. Many games are named with an everyday English word, which other programs are named
+/// with too, so titles of a single English word only count with `single_words`. `None` when the
+/// copy cannot tell.
+pub(crate) fn exact_title(
+    app: &tauri::AppHandle,
+    titles: &[String],
+    single_words: bool,
+) -> Result<Option<usize>, String> {
+    match open_existing(app)? {
+        Some(connection) => exact_title_in(&connection, titles, single_words),
+        None => Ok(None),
+    }
+}
+
 fn database_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(app
         .path()
@@ -738,6 +753,46 @@ fn suggest_in(
             rank_games(&games, candidate, &hints).is_some_and(|found| !found.is_empty())
         })
         .cloned())
+}
+
+fn exact_title_in(
+    connection: &Connection,
+    titles: &[String],
+    single_words: bool,
+) -> Result<Option<usize>, String> {
+    if !is_complete(connection)? {
+        return Ok(None);
+    }
+    let mut statement = connection
+        .prepare(
+            "SELECT EXISTS(SELECT 1 FROM catalog_games
+             WHERE name_key = ?1 AND (model IS NULL OR trim(model) IN ('', ?2, ?3)))",
+        )
+        .map_err(|e| e.to_string())?;
+    for (index, title) in titles.iter().enumerate() {
+        let key = search_key(title);
+        // A single character names too many things.
+        if key.chars().count() < 2 || (!single_words && is_single_word(title)) {
+            continue;
+        }
+        let found: bool = statement
+            .query_row(params![key, PC_MODELS[0], PC_MODELS[1]], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        if found {
+            return Ok(Some(index));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the title is one word of ASCII letters and digits, with any symbols around it.
+fn is_single_word(title: &str) -> bool {
+    search_key(title).is_ascii()
+        && title
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .count()
+            == 1
 }
 
 /// Reads the games searched. Only games played on a PC are searched: the models named in
@@ -1591,6 +1646,24 @@ mod tests {
             Some("カタカナ名")
         );
         assert_eq!(suggest(&connection, &["romaji", "engine"], &[]), None);
+    }
+
+    #[test]
+    fn exact_titles_leave_out_parts_of_names_and_single_words() {
+        let connection = catalog(&["カタカナ名", "Home", "Two Words", "恋"]);
+        let find = |titles: &[&str], single_words| {
+            let titles: Vec<String> = titles.iter().map(|title| title.to_string()).collect();
+            exact_title_in(&connection, &titles, single_words).unwrap()
+        };
+        assert_eq!(find(&["other", "カタカナ　名！"], false), Some(1));
+        assert_eq!(find(&["two words"], false), Some(0));
+        assert_eq!(find(&["カタカナ", "カタカナ名 設定", "恋", ""], true), None);
+        assert_eq!(find(&["HOME!"], false), None);
+        assert_eq!(find(&["HOME!"], true), Some(0));
+        assert_eq!(
+            exact_title_in(&database(), &["カタカナ名".to_owned()], true).unwrap(),
+            None
+        );
     }
 
     #[test]
