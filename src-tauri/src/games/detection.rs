@@ -382,7 +382,7 @@ fn guess_title(
 }
 
 /// A window title without Sandboxie's markers and the versions some engines add to it.
-fn clean_title(title: &str) -> &str {
+pub(super) fn clean_title(title: &str) -> &str {
     let mut title = super::storage::registered_title(title);
     loop {
         let before = title;
@@ -555,6 +555,7 @@ mod tests {
             ("タイトル", "タイトル"),
             ("[#] タイトル [#]", "タイトル"),
             ("タイトル ver1.02", "タイトル"),
+            ("タイトル Ver1.00＋α", "タイトル"),
             ("タイトル Version: 1.02", "タイトル"),
             ("タイトル [data ver1.00 / exe ver2.00]", "タイトル"),
             ("タイトル（Ver 1.1）", "タイトル"),

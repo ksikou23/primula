@@ -625,6 +625,15 @@ pub(crate) struct HistoryGame {
 
 pub(crate) const ACTIVITY_BITMAP_BYTES: usize = 180;
 
+/// A window title as the name of its game, to search for: without the versions some engines add
+/// to it, which keep games from being found.
+pub(crate) fn window_title_name(title: &str) -> &str {
+    #[cfg(target_os = "windows")]
+    return detection::clean_title(title);
+    #[cfg(not(target_os = "windows"))]
+    title
+}
+
 pub(crate) fn select_title(candidates: &[Option<&str>]) -> Option<String> {
     candidates
         .iter()

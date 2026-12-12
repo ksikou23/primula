@@ -792,13 +792,18 @@ fn read_link_info(connection: &Connection, game_id: &str) -> Result<LinkInfo, St
                 let names = (7..=10)
                     .map(|column| row.get::<_, Option<String>>(column))
                     .collect::<Result<Vec<_>, _>>()?;
+                // The last two are window titles.
+                let window_titles = names[2..]
+                    .iter()
+                    .map(|title| title.as_deref().map(crate::games::window_title_name));
                 let mut titles = vec![
                     linked
                         .as_ref()
                         .and_then(|linked| linked.original_title.as_deref()),
                     linked.as_ref().map(|linked| linked.title.as_str()),
                 ];
-                titles.extend(names.iter().map(Option::as_deref));
+                titles.extend(names[..2].iter().map(Option::as_deref));
+                titles.extend(window_titles);
                 Ok(LinkInfo {
                     search_title: crate::games::select_title(&titles).unwrap_or_default(),
                     linked,
@@ -1016,7 +1021,7 @@ mod tests {
         db.execute_batch(crate::games::storage::VNDB_LINK_SCHEMA)
             .unwrap();
         let info = read_link_info(&db, "game").unwrap();
-        assert_eq!(info.search_title, "Title Ver1.02");
+        assert_eq!(info.search_title, "Title");
         assert_eq!(info.linked, None);
 
         link_game(&db, "game", "v1").unwrap();

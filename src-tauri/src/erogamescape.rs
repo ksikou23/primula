@@ -803,12 +803,13 @@ fn read_link_info(connection: &Connection, game_id: &str) -> Result<LinkInfo, St
                 let linked: Option<String> = row.get(1)?;
                 let registered: Option<String> = row.get(2)?;
                 let latest: Option<String> = row.get(3)?;
+                let name = crate::games::window_title_name;
                 Ok(LinkInfo {
                     search_title: crate::games::select_title(&[
                         linked.as_deref(),
                         user.as_deref(),
-                        registered.as_deref(),
-                        latest.as_deref(),
+                        registered.as_deref().map(name),
+                        latest.as_deref().map(name),
                     ])
                     .unwrap_or_default(),
                     linked_title: linked,
@@ -1141,7 +1142,7 @@ mod tests {
              CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, game_name TEXT, erogamescape_brand_id INTEGER, release_date TEXT, model TEXT, erogame INTEGER);
              CREATE TABLE erogamescape_brands (erogamescape_brand_id INTEGER, brand_name TEXT);
              CREATE TABLE game_erogamescape_links (game_id TEXT, erogamescape_game_id INTEGER);
-             INSERT INTO games VALUES ('local', ' User ', ' Registered ', ' Latest ');
+             INSERT INTO games VALUES ('local', ' User ', ' Registered Ver1.02 ', ' Latest ');
              INSERT INTO erogamescape_games VALUES (1, '　Linked (Edition)　', 2, '2020-01-02', 'PC', 0);
              INSERT INTO erogamescape_brands VALUES (2, 'Brand');
              INSERT INTO game_erogamescape_links VALUES ('local', 1);",

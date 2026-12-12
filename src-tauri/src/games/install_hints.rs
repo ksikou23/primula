@@ -267,6 +267,11 @@ pub(super) fn without_version(name: &str) -> &str {
     let Some((before, last)) = name.rsplit_once(char::is_whitespace) else {
         return name;
     };
+    // Some brands write a version that adds to the first release as `Ver1.00＋α`.
+    let last = last
+        .strip_suffix("＋α")
+        .or_else(|| last.strip_suffix("+α"))
+        .unwrap_or(last);
     if !is_version(last) {
         return name;
     }
@@ -584,6 +589,9 @@ mod tests {
             ("タイトル バージョン 1.00", "タイトル"),
             ("タイトル～副題～ 1.0.0", "タイトル～副題～"),
             ("Title Ver1.00", "Title"),
+            ("Title Ver1.00＋α", "Title"),
+            ("Title Ver1.00+α", "Title"),
+            ("Title＋α", "Title＋α"),
             ("Title ver. 2", "Title ver. 2"),
             ("Title v2", "Title v2"),
             ("Title v2.1", "Title"),
