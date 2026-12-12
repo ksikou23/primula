@@ -5628,6 +5628,17 @@ it("pairs with the ticket from Primula and starts the game it asked for", async 
     expect(bodies.get("/api/games/launch")).toEqual({ gameId: "peer:pc-b:game-1" });
     expect(fetchMock.mock.calls.filter(([path]) => path === "/api/pair")).toHaveLength(1);
     expect(mocks.connect).toHaveBeenCalledOnce();
+
+    // Primula opens another game in the same window by changing only the fragment.
+    window.history.replaceState(null, "", "/#ticket=ticket-2&name=PC&game=peer%3Apc-b%3Agame-2");
+    await act(async () => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(window.location.hash).toBe("");
+    expect(bodies.get("/api/games/launch")).toEqual({ gameId: "peer:pc-b:game-2" });
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/pair")).toHaveLength(1);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
   } finally {
     await act(async () => root.unmount());
     container.remove();

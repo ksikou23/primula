@@ -19,7 +19,7 @@ import {
   type VolumeNotice,
 } from "./HostVolumePanel";
 import { RemoteGames, type RemoteGamesHandle } from "./RemoteGames";
-import type { LaunchRequest } from "./launchRequest";
+import { launchRequest, type LaunchRequest } from "./launchRequest";
 import { LockScreen } from "./LockScreen";
 import { RegisterPasskey } from "./RegisterPasskey";
 import { StreamStats } from "./StreamStats";
@@ -86,6 +86,8 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
   const [registration, setRegistration] = useState<Registration>("checking");
   // What Primula on the PC asked for when it opened the remote, until it is done.
   const pendingLaunch = useRef(launch);
+  // Counts the requests that arrive while the remote is open, so that each one is carried out.
+  const [launchRevision, setLaunchRevision] = useState(0);
   // Whether the device asks for a passkey, and whether the PC accepts registering one now.
   const [lockable, setLockable] = useState(false);
   const [backgroundLockMs, setBackgroundLockMs] = useState(0);
@@ -721,6 +723,21 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
     };
   }, [registration, checkSession, disconnect, showLock, unauthorized, t]);
 
+  // Primula opens another game in a window that is already open by changing only the fragment, which does not
+  // load the page again.
+  useEffect(() => {
+    function hashChanged() {
+      const url = new URL(window.location.href);
+      const request = launchRequest(url);
+      if (!request) return;
+      window.history.replaceState(null, "", url.pathname);
+      pendingLaunch.current = request;
+      setLaunchRevision((revision) => revision + 1);
+    }
+    window.addEventListener("hashchange", hashChanged);
+    return () => window.removeEventListener("hashchange", hashChanged);
+  }, []);
+
   // A remote that Primula opens pairs with the ticket it passes, without a PIN for the user to enter.
   useEffect(() => {
     const request = pendingLaunch.current;
@@ -742,14 +759,18 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
         setBusy(false);
       }
     })();
-  }, [registration, t]);
+  }, [registration, launchRevision, t]);
 
   useEffect(() => {
     const gameId = pendingLaunch.current?.gameId;
     if (registration !== "ready" || !gameId) return;
     pendingLaunch.current = null;
+    // The game replaces the one shown, as when it is chosen from the list.
+    if (connection.current) disconnect();
+    setScreen("library");
+    setSettingsOpen(false);
     remoteGames.current?.playGame(gameId);
-  }, [registration]);
+  }, [registration, launchRevision, disconnect]);
 
   async function pair(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
