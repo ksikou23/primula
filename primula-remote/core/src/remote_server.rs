@@ -2417,7 +2417,11 @@ fn run_command(
                 .iter()
                 .find(|(peer, _)| peer.id == peer_id)
                 .ok_or("not_found")?;
-            let body = serde_json::json!({ "gameId": game_id, "version": version });
+            // Left out when there is none, since a PC from before versions refuses the field.
+            let mut body = serde_json::json!({ "gameId": game_id });
+            if let Some(version) = version {
+                body["version"] = version.into();
+            }
             Ok(runtime.block_on(state.peer_client.request(
                 peer,
                 token,
