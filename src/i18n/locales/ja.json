@@ -959,8 +959,8 @@
       "description": "起動中に見つかったゲームです。プレイ時間は記録しています。登録すると、ゲーム一覧に表示されます。",
       "engine": "ゲームエンジン: {{engine}}",
       "titleMatch": {
-        "window": "ウィンドウ名が批評空間のゲーム名と一致",
-        "installation": "フォルダー名などが批評空間のゲーム名と一致"
+        "window": "ウィンドウ名がErogameScapeのゲーム名と一致",
+        "installation": "フォルダー名などがErogameScapeのゲーム名と一致"
       },
       "playtime": "プレイ時間: {{time}}",
       "register": "登録する",
