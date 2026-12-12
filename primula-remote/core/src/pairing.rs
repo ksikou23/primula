@@ -12,6 +12,8 @@ use std::{
 use subtle::ConstantTimeEq;
 
 pub(crate) const PIN_LIFETIME: Duration = Duration::from_secs(300);
+/// A ticket is opened by Primula on this PC right after it is issued, so it is short lived.
+pub(crate) const TICKET_LIFETIME: Duration = Duration::from_secs(60);
 const MAX_ATTEMPTS: u8 = 5;
 const MAX_MESSAGE_BYTES: u64 = 65_536;
 
@@ -22,9 +24,17 @@ struct PendingPairing {
     failures: u8,
 }
 
+/// A one-time credential with which Primula pairs a window or a browser on this PC, without a PIN
+/// for the user to enter.
+struct PendingTicket {
+    ticket: String,
+    expires: Instant,
+}
+
 pub(crate) struct Pairing {
     db: Connection,
     pending: Option<PendingPairing>,
+    ticket: Option<PendingTicket>,
 }
 
 /// What a paired device is.
@@ -93,7 +103,7 @@ fn device_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Device> {
 
 /// Why pairing was refused, as a code recorded in the audit log.
 #[derive(Debug)]
-pub(crate) struct PairingRejected(&'static str);
+pub(crate) struct PairingRejected(pub(crate) &'static str);
 
 impl fmt::Display for PairingRejected {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -172,7 +182,11 @@ impl Pairing {
                 ))?;
             }
         }
-        Ok(Self { db, pending: None })
+        Ok(Self {
+            db,
+            pending: None,
+            ticket: None,
+        })
     }
 
     /// Issues a PIN that pairs one device of a kind.
@@ -215,6 +229,41 @@ impl Pairing {
             }
             return Err(PairingRejected("incorrect_pin").into());
         }
+        let paired = self.add_device(name, kind)?;
+        self.pending = None;
+        Ok(paired)
+    }
+
+    /// Issues a ticket that pairs one device, replacing one not yet used.
+    pub(crate) fn issue_ticket(&mut self, now: Instant) -> Result<String, Box<dyn Error>> {
+        let ticket = random_hex(32)?;
+        self.ticket = Some(PendingTicket {
+            ticket: ticket.clone(),
+            expires: now + TICKET_LIFETIME,
+        });
+        Ok(ticket)
+    }
+
+    /// Pairs a device with a ticket, which is used up by any attempt.
+    pub(crate) fn pair_with_ticket(
+        &mut self,
+        ticket: &str,
+        name: &str,
+        now: Instant,
+    ) -> Result<(Device, String), Box<dyn Error>> {
+        let pending = self.ticket.take().ok_or(PairingRejected("not_active"))?;
+        if now >= pending.expires {
+            return Err(PairingRejected("expired").into());
+        }
+        let valid = ticket.len() == pending.ticket.len()
+            && bool::from(ticket.as_bytes().ct_eq(pending.ticket.as_bytes()));
+        if !valid {
+            return Err(PairingRejected("incorrect_ticket").into());
+        }
+        self.add_device(name, DeviceKind::Device)
+    }
+
+    fn add_device(&self, name: &str, kind: DeviceKind) -> Result<(Device, String), Box<dyn Error>> {
         let name = name.trim();
         if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
             return Err(PairingRejected("invalid_name").into());
@@ -233,7 +282,6 @@ impl Pairing {
             "INSERT INTO paired_devices (id, name, credential_hash, kind) VALUES (?1, ?2, ?3, ?4)",
             params![device.id, device.name, hash.as_ref(), kind.as_str()],
         )?;
-        self.pending = None;
         Ok((device, token))
     }
 
@@ -402,6 +450,35 @@ mod tests {
                 .pair(&pin, "phone", DeviceKind::Device, now)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_ticket_pairs_one_device_once_before_it_expires() {
+        let mut pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
+        let now = Instant::now();
+        assert!(pairing.pair_with_ticket("missing", "PC", now).is_err());
+
+        let ticket = pairing.issue_ticket(now).unwrap();
+        assert_eq!(ticket.len(), 64);
+        let (device, token) = pairing.pair_with_ticket(&ticket, " PC ", now).unwrap();
+        assert_eq!(device.name, "PC");
+        assert_eq!(device.kind, DeviceKind::Device);
+        assert_eq!(device.unlock, UnlockMethod::None);
+        assert!(pairing.authenticate(&token).unwrap().is_some());
+        assert!(pairing.pair_with_ticket(&ticket, "PC", now).is_err());
+
+        let ticket = pairing.issue_ticket(now).unwrap();
+        assert!(
+            pairing
+                .pair_with_ticket(&ticket, "PC", now + TICKET_LIFETIME)
+                .is_err()
+        );
+
+        // A wrong ticket uses up the one issued.
+        let ticket = pairing.issue_ticket(now).unwrap();
+        assert!(pairing.pair_with_ticket("incorrect", "PC", now).is_err());
+        assert!(pairing.pair_with_ticket(&ticket, "PC", now).is_err());
+        assert_eq!(pairing.list().unwrap().len(), 1);
     }
 
     #[test]

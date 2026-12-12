@@ -488,7 +488,10 @@ async fn client_asset(State(state): State<AppState>, uri: Uri) -> Response {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PairRequest {
-    pin: String,
+    /// A PIN that the user enters, or a ticket that Primula on this PC passes to a window or a
+    /// browser it opens.
+    pin: Option<String>,
+    ticket: Option<String>,
     name: String,
 }
 
@@ -693,15 +696,21 @@ async fn pair_kind(
             Ok(pairing) => pairing,
             Err(error) => return server_error(error),
         };
-        pairing
-            .pair(&request.pin, &request.name, kind, Instant::now())
-            .and_then(|(mut device, token)| {
-                if let Some(node) = node {
-                    pairing.bind_node(&device.id, &node)?;
-                    device.node_id = Some(node);
-                }
-                Ok((device, token))
-            })
+        let now = Instant::now();
+        match (&request.pin, &request.ticket) {
+            (Some(pin), None) => pairing.pair(pin, &request.name, kind, now),
+            (None, Some(ticket)) if kind == DeviceKind::Device => {
+                pairing.pair_with_ticket(ticket, &request.name, now)
+            }
+            _ => Err(PairingRejected("invalid_request").into()),
+        }
+        .and_then(|(mut device, token)| {
+            if let Some(node) = node {
+                pairing.bind_node(&device.id, &node)?;
+                device.node_id = Some(node);
+            }
+            Ok((device, token))
+        })
     };
     match &result {
         Ok((device, _)) => {
@@ -2097,6 +2106,8 @@ pub enum ParentCommand {
     },
     /// Lists the paired PCs, checking whether each answers now.
     ListPeers {},
+    /// Issues a ticket with which a window or a browser that Primula opens on this PC pairs.
+    IssueTicket {},
     RemovePeer {
         id: String,
     },
@@ -2225,6 +2236,11 @@ fn run_command(
         ParentCommand::List {} => {
             let pairing = state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
             Ok(serde_json::json!({ "devices": pairing.list()? }))
+        }
+        ParentCommand::IssueTicket {} => {
+            let mut pairing = state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
+            let ticket = pairing.issue_ticket(Instant::now())?;
+            Ok(serde_json::json!({ "ticket": ticket }))
         }
         ParentCommand::Revoke { id } => {
             let mut pairing = state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;

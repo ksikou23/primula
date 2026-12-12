@@ -144,6 +144,21 @@ fn a_pc_that_is_only_a_hub_keeps_its_own_games_to_itself() {
     let launch = post("/api/games/launch", &cookie, json!({ "gameId": "game-1" }));
     assert_eq!(launch.status(), 409);
     assert_eq!(json(launch), json!({ "error": "not_found" }));
+
+    // A window that Primula opens pairs with a ticket instead of a PIN, as a device only.
+    writeln!(input, "{}", json!({ "action": "issue_ticket" })).unwrap();
+    input.flush().unwrap();
+    let ticket = read()["data"]["ticket"].as_str().unwrap().to_owned();
+    let both = json!({ "pin": "000000", "ticket": ticket, "name": "PC" });
+    assert_eq!(post("/api/pair", "", both).status(), 403);
+    writeln!(input, "{}", json!({ "action": "issue_ticket" })).unwrap();
+    input.flush().unwrap();
+    let ticket = read()["data"]["ticket"].as_str().unwrap().to_owned();
+    let paired = post("/api/pair", "", json!({ "ticket": ticket, "name": "PC" }));
+    assert_eq!(paired.status(), 200);
+    assert!(paired.headers().contains_key("set-cookie"));
+    let again = post("/api/pair", "", json!({ "ticket": ticket, "name": "PC" }));
+    assert_eq!(again.status(), 403);
     drop(input);
     assert!(child.wait().unwrap().success());
 }
