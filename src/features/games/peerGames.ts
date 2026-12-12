@@ -16,11 +16,15 @@ export type PeerGame = {
   lastPlayedAt: string | null;
   totalPlaytimeSeconds: number;
   running: boolean | null;
+  /** Whether its PC streams it. */
+  streaming: boolean;
 };
 
 type PeerGames = { games: PeerGame[]; failedPcs: string[] };
 
 const REFRESH_MS = 60_000;
+/** Coming back to Primula reads the games again, unless they were read this recently. */
+const FOCUS_REFRESH_MS = 15_000;
 const EMPTY: PeerGames = { games: [], failedPcs: [] };
 
 let state: PeerGames = EMPTY;
@@ -28,9 +32,11 @@ let loadedJson = JSON.stringify(EMPTY);
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let loading = false;
+let loadedAt = 0;
 
 async function load() {
   loading = true;
+  loadedAt = Date.now();
   try {
     const result = await invoke<PeerGames>("get_peer_games");
     const json = JSON.stringify(result);
@@ -48,19 +54,29 @@ async function load() {
   }
 }
 
+// A game opened from the list is played in another window, so its state has likely changed when Primula is back.
+function focused() {
+  if (loading || Date.now() - loadedAt < FOCUS_REFRESH_MS) return;
+  clearTimeout(timer);
+  void load();
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  if (listeners.size === 1 && !loading) void load();
+  if (listeners.size === 1) {
+    window.addEventListener("focus", focused);
+    if (!loading) void load();
+  }
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0 && timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
+    if (listeners.size > 0) return;
+    window.removeEventListener("focus", focused);
+    clearTimeout(timer);
+    timer = undefined;
   };
 }
 
-/** The other PCs' games, read again every minute while a screen shows them. */
+/** The other PCs' games, read again every minute and when Primula is back in front, while a screen shows them. */
 export function usePeerGames(): PeerGames {
   return useSyncExternalStore(subscribe, () => state);
 }

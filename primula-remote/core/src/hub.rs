@@ -72,8 +72,9 @@ pub(crate) fn peer_page(page: Value, peer: &Peer, watches: bool) -> Result<Value
     Ok(serde_json::json!({ "games": games, "more": more, "streamGameId": stream }))
 }
 
-/// A page of another PC's games for Primula on the hub, with the PC they are on. Their IDs are
-/// left as the PC gives them, which keeps the page within what one message to Primula may hold.
+/// A page of another PC's games for Primula on the hub, with the PC they are on and the game it
+/// streams. Their IDs are left as the PC gives them, which keeps the page within what one message
+/// to Primula may hold.
 pub(crate) fn primula_page(page: Value, peer: &Peer) -> Result<Value, PeerError> {
     let more = page
         .get("more")
@@ -87,6 +88,7 @@ pub(crate) fn primula_page(page: Value, peer: &Peer) -> Result<Value, PeerError>
         "pc": { "id": peer.id, "name": peer.name },
         "games": games,
         "more": more,
+        "streamGameId": page.get("streamGameId").and_then(Value::as_str),
     }))
 }
 
@@ -220,13 +222,15 @@ mod tests {
 
     #[test]
     fn primula_gets_the_pc_once_with_its_games_as_the_pc_lists_them() {
-        let page = json!({ "games": [{ "gameId": "game-1" }], "more": true, "streamGameId": null });
+        let page =
+            json!({ "games": [{ "gameId": "game-1" }], "more": true, "streamGameId": "game-1" });
         assert_eq!(
             primula_page(page, &peer("b")).unwrap(),
             json!({
                 "pc": { "id": "b", "name": "pc-b" },
                 "games": [{ "gameId": "game-1" }],
                 "more": true,
+                "streamGameId": "game-1",
             })
         );
         assert_eq!(

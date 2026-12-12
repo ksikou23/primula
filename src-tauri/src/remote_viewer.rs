@@ -20,6 +20,8 @@ struct PeerPage {
     more: bool,
     next_source: Option<String>,
     error: Option<String>,
+    /// The game that the PC streams, which any of its pages may name.
+    stream_game_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +60,8 @@ pub(crate) struct PeerGame {
     last_played_at: Option<String>,
     total_playtime_seconds: u64,
     running: Option<bool>,
+    /// Whether its PC streams it.
+    streaming: bool,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -76,11 +80,15 @@ fn collect_peer_games(
         games: Vec::new(),
         failed_pcs: Vec::new(),
     };
+    let mut streamed = Vec::new();
     let mut source: Option<String> = None;
     let mut offset = 0;
     for _ in 0..MAX_PEER_PAGES {
         let current = page(source.as_deref(), offset)?;
         let count = current.games.len();
+        if let (Some(pc), Some(game_id)) = (&current.pc, &current.stream_game_id) {
+            streamed.push(format!("peer:{}:{game_id}", pc.id));
+        }
         if let Some(pc) = current.pc {
             if current.error.is_some() {
                 result.failed_pcs.push(pc.name.clone());
@@ -99,19 +107,23 @@ fn collect_peer_games(
                     last_played_at: game.last_played_at,
                     total_playtime_seconds: game.total_playtime_seconds,
                     running: game.running,
+                    streaming: false,
                 }));
         }
         if !current.more {
-            return Ok(result);
+            break;
         }
         match current.next_source {
             Some(next) => {
                 source = Some(next);
                 offset = 0;
             }
-            None if count == 0 => return Ok(result),
+            None if count == 0 => break,
             None => offset += count,
         }
+    }
+    for game in &mut result.games {
+        game.streaming = streamed.contains(&game.game_id);
     }
     Ok(result)
 }
@@ -294,10 +306,12 @@ mod tests {
                     "pc": { "id": "b", "name": "pc-b" },
                     "games": [{ "gameId": "game-1", "title": "A", "totalPlaytimeSeconds": 60 }],
                     "more": true,
+                    "streamGameId": null,
                 })),
+                // The PC's last page names the game it streams, which an earlier page listed.
                 (None, 1) => page(serde_json::json!({
                     "pc": { "id": "b", "name": "pc-b" },
-                    "games": [], "more": true, "nextSource": "c",
+                    "games": [], "more": true, "nextSource": "c", "streamGameId": "game-1",
                 })),
                 (Some("c"), 0) => page(serde_json::json!({
                     "pc": { "id": "c", "name": "pc-c" },
@@ -314,6 +328,7 @@ mod tests {
         assert_eq!(result.games[0].peer_game_id, "game-1");
         assert_eq!(result.games[0].pc_name, "pc-b");
         assert_eq!(result.games[0].total_playtime_seconds, 60);
+        assert!(result.games[0].streaming);
     }
 
     #[test]

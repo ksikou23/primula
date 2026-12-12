@@ -62,6 +62,7 @@ it("lists other PCs' games among this PC's and opens one in the remote's window"
             lastPlayedAt: null,
             totalPlaytimeSeconds: 0,
             running: true,
+            streaming: true,
           },
         ],
         failedPcs: [],
@@ -87,8 +88,19 @@ it("lists other PCs' games among this PC's and opens one in the remote's window"
     await initializeGameData();
     await act(async () => root.render(<GamesFeature onOpenGame={() => {}} />));
     const items = Array.from(container.querySelectorAll("ul > li"), (item) => item.textContent);
-    expect(items).toEqual(["cover-aA", "●games.runningpc-bB", "cover-cC"]);
+    expect(items).toEqual(["cover-aA", "games.peer.streamingpc-bB", "cover-cC"]);
     expect(container.querySelector("#games-pc-filter")).not.toBeNull();
+
+    // Coming back to Primula reads them again, though not right after the last time.
+    const reads = () => mocks.invoke.mock.calls.filter(([command]) => command === "get_peer_games").length;
+    const before = reads();
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(reads()).toBe(before);
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 16_000);
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(reads()).toBe(before + 1);
+    vi.restoreAllMocks();
     const play = container.querySelector<HTMLButtonElement>('[aria-label="games.peer.play:B/pc-b"]')!;
     await act(async () => play.click());
     expect(mocks.invoke).toHaveBeenCalledWith("open_remote_game", {

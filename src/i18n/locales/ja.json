@@ -1048,6 +1048,7 @@
       "thisPc": "このPC"
     },
     "peer": {
+      "streaming": "配信中",
       "deviceName": "このPCの Primula",
       "play": "{{pc}} の{{title}}を配信で開く",
       "openError": "配信画面を開けませんでした。このPCのリモートが起動しているか確認してください。"

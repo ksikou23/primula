@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ImageOff, Monitor } from "lucide-react";
+import { ImageOff, Monitor, Radio } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ThumbnailSource } from "@/settings";
 import { GameRunningBadge } from "./GameRunningBadge";
@@ -111,7 +111,14 @@ export const PeerGameListItem = memo(function PeerGameListItem({ game }: { game:
         >
           <PeerGameThumbnail game={game} />
         </button>
-        {game.running && <GameRunningBadge />}
+        {game.streaming ? (
+          <span className="pointer-events-none absolute top-2 left-2 flex items-center gap-1 rounded-md bg-black/80 px-2 py-1 text-xs font-medium text-white">
+            <Radio aria-hidden="true" className="size-3 text-red-400" />
+            {t("games.peer.streaming")}
+          </span>
+        ) : (
+          game.running && <GameRunningBadge />
+        )}
         <span className="pointer-events-none absolute bottom-2 left-2 flex max-w-[calc(100%-1rem)] items-center gap-1 rounded-md bg-black/80 px-2 py-1 text-xs font-medium text-white">
           <Monitor aria-hidden="true" className="size-3 shrink-0" />
           <span className="truncate">{game.pcName}</span>
