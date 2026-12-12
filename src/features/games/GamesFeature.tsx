@@ -18,6 +18,10 @@ import { useRetainedRunningGames, useRunningGames } from "./runningGames";
 import { visibleThumbnailCount } from "./thumbnailTargets";
 import { setVisibleThumbnailTargets } from "./useThumbnailCache";
 
+// Values of the PC filter that cannot be names of other PCs, which are the first labels of host names.
+const ALL_PCS = " all";
+const THIS_PC = " this";
+
 export function GamesFeature({
   onOpenGame,
   gameIds,
@@ -43,6 +47,8 @@ export function GamesFeature({
   const [sortSelection, setSortSelection] = useState(values.gameSort);
   const [sortReversed, setSortReversed] = useState(values.gameSortReversed);
   const [sortLocale, setSortLocale] = useState(i18n.resolvedLanguage ?? i18n.language);
+  // The PC whose games are shown, by name, or all; offered only while other PCs' games are shown.
+  const [selectedPc, setSelectedPc] = useState<string | null>(null);
   const [thumbnailRevisions, setThumbnailRevisions] = useState<Record<string, number>>({});
   const [thumbnailResync, setThumbnailResync] = useState(0);
   const gridRef = useRef<HTMLUListElement>(null);
@@ -76,6 +82,23 @@ export function GamesFeature({
   useEffect(() => setSortSelection(values.gameSort), [values.gameSort]);
   useEffect(() => setSortReversed(values.gameSortReversed), [values.gameSortReversed]);
 
+  const pcs = useMemo(
+    () =>
+      gameIds
+        ? []
+        : [...new Set([...peerGames.games.map((game) => game.pcName), ...peerGames.failedPcs])].sort((left, right) =>
+            left.localeCompare(right),
+          ),
+    [gameIds, peerGames],
+  );
+  // A PC that is gone leaves all games shown.
+  const pcFilter = selectedPc === THIS_PC || (selectedPc !== null && pcs.includes(selectedPc)) ? selectedPc : null;
+  const pcOptions = [
+    { value: ALL_PCS, label: t("games.pcFilter.all") },
+    { value: THIS_PC, label: t("games.pcFilter.thisPc") },
+    ...pcs.map((name) => ({ value: name, label: name })),
+  ];
+
   const ascending = (sortSelection === "title_ascending" || sortSelection === "furigana") !== sortReversed;
   const sortSaving = Boolean(saving.gameSort || saving.gameSortReversed);
 
@@ -86,11 +109,13 @@ export function GamesFeature({
     const games: (Game | PeerGame)[] = gameIds
       ? state.games.filter((game) => gameIds.has(game.gameId))
       : [
-          ...state.games,
-          ...peerGames.games.map((game) => ({
-            ...game,
-            title: romanized && game.romanizedTitle ? game.romanizedTitle : game.title,
-          })),
+          ...(pcFilter === null || pcFilter === THIS_PC ? state.games : []),
+          ...peerGames.games
+            .filter((game) => pcFilter === null || game.pcName === pcFilter)
+            .map((game) => ({
+              ...game,
+              title: romanized && game.romanizedTitle ? game.romanizedTitle : game.title,
+            })),
         ];
     const sorted = sortGames(
       games,
@@ -107,6 +132,7 @@ export function GamesFeature({
     gameIds,
     i18n,
     language,
+    pcFilter,
     peerGames,
     retainedRunningGames,
     sortLocale,
@@ -243,7 +269,7 @@ export function GamesFeature({
         <p role="alert" className="text-sm text-destructive">
           {t(state.unsupported ? "games.unsupportedPlatform" : "games.loadError")}
         </p>
-      ) : displayedGames.length === 0 ? (
+      ) : displayedGames.length === 0 && pcFilter === null ? (
         <p className="text-sm text-muted-foreground">{t(gameIds ? "brands.noGames" : "games.empty")}</p>
       ) : (
         <>
@@ -328,7 +354,50 @@ export function GamesFeature({
                 {t("games.prioritizeRunning")}
               </label>
             </div>
+            {pcs.length > 0 && (
+              <div className="ml-auto flex items-center gap-3">
+                <label htmlFor="games-pc-filter">{t("games.pcFilter.label")}</label>
+                <Select.Root
+                  value={pcFilter ?? ALL_PCS}
+                  onValueChange={(value) => setSelectedPc(value === null || value === ALL_PCS ? null : value)}
+                  items={pcOptions}
+                >
+                  <Select.Trigger
+                    id="games-pc-filter"
+                    className="flex h-10 min-w-36 items-center justify-between gap-2 rounded-md border border-input bg-background px-3 text-sm"
+                  >
+                    <Select.Value />
+                    <Select.Icon>
+                      <ChevronDown aria-hidden="true" className="size-4" />
+                    </Select.Icon>
+                  </Select.Trigger>
+                  <Select.Portal>
+                    <Select.Positioner sideOffset={4} align="start" alignItemWithTrigger={false} className="z-50">
+                      <Select.Popup className="min-w-36 rounded-md border border-input bg-popover p-1 text-popover-foreground shadow-md">
+                        {pcOptions.map((option) => (
+                          <Select.Item
+                            key={option.value}
+                            value={option.value}
+                            className="flex cursor-default items-center justify-between gap-2 rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
+                          >
+                            <Select.ItemText>{option.label}</Select.ItemText>
+                            <Select.ItemIndicator>
+                              <Check aria-hidden="true" className="size-4" />
+                            </Select.ItemIndicator>
+                          </Select.Item>
+                        ))}
+                      </Select.Popup>
+                    </Select.Positioner>
+                  </Select.Portal>
+                </Select.Root>
+              </div>
+            )}
           </div>
+          {displayedGames.length === 0 && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {t("games.pcFilter.empty")}
+            </p>
+          )}
           <ul
             ref={gridRef}
             className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 @[1384px]:grid-cols-6 @[1616px]:grid-cols-7 @[1848px]:grid-cols-8"

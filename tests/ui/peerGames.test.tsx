@@ -88,12 +88,46 @@ it("lists other PCs' games among this PC's and opens one in the remote's window"
     await act(async () => root.render(<GamesFeature onOpenGame={() => {}} />));
     const items = Array.from(container.querySelectorAll("ul > li"), (item) => item.textContent);
     expect(items).toEqual(["cover-aA", "●games.runningpc-bB", "cover-cC"]);
+    expect(container.querySelector("#games-pc-filter")).not.toBeNull();
     const play = container.querySelector<HTMLButtonElement>('[aria-label="games.peer.play:B/pc-b"]')!;
     await act(async () => play.click());
     expect(mocks.invoke).toHaveBeenCalledWith("open_remote_game", {
       gameId: "peer:pc1:game-b",
       name: "games.peer.deviceName",
     });
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    disposeGameData();
+  }
+});
+
+it("offers no PC filter without other PCs", async () => {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_game_data_snapshot")
+      return gameDataFixture([
+        {
+          gameId: "a",
+          title: "A",
+          executablePath: "A.exe",
+          linkedId: null,
+          furigana: null,
+          releaseDate: null,
+          lastPlayedAt: null,
+          totalPlaytimeSeconds: 0,
+        },
+      ]);
+    if (command === "get_peer_games") return { games: [], failedPcs: [] };
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await initializeGameData();
+    await act(async () => root.render(<GamesFeature onOpenGame={() => {}} />));
+    expect(container.querySelector("ul > li")?.textContent).toBe("cover-aA");
+    expect(container.querySelector("#games-pc-filter")).toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();

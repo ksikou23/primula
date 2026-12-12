@@ -1036,6 +1036,12 @@
     "openDetails": "Open details for {{title}}",
     "launchOrShow": "Launch or show {{title}}",
     "launchOrShowLabel": "Launch or show game",
+    "pcFilter": {
+      "empty": "The chosen PC has no games.",
+      "label": "PC",
+      "all": "All PCs",
+      "thisPc": "This PC"
+    },
     "peer": {
       "deviceName": "Primula on this PC",
       "play": "Open {{title}} on {{pc}} in the stream",
