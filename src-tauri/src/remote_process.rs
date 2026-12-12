@@ -2194,6 +2194,16 @@ impl<'a> Remote<'a> {
         self.request(serde_json::json!({ "action": "begin", "kind": kind }))
     }
 
+    /// A one-time credential with which a window or a browser that Primula opens on this PC pairs.
+    pub(crate) fn issue_ticket(&self) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct Ticket {
+            ticket: String,
+        }
+        let response: Ticket = self.request(serde_json::json!({ "action": "issue_ticket" }))?;
+        Ok(response.ticket)
+    }
+
     pub fn list_devices(&self) -> Result<Vec<Device>, String> {
         let response: DeviceList = self.request(serde_json::json!({ "action": "list" }))?;
         Ok(response.devices)

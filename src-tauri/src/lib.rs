@@ -22,6 +22,8 @@ mod remote_audit;
 mod remote_notification;
 #[cfg(target_os = "windows")]
 pub mod remote_process;
+#[cfg(target_os = "windows")]
+mod remote_viewer;
 mod running_games;
 #[cfg(target_os = "windows")]
 mod sandboxie;
@@ -413,6 +415,8 @@ pub fn run() {
             running_games::get_running_games,
             #[cfg(target_os = "windows")]
             remote_process::start_remote,
+            #[cfg(target_os = "windows")]
+            remote_viewer::open_remote_game,
             #[cfg(target_os = "windows")]
             remote_process::set_remote_origin,
             #[cfg(target_os = "windows")]
