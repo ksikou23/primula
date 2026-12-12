@@ -8,6 +8,8 @@
     "pin": "登録PIN（6桁）",
     "pair": "登録",
     "pairError": "端末を登録できませんでした。PINと端末名を確認してください。",
+    "ticketPairError": "Primula から開いたリモートを登録できませんでした。Primula からもう一度開いてください。",
+    "thisPc": "このPC",
     "sessionError": "登録状態を確認できませんでした。",
     "retry": "再確認",
     "reconnect": "再接続",

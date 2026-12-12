@@ -5587,3 +5587,49 @@ it("shows games while another PC is slow to answer, and asks again until that PC
     container.remove();
   }
 });
+
+it("pairs with the ticket from Primula and starts the game it asked for", async () => {
+  vi.useFakeTimers();
+  let paired = false;
+  let available = false;
+  const bodies = new Map<string, unknown>();
+  const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+    bodies.set(path, JSON.parse(String(init?.body ?? "{}")));
+    if (path === "/api/session") return paired ? successResponse(available) : { ok: false, status: 401 };
+    if (path === "/api/pair") {
+      paired = true;
+      return successResponse(false);
+    }
+    if (path === "/api/games/status")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ runningGameIds: [], uncertainGameIds: [], incomplete: false, streamGameId: null }),
+      };
+    if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+    if (path === "/api/stream/start") available = true;
+    return successResponse(false);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(<RemoteApp launch={{ ticket: "ticket-1", name: "PC", gameId: "peer:pc-b:game-1" }} />),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(bodies.get("/api/pair")).toEqual({ ticket: "ticket-1", name: "PC" });
+    expect(bodies.get("/api/games/launch")).toEqual({ gameId: "peer:pc-b:game-1" });
+    expect(fetchMock.mock.calls.filter(([path]) => path === "/api/pair")).toHaveLength(1);
+    expect(mocks.connect).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

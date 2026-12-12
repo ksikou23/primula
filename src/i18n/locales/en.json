@@ -8,6 +8,8 @@
     "pin": "Pairing PIN (6 digits)",
     "pair": "Register",
     "pairError": "Could not register the device. Check the PIN and device name.",
+    "ticketPairError": "Could not register the remote opened from Primula. Open it from Primula again.",
+    "thisPc": "This PC",
     "sessionError": "Could not check device registration.",
     "retry": "Retry",
     "reconnect": "Reconnect",

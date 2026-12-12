@@ -19,6 +19,7 @@ import {
   type VolumeNotice,
 } from "./HostVolumePanel";
 import { RemoteGames, type RemoteGamesHandle } from "./RemoteGames";
+import type { LaunchRequest } from "./launchRequest";
 import { LockScreen } from "./LockScreen";
 import { RegisterPasskey } from "./RegisterPasskey";
 import { StreamStats } from "./StreamStats";
@@ -80,9 +81,11 @@ const THREE_FINGER_HOLD_MS = 500;
  */
 const CONNECTION_STALL_MS = 15_000;
 
-export function RemoteApp() {
+export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) {
   const { t } = useTranslation();
   const [registration, setRegistration] = useState<Registration>("checking");
+  // What Primula on the PC asked for when it opened the remote, until it is done.
+  const pendingLaunch = useRef(launch);
   // Whether the device asks for a passkey, and whether the PC accepts registering one now.
   const [lockable, setLockable] = useState(false);
   const [backgroundLockMs, setBackgroundLockMs] = useState(0);
@@ -717,6 +720,36 @@ export function RemoteApp() {
       window.clearTimeout(timer);
     };
   }, [registration, checkSession, disconnect, showLock, unauthorized, t]);
+
+  // A remote that Primula opens pairs with the ticket it passes, without a PIN for the user to enter.
+  useEffect(() => {
+    const request = pendingLaunch.current;
+    if (registration !== "pair" || !request?.ticket) return;
+    const ticket = request.ticket;
+    pendingLaunch.current = { ...request, ticket: null };
+    void (async () => {
+      setBusy(true);
+      setError("");
+      try {
+        const response = await post("/api/pair", { ticket, name: request.name || t("remote.thisPc") });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        setAvailable(await streamAvailable(response));
+        setRegistration("ready");
+      } catch (reason) {
+        console.error("Failed to pair with the ticket from Primula:", reason);
+        setError(t("remote.ticketPairError"));
+      } finally {
+        setBusy(false);
+      }
+    })();
+  }, [registration, t]);
+
+  useEffect(() => {
+    const gameId = pendingLaunch.current?.gameId;
+    if (registration !== "ready" || !gameId) return;
+    pendingLaunch.current = null;
+    remoteGames.current?.playGame(gameId);
+  }, [registration]);
 
   async function pair(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

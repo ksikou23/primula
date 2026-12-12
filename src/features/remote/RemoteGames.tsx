@@ -330,6 +330,8 @@ type Props = {
 export type RemoteGamesHandle = {
   /** Starts the game's active stream again in the quality, with the progress shown in the list. */
   restartStream: (gameId: string, quality: StreamQuality) => void;
+  /** Starts the game's stream as if it were chosen in the list, launching it if it is not running. */
+  playGame: (gameId: string) => void;
 };
 
 // The parts of a game that starting its stream needs.
@@ -833,7 +835,22 @@ export function RemoteGames({
   // The game is being streamed, so it is running.
   useImperativeHandle(ref, () => ({
     restartStream: (gameId, quality) => void startGame({ gameId, running: true }, undefined, quality),
+    playGame: (gameId) => void playGame(gameId),
   }));
+
+  // A game whose state is unknown is streamed if it has a window, and launched only if it has none.
+  async function playGame(gameId: string) {
+    try {
+      const result = gameStatus(await workflowRequest("/api/games/status", {}, new AbortController().signal));
+      if (!active.current) return;
+      setStatus(result);
+      setStreamGameId(result.streamGameId);
+      const running = result.incomplete || result.runningGameIds.has(gameId) || result.uncertainGameIds.has(gameId);
+      await startGame({ gameId, running });
+    } catch (reason) {
+      if (active.current) reportActionError(reason);
+    }
+  }
 
   // A restart quality restarts the game's active stream in it when the quality differs; otherwise an active stream
   // of the game is reopened as it is, and a new one uses this browser's setting.
