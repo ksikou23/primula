@@ -83,9 +83,14 @@ fn a_pc_that_is_only_a_hub_keeps_its_own_games_to_itself() {
     let directory = tempfile::tempdir().unwrap();
     let assets = write_assets(directory.path());
     let tailscale = directory.path().join("tailscale.cmd");
+    // This PC is `node-own` at 100.64.0.9, and every other address is the device `node-test`.
     std::fs::write(
         &tailscale,
-        "@echo {\"Node\":{\"StableID\":\"node-test\"}}\r\n",
+        concat!(
+            "@if \"%1\"==\"status\" (echo {\"Self\":{\"ID\":\"node-own\"}}& exit /b)\r\n",
+            "@if \"%3\"==\"100.64.0.9\" (echo {\"Node\":{\"StableID\":\"node-own\"}}& exit /b)\r\n",
+            "@echo {\"Node\":{\"StableID\":\"node-test\"}}\r\n",
+        ),
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_primula-hub"))
@@ -112,17 +117,18 @@ fn a_pc_that_is_only_a_hub_keeps_its_own_games_to_itself() {
         .build()
         .unwrap();
     let client = reqwest::Client::new();
-    let post = |path: &str, cookie: &str, body: Value| {
+    let post_from = |source: &str, path: &str, cookie: &str, body: Value| {
         let request = client
             .post(format!("http://127.0.0.1:{port}{path}"))
             .header("host", "primula.example.ts.net")
             .header("origin", "https://primula.example.ts.net")
             .header("x-forwarded-proto", "https")
-            .header("x-forwarded-for", "100.64.0.5")
+            .header("x-forwarded-for", source)
             .header("cookie", cookie)
             .json(&body);
         runtime.block_on(async { request.send().await.unwrap() })
     };
+    let post = |path: &str, cookie: &str, body: Value| post_from("100.64.0.5", path, cookie, body);
     let json = |response: reqwest::Response| {
         runtime.block_on(async { response.json::<Value>().await.unwrap() })
     };
@@ -145,20 +151,33 @@ fn a_pc_that_is_only_a_hub_keeps_its_own_games_to_itself() {
     assert_eq!(launch.status(), 409);
     assert_eq!(json(launch), json!({ "error": "not_found" }));
 
-    // A window that Primula opens pairs with a ticket instead of a PIN, as a device only.
-    writeln!(input, "{}", json!({ "action": "issue_ticket" })).unwrap();
-    input.flush().unwrap();
-    let ticket = read()["data"]["ticket"].as_str().unwrap().to_owned();
+    // A window that Primula opens pairs with a ticket instead of a PIN, as a device only, and from
+    // this PC only: a ticket used from another node has leaked, and is used up.
+    let mut issue_ticket = || {
+        writeln!(input, "{}", json!({ "action": "issue_ticket" })).unwrap();
+        input.flush().unwrap();
+        read()["data"]["ticket"].as_str().unwrap().to_owned()
+    };
+    let this_pc = |ticket: &str| {
+        post_from(
+            "100.64.0.9",
+            "/api/pair",
+            "",
+            json!({ "ticket": ticket, "name": "PC" }),
+        )
+    };
+    let ticket = issue_ticket();
     let both = json!({ "pin": "000000", "ticket": ticket, "name": "PC" });
-    assert_eq!(post("/api/pair", "", both).status(), 403);
-    writeln!(input, "{}", json!({ "action": "issue_ticket" })).unwrap();
-    input.flush().unwrap();
-    let ticket = read()["data"]["ticket"].as_str().unwrap().to_owned();
-    let paired = post("/api/pair", "", json!({ "ticket": ticket, "name": "PC" }));
+    assert_eq!(post_from("100.64.0.9", "/api/pair", "", both).status(), 403);
+    let ticket = issue_ticket();
+    let other = json!({ "ticket": ticket, "name": "PC" });
+    assert_eq!(post("/api/pair", "", other).status(), 403);
+    assert_eq!(this_pc(&ticket).status(), 403);
+    let ticket = issue_ticket();
+    let paired = this_pc(&ticket);
     assert_eq!(paired.status(), 200);
     assert!(paired.headers().contains_key("set-cookie"));
-    let again = post("/api/pair", "", json!({ "ticket": ticket, "name": "PC" }));
-    assert_eq!(again.status(), 403);
+    assert_eq!(this_pc(&ticket).status(), 403);
     drop(input);
     assert!(child.wait().unwrap().success());
 }

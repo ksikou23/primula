@@ -22,6 +22,8 @@ const CACHE_DURATION: Duration = Duration::from_secs(60);
 pub(crate) struct NodeLookup {
     cli: PathBuf,
     cache: Mutex<HashMap<IpAddr, (String, Instant)>>,
+    /// This PC's own node, which does not change while the server runs.
+    own: Mutex<Option<String>>,
 }
 
 impl NodeLookup {
@@ -38,6 +40,7 @@ impl NodeLookup {
         Self {
             cli,
             cache: Mutex::default(),
+            own: Mutex::default(),
         }
     }
 
@@ -59,10 +62,27 @@ impl NodeLookup {
         Ok(id)
     }
 
+    /// The stable ID of this PC's own node.
+    pub(crate) fn own_stable_id(&self) -> Result<String, String> {
+        let mut own = self.own.lock().map_err(|_| "Own node lock poisoned")?;
+        if let Some(id) = own.as_ref() {
+            return Ok(id.clone());
+        }
+        let output = self.run(&["status", "--json", "--peers=false"])?;
+        let id = own_stable_id(&output).ok_or("Own Tailscale node not found")?;
+        *own = Some(id.clone());
+        Ok(id)
+    }
+
     fn whois(&self, address: IpAddr) -> Result<String, String> {
+        let output = self.run(&["whois", "--json", &address.to_string()])?;
+        stable_id(&output).ok_or_else(|| "Tailscale node not found".to_owned())
+    }
+
+    fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
         let mut command = Command::new(&self.cli);
         command
-            .args(["whois", "--json", &address.to_string()])
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -95,12 +115,19 @@ impl NodeLookup {
             }
             thread::sleep(Duration::from_millis(10));
         }
-        let output = reader
+        reader
             .join()
             .map_err(|_| "Tailscale CLI output reader panicked")?
-            .map_err(|error| error.to_string())?;
-        stable_id(&output).ok_or_else(|| "Tailscale node not found".to_owned())
+            .map_err(|error| error.to_string())
     }
+}
+
+/// This PC's node's stable ID in the output of `tailscale status --json`, the same ID that
+/// `tailscale whois` gives for it.
+fn own_stable_id(output: &[u8]) -> Option<String> {
+    let value = serde_json::from_slice::<serde_json::Value>(output).ok()?;
+    let id = value.get("Self")?.get("ID")?.as_str()?;
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 /// The node's stable ID in the output of `tailscale whois --json`.
@@ -221,6 +248,21 @@ mod tests {
             br#"{"Node":{"StableID":1}}"#,
         ] {
             assert_eq!(stable_id(output), None);
+        }
+    }
+
+    #[test]
+    fn own_stable_id_is_read_from_status_output() {
+        assert_eq!(
+            own_stable_id(br#"{"Self":{"ID":"nAbC123CNTRL","HostName":"pc"}}"#).as_deref(),
+            Some("nAbC123CNTRL")
+        );
+        for output in [
+            &b"not running"[..],
+            br#"{"Self":{"ID":""}}"#,
+            br#"{"Self":null}"#,
+        ] {
+            assert_eq!(own_stable_id(output), None);
         }
     }
 

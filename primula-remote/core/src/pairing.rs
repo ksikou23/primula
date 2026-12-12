@@ -244,16 +244,21 @@ impl Pairing {
         Ok(ticket)
     }
 
-    /// Pairs a device with a ticket, which is used up by any attempt.
+    /// Pairs a device on this PC with a ticket, which is used up by any attempt: one from another
+    /// PC means the ticket has leaked.
     pub(crate) fn pair_with_ticket(
         &mut self,
         ticket: &str,
         name: &str,
+        from_this_pc: bool,
         now: Instant,
     ) -> Result<(Device, String), Box<dyn Error>> {
         let pending = self.ticket.take().ok_or(PairingRejected("not_active"))?;
         if now >= pending.expires {
             return Err(PairingRejected("expired").into());
+        }
+        if !from_this_pc {
+            return Err(PairingRejected("ticket_from_other_node").into());
         }
         let valid = ticket.len() == pending.ticket.len()
             && bool::from(ticket.as_bytes().ct_eq(pending.ticket.as_bytes()));
@@ -456,28 +461,43 @@ mod tests {
     fn a_ticket_pairs_one_device_once_before_it_expires() {
         let mut pairing = Pairing::new(Connection::open_in_memory().unwrap()).unwrap();
         let now = Instant::now();
-        assert!(pairing.pair_with_ticket("missing", "PC", now).is_err());
+        assert!(
+            pairing
+                .pair_with_ticket("missing", "PC", true, now)
+                .is_err()
+        );
 
         let ticket = pairing.issue_ticket(now).unwrap();
         assert_eq!(ticket.len(), 64);
-        let (device, token) = pairing.pair_with_ticket(&ticket, " PC ", now).unwrap();
+        let (device, token) = pairing
+            .pair_with_ticket(&ticket, " PC ", true, now)
+            .unwrap();
         assert_eq!(device.name, "PC");
         assert_eq!(device.kind, DeviceKind::Device);
         assert_eq!(device.unlock, UnlockMethod::None);
         assert!(pairing.authenticate(&token).unwrap().is_some());
-        assert!(pairing.pair_with_ticket(&ticket, "PC", now).is_err());
+        assert!(pairing.pair_with_ticket(&ticket, "PC", true, now).is_err());
 
         let ticket = pairing.issue_ticket(now).unwrap();
         assert!(
             pairing
-                .pair_with_ticket(&ticket, "PC", now + TICKET_LIFETIME)
+                .pair_with_ticket(&ticket, "PC", true, now + TICKET_LIFETIME)
                 .is_err()
         );
 
         // A wrong ticket uses up the one issued.
         let ticket = pairing.issue_ticket(now).unwrap();
-        assert!(pairing.pair_with_ticket("incorrect", "PC", now).is_err());
-        assert!(pairing.pair_with_ticket(&ticket, "PC", now).is_err());
+        assert!(
+            pairing
+                .pair_with_ticket("incorrect", "PC", true, now)
+                .is_err()
+        );
+        assert!(pairing.pair_with_ticket(&ticket, "PC", true, now).is_err());
+
+        // So does one from another PC, which the ticket has leaked to.
+        let ticket = pairing.issue_ticket(now).unwrap();
+        assert!(pairing.pair_with_ticket(&ticket, "PC", false, now).is_err());
+        assert!(pairing.pair_with_ticket(&ticket, "PC", true, now).is_err());
         assert_eq!(pairing.list().unwrap().len(), 1);
     }
 

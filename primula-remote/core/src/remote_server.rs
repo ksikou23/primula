@@ -691,6 +691,15 @@ async fn pair_kind(
         Ok(node) => node,
         Err(response) => return response,
     };
+    // A ticket is for a window or a browser on this PC, which reaches it through Serve as this
+    // PC's own node.
+    let from_this_pc = match (&request.ticket, &node) {
+        (Some(_), Some(node)) => match own_node(&state, &headers).await {
+            Ok(own) => own == *node,
+            Err(response) => return response,
+        },
+        _ => false,
+    };
     let result = {
         let mut pairing = match state.pairing.lock() {
             Ok(pairing) => pairing,
@@ -700,7 +709,7 @@ async fn pair_kind(
         match (&request.pin, &request.ticket) {
             (Some(pin), None) => pairing.pair(pin, &request.name, kind, now),
             (None, Some(ticket)) if kind == DeviceKind::Device => {
-                pairing.pair_with_ticket(ticket, &request.name, now)
+                pairing.pair_with_ticket(ticket, &request.name, from_this_pc, now)
             }
             _ => Err(PairingRejected("invalid_request").into()),
         }
@@ -782,6 +791,31 @@ async fn request_node(state: &AppState, headers: &HeaderMap) -> Result<Option<St
         .unwrap_or_else(|error| Err(error.to_string()));
     result.map(Some).map_err(|error| {
         eprintln!("Tailscale node lookup failed: {error}");
+        record_request(
+            state,
+            headers,
+            Severity::Warning,
+            "node_lookup_failed",
+            None,
+            None,
+        );
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Tailscale node lookup failed",
+        )
+            .into_response()
+    })
+}
+
+/// The stable ID of this PC's own Tailscale node. A failed lookup is recorded and becomes the
+/// response.
+async fn own_node(state: &AppState, headers: &HeaderMap) -> Result<String, Response> {
+    let nodes = Arc::clone(&state.nodes);
+    let result = tokio::task::spawn_blocking(move || nodes.own_stable_id())
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()));
+    result.map_err(|error| {
+        eprintln!("Tailscale own node lookup failed: {error}");
         record_request(
             state,
             headers,
