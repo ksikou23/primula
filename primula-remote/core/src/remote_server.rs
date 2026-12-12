@@ -1672,6 +1672,14 @@ async fn client_request(
     }
     let result = state.peer_client.request(&peer, &token, &path, body).await;
     record_peer_request(&state, &headers, &device, &action, &peer, &result);
+    // Primula shows the other PCs' games too, with whether they run and stream.
+    if result.is_ok()
+        && audited(&action)
+        && matches!(state.lifetime, Lifetime::Managed)
+        && let Err(error) = emit_peer_games_changed()
+    {
+        eprintln!("Failed to report a change of other PCs' games: {error}");
+    }
     match result {
         Ok(result) => {
             if preparing && let Err(response) = set_stream_target(&state, &device, Some(&peer)) {
@@ -2594,6 +2602,16 @@ fn emit_device_connected(name: &str) -> io::Result<()> {
     serde_json::to_writer(
         &mut output,
         &serde_json::json!({ "event": "device_connected", "name": name }),
+    )?;
+    output.write_all(b"\n")?;
+    output.flush()
+}
+
+fn emit_peer_games_changed() -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(
+        &mut output,
+        &serde_json::json!({ "event": "peer_games_changed" }),
     )?;
     output.write_all(b"\n")?;
     output.flush()

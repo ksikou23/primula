@@ -8,11 +8,17 @@ import { gameDataFixture } from "./gameDataFixture";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  events: new Map<string, () => void>(),
   t: (key: string, values?: Record<string, string>) => (values ? `${key}:${Object.values(values).join("/")}` : key),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (event: string, listener: () => void) => {
+    mocks.events.set(event, listener);
+    return () => mocks.events.delete(event);
+  },
+}));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: mocks.t, i18n: { language: "ja", getFixedT: () => mocks.t } }),
 }));
@@ -101,6 +107,9 @@ it("lists other PCs' games among this PC's and opens one in the remote's window"
     await act(async () => window.dispatchEvent(new Event("focus")));
     expect(reads()).toBe(before + 1);
     vi.restoreAllMocks();
+    // A change that the hub reports is read at once.
+    await act(async () => mocks.events.get("peer-games-changed")?.());
+    expect(reads()).toBe(before + 2);
     const play = container.querySelector<HTMLButtonElement>('[aria-label="games.peer.play:B/pc-b"]')!;
     await act(async () => play.click());
     expect(mocks.invoke).toHaveBeenCalledWith("open_remote_game", {

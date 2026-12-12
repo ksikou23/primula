@@ -12,9 +12,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tauri::Manager;
 #[cfg(not(debug_assertions))]
 use tauri::path::BaseDirectory;
+use tauri::{Emitter, Manager};
 use windows_sys::Win32::{
     Foundation::{CompareObjectHandles, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::Threading::{
@@ -492,6 +492,18 @@ impl RemoteProcess {
                                 return Err("Invalid stream end event".to_owned());
                             }
                             streaming.end(instance);
+                            Ok(None)
+                        } else if value.get("event").and_then(serde_json::Value::as_str)
+                            == Some("peer_games_changed")
+                        {
+                            if value.as_object().is_none_or(|object| object.len() != 1) {
+                                return Err("Invalid peer game change event".to_owned());
+                            }
+                            if let Some(app) = &app
+                                && let Err(error) = app.emit("peer-games-changed", ())
+                            {
+                                eprintln!("Failed to report a change of other PCs' games: {error}");
+                            }
                             Ok(None)
                         } else if value.get("event").and_then(serde_json::Value::as_str)
                             == Some("device_connected")

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 
 /** A game on another PC that this PC shows among its own as the PC's hub. */
@@ -32,7 +33,10 @@ let loadedJson = JSON.stringify(EMPTY);
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let loading = false;
+// A change reported while the games are being read, which they may be read from before it.
+let changedWhileLoading = false;
 let loadedAt = 0;
+let unlisten: Promise<UnlistenFn> | undefined;
 
 async function load() {
   loading = true;
@@ -50,8 +54,24 @@ async function load() {
     console.debug("Other PCs' games are unavailable:", reason);
   } finally {
     loading = false;
-    if (listeners.size > 0) timer = setTimeout(() => void load(), REFRESH_MS);
+    if (listeners.size > 0) {
+      const again = changedWhileLoading;
+      changedWhileLoading = false;
+      if (again) void load();
+      else timer = setTimeout(() => void load(), REFRESH_MS);
+    }
   }
+}
+
+// Reported by the hub when a game of another PC started, exited or began streaming through it, such as one opened
+// from the list: shown at once rather than at the next reading.
+function changed() {
+  if (loading) {
+    changedWhileLoading = true;
+    return;
+  }
+  clearTimeout(timer);
+  void load();
 }
 
 // A game opened from the list is played in another window, so its state has likely changed when Primula is back.
@@ -65,18 +85,27 @@ function subscribe(listener: () => void) {
   listeners.add(listener);
   if (listeners.size === 1) {
     window.addEventListener("focus", focused);
+    unlisten = listen("peer-games-changed", changed).catch((reason: unknown) => {
+      console.error("Failed to subscribe to changes of other PCs' games:", reason);
+      return () => {};
+    });
     if (!loading) void load();
   }
   return () => {
     listeners.delete(listener);
     if (listeners.size > 0) return;
     window.removeEventListener("focus", focused);
+    void unlisten?.then((stop) => stop());
+    unlisten = undefined;
     clearTimeout(timer);
     timer = undefined;
   };
 }
 
-/** The other PCs' games, read again every minute and when Primula is back in front, while a screen shows them. */
+/**
+ * The other PCs' games, read again every minute, when Primula is back in front and when the hub reports a change,
+ * while a screen shows them.
+ */
 export function usePeerGames(): PeerGames {
   return useSyncExternalStore(subscribe, () => state);
 }
