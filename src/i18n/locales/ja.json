@@ -1048,6 +1048,7 @@
       "thisPc": "このPC"
     },
     "peer": {
+      "unknown": "起動状態を確認できません",
       "streaming": "配信中",
       "deviceName": "このPCの Primula",
       "play": "{{pc}} の{{title}}を配信で開く",

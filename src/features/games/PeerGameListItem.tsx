@@ -1,9 +1,8 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ImageOff, Monitor, Radio } from "lucide-react";
+import { ImageOff, Monitor } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ThumbnailSource } from "@/settings";
-import { GameRunningBadge } from "./GameRunningBadge";
 import type { PeerGame } from "./peerGames";
 import { thumbnailDisplay } from "./thumbnailDisplay";
 
@@ -79,6 +78,18 @@ function PeerGameThumbnail({ game }: { game: PeerGame }) {
   );
 }
 
+// As the remote shows the state of a game.
+function Badge({ dot, label }: { dot: string; label: string }) {
+  return (
+    <span className="flex items-center gap-1 rounded-md bg-black/80 px-2 py-1 text-xs font-medium text-white">
+      <span aria-hidden="true" className={dot}>
+        ●
+      </span>
+      {label}
+    </span>
+  );
+}
+
 /** A game on another PC, which opens in the remote of this PC to be played through its stream. */
 export const PeerGameListItem = memo(function PeerGameListItem({ game }: { game: PeerGame }) {
   const { t } = useTranslation();
@@ -111,13 +122,11 @@ export const PeerGameListItem = memo(function PeerGameListItem({ game }: { game:
         >
           <PeerGameThumbnail game={game} />
         </button>
-        {game.streaming ? (
-          <span className="pointer-events-none absolute top-2 left-2 flex items-center gap-1 rounded-md bg-black/80 px-2 py-1 text-xs font-medium text-white">
-            <Radio aria-hidden="true" className="size-3 text-red-400" />
-            {t("games.peer.streaming")}
+        {(game.running || game.streaming) && (
+          <span className="pointer-events-none absolute top-2 left-2 flex flex-col items-start gap-1">
+            {game.running && <Badge dot="text-green-400" label={t("games.running")} />}
+            {game.streaming && <Badge dot="text-red-400" label={t("games.peer.streaming")} />}
           </span>
-        ) : (
-          game.running && <GameRunningBadge />
         )}
         <span className="pointer-events-none absolute bottom-2 left-2 flex max-w-[calc(100%-1rem)] items-center gap-1 rounded-md bg-black/80 px-2 py-1 text-xs font-medium text-white">
           <Monitor aria-hidden="true" className="size-3 shrink-0" />
@@ -132,6 +141,11 @@ export const PeerGameListItem = memo(function PeerGameListItem({ game }: { game:
       >
         <span className="line-clamp-3 break-words font-medium">{title}</span>
       </button>
+      {game.running === null && !game.streaming && (
+        <p role="status" className="break-words text-sm text-muted-foreground">
+          {t("games.peer.unknown")}
+        </p>
+      )}
       {error && (
         <p role="alert" className="mt-1 break-words text-sm text-destructive">
           {t("games.peer.openError")}

@@ -1043,6 +1043,7 @@
       "thisPc": "This PC"
     },
     "peer": {
+      "unknown": "Running state unavailable",
       "streaming": "Streaming",
       "deviceName": "Primula on this PC",
       "play": "Open {{title}} on {{pc}} in the stream",

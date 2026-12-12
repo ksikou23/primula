@@ -88,7 +88,7 @@ it("lists other PCs' games among this PC's and opens one in the remote's window"
     await initializeGameData();
     await act(async () => root.render(<GamesFeature onOpenGame={() => {}} />));
     const items = Array.from(container.querySelectorAll("ul > li"), (item) => item.textContent);
-    expect(items).toEqual(["cover-aA", "games.peer.streamingpc-bB", "cover-cC"]);
+    expect(items).toEqual(["cover-aA", "●games.running●games.peer.streamingpc-bB", "cover-cC"]);
     expect(container.querySelector("#games-pc-filter")).not.toBeNull();
 
     // Coming back to Primula reads them again, though not right after the last time.
