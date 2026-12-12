@@ -88,6 +88,8 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
   const pendingLaunch = useRef(launch);
   // Counts the requests that arrive while the remote is open, so that each one is carried out.
   const [launchRevision, setLaunchRevision] = useState(0);
+  // A remote that Primula opened to play a game shows only that game's stream, as part of Primula.
+  const [streamOnly, setStreamOnly] = useState(Boolean(launch?.gameId));
   // Whether the device asks for a passkey, and whether the PC accepts registering one now.
   const [lockable, setLockable] = useState(false);
   const [backgroundLockMs, setBackgroundLockMs] = useState(0);
@@ -732,6 +734,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
       if (!request) return;
       window.history.replaceState(null, "", url.pathname);
       pendingLaunch.current = request;
+      if (request.gameId) setStreamOnly(true);
       setLaunchRevision((revision) => revision + 1);
     }
     window.addEventListener("hashchange", hashChanged);
@@ -1624,7 +1627,8 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
             <div hidden={settingsOpen || screen !== "library"}>
               <RemoteGames
                 ref={remoteGames}
-                visible={!settingsOpen && screen === "library"}
+                visible={!settingsOpen && screen === "library" && !streamOnly}
+                listHidden={streamOnly}
                 available={available}
                 onStreamChanged={streamChanged}
                 onStreamReady={streamReady}
@@ -1635,18 +1639,21 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
             </div>
             <div hidden={settingsOpen || screen !== "stream"}>
               <div className="remote-stream-bar">
-                <button
-                  className="remote-icon-button"
-                  disabled={stopBusy}
-                  aria-label={t("remote.backToGames")}
-                  title={t("remote.backToGames")}
-                  onClick={() => {
-                    disconnect();
-                    setScreen("library");
-                  }}
-                >
-                  <ArrowLeft aria-hidden="true" />
-                </button>
+                {/* Primula's own list is where another game is chosen. */}
+                {!streamOnly && (
+                  <button
+                    className="remote-icon-button"
+                    disabled={stopBusy}
+                    aria-label={t("remote.backToGames")}
+                    title={t("remote.backToGames")}
+                    onClick={() => {
+                      disconnect();
+                      setScreen("library");
+                    }}
+                  >
+                    <ArrowLeft aria-hidden="true" />
+                  </button>
+                )}
                 {available && (
                   <p
                     role="status"

@@ -10,6 +10,7 @@
     "pairError": "Could not register the device. Check the PIN and device name.",
     "ticketPairError": "Could not register the remote opened from Primula. Open it from Primula again.",
     "thisPc": "This PC",
+    "openFromPrimula": "Choose a game to play from Primula's game list.",
     "sessionError": "Could not check device registration.",
     "retry": "Retry",
     "reconnect": "Reconnect",

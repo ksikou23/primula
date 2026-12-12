@@ -10,6 +10,7 @@
     "pairError": "端末を登録できませんでした。PINと端末名を確認してください。",
     "ticketPairError": "Primula から開いたリモートを登録できませんでした。Primula からもう一度開いてください。",
     "thisPc": "このPC",
+    "openFromPrimula": "Primula のゲーム一覧から遊ぶゲームを選んでください。",
     "sessionError": "登録状態を確認できませんでした。",
     "retry": "再確認",
     "reconnect": "再接続",

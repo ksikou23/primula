@@ -324,6 +324,8 @@ type Props = {
   onLocked: () => void;
   /** The quality of a stream this browser starts. */
   streamQuality: StreamQuality;
+  /** Shows only the progress of the game Primula asked for, not the list to choose another from. */
+  listHidden?: boolean;
   ref?: Ref<RemoteGamesHandle>;
 };
 
@@ -345,6 +347,7 @@ export function RemoteGames({
   onUnauthorized,
   onLocked,
   streamQuality,
+  listHidden = false,
   ref,
 }: Props) {
   const { t } = useTranslation();
@@ -971,19 +974,21 @@ export function RemoteGames({
 
   return (
     <section className="remote-games">
-      <div className="remote-games-header">
-        <h2 className="remote-games-heading">{t("remote.games")}</h2>
-        <button
-          type="button"
-          className="remote-icon-button"
-          disabled={busy}
-          onClick={() => void refresh()}
-          aria-label={t("remote.refreshGames")}
-          title={t("remote.refreshGames")}
-        >
-          <RefreshCw aria-hidden="true" />
-        </button>
-      </div>
+      {!listHidden && (
+        <div className="remote-games-header">
+          <h2 className="remote-games-heading">{t("remote.games")}</h2>
+          <button
+            type="button"
+            className="remote-icon-button"
+            disabled={busy}
+            onClick={() => void refresh()}
+            aria-label={t("remote.refreshGames")}
+            title={t("remote.refreshGames")}
+          >
+            <RefreshCw aria-hidden="true" />
+          </button>
+        </div>
+      )}
       {error && <p role="alert">{error}</p>}
       {listError && <p role="alert">{listError}</p>}
       {failedPcs.length > 0 && (
@@ -1015,7 +1020,9 @@ export function RemoteGames({
           </button>
         </div>
       )}
-      {!displayedGames || !visibleGames ? (
+      {listHidden ? (
+        !progress && <p>{t("remote.openFromPrimula")}</p>
+      ) : !displayedGames || !visibleGames ? (
         !listError && <p>{t("remote.gamesLoading")}</p>
       ) : displayedGames.length === 0 ? (
         <p>{t("remote.gamesEmpty")}</p>

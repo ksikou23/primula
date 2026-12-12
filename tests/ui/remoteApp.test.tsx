@@ -5628,6 +5628,10 @@ it("pairs with the ticket from Primula and starts the game it asked for", async 
     expect(bodies.get("/api/games/launch")).toEqual({ gameId: "peer:pc-b:game-1" });
     expect(fetchMock.mock.calls.filter(([path]) => path === "/api/pair")).toHaveLength(1);
     expect(mocks.connect).toHaveBeenCalledOnce();
+    // Opened as part of Primula, it shows the stream only: no list, and no way back to one.
+    expect(fetchMock.mock.calls.some(([path]) => path === "/api/games")).toBe(false);
+    expect(container.querySelector('input[type="search"]')).toBeNull();
+    expect(container.querySelector('[aria-label="remote.backToGames"]')).toBeNull();
 
     // Primula opens another game in the same window by changing only the fragment.
     window.history.replaceState(null, "", "/#ticket=ticket-2&name=PC&game=peer%3Apc-b%3Agame-2");
