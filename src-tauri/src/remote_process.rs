@@ -2183,7 +2183,10 @@ impl<'a> Remote<'a> {
         }
     }
 
-    fn request<T: DeserializeOwned>(&self, command: serde_json::Value) -> Result<T, String> {
+    pub(crate) fn request<T: DeserializeOwned>(
+        &self,
+        command: serde_json::Value,
+    ) -> Result<T, String> {
         match self {
             Self::Local(supervisor) => supervisor.request(command),
             Self::Relay(app) => crate::relay_admin::request(app, command),

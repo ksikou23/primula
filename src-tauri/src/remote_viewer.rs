@@ -1,10 +1,148 @@
-//! Opens the remote of this PC in a window of Primula, to watch a game on another PC that this PC
-//! shows among its own as their hub.
+//! The games of other PCs that this PC shows among its own as their hub, and the window of this
+//! PC's remote in which Primula opens them.
 
 use crate::remote_process::Remote;
+use serde::{Deserialize, Serialize};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 const WINDOW_LABEL: &str = "remote-viewer";
+/// Stops a PC that keeps saying it has more games from keeping Primula reading.
+const MAX_PEER_PAGES: usize = 1000;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerPage {
+    pc: Option<PeerPc>,
+    games: Vec<PeerPageGame>,
+    more: bool,
+    next_source: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PeerPc {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerPageGame {
+    game_id: String,
+    title: Option<String>,
+    romanized_title: Option<String>,
+    furigana: Option<String>,
+    release_date: Option<String>,
+    last_played_at: Option<String>,
+    #[serde(default)]
+    total_playtime_seconds: u64,
+    running: Option<bool>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PeerGame {
+    /// The ID that the remote of this PC gives the game: `peer:<PC>:<game>`.
+    game_id: String,
+    pc_id: String,
+    pc_name: String,
+    /// The game's ID on its PC.
+    peer_game_id: String,
+    title: Option<String>,
+    romanized_title: Option<String>,
+    furigana: Option<String>,
+    release_date: Option<String>,
+    last_played_at: Option<String>,
+    total_playtime_seconds: u64,
+    running: Option<bool>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PeerGames {
+    games: Vec<PeerGame>,
+    /// The PCs that did not answer, whose games are missing.
+    failed_pcs: Vec<String>,
+}
+
+/// Reads every page of the other PCs' games, PC after PC.
+fn collect_peer_games(
+    mut page: impl FnMut(Option<&str>, usize) -> Result<PeerPage, String>,
+) -> Result<PeerGames, String> {
+    let mut result = PeerGames {
+        games: Vec::new(),
+        failed_pcs: Vec::new(),
+    };
+    let mut source: Option<String> = None;
+    let mut offset = 0;
+    for _ in 0..MAX_PEER_PAGES {
+        let current = page(source.as_deref(), offset)?;
+        let count = current.games.len();
+        if let Some(pc) = current.pc {
+            if current.error.is_some() {
+                result.failed_pcs.push(pc.name.clone());
+            }
+            result
+                .games
+                .extend(current.games.into_iter().map(|game| PeerGame {
+                    game_id: format!("peer:{}:{}", pc.id, game.game_id),
+                    pc_id: pc.id.clone(),
+                    pc_name: pc.name.clone(),
+                    peer_game_id: game.game_id,
+                    title: game.title,
+                    romanized_title: game.romanized_title,
+                    furigana: game.furigana,
+                    release_date: game.release_date,
+                    last_played_at: game.last_played_at,
+                    total_playtime_seconds: game.total_playtime_seconds,
+                    running: game.running,
+                }));
+        }
+        if !current.more {
+            return Ok(result);
+        }
+        match current.next_source {
+            Some(next) => {
+                source = Some(next);
+                offset = 0;
+            }
+            None if count == 0 => return Ok(result),
+            None => offset += count,
+        }
+    }
+    Ok(result)
+}
+
+/// The games of the other PCs that this PC is the hub of, or none when it is not one.
+#[tauri::command]
+pub(crate) async fn get_peer_games(app: tauri::AppHandle) -> Result<PeerGames, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let remote = Remote::new(&app, false);
+        collect_peer_games(|peer_id, offset| {
+            remote.request(serde_json::json!({
+                "action": "peer_games", "peer_id": peer_id, "offset": offset
+            }))
+        })
+    })
+    .await
+    .map_err(|error| format!("Peer game task failed: {error}"))?
+}
+
+/// The thumbnail of a game on another PC, as the remote shows it.
+#[tauri::command]
+pub(crate) async fn get_peer_thumbnail(
+    app: tauri::AppHandle,
+    pc_id: String,
+    game_id: String,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Remote::new(&app, false).request(serde_json::json!({
+            "action": "peer_thumbnail", "peer_id": pc_id, "game_id": game_id, "version": null
+        }))
+    })
+    .await
+    .map_err(|error| format!("Peer thumbnail task failed: {error}"))?
+}
 
 /// The remote's address with what it is asked to do in the fragment, which the browser does not
 /// send to the server: pair with the ticket under the name, and start the game.
@@ -63,6 +201,50 @@ pub(crate) async fn open_remote_game(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn page(value: serde_json::Value) -> PeerPage {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn games_are_read_page_after_page_and_pc_after_pc() {
+        let mut requests = Vec::new();
+        let result = collect_peer_games(|source, offset| {
+            requests.push((source.map(str::to_owned), offset));
+            Ok(match (source, offset) {
+                (None, 0) => page(serde_json::json!({
+                    "pc": { "id": "b", "name": "pc-b" },
+                    "games": [{ "gameId": "game-1", "title": "A", "totalPlaytimeSeconds": 60 }],
+                    "more": true,
+                })),
+                (None, 1) => page(serde_json::json!({
+                    "pc": { "id": "b", "name": "pc-b" },
+                    "games": [], "more": true, "nextSource": "c",
+                })),
+                (Some("c"), 0) => page(serde_json::json!({
+                    "pc": { "id": "c", "name": "pc-c" },
+                    "games": [], "more": false, "error": "peer_unreachable",
+                })),
+                _ => panic!("unexpected page"),
+            })
+        })
+        .unwrap();
+        assert_eq!(requests, [(None, 0), (None, 1), (Some("c".to_owned()), 0)]);
+        assert_eq!(result.failed_pcs, ["pc-c"]);
+        assert_eq!(result.games.len(), 1);
+        assert_eq!(result.games[0].game_id, "peer:b:game-1");
+        assert_eq!(result.games[0].peer_game_id, "game-1");
+        assert_eq!(result.games[0].pc_name, "pc-b");
+        assert_eq!(result.games[0].total_playtime_seconds, 60);
+    }
+
+    #[test]
+    fn a_pc_without_other_pcs_has_no_games_to_add() {
+        let result =
+            collect_peer_games(|_, _| Ok(page(serde_json::json!({ "games": [], "more": false }))))
+                .unwrap();
+        assert!(result.games.is_empty() && result.failed_pcs.is_empty());
+    }
 
     #[test]
     fn the_request_goes_in_the_fragment_of_the_remote_address() {
