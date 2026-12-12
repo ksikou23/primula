@@ -651,6 +651,7 @@
     "search": "Search",
     "loading": "Loading.",
     "operationError": "Could not retrieve or save {{site}} information.",
+    "challengeError": "ErogameScape is asking for a browser check, which Primula cannot pass. Try again later, or use VNDB.",
     "openGamePage": "Open \"{{title}}\" on {{site}} (ID: {{id}})",
     "gamePage": "Game",
     "openGamePageError": "Could not open the {{site}} page.",

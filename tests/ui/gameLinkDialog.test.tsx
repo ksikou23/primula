@@ -216,3 +216,48 @@ it("starts on VNDB outside Japanese and switches to ErogameScape", async () => {
     container.remove();
   }
 });
+
+it("explains a browser check that stops the ErogameScape search", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_erogamescape_link")
+      return {
+        searchTitle: "Example",
+        linkedTitle: null,
+        linkedId: null,
+        linkedBrand: null,
+        linkedReleaseDate: null,
+        linkedModel: null,
+        linkedErogame: null,
+      };
+    if (command === "search_erogamescape") throw "erogamescape_challenge";
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <GameLinkDialog gameId="game" onClose={vi.fn()} />
+        </TooltipProvider>,
+      );
+    });
+    expect(document.body.textContent).toContain("erogamescape.challengeError");
+    expect(document.body.textContent).not.toContain("erogamescape.operationError");
+  } finally {
+    consoleError.mockRestore();
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

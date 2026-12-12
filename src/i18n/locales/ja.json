@@ -649,6 +649,7 @@
     "search": "検索",
     "loading": "取得中です。",
     "operationError": "{{site}}の情報を取得または保存できませんでした。",
+    "challengeError": "ErogameScapeがブラウザでの確認を求めているため、Primulaからは接続できません。時間をおいて試すか、VNDBを使ってください。",
     "openGamePage": "「{{title}}」を{{site}}で開く（ID: {{id}}）",
     "gamePage": "ゲーム",
     "openGamePageError": "{{site}}のページを開けませんでした。",

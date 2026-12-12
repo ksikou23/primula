@@ -17,6 +17,9 @@ const BASE: &str = "https://erogamescape.org/~ap2/ero/toukei_kaiseki/";
 const BATCH_SIZE: usize = 1000;
 /// The release date ErogameScape gives games whose release date is unknown.
 const UNKNOWN_RELEASE_DATE: &str = "2050-01-01";
+/// The error when Cloudflare in front of ErogameScape asks for a browser check, which Primula
+/// cannot pass.
+pub(crate) const CHALLENGE_ERROR: &str = "erogamescape_challenge";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Priority {
@@ -140,6 +143,9 @@ impl ErogamescapeState {
                 }
                 let response = request.send().map_err(|e| e.to_string())?;
                 let status = response.status();
+                if is_challenge(status, response.headers()) {
+                    return Err(CHALLENGE_ERROR.to_owned());
+                }
                 let location = response
                     .headers()
                     .get(reqwest::header::LOCATION)
@@ -171,6 +177,14 @@ impl ErogamescapeState {
         }
         Err("Too many redirects".into())
     }
+}
+
+/// Whether Cloudflare answered with a check that only a browser can pass.
+fn is_challenge(status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap) -> bool {
+    status == reqwest::StatusCode::FORBIDDEN
+        && headers
+            .get("cf-mitigated")
+            .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"challenge"))
 }
 
 fn selector(value: &str) -> Selector {
@@ -955,7 +969,11 @@ pub(crate) async fn link_erogamescape(
         .map_err(|e| e.to_string())?
         .map_err(|e| {
             eprintln!("Failed to link ErogameScape: {e}");
-            "link_failed".to_owned()
+            if e == CHALLENGE_ERROR {
+                e
+            } else {
+                "link_failed".to_owned()
+            }
         })
 }
 
@@ -1092,6 +1110,17 @@ pub(crate) fn get_erogamescape_update_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn challenge_needs_forbidden_status_and_cloudflare_header() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert!(!is_challenge(reqwest::StatusCode::FORBIDDEN, &headers));
+        headers.insert("cf-mitigated", "challenge".parse().unwrap());
+        assert!(is_challenge(reqwest::StatusCode::FORBIDDEN, &headers));
+        assert!(!is_challenge(reqwest::StatusCode::OK, &headers));
+        headers.insert("cf-mitigated", "block".parse().unwrap());
+        assert!(!is_challenge(reqwest::StatusCode::FORBIDDEN, &headers));
+    }
 
     fn test_database() -> Connection {
         let connection = Connection::open_in_memory().unwrap();

@@ -26,6 +26,8 @@ const PAGE_SIZE: usize = 5000;
 const FULL_REFRESH_DAYS: i64 = 30;
 const NEW_GAMES_CHECK_HOURS: i64 = 24;
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(10 * 60);
+/// How long to wait after a browser check, which keeps refusing Primula for much longer.
+const RETRY_AFTER_CHALLENGE: Duration = Duration::from_secs(24 * 60 * 60);
 const RESULT_LIMIT: usize = 500;
 /// The models of games played on a PC. `BROWSER` games run in a PC's web browser.
 const PC_MODELS: [&str; 2] = ["PC", "BROWSER"];
@@ -75,7 +77,8 @@ INSERT INTO catalog_state (id, refresh) VALUES (1, 0);";
 #[derive(Default)]
 pub(crate) struct CatalogState {
     syncing: AtomicBool,
-    failed_at: Mutex<Option<Instant>>,
+    /// When the copy may be fetched again after a failure.
+    retry_at: Mutex<Option<Instant>>,
 }
 
 pub(crate) fn setup(app: &mut tauri::App) {
@@ -86,8 +89,8 @@ pub(crate) fn setup(app: &mut tauri::App) {
 /// or failed a short while ago.
 pub(crate) fn ensure_fresh(app: &tauri::AppHandle) {
     let state = app.state::<CatalogState>();
-    match state.failed_at.lock() {
-        Ok(failed_at) if failed_at.is_some_and(|at| at.elapsed() < RETRY_AFTER_FAILURE) => return,
+    match state.retry_at.lock() {
+        Ok(retry_at) if retry_at.is_some_and(|at| Instant::now() < at) => return,
         Ok(_) => {}
         Err(error) => {
             eprintln!("Failed to read ErogameScape catalog state: {error}");
@@ -105,9 +108,16 @@ pub(crate) fn ensure_fresh(app: &tauri::AppHandle) {
             })
         });
         let state = app.state::<CatalogState>();
-        match state.failed_at.lock() {
-            Ok(mut failed_at) => {
-                *failed_at = result.as_ref().err().map(|_| Instant::now());
+        match state.retry_at.lock() {
+            Ok(mut retry_at) => {
+                *retry_at = result.as_ref().err().map(|error| {
+                    Instant::now()
+                        + if error == super::CHALLENGE_ERROR {
+                            RETRY_AFTER_CHALLENGE
+                        } else {
+                            RETRY_AFTER_FAILURE
+                        }
+                });
             }
             Err(error) => eprintln!("Failed to record ErogameScape catalog state: {error}"),
         }

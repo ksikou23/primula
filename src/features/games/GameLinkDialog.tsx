@@ -24,6 +24,11 @@ import {
 import { linkSite, type LinkSite, type LinkSiteKind } from "./linkSites";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
+/** Tells a browser check in front of ErogameScape, which retrying soon will not get past, from other failures. */
+function linkErrorKind(reason: unknown) {
+  return reason === "erogamescape_challenge" ? "challenge" : "failed";
+}
+
 function SearchResultItem({
   site,
   result,
@@ -146,7 +151,7 @@ export function GameLinkDialog({
   const [linking, setLinking] = useState(false);
   const [unlinking, setUnlinking] = useState(false);
   const [retained, setRetained] = useState<SearchResult | null>(null);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<"failed" | "challenge" | null>(null);
   const [infoError, setInfoError] = useState(false);
   const [infoLoading, setInfoLoading] = useState(true);
   const [infoRetry, setInfoRetry] = useState(0);
@@ -183,7 +188,7 @@ export function GameLinkDialog({
   async function search(value: string, hintGameId?: string) {
     const request = ++sequence.current;
     setBusy(true);
-    setError(false);
+    setError(null);
     setResults(null);
     setVisible(100);
     setPreferSaved(false);
@@ -194,7 +199,7 @@ export function GameLinkDialog({
       if (request === sequence.current) setResults(found);
     } catch (reason) {
       console.error(`${site.name} search failed:`, reason);
-      if (request === sequence.current) setError(true);
+      if (request === sequence.current) setError(linkErrorKind(reason));
     } finally {
       if (request === sequence.current) setBusy(false);
     }
@@ -211,7 +216,7 @@ export function GameLinkDialog({
     setBusy(true);
     setInfoLoading(true);
     setInfoError(false);
-    setError(false);
+    setError(null);
     setPreferSaved(false);
     setRetained(null);
     return () => {
@@ -266,7 +271,7 @@ export function GameLinkDialog({
     }
     setBusy(true);
     setLinking(true);
-    setError(false);
+    setError(null);
     try {
       const notice = await trackErogamescapeOperation(() => site.link(gameId, id));
       if (notice) reportVndbLinkNotice(notice);
@@ -274,7 +279,7 @@ export function GameLinkDialog({
       onClose();
     } catch (reason) {
       console.error(`Failed to link ${site.name}:`, reason);
-      setError(true);
+      setError(linkErrorKind(reason));
       setBusy(false);
       setLinking(false);
     }
@@ -339,7 +344,9 @@ export function GameLinkDialog({
           )}
           {(error || infoError) && (
             <p role="alert" className="text-sm text-destructive">
-              {t("erogamescape.operationError", { site: site.name })}
+              {error === "challenge"
+                ? t("erogamescape.challengeError")
+                : t("erogamescape.operationError", { site: site.name })}
             </p>
           )}
           {infoError && (
@@ -418,7 +425,7 @@ export function GameLinkDialog({
                   infoSequence.current += 1;
                   unlinkingRef.current = true;
                   setUnlinking(true);
-                  setError(false);
+                  setError(null);
                 }}
                 onSettled={(next, failed) => {
                   if (next) {
@@ -428,7 +435,7 @@ export function GameLinkDialog({
                     setInfoError(true);
                     setInfoLoading(false);
                   }
-                  setError(failed);
+                  setError(failed ? "failed" : null);
                   unlinkingRef.current = false;
                   setUnlinking(false);
                 }}
