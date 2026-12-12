@@ -422,6 +422,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             remote_viewer::get_peer_thumbnail,
             #[cfg(target_os = "windows")]
+            remote_viewer::get_remote_app_status,
+            #[cfg(target_os = "windows")]
             remote_process::set_remote_origin,
             #[cfg(target_os = "windows")]
             remote_process::get_remote_startup_status,

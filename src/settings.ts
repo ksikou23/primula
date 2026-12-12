@@ -13,6 +13,8 @@ export type GameSort =
   | "release_date_descending"
   | "total_playtime_descending";
 export type StartupBehavior = "showWindow" | "startInTray";
+/** Where a game on another PC opens: a window of Primula, the default browser, or the remote installed as an app. */
+export type PeerGameOpener = "window" | "browser" | "app";
 type WindowsStartupStatus = { available: boolean; enabled: boolean | null };
 
 type UiSettings = {
@@ -28,6 +30,7 @@ type UiSettings = {
   prioritizeRunningGames: boolean;
   hiddenExecutables: string[];
   detectGames: boolean;
+  peerGameOpener: PeerGameOpener;
 };
 
 export type BackgroundMuteSettings = {

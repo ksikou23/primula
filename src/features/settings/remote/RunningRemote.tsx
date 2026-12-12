@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { TabsContent } from "@/components/ui/tabs";
 import { HubDiagram } from "./HubDiagram";
+import { PeerGameOpenerSettings } from "./PeerGameOpenerSettings";
 import { RemoteAuditLog } from "./RemoteAuditLog";
 import { ActionSection, DeviceSections, PeerSection, PinSteps, RegisteredPcs, SectionTabs } from "./RemoteSections";
 import { RemoteNotes } from "./RemoteSetup";
@@ -63,6 +64,7 @@ export function RunningRemote({
             <p className="text-muted-foreground">{t("remoteAdmin.ownHubDescription")}</p>
             <HubDiagram kind="ownHub" />
           </PeerSection>
+          <PeerGameOpenerSettings />
           {/* A hub registered before this PC became only a hub can still be removed. */}
           {(!hubOnly || (hubs && hubs.length > 0)) && (
             <ActionSection
