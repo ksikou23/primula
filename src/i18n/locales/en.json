@@ -1018,6 +1018,11 @@
     "openDetails": "Open details for {{title}}",
     "launchOrShow": "Launch or show {{title}}",
     "launchOrShowLabel": "Launch or show game",
+    "peer": {
+      "deviceName": "Primula on this PC",
+      "play": "Open {{title}} on {{pc}} in the stream",
+      "openError": "Could not open the stream. Check that the remote is running on this PC."
+    },
     "runningCheckError": "Could not check whether the game is running. Please try again.",
     "focusError": "Could not bring the running game's window to the foreground.",
     "launchError": "Could not launch the game. Check the executable and its permissions.",

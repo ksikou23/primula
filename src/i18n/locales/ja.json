@@ -1023,6 +1023,11 @@
     "openDetails": "{{title}}の詳細を開く",
     "launchOrShow": "{{title}}を起動または前面に表示",
     "launchOrShowLabel": "ゲームを起動 / 前面に表示",
+    "peer": {
+      "deviceName": "このPCの Primula",
+      "play": "{{pc}} の{{title}}を配信で開く",
+      "openError": "配信画面を開けませんでした。このPCのリモートが起動しているか確認してください。"
+    },
     "runningCheckError": "ゲームの起動状態を確認できませんでした。再試行してください。",
     "focusError": "起動中のゲームのウィンドウを前面に表示できませんでした。",
     "launchError": "ゲームを起動できませんでした。実行ファイルや権限を確認してください。",

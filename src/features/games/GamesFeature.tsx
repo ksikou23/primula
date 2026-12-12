@@ -12,6 +12,8 @@ import { GameCover } from "./GameCover";
 import type { InitialGameDetails } from "./GameDetailFeature";
 import { showsRomanized, sortForLanguage } from "./gameLanguage";
 import { prioritizeRunningGames, sortGames } from "./gameSorting";
+import { PeerGameListItem } from "./PeerGameListItem";
+import { usePeerGames, type PeerGame } from "./peerGames";
 import { useRetainedRunningGames, useRunningGames } from "./runningGames";
 import { visibleThumbnailCount } from "./thumbnailTargets";
 import { setVisibleThumbnailTargets } from "./useThumbnailCache";
@@ -35,6 +37,7 @@ export function GamesFeature({
           : { status: "loading" as const },
     [data, error],
   );
+  const peerGames = usePeerGames();
   const runningGames = useRunningGames();
   const retainedRunningGames = useRetainedRunningGames();
   const [sortSelection, setSortSelection] = useState(values.gameSort);
@@ -78,7 +81,17 @@ export function GamesFeature({
 
   const displayedGames = useMemo(() => {
     if (state.status !== "loaded") return [];
-    const games = gameIds ? state.games.filter((game) => gameIds.has(game.gameId)) : state.games;
+    // Other PCs' games join the list of all games, in the title for the language as this PC's are.
+    const romanized = showsRomanized(language);
+    const games: (Game | PeerGame)[] = gameIds
+      ? state.games.filter((game) => gameIds.has(game.gameId))
+      : [
+          ...state.games,
+          ...peerGames.games.map((game) => ({
+            ...game,
+            title: romanized && game.romanizedTitle ? game.romanizedTitle : game.title,
+          })),
+        ];
     const sorted = sortGames(
       games,
       sortForLanguage(sortSelection, sortLocale),
@@ -86,10 +99,15 @@ export function GamesFeature({
       sortReversed,
       i18n.getFixedT(sortLocale)("games.unknownTitle"),
     );
-    return values.prioritizeRunningGames ? prioritizeRunningGames(sorted, retainedRunningGames) : sorted;
+    if (!values.prioritizeRunningGames) return sorted;
+    const running = new Set(retainedRunningGames);
+    for (const game of peerGames.games) if (game.running) running.add(game.gameId);
+    return prioritizeRunningGames(sorted, running);
   }, [
     gameIds,
     i18n,
+    language,
+    peerGames,
     retainedRunningGames,
     sortLocale,
     sortReversed,
@@ -113,7 +131,12 @@ export function GamesFeature({
       if (!grid || grid.getBoundingClientRect().width <= 0 || window.innerHeight <= 0) return;
       const tops = Array.from(grid.children, (element) => element.getBoundingClientRect().top + window.scrollY);
       const count = visibleThumbnailCount(tops, window.scrollY + window.innerHeight);
-      setVisibleThumbnailTargets(displayedGames.slice(0, count).map((game) => game.gameId));
+      setVisibleThumbnailTargets(
+        displayedGames
+          .slice(0, count)
+          .filter((game) => !isPeerGame(game))
+          .map((game) => game.gameId),
+      );
     }
     let frame: number | undefined;
     function scheduleMeasure() {
@@ -310,20 +333,28 @@ export function GamesFeature({
             ref={gridRef}
             className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 @[1384px]:grid-cols-6 @[1616px]:grid-cols-7 @[1848px]:grid-cols-8"
           >
-            {displayedGames.map((game) => (
-              <GameListItem
-                key={game.gameId}
-                game={game}
-                running={runningGames.status === "loaded" ? runningGames.gameIds.has(game.gameId) : undefined}
-                revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`}
-                onOpen={openGame}
-              />
-            ))}
+            {displayedGames.map((game) =>
+              isPeerGame(game) ? (
+                <PeerGameListItem key={game.gameId} game={game} />
+              ) : (
+                <GameListItem
+                  key={game.gameId}
+                  game={game}
+                  running={runningGames.status === "loaded" ? runningGames.gameIds.has(game.gameId) : undefined}
+                  revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`}
+                  onOpen={openGame}
+                />
+              ),
+            )}
           </ul>
         </>
       )}
     </section>
   );
+}
+
+function isPeerGame(game: Game | PeerGame): game is PeerGame {
+  return "pcId" in game;
 }
 
 const GameListItem = memo(function GameListItem({
