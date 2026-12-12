@@ -1,4 +1,5 @@
 {
+  "id": "/",
   "name": "Primula Remote",
   "short_name": "Primula Remote",
   "start_url": "/",
@@ -9,5 +10,7 @@
   "icons": [
     { "src": "/remote-icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "/remote-icon-512.png", "sizes": "512x512", "type": "image/png" }
-  ]
+  ],
+  "protocol_handlers": [{ "protocol": "web+primula", "url": "/?launch=%s" }],
+  "launch_handler": { "client_mode": "navigate-existing" }
 }
