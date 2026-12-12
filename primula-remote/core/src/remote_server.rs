@@ -2108,6 +2108,19 @@ pub enum ParentCommand {
     ListPeers {},
     /// Issues a ticket with which a window or a browser that Primula opens on this PC pairs.
     IssueTicket {},
+    /// A page of another PC's games, for Primula to show among this PC's own: of the first PC
+    /// unless one is named. The page that ends a PC's games names the next PC.
+    PeerGames {
+        #[serde(default)]
+        peer_id: Option<String>,
+        offset: u32,
+    },
+    /// The thumbnail of a game on another PC.
+    PeerThumbnail {
+        peer_id: String,
+        game_id: String,
+        version: Option<String>,
+    },
     RemovePeer {
         id: String,
     },
@@ -2365,6 +2378,52 @@ fn run_command(
                 })
                 .collect();
             Ok(serde_json::json!({ "peers": peers }))
+        }
+        ParentCommand::PeerGames { peer_id, offset } => {
+            let peers = state
+                .peers
+                .lock()
+                .map_err(|_| "Peer lock poisoned")?
+                .list()?;
+            // A PC removed while the list loads has no games to add.
+            let index = match &peer_id {
+                Some(id) => peers.iter().position(|(peer, _)| peer.id == *id),
+                None => Some(0),
+            };
+            let Some((peer, token)) = index.and_then(|index| peers.get(index)) else {
+                return Ok(serde_json::json!({ "games": [], "more": false }));
+            };
+            let body = serde_json::json!({ "offset": offset });
+            let page = runtime.block_on(state.peer_client.request(peer, token, "/api/games", body));
+            let mut page = match page.and_then(|page| hub::primula_page(page, peer)) {
+                Ok(page) => page,
+                Err(error) => hub::primula_failed_page(peer, error),
+            };
+            let next = index.and_then(|index| peers.get(index + 1));
+            hub::continue_with(&mut page, next.map(|(peer, _)| peer));
+            Ok(page)
+        }
+        ParentCommand::PeerThumbnail {
+            peer_id,
+            game_id,
+            version,
+        } => {
+            let peers = state
+                .peers
+                .lock()
+                .map_err(|_| "Peer lock poisoned")?
+                .list()?;
+            let (peer, token) = peers
+                .iter()
+                .find(|(peer, _)| peer.id == peer_id)
+                .ok_or("not_found")?;
+            let body = serde_json::json!({ "gameId": game_id, "version": version });
+            Ok(runtime.block_on(state.peer_client.request(
+                peer,
+                token,
+                "/api/games/thumbnail",
+                body,
+            ))?)
         }
         ParentCommand::RemovePeer { id } => {
             let peers = state.peers.lock().map_err(|_| "Peer lock poisoned")?;

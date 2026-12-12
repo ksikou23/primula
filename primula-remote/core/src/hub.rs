@@ -72,6 +72,34 @@ pub(crate) fn peer_page(page: Value, peer: &Peer, watches: bool) -> Result<Value
     Ok(serde_json::json!({ "games": games, "more": more, "streamGameId": stream }))
 }
 
+/// A page of another PC's games for Primula on the hub, with the PC they are on. Their IDs are
+/// left as the PC gives them, which keeps the page within what one message to Primula may hold.
+pub(crate) fn primula_page(page: Value, peer: &Peer) -> Result<Value, PeerError> {
+    let more = page
+        .get("more")
+        .and_then(Value::as_bool)
+        .ok_or(PeerError::InvalidResponse)?;
+    let games = page
+        .get("games")
+        .filter(|games| games.is_array())
+        .ok_or(PeerError::InvalidResponse)?;
+    Ok(serde_json::json!({
+        "pc": { "id": peer.id, "name": peer.name },
+        "games": games,
+        "more": more,
+    }))
+}
+
+/// The page for a PC that did not answer, for Primula on the hub.
+pub(crate) fn primula_failed_page(peer: &Peer, error: PeerError) -> Value {
+    serde_json::json!({
+        "pc": { "id": peer.id, "name": peer.name },
+        "games": [],
+        "more": false,
+        "error": error.code(),
+    })
+}
+
 /// The page for a PC that did not answer, which tells the client which PC is missing.
 pub(crate) fn failed_page(peer: &Peer, error: PeerError) -> Value {
     serde_json::json!({
@@ -187,6 +215,32 @@ mod tests {
         assert_eq!(
             page,
             json!({ "games": [], "more": true, "streamGameId": "game-1", "nextSource": "b" })
+        );
+    }
+
+    #[test]
+    fn primula_gets_the_pc_once_with_its_games_as_the_pc_lists_them() {
+        let page = json!({ "games": [{ "gameId": "game-1" }], "more": true, "streamGameId": null });
+        assert_eq!(
+            primula_page(page, &peer("b")).unwrap(),
+            json!({
+                "pc": { "id": "b", "name": "pc-b" },
+                "games": [{ "gameId": "game-1" }],
+                "more": true,
+            })
+        );
+        assert_eq!(
+            primula_page(json!({ "games": {} , "more": true }), &peer("b")),
+            Err(PeerError::InvalidResponse)
+        );
+        assert_eq!(
+            primula_failed_page(&peer("b"), PeerError::Unreachable),
+            json!({
+                "pc": { "id": "b", "name": "pc-b" },
+                "games": [],
+                "more": false,
+                "error": "peer_unreachable",
+            })
         );
     }
 
