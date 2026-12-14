@@ -36,7 +36,22 @@ function isMenuBar(value: unknown): value is RemoteMenuBarItem[] {
 }
 export type ReceivedMediaSample = { id: string; kind: "audio" | "video"; bytes: number; timestamp: number };
 export type ReceivedBitrates = { audio: number | null; video: number | null };
-export type ReceivedStats = { samples: ReceivedMediaSample[]; remoteAddress: string | null };
+/** Totals since the connection opened, or null where the browser does not report them. */
+export type ReceivedVideoCounters = {
+  packetsLost: number | null;
+  nackCount: number | null;
+  pliCount: number | null;
+  freezeCount: number | null;
+  framesDropped: number | null;
+};
+export type ReceivedStats = {
+  samples: ReceivedMediaSample[];
+  remoteAddress: string | null;
+  /** Null when no video is received. */
+  video: ReceivedVideoCounters | null;
+};
+
+const VIDEO_COUNTERS = ["packetsLost", "nackCount", "pliCount", "freezeCount", "framesDropped"] as const;
 
 export interface RemoteConnectionEvents {
   onTrack: (track: MediaStreamTrack) => void;
@@ -412,6 +427,7 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
     async getReceivedStats() {
       const report = await peer.getStats();
       const samples: ReceivedMediaSample[] = [];
+      let video: ReceivedVideoCounters | null = null;
       const selectedPairs = new Set<string>();
       report.forEach((value: unknown) => {
         if (!isRecord(value)) return;
@@ -424,6 +440,20 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
         }
         if (value.type !== "inbound-rtp") return;
         const kind = value.kind ?? value.mediaType;
+        if (kind === "video") {
+          const counters = video ?? {
+            packetsLost: null,
+            nackCount: null,
+            pliCount: null,
+            freezeCount: null,
+            framesDropped: null,
+          };
+          for (const name of VIDEO_COUNTERS) {
+            const count = value[name];
+            if (typeof count === "number" && Number.isFinite(count)) counters[name] = (counters[name] ?? 0) + count;
+          }
+          video = counters;
+        }
         if (
           (kind !== "audio" && kind !== "video") ||
           typeof value.id !== "string" ||
@@ -447,7 +477,7 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
           }
         }
       }
-      return { samples, remoteAddress };
+      return { samples, remoteAddress, video };
     },
     close,
   };

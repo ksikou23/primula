@@ -3170,7 +3170,7 @@ it("shows stream statistics and measured presentation fps", async () => {
     return {
       sendInput: vi.fn(),
       close: vi.fn(),
-      getReceivedStats: vi.fn().mockResolvedValue({ samples: [], remoteAddress: null }),
+      getReceivedStats: vi.fn().mockResolvedValue({ samples: [], remoteAddress: null, video: null }),
     };
   });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -3233,7 +3233,7 @@ it("indicates when presentation fps is unavailable and clears stale info on disc
     return {
       sendInput: vi.fn(),
       close: vi.fn(),
-      getReceivedStats: vi.fn().mockResolvedValue({ samples: [], remoteAddress: null }),
+      getReceivedStats: vi.fn().mockResolvedValue({ samples: [], remoteAddress: null, video: null }),
     };
   });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -3278,11 +3278,15 @@ it("shows measured video and audio bitrates and reports stats failures", async (
   ];
   const getReceivedStats = vi
     .fn()
-    .mockResolvedValueOnce({ samples: samples[0], remoteAddress: "192.168.1.10" })
-    .mockResolvedValueOnce({ samples: samples[1], remoteAddress: "100.101.102.103" })
+    .mockResolvedValueOnce({ samples: samples[0], remoteAddress: "192.168.1.10", video: null })
+    .mockResolvedValueOnce({
+      samples: samples[1],
+      remoteAddress: "100.101.102.103",
+      video: { packetsLost: 12, nackCount: 3, pliCount: 1, freezeCount: 2, framesDropped: null },
+    })
     .mockRejectedValueOnce(new Error("stats unavailable"))
-    .mockResolvedValueOnce({ samples: samples[0], remoteAddress: null })
-    .mockResolvedValueOnce({ samples: samples[1], remoteAddress: null });
+    .mockResolvedValueOnce({ samples: samples[0], remoteAddress: null, video: null })
+    .mockResolvedValueOnce({ samples: samples[1], remoteAddress: null, video: null });
   let callbacks!: RemoteConnectionEvents;
   mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
     callbacks = events;
@@ -3305,6 +3309,11 @@ it("shows measured video and audio bitrates and reports stats failures", async (
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("4.00 Mbps");
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("128.0 kbps");
     expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("100.101.102.103");
+    expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("remote.videoPacketsLost: 12");
+    expect(container.querySelector(".remote-stream-stats")?.textContent).toContain(
+      "remote.videoRecoveryRequests: 3 / 1",
+    );
+    expect(container.querySelector(".remote-stream-stats")?.textContent).toContain("remote.videoFreezes: 2 / -");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });

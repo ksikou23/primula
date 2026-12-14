@@ -102,7 +102,20 @@ describe("remote WebRTC connection", () => {
     const connection = connectRemote(events());
     FakePeer.instances[0].getStats.mockResolvedValue(
       new Map([
-        ["video", { id: "video", type: "inbound-rtp", kind: "video", bytesReceived: 2000, timestamp: 1000 }],
+        [
+          "video",
+          {
+            id: "video",
+            type: "inbound-rtp",
+            kind: "video",
+            bytesReceived: 2000,
+            timestamp: 1000,
+            packetsLost: 12,
+            nackCount: 3,
+            pliCount: 1,
+            framesDropped: 0,
+          },
+        ],
         ["audio", { id: "audio", type: "inbound-rtp", mediaType: "audio", bytesReceived: 100, timestamp: 1000 }],
         ["other", { id: "other", type: "outbound-rtp", kind: "video", bytesReceived: 123, timestamp: 1000 }],
       ]),
@@ -113,6 +126,7 @@ describe("remote WebRTC connection", () => {
         { id: "audio", kind: "audio", bytes: 100, timestamp: 1000 },
       ],
       remoteAddress: null,
+      video: { packetsLost: 12, nackCount: 3, pliCount: 1, freezeCount: null, framesDropped: 0 },
     });
     connection.close();
   });
@@ -127,14 +141,22 @@ describe("remote WebRTC connection", () => {
       ["other-remote", { type: "remote-candidate", address: "192.168.1.10" }],
     ]);
     FakePeer.instances[0].getStats.mockResolvedValue(report);
-    await expect(connection.getReceivedStats()).resolves.toEqual({ samples: [], remoteAddress: "100.101.102.103" });
+    await expect(connection.getReceivedStats()).resolves.toEqual({
+      samples: [],
+      video: null,
+      remoteAddress: "100.101.102.103",
+    });
     report.set("remote", { type: "remote-candidate", ip: "host.local" });
-    await expect(connection.getReceivedStats()).resolves.toEqual({ samples: [], remoteAddress: "host.local" });
+    await expect(connection.getReceivedStats()).resolves.toEqual({
+      samples: [],
+      video: null,
+      remoteAddress: "host.local",
+    });
     report.set("remote", { type: "remote-candidate" });
-    await expect(connection.getReceivedStats()).resolves.toEqual({ samples: [], remoteAddress: null });
+    await expect(connection.getReceivedStats()).resolves.toEqual({ samples: [], video: null, remoteAddress: null });
     report.set("remote", { type: "remote-candidate", address: "192.168.1.10" });
     report.set("other-transport", { type: "transport", selectedCandidatePairId: "other" });
-    await expect(connection.getReceivedStats()).resolves.toEqual({ samples: [], remoteAddress: null });
+    await expect(connection.getReceivedStats()).resolves.toEqual({ samples: [], video: null, remoteAddress: null });
     connection.close();
   });
 

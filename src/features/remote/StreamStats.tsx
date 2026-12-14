@@ -5,14 +5,19 @@ import {
   calculateReceivedBitrates,
   type ReceivedBitrates,
   type ReceivedMediaSample,
+  type ReceivedVideoCounters,
   type RemoteConnection,
 } from "./remoteConnection";
 
 type VideoInfo = { width: number; height: number; fps: number | null; fpsAvailable: boolean };
 
+function count(value: number | null | undefined): string {
+  return value == null ? "-" : String(value);
+}
+
 /**
- * The stream's quality, with its resolution, presented frame rate, bitrates and remote address measured while
- * measuring is set.
+ * The stream's quality, with its resolution, presented frame rate, bitrates, video loss counters and remote address
+ * measured while measuring is set.
  */
 export function StreamStats({
   video,
@@ -29,6 +34,7 @@ export function StreamStats({
   const { t } = useTranslation();
   const [videoInfo, setVideoInfo] = useState<VideoInfo | null>(null);
   const [bitrates, setBitrates] = useState<ReceivedBitrates | null>(null);
+  const [videoCounters, setVideoCounters] = useState<ReceivedVideoCounters | null>(null);
   const [remoteAddress, setRemoteAddress] = useState<string | null | undefined>(undefined);
   const [statsError, setStatsError] = useState(false);
 
@@ -84,6 +90,7 @@ export function StreamStats({
 
   useEffect(() => {
     setBitrates(null);
+    setVideoCounters(null);
     setRemoteAddress(undefined);
     setStatsError(false);
     const current = connection.current;
@@ -97,6 +104,7 @@ export function StreamStats({
         const next = await current.getReceivedStats();
         if (!active) return;
         setBitrates(previous ? calculateReceivedBitrates(previous, next.samples) : null);
+        setVideoCounters(next.video);
         setRemoteAddress(next.remoteAddress);
         previous = next.samples;
         setStatsError(false);
@@ -107,6 +115,7 @@ export function StreamStats({
         errorReported = true;
         previous = null;
         setBitrates(null);
+        setVideoCounters(null);
         setRemoteAddress(undefined);
         setStatsError(true);
       }
@@ -156,6 +165,16 @@ export function StreamStats({
               <div>
                 {t("remote.audioBitrate")}:{" "}
                 {bitrates?.audio == null ? t("remote.videoInfoWaiting") : `${(bitrates.audio / 1000).toFixed(1)} kbps`}
+              </div>
+              <div>
+                {t("remote.videoPacketsLost")}: {count(videoCounters?.packetsLost)}
+              </div>
+              <div>
+                {t("remote.videoRecoveryRequests")}: {count(videoCounters?.nackCount)} /{" "}
+                {count(videoCounters?.pliCount)}
+              </div>
+              <div>
+                {t("remote.videoFreezes")}: {count(videoCounters?.freezeCount)} / {count(videoCounters?.framesDropped)}
               </div>
               <div>
                 {t("remote.remoteAddress")}:{" "}
