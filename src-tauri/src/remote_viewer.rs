@@ -11,6 +11,9 @@ const WINDOW_LABEL: &str = "remote-viewer";
 /// page cannot fill the screen itself without the user's activation, and gets no commands, as a
 /// page from another origin.
 const FULLSCREEN_PATH: &str = "/.primula/window-fullscreen";
+/// Where the remote's page in the window goes to have Primula close the window, as it does a
+/// while after its stream ends.
+const CLOSE_PATH: &str = "/.primula/window-close";
 /// Stops a PC that keeps saying it has more games from keeping Primula reading.
 const MAX_PEER_PAGES: usize = 1000;
 
@@ -181,15 +184,23 @@ fn remote_game_url(origin: &str, query: &str) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
-/// Whether a navigation in the window asks it to fill the screen, or not to; none for others.
-fn fullscreen_request(url: &reqwest::Url, origin: &str) -> Option<bool> {
+/// What the remote's page asks of its window.
+#[derive(Debug, PartialEq)]
+enum WindowRequest {
+    Fullscreen(bool),
+    Close,
+}
+
+/// What a navigation in the window asks of it; none for others.
+fn window_request(url: &reqwest::Url, origin: &str) -> Option<WindowRequest> {
     let origin = reqwest::Url::parse(origin).ok()?;
-    if url.origin() != origin.origin() || url.path() != FULLSCREEN_PATH {
+    if url.origin() != origin.origin() {
         return None;
     }
-    match url.query() {
-        Some("on") => Some(true),
-        Some("off") => Some(false),
+    match (url.path(), url.query()) {
+        (FULLSCREEN_PATH, Some("on")) => Some(WindowRequest::Fullscreen(true)),
+        (FULLSCREEN_PATH, Some("off")) => Some(WindowRequest::Fullscreen(false)),
+        (CLOSE_PATH, None) => Some(WindowRequest::Close),
         _ => None,
     }
 }
@@ -228,19 +239,21 @@ pub(crate) async fn open_remote_game(
                 .state::<crate::settings::SettingsState>()
                 .get()
                 .map(|settings| settings.remote.origin);
-            let Some(fullscreen) = origin
-                .ok()
-                .and_then(|origin| fullscreen_request(url, &origin))
-            else {
+            let Some(request) = origin.ok().and_then(|origin| window_request(url, &origin)) else {
                 return true;
             };
             // Not in the handler, which runs while the webview handles the navigation.
             let app = window_app.clone();
             tauri::async_runtime::spawn(async move {
-                if let Some(window) = app.get_webview_window(WINDOW_LABEL)
-                    && let Err(error) = window.set_fullscreen(fullscreen)
-                {
-                    eprintln!("Failed to change the remote window's fullscreen: {error}");
+                let Some(window) = app.get_webview_window(WINDOW_LABEL) else {
+                    return;
+                };
+                let result = match request {
+                    WindowRequest::Fullscreen(fullscreen) => window.set_fullscreen(fullscreen),
+                    WindowRequest::Close => window.close(),
+                };
+                if let Err(error) = result {
+                    eprintln!("Failed to carry out the remote window's request: {error}");
                 }
             });
             false
@@ -302,20 +315,24 @@ mod tests {
     }
 
     #[test]
-    fn the_page_asks_for_fullscreen_only_at_its_own_origin() {
+    fn the_page_asks_its_window_only_at_its_own_origin() {
         let request = |url: &str| {
-            fullscreen_request(
+            window_request(
                 &reqwest::Url::parse(url).unwrap(),
                 "https://pc.example.ts.net",
             )
         };
         assert_eq!(
             request("https://pc.example.ts.net/.primula/window-fullscreen?on"),
-            Some(true)
+            Some(WindowRequest::Fullscreen(true))
         );
         assert_eq!(
             request("https://pc.example.ts.net/.primula/window-fullscreen?off"),
-            Some(false)
+            Some(WindowRequest::Fullscreen(false))
+        );
+        assert_eq!(
+            request("https://pc.example.ts.net/.primula/window-close"),
+            Some(WindowRequest::Close)
         );
         assert_eq!(
             request("https://pc.example.ts.net/.primula/window-fullscreen"),
@@ -324,6 +341,10 @@ mod tests {
         assert_eq!(request("https://pc.example.ts.net/#ticket=abc"), None);
         assert_eq!(
             request("https://other.example.ts.net/.primula/window-fullscreen?on"),
+            None
+        );
+        assert_eq!(
+            request("https://other.example.ts.net/.primula/window-close"),
             None
         );
     }

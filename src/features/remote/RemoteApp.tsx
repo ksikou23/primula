@@ -20,7 +20,7 @@ import {
 } from "./HostVolumePanel";
 import { RemoteGames, type RemoteGamesHandle } from "./RemoteGames";
 import { launchRequest, type LaunchRequest } from "./launchRequest";
-import { requestWindowFullscreen } from "./primulaWindow";
+import { requestWindowClose, requestWindowFullscreen } from "./primulaWindow";
 import { LockScreen } from "./LockScreen";
 import { RegisterPasskey } from "./RegisterPasskey";
 import { StreamStats } from "./StreamStats";
@@ -84,6 +84,9 @@ const CONNECTION_STALL_MS = 15_000;
 
 /** Keeps a window that Primula opened showing only the stream when the page is loaded again. */
 const STREAM_ONLY_KEY = "primula-remote-stream-only";
+
+/** How long Primula's window of the remote shows why its stream ended before it closes. */
+const STREAM_END_CLOSE_MS = 3000;
 
 function storedStreamOnly(): boolean {
   try {
@@ -885,7 +888,11 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
     const revision = streamRevision.current;
     try {
       await remoteActionRequest("/api/stream/stop", {});
-      if (revision === streamRevision.current) streamChanged(false);
+      if (revision === streamRevision.current) {
+        streamChanged(false);
+        // Primula's window tells why it closes in a moment.
+        if (streamOnly) setEndNotice(t("remote.streamStopped"));
+      }
     } catch (reason) {
       if (revision !== streamRevision.current) return;
       console.error("Failed to stop remote stream:", reason);
@@ -1526,6 +1533,13 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
   useEffect(() => {
     if (streamOnly) storeStreamOnly();
   }, [streamOnly]);
+
+  // Primula's window has nothing else to show once its stream ends, unless it starts again meanwhile.
+  useEffect(() => {
+    if (!streamOnly || !endNotice) return;
+    const timer = window.setTimeout(requestWindowClose, STREAM_END_CLOSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [streamOnly, endNotice]);
 
   useEffect(() => {
     if (displayMode === "expanded" || !windowFullscreen.current) return;

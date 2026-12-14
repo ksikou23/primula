@@ -6,3 +6,8 @@
 export function requestWindowFullscreen(fullscreen: boolean) {
   window.location.assign(`/.primula/window-fullscreen?${fullscreen ? "on" : "off"}`);
 }
+
+/** Asks Primula to close its window of the remote, in the same way. */
+export function requestWindowClose() {
+  window.location.assign("/.primula/window-close");
+}

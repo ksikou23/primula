@@ -12,9 +12,11 @@ const mocks = vi.hoisted(() => ({
   t: (key: string) => key,
   thumbnails: new Map<string, unknown>(),
   requestWindowFullscreen: vi.fn(),
+  requestWindowClose: vi.fn(),
 }));
 vi.mock("../../src/features/remote/primulaWindow", () => ({
   requestWindowFullscreen: mocks.requestWindowFullscreen,
+  requestWindowClose: mocks.requestWindowClose,
 }));
 vi.mock("../../src/features/remote/thumbnailStore", () => ({
   readStoredThumbnail: async (gameId: string) => mocks.thumbnails.get(gameId),
@@ -109,6 +111,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   mocks.connect.mockReset();
   mocks.requestWindowFullscreen.mockReset();
+  mocks.requestWindowClose.mockReset();
   localStorage.clear();
   sessionStorage.clear();
 });
@@ -2594,6 +2597,86 @@ it("waits for the stop request and prevents duplicate submissions", async () => 
     expect(fetchMock.mock.calls.filter(([path]) => path === "/api/stream/stop")).toHaveLength(1);
     await act(async () => resolveStop(successResponse(false)));
     expect(container.querySelector(".remote-games")!.parentElement!.hidden).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it.each([
+  ["Primula's window", true],
+  ["a browser", false],
+] as const)("closes %s a while after the user stops its stream: %s", async (_, streamOnly) => {
+  vi.useFakeTimers();
+  if (streamOnly) sessionStorage.setItem("primula-remote-stream-only", "1");
+  let stopped = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === "/api/stream/stop") stopped = true;
+      return successResponse(!stopped);
+    }),
+  );
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    if (!streamOnly) await act(async () => button(container, "remote.openStream").click());
+    await act(async () => button(container, "remote.stopStream").click());
+    expect(container.textContent?.includes("remote.streamStopped")).toBe(streamOnly);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2900);
+    });
+    expect(mocks.requestWindowClose).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(mocks.requestWindowClose).toHaveBeenCalledTimes(streamOnly ? 1 : 0);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it.each([
+  ["window_closed", true],
+  ["stopped", true],
+  ["failed", false],
+] as const)("closes Primula's window a while after the PC reports its stream %s: %s", async (endReason, closes) => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  sessionStorage.setItem("primula-remote-stream-only", "1");
+  let ended = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => (ended ? successResponse(false, endReason) : successResponse())),
+  );
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => callbacks.onConnectionState("connected"));
+    ended = true;
+    await act(async () => {
+      callbacks.onConnectionState("closed");
+      callbacks.onError(new Error("Signalling connection failed"));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(mocks.requestWindowClose).toHaveBeenCalledTimes(closes ? 1 : 0);
   } finally {
     await act(async () => root.unmount());
     container.remove();
