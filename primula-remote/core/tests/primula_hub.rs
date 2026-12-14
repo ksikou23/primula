@@ -181,3 +181,100 @@ fn a_pc_that_is_only_a_hub_keeps_its_own_games_to_itself() {
     drop(input);
     assert!(child.wait().unwrap().success());
 }
+
+/// Windows only, as the sidecar is, for the stand-in for the Tailscale CLI.
+#[cfg(windows)]
+#[test]
+fn a_hub_hears_when_the_games_of_a_pc_it_shows_change() {
+    use std::{sync::mpsc, time::Duration};
+
+    let directory = tempfile::tempdir().unwrap();
+    let assets = write_assets(directory.path());
+    let tailscale = directory.path().join("tailscale.cmd");
+    // The hub reaches the other PC from 100.64.0.9, which is `node-hub`.
+    std::fs::write(
+        &tailscale,
+        concat!(
+            "@if \"%1\"==\"status\" (echo {\"Self\":{\"ID\":\"node-pc\"}}& exit /b)\r\n",
+            "@echo {\"Node\":{\"StableID\":\"node-hub\"}}\r\n",
+        ),
+    )
+    .unwrap();
+    // Each line the sidecar writes, read on a thread so that a test can wait for one with a limit.
+    let start = |origin: &str, database: &str, base: Option<u64>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_primula-hub"));
+        command
+            .arg("--tailscale-hub-server")
+            .arg(origin)
+            .arg(directory.path().join(database))
+            .arg("0")
+            .arg(&assets)
+            .env("PRIMULA_TAILSCALE_CLI", &tailscale)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if let Some(port) = base {
+            command.env("PRIMULA_PEER_BASE", format!("http://127.0.0.1:{port}"));
+        }
+        let mut child = command.spawn().unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (lines, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in output.lines() {
+                let line = serde_json::from_str::<Value>(&line.unwrap()).unwrap();
+                if lines.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        (child, input, received)
+    };
+    let send = |input: &mut std::process::ChildStdin, command: Value| {
+        writeln!(input, "{command}").unwrap();
+        input.flush().unwrap();
+    };
+    let next =
+        |received: &mpsc::Receiver<Value>| received.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let (mut pc, mut pc_input, pc_output) = start("https://pc.example.ts.net", "pc.sqlite3", None);
+    let port = next(&pc_output)["port"].as_u64().unwrap();
+    let (mut hub, mut hub_input, hub_output) =
+        start("https://hub.example.ts.net", "hub.sqlite3", Some(port));
+    assert_eq!(next(&hub_output)["event"], "ready");
+
+    send(&mut pc_input, json!({ "action": "begin", "kind": "hub" }));
+    let pin = next(&pc_output)["data"]["pin"].as_str().unwrap().to_owned();
+    send(
+        &mut hub_input,
+        json!({ "action": "add_peer", "origin": "https://pc.example.ts.net", "pin": pin }),
+    );
+    let added = next(&hub_output);
+    assert_eq!(added["ok"], true, "{added}");
+    let peer_id = added["data"]["peer"]["id"].as_str().unwrap().to_owned();
+
+    // The hub starts listening once it has paired: until then, a change reaches nobody.
+    let heard = (0..50).any(|_| {
+        send(&mut pc_input, json!({ "action": "games_changed" }));
+        assert_eq!(next(&pc_output), json!({ "ok": true, "data": {} }));
+        hub_output.recv_timeout(Duration::from_millis(200)).ok()
+            == Some(json!({ "event": "peer_games_changed" }))
+    });
+    assert!(heard, "the hub never heard of the change");
+
+    // A PC removed from the hub is no longer listened to.
+    send(
+        &mut hub_input,
+        json!({ "action": "remove_peer", "id": peer_id }),
+    );
+    assert_eq!(next(&hub_output), json!({ "ok": true, "data": {} }));
+    std::thread::sleep(Duration::from_millis(500));
+    while hub_output.try_recv().is_ok() {}
+    send(&mut pc_input, json!({ "action": "games_changed" }));
+    assert_eq!(next(&pc_output), json!({ "ok": true, "data": {} }));
+    assert!(hub_output.recv_timeout(Duration::from_millis(500)).is_err());
+
+    drop(hub_input);
+    drop(pc_input);
+    assert!(hub.wait().unwrap().success());
+    assert!(pc.wait().unwrap().success());
+}

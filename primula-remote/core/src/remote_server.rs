@@ -2,6 +2,7 @@ use crate::audit::{self, AuditLog, Event, RecentDevices, Severity};
 use crate::client_requests::{ClientAction, ClientRequests, StreamQuality};
 use crate::hub;
 use crate::pairing::{self, Device, DeviceKind, PIN_LIFETIME, Pairing, PairingRejected};
+use crate::peer_events;
 use crate::peers::{self, Peer, PeerClient, PeerError, Peers};
 use crate::signalling_proxy::{self, SessionInfo, Upstream, UpstreamRegistry};
 use crate::tailscale::{self, NodeLookup, TailscaleOrigin};
@@ -39,7 +40,7 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio::{
     runtime::Runtime,
-    sync::{Semaphore, broadcast},
+    sync::{Notify, Semaphore, broadcast},
 };
 
 const COOKIE_NAME: &str = "__Host-primula_device";
@@ -123,6 +124,13 @@ struct AppState {
     /// How many signalling connections each device has to other PCs through this hub, which
     /// count as watching a stream.
     relayed_viewers: Arc<Mutex<HashMap<String, usize>>>,
+    /// Tells the hubs that listen that this PC's games changed; see `peer_events`.
+    games_changed: broadcast::Sender<()>,
+    /// The connections of hubs that listen, apart from `sockets` so that they never keep a
+    /// device from watching a stream.
+    listeners: Arc<Semaphore>,
+    /// Notified when a PC is paired or removed, so that this hub listens to the PCs it has.
+    peers_changed: Arc<Notify>,
 }
 
 impl AppState {
@@ -154,6 +162,9 @@ impl AppState {
             peer_client: Arc::new(PeerClient::new()?),
             stream_targets: Arc::default(),
             relayed_viewers: Arc::default(),
+            games_changed: broadcast::channel(16).0,
+            listeners: Arc::new(Semaphore::new(8)),
+            peers_changed: Arc::default(),
         })
     }
 }
@@ -1105,6 +1116,61 @@ async fn peer_stream(
     }
 }
 
+/// Sends a hub that listens a notice whenever this PC's games change, until its credential is
+/// revoked.
+async fn peer_events_socket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if uri.query().is_some() {
+        return (StatusCode::BAD_REQUEST, "Unexpected query").into_response();
+    }
+    // Subscribed before authenticating, so that nothing in between is missed.
+    let mut revoked = state.revoked.subscribe();
+    let mut changes = state.games_changed.subscribe();
+    let device = match hub_device(&state, &headers).await {
+        Ok(device) => device,
+        Err(response) => return response,
+    };
+    let Ok(permit) = Arc::clone(&state.listeners).try_acquire_owned() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "Too many connections").into_response();
+    };
+    upgrade
+        .protocols([peer_events::PROTOCOL])
+        .max_message_size(1024)
+        .max_frame_size(1024)
+        .on_upgrade(move |mut socket| async move {
+            use axum::extract::ws::Message;
+            let _permit = permit;
+            let mut ping = tokio::time::interval(peer_events::PING_INTERVAL);
+            loop {
+                let message = tokio::select! {
+                    change = changes.recv() => match change {
+                        Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                            Message::Text(peer_events::GAMES_CHANGED.into())
+                        }
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    },
+                    revocation = revoked.recv() => match revocation {
+                        Ok(id) if id != device.id => continue,
+                        // A missed revocation may have been this hub's.
+                        _ => return,
+                    },
+                    received = socket.recv() => match received {
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                        Some(Ok(_)) => continue,
+                    },
+                    _ = ping.tick() => Message::Ping(Bytes::new()),
+                };
+                if socket.send(message).await.is_err() {
+                    return;
+                }
+            }
+        })
+}
+
 /// The other PC whose stream a device of this hub watches, with the credential sent to it.
 fn stream_target(state: &AppState, device: &Device) -> Result<Option<(Peer, String)>, Response> {
     if device.kind != DeviceKind::Device {
@@ -1673,12 +1739,9 @@ async fn client_request(
     let result = state.peer_client.request(&peer, &token, &path, body).await;
     record_peer_request(&state, &headers, &device, &action, &peer, &result);
     // Primula shows the other PCs' games too, with whether they run and stream.
-    if result.is_ok()
-        && audited(&action)
-        && matches!(state.lifetime, Lifetime::Managed)
-        && let Err(error) = emit_peer_games_changed()
-    {
-        eprintln!("Failed to report a change of other PCs' games: {error}");
+    // It tells Primula at once, also when the other PC is too old to send notices of its own.
+    if result.is_ok() && audited(&action) && reports_peer_games(&state) {
+        report_peer_games_changed();
     }
     match result {
         Ok(result) => {
@@ -2150,6 +2213,8 @@ pub enum ParentCommand {
     ListPeers {},
     /// Issues a ticket with which a window or a browser that Primula opens on this PC pairs.
     IssueTicket {},
+    /// Tells the hubs that listen that this PC's games changed: one started or exited.
+    GamesChanged {},
     /// A page of another PC's games, for Primula to show among this PC's own: of the first PC
     /// unless one is named. The page that ends a PC's games names the next PC.
     PeerGames {
@@ -2297,6 +2362,11 @@ fn run_command(
             let ticket = pairing.issue_ticket(Instant::now())?;
             Ok(serde_json::json!({ "ticket": ticket }))
         }
+        ParentCommand::GamesChanged {} => {
+            // No hub may listen.
+            let _ = state.games_changed.send(());
+            Ok(serde_json::json!({}))
+        }
         ParentCommand::Revoke { id } => {
             let mut pairing = state.pairing.lock().map_err(|_| "Pairing lock poisoned")?;
             let device = pairing.list()?.into_iter().find(|device| device.id == id);
@@ -2395,6 +2465,7 @@ fn run_command(
                 detail: Some(serde_json::json!({ "origin": peer.origin })),
                 ..pc_event("peer_added", None)
             });
+            state.peers_changed.notify_one();
             Ok(serde_json::json!({ "peer": peer }))
         }
         ParentCommand::ListPeers {} => {
@@ -2482,6 +2553,7 @@ fn run_command(
                 device_name: peer.as_ref().map(|(peer, _)| peer.name.as_str()),
                 ..pc_event("peer_removed", None)
             });
+            state.peers_changed.notify_one();
             Ok(serde_json::json!({}))
         }
         ParentCommand::ListEvents {
@@ -2607,14 +2679,24 @@ fn emit_device_connected(name: &str) -> io::Result<()> {
     output.flush()
 }
 
-fn emit_peer_games_changed() -> io::Result<()> {
+/// Whether there is Primula to tell when other PCs' games change: not on a relay.
+fn reports_peer_games(state: &AppState) -> bool {
+    matches!(state.lifetime, Lifetime::Managed) && !state.relay
+}
+
+/// Tells Primula that other PCs' games changed, so that it reads them again.
+fn report_peer_games_changed() {
     let mut output = io::stdout().lock();
-    serde_json::to_writer(
+    let result = serde_json::to_writer(
         &mut output,
         &serde_json::json!({ "event": "peer_games_changed" }),
-    )?;
-    output.write_all(b"\n")?;
-    output.flush()
+    )
+    .map_err(io::Error::from)
+    .and_then(|()| output.write_all(b"\n"))
+    .and_then(|()| output.flush());
+    if let Err(error) = result {
+        eprintln!("Failed to report a change of other PCs' games: {error}");
+    }
 }
 
 pub struct AuthServer {
@@ -2622,6 +2704,7 @@ pub struct AuthServer {
     events: mpsc::Receiver<Result<(), String>>,
     pub upstream: Arc<UpstreamRegistry>,
     pub audit: Arc<AuditLog>,
+    games_changed: broadcast::Sender<()>,
 }
 
 /// Where the server takes its commands from.
@@ -2740,6 +2823,7 @@ impl AuthServer {
             events,
             upstream: Arc::clone(&state.upstream),
             audit: Arc::clone(&state.audit),
+            games_changed: state.games_changed.clone(),
         };
         server.set_upstream(upstream)?;
         {
@@ -2756,6 +2840,7 @@ impl AuthServer {
                 .route("/api/pair", post(pair))
                 .route("/api/peer/pair", post(pair_hub))
                 .route("/api/peer/stream", post(peer_stream))
+                .route("/api/peer/events", get(peer_events_socket))
                 .route("/api/admin/pair", post(pair_admin))
                 .route("/api/admin", post(admin))
                 .route("/api/session", post(session))
@@ -2865,6 +2950,24 @@ impl AuthServer {
                 .layer(DefaultBodyLimit::max(2048))
                 .layer(middleware::from_fn_with_state(state.clone(), guard))
                 .with_state(state.clone());
+            if reports_peer_games(&state) {
+                let peers = Arc::clone(&state.peers);
+                runtime.spawn(peer_events::listen_to_peers(
+                    Arc::clone(&state.peer_client),
+                    Arc::clone(&state.peers_changed),
+                    move || {
+                        let listed = peers
+                            .lock()
+                            .map_err(|error| error.to_string())
+                            .and_then(|peers| peers.list().map_err(|error| error.to_string()));
+                        listed.unwrap_or_else(|error| {
+                            eprintln!("Failed to list other PCs to listen to: {error}");
+                            Vec::new()
+                        })
+                    },
+                    report_peer_games_changed,
+                ));
+            }
             let server_events = events_tx.clone();
             runtime.spawn(async move {
                 let permits = Arc::new(Semaphore::new(32));
@@ -2942,6 +3045,12 @@ impl AuthServer {
             }
         }
         Ok(server)
+    }
+
+    /// Tells the hubs that listen that this PC's games changed: a stream started or ended.
+    pub fn games_changed(&self) {
+        // No hub may listen.
+        let _ = self.games_changed.send(());
     }
 
     pub fn set_upstream(&self, upstream: Option<Upstream>) -> Result<(), String> {

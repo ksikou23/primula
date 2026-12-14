@@ -75,6 +75,8 @@ struct TestServer {
     port: u16,
     stream_ends: usize,
     connected_devices: Vec<String>,
+    /// How many times the server told Primula that other PCs' games changed.
+    peer_game_changes: usize,
 }
 
 impl TestServer {
@@ -122,6 +124,7 @@ impl TestServer {
             port,
             stream_ends: 0,
             connected_devices: Vec::new(),
+            peer_game_changes: 0,
         }
     }
 
@@ -140,6 +143,10 @@ impl TestServer {
             if value["event"] == "device_connected" {
                 self.connected_devices
                     .push(value["name"].as_str().unwrap().to_owned());
+                continue;
+            }
+            if value == json!({ "event": "peer_games_changed" }) {
+                self.peer_game_changes += 1;
                 continue;
             }
             return value;
@@ -1078,9 +1085,15 @@ fn peers_are_validated_before_pairing_and_listed_with_their_status() {
 
 /// Answers the next request the server passes to Primula, checking what it asks for.
 fn answer_client_request(server: &mut TestServer, expected: Value, reply: Value) {
-    let mut line = String::new();
-    assert_ne!(server.output.read_line(&mut line).unwrap(), 0);
-    let event: Value = serde_json::from_str(&line).unwrap();
+    let event = loop {
+        let mut line = String::new();
+        assert_ne!(server.output.read_line(&mut line).unwrap(), 0);
+        let event: Value = serde_json::from_str(&line).unwrap();
+        if event != json!({ "event": "peer_games_changed" }) {
+            break event;
+        }
+        server.peer_game_changes += 1;
+    };
     assert_eq!(event["event"], "client_request");
     assert_eq!(event["request"], expected);
     assert_eq!(
@@ -1454,6 +1467,8 @@ fn a_hub_passes_actions_and_signalling_on_to_the_pc_that_has_the_game() {
         .await
         .unwrap();
     });
+    // Primula on the hub heard that the games on the other PC changed: it read them again.
+    assert!(hub.peer_game_changes > 0);
     hub.stop(&[&cookie]);
     peer.stop(&[&pin]);
 }

@@ -210,6 +210,8 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     let shutdown_handle = handle.clone();
     #[cfg(debug_assertions)]
     let mut first_refresh = true;
+    #[cfg(target_os = "windows")]
+    let mut reported = None;
     let worker = MonitorWorker::start(
         REFRESH_INTERVAL,
         move || {
@@ -273,6 +275,14 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
                 #[cfg(target_os = "windows")]
                 crate::audio::running_games_changed();
                 notify_changed(&handle);
+                #[cfg(target_os = "windows")]
+                if let Ok(current) = worker_state.lock() {
+                    let view = remote_view(&current);
+                    if view != reported {
+                        reported = view;
+                        crate::remote_process::report_games_changed(&handle);
+                    }
+                }
             }
         },
         move |discard| {
@@ -297,6 +307,30 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         });
     }
     Ok(())
+}
+
+/// What the remote shows of the running games, whose changes the hubs that show this PC's games
+/// hear of: not their titles or order.
+#[cfg(target_os = "windows")]
+fn remote_view(
+    state: &RunningGamesState,
+) -> Option<(
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+    bool,
+)> {
+    let RunningGamesState::Loaded { result, .. } = state else {
+        return None;
+    };
+    Some((
+        result
+            .games
+            .iter()
+            .map(|game| game.game_id.clone())
+            .collect(),
+        result.uncertain_game_ids.iter().cloned().collect(),
+        result.incomplete,
+    ))
 }
 
 pub(crate) fn request_refresh(app: &tauri::AppHandle) {

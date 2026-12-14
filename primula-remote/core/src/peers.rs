@@ -283,13 +283,38 @@ impl PeerClient {
         peer: &Peer,
         token: &str,
     ) -> Result<PeerSocket, PeerError> {
+        self.connect(peer, token, "/ws", "primula-v1").await
+    }
+
+    /// Opens a paired PC's notices of changes to its games; see `peer_events`.
+    pub(crate) async fn connect_events(
+        &self,
+        peer: &Peer,
+        token: &str,
+    ) -> Result<PeerSocket, PeerError> {
+        self.connect(
+            peer,
+            token,
+            "/api/peer/events",
+            crate::peer_events::PROTOCOL,
+        )
+        .await
+    }
+
+    async fn connect(
+        &self,
+        peer: &Peer,
+        token: &str,
+        path: &str,
+        protocol: &'static str,
+    ) -> Result<PeerSocket, PeerError> {
         let base = self
             .base
             .clone()
             .unwrap_or_else(|| peer.origin.clone())
             .replacen("https://", "wss://", 1)
             .replacen("http://", "ws://", 1);
-        let mut request = format!("{base}/ws")
+        let mut request = format!("{base}{path}")
             .into_client_request()
             .map_err(|_| PeerError::InvalidResponse)?;
         let headers = request.headers_mut();
@@ -299,7 +324,7 @@ impl PeerClient {
         }
         headers.insert(
             header::SEC_WEBSOCKET_PROTOCOL,
-            HeaderValue::from_static("primula-v1"),
+            HeaderValue::from_static(protocol),
         );
         let connection = tokio::time::timeout(REQUEST_TIMEOUT, connect_async(request)).await;
         match connection {
@@ -312,7 +337,7 @@ impl PeerClient {
                 _ => PeerError::InvalidResponse,
             }),
             Ok(Err(error)) => {
-                eprintln!("Signalling connection to another PC failed: {error}");
+                eprintln!("Connection to another PC failed: {error}");
                 Err(PeerError::Unreachable)
             }
             Err(_) => Err(PeerError::TimedOut),
@@ -391,7 +416,7 @@ impl PeerClient {
     }
 }
 
-/// The signalling connection to another PC.
+/// A WebSocket connection to another PC.
 pub(crate) type PeerSocket =
     async_tungstenite::WebSocketStream<async_tungstenite::tokio::ConnectStream>;
 

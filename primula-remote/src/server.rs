@@ -129,6 +129,9 @@ fn serve_inner(
             if was_active && !streams.active() {
                 emit_stream_ended()?;
             }
+            if was_active != streams.active() {
+                server.games_changed();
+            }
             if request.reply.send(result).is_err() {
                 return Err("Parent command response receiver stopped".into());
             }
@@ -137,6 +140,7 @@ fn serve_inner(
         let checked = streams.check();
         if was_active && !streams.active() {
             emit_stream_ended()?;
+            server.games_changed();
         }
         checked?;
         thread::sleep(Duration::from_millis(20));

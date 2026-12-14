@@ -2179,6 +2179,28 @@ impl RemoteSupervisor {
     }
 }
 
+/// Tells the hubs that show this PC's games that one started or exited. It is sent from another
+/// thread, so that the caller never waits on a remote that is busy starting a stream.
+pub(crate) fn report_games_changed(app: &tauri::AppHandle) {
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("remote-games-changed".to_owned())
+        .spawn(move || {
+            let supervisor = app.state::<RemoteSupervisor>();
+            let result = supervisor
+                .request::<serde_json::Value>(serde_json::json!({ "action": "games_changed" }));
+            // Without the remote, no hub listens.
+            if let Err(error) = result
+                && error != "Remote process is not running"
+            {
+                eprintln!("Failed to report a change of running games to hubs: {error}");
+            }
+        });
+    if let Err(error) = spawned {
+        eprintln!("Failed to report a change of running games to hubs: {error}");
+    }
+}
+
 /// Where management commands go: this PC's own remote, or the relay that this PC manages, which
 /// takes the same commands.
 pub(crate) enum Remote<'a> {
