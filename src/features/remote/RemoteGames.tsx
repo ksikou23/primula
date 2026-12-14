@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, Play, Power, RefreshCw, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Monitor, Power, RefreshCw, Search, X } from "lucide-react";
 import type { GameSort, ThumbnailSource } from "../../settings";
 import { showsRomanized, sortForLanguage } from "../games/gameLanguage";
 import { prioritizeRunningGames, sortGames } from "../games/gameSorting";
@@ -1140,12 +1140,14 @@ export function RemoteGames({
                         </span>
                       )}
                     </span>
-                    <span className="remote-game-play" aria-hidden="true">
-                      <Play />
-                    </span>
+                    {item.pc && (
+                      <span className="remote-game-badge remote-game-pc">
+                        <Monitor aria-hidden="true" />
+                        <span>{item.pc.name}</span>
+                      </span>
+                    )}
                   </button>
                   <div className="remote-game-title">{title}</div>
-                  {item.pc && <div className="remote-game-pc">{item.pc.name}</div>}
                   {item.running === null && !streaming && (
                     <div role="status" className="remote-game-unknown">
                       {t("remote.gameUnknown")}

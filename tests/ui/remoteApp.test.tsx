@@ -5709,7 +5709,7 @@ it("lists the games of other PCs after this PC's, and names the PCs that do not 
     // Each game names its PC, with the running one first.
     expect(
       [...container.querySelectorAll(".remote-game-pc")].map((pc) => [
-        pc.previousElementSibling?.textContent,
+        pc.closest(".remote-game-card")?.querySelector(".remote-game-title")?.textContent,
         pc.textContent,
       ]),
     ).toEqual([

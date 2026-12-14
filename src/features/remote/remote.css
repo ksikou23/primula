@@ -535,23 +535,6 @@ button svg {
   font-weight: 700;
   opacity: 0.6;
 }
-.remote-game-play {
-  position: absolute;
-  right: 0.5rem;
-  bottom: 0.5rem;
-  display: grid;
-  place-items: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  border: 1px solid #fff3;
-  border-radius: 0.5rem;
-  background: #111d;
-  color: #fff;
-}
-.remote-game-play svg {
-  width: 1rem;
-  height: 1rem;
-}
 .remote-game-title {
   display: -webkit-box;
   margin-top: 0.5rem;
@@ -569,10 +552,21 @@ button svg {
   font-size: 0.8rem;
 }
 .remote-game-pc {
-  margin-top: 0.25rem;
-  color: var(--muted);
-  font-size: 0.8rem;
-  overflow-wrap: anywhere;
+  position: absolute;
+  bottom: 0.5rem;
+  left: 0.5rem;
+  max-width: calc(100% - 1rem);
+  box-sizing: border-box;
+}
+.remote-game-pc svg {
+  flex-shrink: 0;
+  width: 0.75rem;
+  height: 0.75rem;
+}
+.remote-game-pc span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .remote-game-terminate {
   display: inline-flex;
