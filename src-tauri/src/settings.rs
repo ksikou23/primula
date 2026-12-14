@@ -55,19 +55,6 @@ pub(crate) enum GameSort {
     TotalPlaytimeDescending,
 }
 
-/// Where a game on another PC opens, to be played through the stream of this PC's remote.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum PeerGameOpener {
-    /// A window of Primula.
-    #[default]
-    Window,
-    /// The default browser.
-    Browser,
-    /// The remote installed from a browser as an app.
-    App,
-}
-
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum StartupBehavior {
@@ -106,8 +93,6 @@ pub(crate) struct UiSettings {
     /// Whether games found in front that are not registered are registered provisionally.
     #[serde(default = "default_detect_games")]
     detect_games: bool,
-    #[serde(default)]
-    pub(crate) peer_game_opener: PeerGameOpener,
 }
 
 fn default_detect_games() -> bool {
@@ -202,7 +187,6 @@ impl Default for UiSettings {
             .map(str::to_owned)
             .collect(),
             detect_games: default_detect_games(),
-            peer_game_opener: PeerGameOpener::default(),
         }
     }
 }
@@ -352,7 +336,7 @@ pub(crate) struct AppSettings {
     pub(crate) remote: RemoteSettings,
     #[serde(default)]
     pub(crate) remote_audio: RemoteAudioSettings,
-    pub(crate) ui: UiSettings,
+    ui: UiSettings,
 }
 
 impl Default for AppSettings {
@@ -407,7 +391,6 @@ pub(crate) enum UiSetting {
     PrioritizeRunningGames(bool),
     HiddenExecutables(Vec<String>),
     DetectGames(bool),
-    PeerGameOpener(PeerGameOpener),
 }
 
 pub(crate) struct SettingsState {
@@ -653,7 +636,6 @@ pub(crate) fn set_ui_setting(
                 }
                 UiSetting::HiddenExecutables(value) => settings.ui.hidden_executables = value,
                 UiSetting::DetectGames(value) => settings.ui.detect_games = value,
-                UiSetting::PeerGameOpener(value) => settings.ui.peer_game_opener = value,
             }
             Ok(())
         })
@@ -1267,16 +1249,6 @@ mod tests {
         let setting: UiSetting =
             serde_json::from_str(r#"{"key":"detectGames","value":false}"#).unwrap();
         assert!(matches!(setting, UiSetting::DetectGames(false)));
-        let setting: UiSetting =
-            serde_json::from_str(r#"{"key":"peerGameOpener","value":"app"}"#).unwrap();
-        assert!(matches!(
-            setting,
-            UiSetting::PeerGameOpener(PeerGameOpener::App)
-        ));
-        assert_eq!(
-            UiSettings::default().peer_game_opener,
-            PeerGameOpener::Window
-        );
         assert!(
             serde_json::from_str::<UiSetting>(r#"{"key":"language","value":"unsupported"}"#)
                 .is_err()

@@ -17,21 +17,15 @@ vi.mock("@tauri-apps/api/core", () => ({
       ? mocks.getRemotePort()
       : command === "get_remote_settings"
         ? mocks.getRemoteSettings()
-        : command === "get_remote_app_status"
-          ? Promise.resolve({ installed: false, name: null, several: false })
-          : command === "get_remote_audio_settings"
-            ? Promise.resolve({ isolate: true, deviceId: "display" })
-            : command === "list_output_devices"
-              ? Promise.resolve([{ id: "display", name: "Display", isDefault: false, isCommunications: false }])
-              : args === undefined
-                ? mocks.invoke(command)
-                : mocks.invoke(command, args),
+        : command === "get_remote_audio_settings"
+          ? Promise.resolve({ isolate: true, deviceId: "display" })
+          : command === "list_output_devices"
+            ? Promise.resolve([{ id: "display", name: "Display", isDefault: false, isCommunications: false }])
+            : args === undefined
+              ? mocks.invoke(command)
+              : mocks.invoke(command, args),
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mocks.openUrl }));
-vi.mock("@/settings", () => ({
-  useSettingsSnapshot: () => ({ values: { peerGameOpener: "window" }, saving: {} }),
-  setUiSetting: async () => true,
-}));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) => (options ? `${key} ${JSON.stringify(options)}` : key),
@@ -830,11 +824,7 @@ it("can be set to be only a hub, which needs no GStreamer", async () => {
   const root = createRoot(container);
   try {
     await act(async () => root.render(<RemoteSettings />));
-    // The choices of the mode, not those of where other PCs' games open.
-    const radios = () =>
-      Array.from(container.querySelectorAll('[role="radio"]')).filter(
-        (radio) => !radio.getAttribute("aria-labelledby")?.startsWith("peer-game-opener"),
-      );
+    const radios = () => Array.from(container.querySelectorAll('[role="radio"]'));
     expect(radios().map((radio) => radio.getAttribute("aria-checked"))).toEqual(["true", "false"]);
     expect(container.textContent).toContain("GStreamer");
     await act(async () => (radios()[1] as HTMLElement).click());

@@ -327,23 +327,6 @@
     "notes": "Good to know",
     "ownHub": "Use this PC as a hub",
     "ownHubDescription": "Devices that open this PC's address can also launch the games of the PCs registered here.",
-    "peerGameOpener": {
-      "title": "Where games of registered PCs open",
-      "description": "Choose where the stream opens when you choose a game of a registered PC in Primula's game list.",
-      "options": {
-        "window": "A Primula window",
-        "browser": "Your usual browser",
-        "app": "The installed app (PWA)"
-      },
-      "descriptions": {
-        "window": "Opens a window for the stream inside Primula.",
-        "browser": "Opens this PC's remote in the default browser.",
-        "app": "Opens the remote app installed from a browser."
-      },
-      "appMissing": "The app was not found. Open this PC's remote in a browser and install it as an app to choose this. The first time it opens, the browser asks for permission: choose to remember the choice and allow it.",
-      "appSeveral": "It is installed in more than one browser. Windows asks which one to open it with, so choose to always use that app.",
-      "appInstalled": "Opens in “{{name}}”. The first time it opens, the browser asks for permission: choose to remember the choice and allow it."
-    },
     "diagram": {
       "device": "Device",
       "deviceRole": "Such as a phone",

@@ -2231,7 +2231,7 @@ impl<'a> Remote<'a> {
         self.request(serde_json::json!({ "action": "begin", "kind": kind }))
     }
 
-    /// A one-time credential with which a window or a browser that Primula opens on this PC pairs.
+    /// A one-time credential with which the window of the remote that Primula opens pairs.
     pub(crate) fn issue_ticket(&self) -> Result<String, String> {
         #[derive(Deserialize)]
         struct Ticket {

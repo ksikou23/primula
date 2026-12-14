@@ -24,7 +24,7 @@ struct PendingPairing {
     failures: u8,
 }
 
-/// A one-time credential with which Primula pairs a window or a browser on this PC, without a PIN
+/// A one-time credential with which Primula pairs its window of the remote, without a PIN
 /// for the user to enter.
 struct PendingTicket {
     ticket: String,

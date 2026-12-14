@@ -2,13 +2,10 @@
 //! PC's remote in which Primula opens them.
 
 use crate::remote_process::Remote;
-use crate::settings::PeerGameOpener;
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 const WINDOW_LABEL: &str = "remote-viewer";
-/// The protocol that the remote installed as an app handles, as its manifest declares.
-const APP_PROTOCOL: &str = "web+primula";
 /// Stops a PC that keeps saying it has more games from keeping Primula reading.
 const MAX_PEER_PAGES: usize = 1000;
 
@@ -179,68 +176,6 @@ fn remote_game_url(origin: &str, query: &str) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
-/// The installed app's protocol URL, which the app receives in its address.
-fn app_launch_url(query: &str) -> String {
-    format!("{APP_PROTOCOL}:play?{query}")
-}
-
-/// What Windows knows of the app that opens a URL scheme, of the kind given.
-fn scheme_association(
-    scheme: &str,
-    kind: windows_sys::Win32::UI::Shell::ASSOCSTR,
-) -> Option<String> {
-    use windows_sys::Win32::UI::Shell::{ASSOCF_NONE, AssocQueryStringW};
-    let scheme: Vec<u16> = scheme.encode_utf16().chain([0]).collect();
-    let verb: Vec<u16> = "open".encode_utf16().chain([0]).collect();
-    let mut buffer = vec![0u16; 2048];
-    let mut length = buffer.len() as u32;
-    // SAFETY: the strings end with NUL, and the length is that of the buffer.
-    let result = unsafe {
-        AssocQueryStringW(
-            ASSOCF_NONE,
-            kind,
-            scheme.as_ptr(),
-            verb.as_ptr(),
-            buffer.as_mut_ptr(),
-            &mut length,
-        )
-    };
-    if result != 0 || length == 0 {
-        return None;
-    }
-    Some(String::from_utf16_lossy(&buffer[..length as usize - 1]))
-}
-
-/// Whether the remote is installed as an app, and which: Windows asks which app to use when
-/// more than one browser has installed it.
-#[derive(Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RemoteAppStatus {
-    installed: bool,
-    name: Option<String>,
-    several: bool,
-}
-
-#[tauri::command]
-pub(crate) fn get_remote_app_status() -> RemoteAppStatus {
-    use windows_sys::Win32::UI::Shell::{ASSOCSTR_COMMAND, ASSOCSTR_FRIENDLYAPPNAME};
-    let Some(command) = scheme_association(APP_PROTOCOL, ASSOCSTR_COMMAND) else {
-        return RemoteAppStatus {
-            installed: false,
-            name: None,
-            several: false,
-        };
-    };
-    let several = command.to_ascii_lowercase().contains("openwith.exe");
-    RemoteAppStatus {
-        installed: true,
-        name: (!several)
-            .then(|| scheme_association(APP_PROTOCOL, ASSOCSTR_FRIENDLYAPPNAME))
-            .flatten(),
-        several,
-    }
-}
-
 /// Opens the game in the remote's window, which stays one window: opening another game switches it.
 #[tauri::command]
 pub(crate) async fn open_remote_game(
@@ -253,28 +188,13 @@ pub(crate) async fn open_remote_game(
     if origin.is_empty() {
         return Err("remote_not_configured".to_owned());
     }
-    let opener = settings.ui.peer_game_opener;
-    if opener == PeerGameOpener::App && !get_remote_app_status().installed {
-        return Err("remote_app_not_installed".to_owned());
-    }
     let task_app = app.clone();
     let ticket =
         tauri::async_runtime::spawn_blocking(move || Remote::new(&task_app, false).issue_ticket())
             .await
             .map_err(|error| format!("Remote ticket task failed: {error}"))??;
     let query = launch_query(&ticket, &name, &game_id);
-    let url = match opener {
-        PeerGameOpener::Window => remote_game_url(&origin, &query)?,
-        PeerGameOpener::Browser => {
-            let url = remote_game_url(&origin, &query)?;
-            return tauri_plugin_opener::open_url(url.as_str(), None::<&str>)
-                .map_err(|error| error.to_string());
-        }
-        PeerGameOpener::App => {
-            return tauri_plugin_opener::open_url(app_launch_url(&query), None::<&str>)
-                .map_err(|error| error.to_string());
-        }
-    };
+    let url = remote_game_url(&origin, &query)?;
     if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
         window.navigate(url).map_err(|error| error.to_string())?;
         let _ = window.unminimize();
@@ -340,12 +260,8 @@ mod tests {
     }
 
     #[test]
-    fn the_request_goes_in_the_fragment_of_the_remote_address_or_in_the_app_url() {
+    fn the_request_goes_in_the_fragment_of_the_remote_address() {
         let query = launch_query("0123abcd", "このPC", "peer:0123:game-1");
-        assert_eq!(
-            app_launch_url(&query),
-            "web+primula:play?ticket=0123abcd&name=%E3%81%93%E3%81%AEPC&game=peer%3A0123%3Agame-1"
-        );
         let url = remote_game_url("https://pc.example.ts.net", &query).unwrap();
         assert_eq!(
             url.origin().ascii_serialization(),

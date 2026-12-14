@@ -702,7 +702,7 @@ async fn pair_kind(
         Ok(node) => node,
         Err(response) => return response,
     };
-    // A ticket is for a window or a browser on this PC, which reaches it through Serve as this
+    // A ticket is for Primula's window on this PC, which reaches it through Serve as this
     // PC's own node.
     let from_this_pc = match (&request.ticket, &node) {
         (Some(_), Some(node)) => match own_node(&state, &headers).await {
@@ -2211,7 +2211,7 @@ pub enum ParentCommand {
     },
     /// Lists the paired PCs, checking whether each answers now.
     ListPeers {},
-    /// Issues a ticket with which a window or a browser that Primula opens on this PC pairs.
+    /// Issues a ticket with which the window of the remote that Primula opens pairs.
     IssueTicket {},
     /// Tells the hubs that listen that this PC's games changed: one started or exited.
     GamesChanged {},

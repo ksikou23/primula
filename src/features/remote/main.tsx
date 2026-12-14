@@ -9,7 +9,7 @@ import "./remote.css";
 const url = new URL(window.location.href);
 const launch = launchRequest(url);
 // The ticket is used once, so it is not left in the address or the history.
-if (launch || url.searchParams.has("launch")) window.history.replaceState(null, "", url.pathname);
+if (launch) window.history.replaceState(null, "", url.pathname);
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Remote application root is missing");
