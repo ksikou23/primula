@@ -21,9 +21,11 @@ pub enum StreamQuality {
 }
 
 impl StreamQuality {
+    /// Bursts far above this at scene changes made phones lose packets and wait for keyframes, even
+    /// on a home Wi-Fi network, which froze the video for up to a second.
     pub fn max_bitrate(self) -> u32 {
         match self {
-            Self::Standard => 65_536_000,
+            Self::Standard => 20_000_000,
             Self::Saver => 3_000_000,
         }
     }

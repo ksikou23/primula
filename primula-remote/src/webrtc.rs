@@ -1217,7 +1217,7 @@ mod tests {
     fn stream_quality_sets_the_sink_bitrates() {
         gst::init().unwrap();
         for (quality, start_bitrate, max_bitrate) in [
-            (StreamQuality::Standard, 8_000_000_u32, 65_536_000_u32),
+            (StreamQuality::Standard, 8_000_000_u32, 20_000_000_u32),
             (StreamQuality::Saver, 2_048_000, 3_000_000),
         ] {
             let pipeline = gst::parse::launch(&stream_description(
@@ -2040,7 +2040,7 @@ mod tests {
                     .by_name("s")
                     .unwrap()
                     .property::<u32>("max-bitrate"),
-                65_536_000
+                20_000_000
             );
             let upstream = stream.upstream().unwrap();
             stream
