@@ -9,6 +9,7 @@ import {
   isDefaultSettings,
   LANGUAGES,
   STREAM_QUALITIES,
+  THEMES,
   type RemoteSettings,
   type SettingsChange,
 } from "./deviceSettings";
@@ -99,6 +100,7 @@ export function RemoteSettingsPanel({
         </button>
         <h2 id="remote-settings-title">{t("remote.settings")}</h2>
       </div>
+      <p className="remote-settings-note">{t("remote.settingsDeviceOnly")}</p>
       <h3>{t("remote.inputSettings")}</h3>
       <label className="remote-switch">
         <input
@@ -318,6 +320,23 @@ export function RemoteSettingsPanel({
         ))}
       </div>
       <p className="remote-settings-note">{t("remote.languageHint")}</p>
+      <hr className="remote-settings-divider" />
+      <h3 id="remote-theme-title">{t("remote.theme")}</h3>
+      <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-theme-title">
+        {THEMES.map((theme) => (
+          <label key={theme} className="remote-choice">
+            <input
+              type="radio"
+              name="remote-theme"
+              value={theme}
+              checked={settings.theme === theme}
+              onChange={() => onChange({ theme })}
+            />
+            <span>{t(`remote.themes.${theme}`)}</span>
+          </label>
+        ))}
+      </div>
+      <p className="remote-settings-note">{t("remote.themeHint")}</p>
       <button
         type="button"
         className="remote-settings-reset"

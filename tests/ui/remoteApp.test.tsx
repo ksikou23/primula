@@ -584,6 +584,7 @@ it("opens remote settings over the stream and keeps input settings on this devic
       middleHoldDisplay: "none",
       streamQuality: "standard",
       language: "system",
+      theme: "system",
     });
     await act(async () => button(container, "remote.closeSettings").click());
     expect(settings.hidden).toBe(true);
@@ -612,6 +613,7 @@ it("resets every remote setting to its default after confirmation", async () => 
     streamQuality: "saver",
     // The language this browser already has, so that resetting does not reload the page.
     language: "en",
+    theme: "light",
   };
   localStorage.setItem("primula.remote.settings", JSON.stringify(saved));
   vi.stubGlobal(
@@ -650,6 +652,7 @@ it("resets every remote setting to its default after confirmation", async () => 
       middleHoldDisplay: "none",
       streamQuality: "standard",
       language: "system",
+      theme: "system",
     });
     expect(container.querySelector<HTMLInputElement>('input[name="remote-three-finger-display"]:checked')?.value).toBe(
       "none",
@@ -689,6 +692,47 @@ it("saves the language chosen on this device and reloads the page only when the 
   } finally {
     await act(async () => root.unmount());
     container.remove();
+  }
+});
+
+it("shows the colors chosen on this device and follows the browser's setting by default", async () => {
+  let prefersLight = true;
+  const listeners = new Set<() => void>();
+  vi.stubGlobal("matchMedia", () => ({
+    get matches() {
+      return prefersLight;
+    },
+    addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(false)),
+  );
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const choice = (theme: string) =>
+    container.querySelector<HTMLInputElement>(`input[name="remote-theme"][value="${theme}"]`)!;
+  const shown = () => document.documentElement.dataset.theme;
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    expect(choice("system").checked).toBe(true);
+    expect(shown()).toBe("light");
+    prefersLight = false;
+    await act(async () => listeners.forEach((listener) => listener()));
+    expect(shown()).toBe("dark");
+    await act(async () => choice("light").click());
+    expect(shown()).toBe("light");
+    expect(listeners.size).toBe(0);
+    expect(JSON.parse(localStorage.getItem("primula.remote.settings")!).theme).toBe("light");
+    await act(async () => choice("dark").click());
+    expect(shown()).toBe("dark");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    delete document.documentElement.dataset.theme;
   }
 });
 

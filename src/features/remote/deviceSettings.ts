@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { LanguagePreference } from "../../i18n";
 import type { Position } from "./remoteInput";
 
@@ -9,6 +9,7 @@ export type BlackBarTarget = "center" | "nearest";
 export type BlackBarPoint = Position & { title: string | null };
 // The limits of a stream this browser starts; the saver keeps data use down on metered connections.
 export type StreamQuality = "standard" | "saver";
+export type ThemePreference = "system" | "light" | "dark";
 export type RemoteSettings = {
   blackBarClick: boolean;
   blackBarTarget: BlackBarTarget;
@@ -24,6 +25,7 @@ export type RemoteSettings = {
   middleHoldDisplay: AutoDisplay;
   streamQuality: StreamQuality;
   language: LanguagePreference;
+  theme: ThemePreference;
 };
 export type DisplaySettingKey = "autoDisplay" | "threeFingerDisplay" | "middleHoldDisplay";
 
@@ -32,6 +34,7 @@ export const AUTO_DISPLAYS: readonly AutoDisplay[] = ["none", "expanded", "fulls
 export const BLACK_BAR_TARGETS: readonly BlackBarTarget[] = ["center", "nearest"];
 export const STREAM_QUALITIES: readonly StreamQuality[] = ["standard", "saver"];
 export const LANGUAGES: readonly LanguagePreference[] = ["system", "en", "ja"];
+export const THEMES: readonly ThemePreference[] = ["system", "light", "dark"];
 export const DEFAULT_SETTINGS: RemoteSettings = {
   blackBarClick: true,
   blackBarTarget: "center",
@@ -46,6 +49,7 @@ export const DEFAULT_SETTINGS: RemoteSettings = {
   middleHoldDisplay: "none",
   streamQuality: "standard",
   language: "system",
+  theme: "system",
 };
 export const DISPLAY_SETTINGS: readonly DisplaySettingKey[] = [
   "autoDisplay",
@@ -80,7 +84,7 @@ export function loadSettings(): RemoteSettings {
       const flag = (
         key: Exclude<
           keyof RemoteSettings,
-          DisplaySettingKey | "blackBarTarget" | "blackBarPoints" | "streamQuality" | "language"
+          DisplaySettingKey | "blackBarTarget" | "blackBarPoints" | "streamQuality" | "language" | "theme"
         >,
       ) => (typeof stored[key] === "boolean" ? stored[key] : DEFAULT_SETTINGS[key]);
       const display = (key: DisplaySettingKey) =>
@@ -105,6 +109,9 @@ export function loadSettings(): RemoteSettings {
         language: LANGUAGES.includes(stored.language as LanguagePreference)
           ? (stored.language as LanguagePreference)
           : DEFAULT_SETTINGS.language,
+        theme: THEMES.includes(stored.theme as ThemePreference)
+          ? (stored.theme as ThemePreference)
+          : DEFAULT_SETTINGS.theme,
       };
     }
   } catch (reason) {
@@ -132,6 +139,24 @@ export function resolveLanguage(preference: LanguagePreference): "en" | "ja" {
     : "en";
 }
 
+const THEME_COLORS = { light: "#f5f6f8", dark: "#111318" } as const;
+
+/**
+ * Shows the page in the chosen colors, following this browser's light or dark setting unless one was chosen.
+ * Returns a function that stops following the browser.
+ */
+export function applyTheme(preference: ThemePreference): () => void {
+  const query = preference === "system" ? window.matchMedia?.("(prefers-color-scheme: light)") : undefined;
+  const apply = () => {
+    const theme = preference === "system" ? (query?.matches ? "light" : "dark") : preference;
+    document.documentElement.dataset.theme = theme;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", THEME_COLORS[theme]);
+  };
+  apply();
+  query?.addEventListener("change", apply);
+  return () => query?.removeEventListener("change", apply);
+}
+
 export function isDefaultSettings(settings: RemoteSettings): boolean {
   return (Object.keys(DEFAULT_SETTINGS) as (keyof RemoteSettings)[]).every((key) =>
     key === "blackBarPoints"
@@ -157,6 +182,8 @@ export function useDeviceSettings(canFullscreen: boolean): [RemoteSettings, (cha
       middleHoldDisplay: supported(loaded.middleHoldDisplay),
     };
   });
+  // Applied before the page is painted, so it does not flash in the other colors.
+  useLayoutEffect(() => applyTheme(settings.theme), [settings.theme]);
   const shownLanguage = useRef(resolveLanguage(settings.language));
   useEffect(() => {
     saveSettings(settings);
