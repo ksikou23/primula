@@ -105,6 +105,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   mocks.connect.mockReset();
   localStorage.clear();
+  sessionStorage.clear();
 });
 
 it.each([401, 503])("keeps page reload available when session checking returns %s", async (status) => {
@@ -851,6 +852,29 @@ it("connects when opening an existing stream and reconnects after returning to t
     expect(fetchMock.mock.calls.some(([path]) => path === "/api/games/launch" || path === "/api/stream/start")).toBe(
       false,
     );
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("keeps a window that Primula opened on the stream when the page is loaded again", async () => {
+  sessionStorage.setItem("primula-remote-stream-only", "1");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(true)),
+  );
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    expect(mocks.connect).toHaveBeenCalledOnce();
+    expect(container.querySelector('[aria-label="remote.backToGames"]')).toBeNull();
+    expect(container.querySelector(".remote-games-header")).toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -5632,6 +5656,7 @@ it("pairs with the ticket from Primula and starts the game it asked for", async 
     expect(fetchMock.mock.calls.some(([path]) => path === "/api/games")).toBe(false);
     expect(container.querySelector('input[type="search"]')).toBeNull();
     expect(container.querySelector('[aria-label="remote.backToGames"]')).toBeNull();
+    expect(sessionStorage.getItem("primula-remote-stream-only")).toBe("1");
 
     // Primula opens another game in the same window by changing only the fragment.
     window.history.replaceState(null, "", "/#ticket=ticket-2&name=PC&game=peer%3Apc-b%3Agame-2");

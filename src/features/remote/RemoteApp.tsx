@@ -81,6 +81,25 @@ const THREE_FINGER_HOLD_MS = 500;
  */
 const CONNECTION_STALL_MS = 15_000;
 
+/** Keeps a window that Primula opened showing only the stream when the page is loaded again. */
+const STREAM_ONLY_KEY = "primula-remote-stream-only";
+
+function storedStreamOnly(): boolean {
+  try {
+    return window.sessionStorage.getItem(STREAM_ONLY_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function storeStreamOnly() {
+  try {
+    window.sessionStorage.setItem(STREAM_ONLY_KEY, "1");
+  } catch (reason) {
+    console.warn("Failed to keep the stream-only view:", reason);
+  }
+}
+
 export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) {
   const { t } = useTranslation();
   const [registration, setRegistration] = useState<Registration>("checking");
@@ -89,7 +108,10 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
   // Counts the requests that arrive while the remote is open, so that each one is carried out.
   const [launchRevision, setLaunchRevision] = useState(0);
   // A remote that Primula opened to play a game shows only that game's stream, as part of Primula.
-  const [streamOnly, setStreamOnly] = useState(Boolean(launch?.gameId));
+  // It lasts as long as the window, also when the page is loaded again.
+  const [streamOnly, setStreamOnly] = useState(() => Boolean(launch?.gameId) || storedStreamOnly());
+  // A stream-only page loaded again opens the stream it showed, which it has no other way to reach.
+  const reopenStream = useRef(!launch?.gameId && storedStreamOnly());
   // Whether the device asks for a passkey, and whether the PC accepts registering one now.
   const [lockable, setLockable] = useState(false);
   const [backgroundLockMs, setBackgroundLockMs] = useState(0);
@@ -734,7 +756,10 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
       if (!request) return;
       window.history.replaceState(null, "", url.pathname);
       pendingLaunch.current = request;
-      if (request.gameId) setStreamOnly(true);
+      if (request.gameId) {
+        reopenStream.current = false;
+        setStreamOnly(true);
+      }
       setLaunchRevision((revision) => revision + 1);
     }
     window.addEventListener("hashchange", hashChanged);
@@ -1483,6 +1508,19 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
     if (autoDisplay === "fullscreen") void fullscreenDisplay(true);
     else expandDisplay();
   });
+
+  useEffect(() => {
+    if (streamOnly) storeStreamOnly();
+  }, [streamOnly]);
+
+  useEffect(() => {
+    if (!reopenStream.current || registration !== "ready" || !available || screen !== "library") return;
+    reopenStream.current = false;
+    setSettingsOpen(false);
+    pendingAutoDisplay.current = true;
+    setScreen("stream");
+    connect();
+  }, [registration, available, screen, connect]);
 
   const canPickBlackBarPoint = screen === "stream" && available && connected && streamGame !== null;
   useEffect(() => {
