@@ -20,7 +20,7 @@ To delete all debug and release builds, including the installers, stop the devel
 
 On iOS, open the remote HTTPS address in Safari and use Share > Add to Home Screen to launch it as a standalone web app. The home-screen app may have separate browser storage, so register it with a new PIN if prompted. It does not work offline; the remote service and network connection must be available.
 
-The remote page's mute button controls playback on that device only. Each connection starts muted and asks whether to enable audio when an audio track arrives, regardless of the previous choice. If playback fails, the retry button restarts it without changing the mute state.
+The remote page's mute button controls playback on that device only. Each connection starts muted and asks whether to enable audio when an audio track arrives, unless the remote settings enable audio when a stream opens; audio then plays at once, and the page still asks if the browser blocks it. A window opened from Primula plays audio at once. If playback fails, the retry button restarts it without changing the mute state.
 
 Input errors clear when a subsequent position-based operation succeeds; releasing a pressed button alone does not clear them.
 
@@ -30,17 +30,19 @@ The stream quality is chosen by the device that starts the stream and applies to
 
 Opus audio uses a target bitrate of 256 kbps. Actual audio bitrate varies with the content.
 
-The stream page has a mouse cursor movement setting for hover interactions, enabled by default. It resets to enabled when the page reloads. Movement is sent only within the video image while the device has control; it does not bring the game to the foreground. A mouse click can request foreground activation as usual. iOS mouse event support depends on the device and must be verified with the mouse in use.
+The remote settings are stored in each device's browser and apply to that device only; they can be reset to their defaults there.
 
-Touch and mouse input on the black bars is sent to the center of the game by default. This can be disabled on the stream page and resets to enabled when the page reloads.
+The remote settings have a mouse cursor movement setting for hover interactions, enabled by default. Movement is sent only within the video image while the device has control; it does not bring the game to the foreground. A mouse click can request foreground activation as usual. iOS mouse event support depends on the device and must be verified with the mouse in use.
 
-The stream page can independently reverse mouse wheel and vertical swipe scrolling, including on the black bars. Both options are off by default and reset when the page reloads.
+Touch and mouse input on the black bars is sent into the game image by default: to the point saved for that game, or otherwise to the center or to the nearest edge, as chosen in the remote settings. A game's point is set by tapping its image from the settings opened during its stream. Forwarding can be turned off in the remote settings.
+
+The remote settings can independently reverse mouse wheel and vertical swipe scrolling, including on the black bars. Both options are off by default. Each wheel event is sent as one Windows wheel notch, whatever its size.
 
 Some games ignore injected wheel input when no mouse with a wheel is connected to the PC, such as on a tablet. The stream page shows a notice when Windows reports no mouse wheel; closing it hides it until the page reloads. Connect a mouse before starting the game.
 
-The stream page can stop streaming and return to the game list without closing the game. It also offers a confirmation for exiting the currently streamed game. Normal exit sends a window close request and may require an in-game confirmation. Force exit terminates the captured window's process and can lose unsaved data; it does not terminate unrelated processes or the whole process tree. If the target changes before confirmation, the operation is rejected.
+The stream page can stop streaming and return to the game list without closing the game. It also offers a confirmation for exiting the currently streamed game. Normal exit sends a window close request and may require an in-game confirmation. Force exit terminates the captured window's process and can lose unsaved data; it does not terminate unrelated processes or the whole process tree. If the target changes before confirmation, the operation is rejected. The game list also offers a force exit for running games, for when the stream page cannot exit them; it terminates the processes of the game's executable and the processes they started from the game's folder.
 
-Primula's remote settings list the required external software and its download pages, manage the service, connection settings and registered devices, and show the current stream without providing stream controls. To register a device, open the Tailscale HTTPS address on it and enter a PIN issued in the settings. Start or stop game streaming from a registered remote device.
+Primula's remote settings list the required external software and its download pages, manage the service, connection settings and registered devices, and show the current stream without providing stream controls. To register a device, open the Tailscale HTTPS address on it and enter a PIN issued in the settings. Start or stop game streaming from a registered remote device, or open a game on another PC from Primula's game list.
 
 The remote settings show a copyable Tailscale Serve command based on the active service's local port and HTTPS address, or the saved settings when stopped. Run it manually on the PC; it remains active until separately disabled.
 
