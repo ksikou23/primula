@@ -216,7 +216,8 @@ jobs:
             echo "sudo dnf install primula-relay"
             echo '```'
           } > notes.md
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+          # The latest release stays Primula's own, which most visitors come for.
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --latest=false \
             --title "primula-relay $version" --notes-file notes.md *.deb *.rpm SHA256SUMS
 
   # The repositories hold the latest three releases; GitHub keeps the older ones.
