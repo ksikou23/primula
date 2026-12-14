@@ -492,7 +492,9 @@ struct Stream {
 
 /// Window capture delivers frames only when the window changes, but `webrtcsink` needs several
 /// before it accepts viewers, so `imagefreeze` repeats the latest frame at the stream's frame rate.
-/// `download` moves captured windows out of GPU memory.
+/// `download` moves captured windows out of GPU memory. FEC is off because `webrtcsink` gives it up
+/// to a third of the bitrate near the maximum, which blurred the video after fades; lost packets are
+/// still retransmitted.
 fn stream_description(
     source: capture::CaptureSource,
     quality: StreamQuality,
@@ -503,7 +505,7 @@ fn stream_description(
     let start_bitrate = quality.start_bitrate();
     let max_bitrate = quality.max_bitrate();
     format!(
-        "webrtcsink name=s stun-server=\"\" video-caps=\"video/x-h264\" \
+        "webrtcsink name=s stun-server=\"\" video-caps=\"video/x-h264\" do-fec=false \
          start-bitrate={start_bitrate} max-bitrate={max_bitrate} \
          {video} ! imagefreeze is-live=true allow-replace=true ! video/x-raw(ANY),framerate={framerate}/1 \
          ! queue ! videoconvert ! s. \
@@ -632,6 +634,14 @@ impl Stream {
             eprintln!("encoder: pad={pad_name} element={name}");
             if pad_name.starts_with("audio_") && name == "opusenc" {
                 encoder.set_property("bitrate", 256_000_i32);
+            }
+            // Fades to and from black look noisy at a limited bitrate. Spatial adaptive quantization
+            // gives more bits to the flat dark areas where the noise shows, and two passes spread the
+            // bits of a scene change better. Weighted prediction, made for fades, is not allowed in
+            // the constrained baseline profile that streams use.
+            if pad_name.starts_with("video_") && name == "nvh264enc" {
+                encoder.set_property("spatial-aq", true);
+                encoder.set_property_from_str("multi-pass", "two-pass");
             }
             if pad_name.starts_with("video_") && !H264_ENCODERS.contains(&name.as_str()) {
                 let _ = unexpected_tx.send(name);
@@ -1217,7 +1227,7 @@ mod tests {
     fn stream_quality_sets_the_sink_bitrates() {
         gst::init().unwrap();
         for (quality, start_bitrate, max_bitrate) in [
-            (StreamQuality::Standard, 8_000_000_u32, 20_000_000_u32),
+            (StreamQuality::Standard, 8_000_000_u32, 40_000_000_u32),
             (StreamQuality::Saver, 2_048_000, 3_000_000),
         ] {
             let pipeline = gst::parse::launch(&stream_description(
@@ -1231,6 +1241,7 @@ mod tests {
             let sink = pipeline.by_name("s").unwrap();
             assert_eq!(sink.property::<u32>("start-bitrate"), start_bitrate);
             assert_eq!(sink.property::<u32>("max-bitrate"), max_bitrate);
+            assert!(!sink.property::<bool>("do-fec"));
         }
     }
 
@@ -2040,7 +2051,7 @@ mod tests {
                     .by_name("s")
                     .unwrap()
                     .property::<u32>("max-bitrate"),
-                20_000_000
+                40_000_000
             );
             let upstream = stream.upstream().unwrap();
             stream
