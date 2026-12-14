@@ -11,6 +11,10 @@ const mocks = vi.hoisted(() => ({
   connect: vi.fn(),
   t: (key: string) => key,
   thumbnails: new Map<string, unknown>(),
+  requestWindowFullscreen: vi.fn(),
+}));
+vi.mock("../../src/features/remote/primulaWindow", () => ({
+  requestWindowFullscreen: mocks.requestWindowFullscreen,
 }));
 vi.mock("../../src/features/remote/thumbnailStore", () => ({
   readStoredThumbnail: async (gameId: string) => mocks.thumbnails.get(gameId),
@@ -104,6 +108,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   mocks.connect.mockReset();
+  mocks.requestWindowFullscreen.mockReset();
   localStorage.clear();
   sessionStorage.clear();
 });
@@ -735,6 +740,8 @@ it.each([
       expect(fullscreen).toBe(mode === "fullscreen" && !rejected ? display : null);
       expect(display.classList.contains("expanded")).toBe(mode === "expanded" || rejected);
       expect(container.querySelector('[role="alert"]')).toBeNull();
+      // Only Primula's window has a window to fill the screen with.
+      expect(mocks.requestWindowFullscreen).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
       delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled;
@@ -744,6 +751,40 @@ it.each([
     }
   },
 );
+
+it("fills the screen with Primula's window when the page that it opened cannot go fullscreen itself", async () => {
+  localStorage.setItem("primula.remote.settings", JSON.stringify({ autoDisplay: "fullscreen" }));
+  sessionStorage.setItem("primula-remote-stream-only", "1");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(true)),
+  );
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
+  Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true });
+  Object.defineProperty(HTMLElement.prototype, "requestFullscreen", {
+    configurable: true,
+    value: vi.fn().mockRejectedValue(new Error("not allowed")),
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    const display = container.querySelector(".remote-display")!;
+    expect(display.classList.contains("expanded")).toBe(true);
+    expect(mocks.requestWindowFullscreen.mock.calls).toEqual([[true]]);
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    expect(display.classList.contains("expanded")).toBe(false);
+    expect(mocks.requestWindowFullscreen.mock.calls).toEqual([[true], [false]]);
+  } finally {
+    await act(async () => root.unmount());
+    delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled;
+    delete (HTMLElement.prototype as { requestFullscreen?: unknown }).requestFullscreen;
+    container.remove();
+  }
+});
 
 it("disables the fullscreen option on iOS and falls back to the expanded view", async () => {
   localStorage.setItem("primula.remote.settings", JSON.stringify({ autoDisplay: "fullscreen" }));

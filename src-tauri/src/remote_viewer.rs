@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 const WINDOW_LABEL: &str = "remote-viewer";
+/// Where the remote's page in the window goes to have the window fill the screen or not, with
+/// the query `on` or `off`. Primula cancels the navigation and changes the window instead: the
+/// page cannot fill the screen itself without the user's activation, and gets no commands, as a
+/// page from another origin.
+const FULLSCREEN_PATH: &str = "/.primula/window-fullscreen";
 /// Stops a PC that keeps saying it has more games from keeping Primula reading.
 const MAX_PEER_PAGES: usize = 1000;
 
@@ -176,6 +181,19 @@ fn remote_game_url(origin: &str, query: &str) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
+/// Whether a navigation in the window asks it to fill the screen, or not to; none for others.
+fn fullscreen_request(url: &reqwest::Url, origin: &str) -> Option<bool> {
+    let origin = reqwest::Url::parse(origin).ok()?;
+    if url.origin() != origin.origin() || url.path() != FULLSCREEN_PATH {
+        return None;
+    }
+    match url.query() {
+        Some("on") => Some(true),
+        Some("off") => Some(false),
+        _ => None,
+    }
+}
+
 /// Opens the game in the remote's window, which stays one window: opening another game switches it.
 #[tauri::command]
 pub(crate) async fn open_remote_game(
@@ -200,9 +218,33 @@ pub(crate) async fn open_remote_game(
         let _ = window.unminimize();
         return window.set_focus().map_err(|error| error.to_string());
     }
+    let window_app = app.clone();
     WebviewWindowBuilder::new(&app, WINDOW_LABEL, WebviewUrl::External(url))
         .title("Primula Remote")
         .inner_size(1280.0, 800.0)
+        .on_navigation(move |url| {
+            // The remote's address as it is now, which the window follows when it changes.
+            let origin = window_app
+                .state::<crate::settings::SettingsState>()
+                .get()
+                .map(|settings| settings.remote.origin);
+            let Some(fullscreen) = origin
+                .ok()
+                .and_then(|origin| fullscreen_request(url, &origin))
+            else {
+                return true;
+            };
+            // Not in the handler, which runs while the webview handles the navigation.
+            let app = window_app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(window) = app.get_webview_window(WINDOW_LABEL)
+                    && let Err(error) = window.set_fullscreen(fullscreen)
+                {
+                    eprintln!("Failed to change the remote window's fullscreen: {error}");
+                }
+            });
+            false
+        })
         .build()
         .map_err(|error| error.to_string())?;
     Ok(())
@@ -257,6 +299,33 @@ mod tests {
             collect_peer_games(|_, _| Ok(page(serde_json::json!({ "games": [], "more": false }))))
                 .unwrap();
         assert!(result.games.is_empty() && result.failed_pcs.is_empty());
+    }
+
+    #[test]
+    fn the_page_asks_for_fullscreen_only_at_its_own_origin() {
+        let request = |url: &str| {
+            fullscreen_request(
+                &reqwest::Url::parse(url).unwrap(),
+                "https://pc.example.ts.net",
+            )
+        };
+        assert_eq!(
+            request("https://pc.example.ts.net/.primula/window-fullscreen?on"),
+            Some(true)
+        );
+        assert_eq!(
+            request("https://pc.example.ts.net/.primula/window-fullscreen?off"),
+            Some(false)
+        );
+        assert_eq!(
+            request("https://pc.example.ts.net/.primula/window-fullscreen"),
+            None
+        );
+        assert_eq!(request("https://pc.example.ts.net/#ticket=abc"), None);
+        assert_eq!(
+            request("https://other.example.ts.net/.primula/window-fullscreen?on"),
+            None
+        );
     }
 
     #[test]

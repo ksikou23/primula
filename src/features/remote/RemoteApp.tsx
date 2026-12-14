@@ -20,6 +20,7 @@ import {
 } from "./HostVolumePanel";
 import { RemoteGames, type RemoteGamesHandle } from "./RemoteGames";
 import { launchRequest, type LaunchRequest } from "./launchRequest";
+import { requestWindowFullscreen } from "./primulaWindow";
 import { LockScreen } from "./LockScreen";
 import { RegisterPasskey } from "./RegisterPasskey";
 import { StreamStats } from "./StreamStats";
@@ -110,6 +111,8 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
   // A remote that Primula opened to play a game shows only that game's stream, as part of Primula.
   // It lasts as long as the window, also when the page is loaded again.
   const [streamOnly, setStreamOnly] = useState(() => Boolean(launch?.gameId) || storedStreamOnly());
+  // Whether Primula's window fills the screen for the expanded view, in place of fullscreen.
+  const windowFullscreen = useRef(false);
   // A stream-only page loaded again opens the stream it showed, which it has no other way to reach.
   const reopenStream = useRef(!launch?.gameId && storedStreamOnly());
   // Whether the device asks for a passkey, and whether the PC accepts registering one now.
@@ -1376,8 +1379,14 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
     } catch (reason) {
       if (request !== displayRequest.current) return;
       // Automatic requests can arrive after the user's tap stops counting as activation, so use the in-page view instead.
-      if (fallbackToExpanded) expandDisplay();
-      else {
+      // In Primula's window, the window fills the screen around it, which looks the same as fullscreen.
+      if (fallbackToExpanded) {
+        expandDisplay();
+        if (streamOnly && !windowFullscreen.current) {
+          windowFullscreen.current = true;
+          requestWindowFullscreen(true);
+        }
+      } else {
         console.error("Failed to enter fullscreen:", reason);
         setDisplayError(t("remote.fullscreenError"));
       }
@@ -1512,6 +1521,12 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
   useEffect(() => {
     if (streamOnly) storeStreamOnly();
   }, [streamOnly]);
+
+  useEffect(() => {
+    if (displayMode === "expanded" || !windowFullscreen.current) return;
+    windowFullscreen.current = false;
+    requestWindowFullscreen(false);
+  }, [displayMode]);
 
   useEffect(() => {
     if (!reopenStream.current || registration !== "ready" || !available || screen !== "library") return;
