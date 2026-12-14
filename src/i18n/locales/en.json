@@ -33,6 +33,9 @@
     "resetSettingsAction": "Reset",
     "cancelResetSettings": "Cancel",
     "fullscreenNotSupported": "Fullscreen is not available in this device's browser.",
+    "autoEnableAudio": "Enable audio when the stream opens",
+    "autoEnableAudioHint": "If the browser blocks the audio, you are asked to enable it as before. In a window opened from Primula, the audio is never blocked.",
+    "autoEnableAudioNotSupported": "Not available in this device's browser, which enables audio only after you interact with the page.",
     "languageHint": "Saved on this device only. When the displayed language changes, the page reloads automatically to show it, which may take a moment. If you are watching a stream, you return to the game list.",
     "streamQuality": "Stream quality",
     "streamQualities": {

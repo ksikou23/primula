@@ -33,6 +33,9 @@
     "resetSettingsAction": "初期値に戻す",
     "cancelResetSettings": "キャンセル",
     "fullscreenNotSupported": "この端末のブラウザでは全画面表示を使用できません。",
+    "autoEnableAudio": "配信を開いたときに音声を有効にする",
+    "autoEnableAudioHint": "ブラウザが音声の再生を止めたときは、これまでどおり音声を有効にするか尋ねます。Primula から開いたウィンドウでは止められずに有効になります。",
+    "autoEnableAudioNotSupported": "この端末のブラウザでは、音声は画面を操作してから有効にする必要があるため使用できません。",
     "languageHint": "この端末だけに保存されます。表示する言語が変わると、ページが自動で再読み込みされて表示が切り替わります。切り替わるまで少し時間がかかることがあります。配信を見ている場合は、ゲーム一覧に戻ります。",
     "streamQuality": "配信の画質",
     "streamQualities": {

@@ -157,7 +157,12 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
     ...(canPictureInPicture && !homeScreenApp ? [] : ["pictureInPicture"]),
   ];
   const [appleMobile] = useState(isAppleMobile);
+  // Safari on iOS plays a stream's audio only after the user's action on the page.
+  const canAutoEnableAudio = !appleMobile;
   const [settings, updateSettings] = useDeviceSettings(canFullscreen);
+  // Read when a connection starts, which keeps its callbacks.
+  const autoEnableAudio = useRef(false);
+  autoEnableAudio.current = canAutoEnableAudio && settings.autoEnableAudio;
   const {
     blackBarClick,
     blackBarTarget,
@@ -895,7 +900,8 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
     }
   }
 
-  const play = useCallback((enableAudio: boolean) => {
+  // An automatic attempt at the audio that the browser blocks offers the audio as when it is not tried.
+  const play = useCallback((enableAudio: boolean, automatic = false) => {
     const element = video.current;
     const activeStream = stream.current;
     if (!element || !activeStream) return;
@@ -911,7 +917,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
       const offerAudio =
         element.muted &&
         !mutedByUser.current &&
-        !enableAudio &&
+        (!enableAudio || automatic) &&
         activeStream.getAudioTracks().length > 0 &&
         !audioPromptOffered.current;
       // The prompt already explains how to enable the audio that the browser blocked.
@@ -1131,7 +1137,8 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
         onTrack(track) {
           if (current !== generation.current) return;
           media.addTrack(track);
-          play(audio === "enabled");
+          // A connection that does not resume one keeps the audio as this browser's setting says.
+          play(audio === "enabled" || (audio === null && autoEnableAudio.current), audio === null);
         },
         onConnectionState(state) {
           if (current !== generation.current) return;
@@ -1672,6 +1679,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
               onChange={updateSettings}
               cancelInput={() => controls.current?.cancel()}
               canFullscreen={canFullscreen}
+              canAutoEnableAudio={canAutoEnableAudio}
               unavailableFeatures={unavailableFeatures}
               streamGame={streamGame}
               canPickBlackBarPoint={canPickBlackBarPoint}

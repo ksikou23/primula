@@ -578,6 +578,7 @@ it("opens remote settings over the stream and keeps input settings on this devic
       reverseWheel: true,
       reverseSwipe: true,
       hideUnavailableButtons: false,
+      autoEnableAudio: false,
       autoDisplay: "none",
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
@@ -604,6 +605,7 @@ it("resets every remote setting to its default after confirmation", async () => 
     reverseWheel: true,
     reverseSwipe: true,
     hideUnavailableButtons: true,
+    autoEnableAudio: true,
     autoDisplay: "expanded",
     threeFingerDisplay: "expanded",
     middleHoldDisplay: "expanded",
@@ -642,6 +644,7 @@ it("resets every remote setting to its default after confirmation", async () => 
       reverseWheel: false,
       reverseSwipe: false,
       hideUnavailableButtons: false,
+      autoEnableAudio: false,
       autoDisplay: "none",
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
@@ -1425,6 +1428,90 @@ it("plays video muted and enables audio on request", async () => {
     expect(play).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector("dialog")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it.each([false, true])(
+  "plays the audio at once when this browser is set to, and offers it if the browser blocks it (blocked: %s)",
+  async (blocked) => {
+    localStorage.setItem("primula.remote.settings", JSON.stringify({ autoEnableAudio: true }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_path: string) => successResponse(true)),
+    );
+    vi.stubGlobal("MediaStream", FakeMediaStream);
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(async function (
+      this: HTMLMediaElement,
+    ) {
+      if (blocked && !this.muted) throw new DOMException("blocked", "NotAllowedError");
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let callbacks!: RemoteConnectionEvents;
+    mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+      callbacks = events;
+      return { sendInput: vi.fn(), close: vi.fn() };
+    });
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<RemoteApp />));
+      await act(async () => button(container, "remote.openStream").click());
+      const video = container.querySelector("video")!;
+      await act(async () => {
+        callbacks.onConnectionState("connected");
+        callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
+      });
+      expect(play).toHaveBeenCalledTimes(blocked ? 2 : 1);
+      expect(video.muted).toBe(blocked);
+      // A blocked attempt is not an error: the audio is offered as without the setting.
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(Boolean(container.querySelector("dialog[open]")?.textContent?.includes("remote.audioPrompt"))).toBe(
+        blocked,
+      );
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  },
+);
+
+it("leaves the audio to the user on iOS, whatever the setting", async () => {
+  localStorage.setItem("primula.remote.settings", JSON.stringify({ autoEnableAudio: true }));
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(true)),
+  );
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  let callbacks!: RemoteConnectionEvents;
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    await act(async () => {
+      callbacks.onConnectionState("connected");
+      callbacks.onTrack({ kind: "audio" } as MediaStreamTrack);
+    });
+    expect(container.querySelector("video")!.muted).toBe(true);
+    const audioSwitch = Array.from(container.querySelectorAll<HTMLInputElement>('input[role="switch"]')).find(
+      (input) => input.closest("label")?.textContent === "remote.autoEnableAudio",
+    )!;
+    expect(audioSwitch.disabled).toBe(true);
+    expect(audioSwitch.checked).toBe(false);
+    expect(container.textContent).toContain("remote.autoEnableAudioNotSupported");
   } finally {
     await act(async () => root.unmount());
     container.remove();

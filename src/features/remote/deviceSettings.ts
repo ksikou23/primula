@@ -17,6 +17,8 @@ export type RemoteSettings = {
   reverseWheel: boolean;
   reverseSwipe: boolean;
   hideUnavailableButtons: boolean;
+  /** Plays the stream with its audio at once, unless the browser blocks it, instead of offering the audio. */
+  autoEnableAudio: boolean;
   autoDisplay: AutoDisplay;
   threeFingerDisplay: AutoDisplay;
   middleHoldDisplay: AutoDisplay;
@@ -38,6 +40,7 @@ export const DEFAULT_SETTINGS: RemoteSettings = {
   reverseWheel: false,
   reverseSwipe: false,
   hideUnavailableButtons: false,
+  autoEnableAudio: false,
   autoDisplay: "none",
   threeFingerDisplay: "none",
   middleHoldDisplay: "none",
@@ -92,6 +95,7 @@ export function loadSettings(): RemoteSettings {
         reverseWheel: flag("reverseWheel"),
         reverseSwipe: flag("reverseSwipe"),
         hideUnavailableButtons: flag("hideUnavailableButtons"),
+        autoEnableAudio: flag("autoEnableAudio"),
         autoDisplay: display("autoDisplay"),
         threeFingerDisplay: display("threeFingerDisplay"),
         middleHoldDisplay: display("middleHoldDisplay"),

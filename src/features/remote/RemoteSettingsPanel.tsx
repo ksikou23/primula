@@ -33,6 +33,7 @@ export function RemoteSettingsPanel({
   onChange,
   cancelInput,
   canFullscreen,
+  canAutoEnableAudio,
   unavailableFeatures,
   streamGame,
   canPickBlackBarPoint,
@@ -45,6 +46,8 @@ export function RemoteSettingsPanel({
   /** Ends a press in progress, for changes to where input lands. */
   cancelInput: () => void;
   canFullscreen: boolean;
+  /** Safari on iOS plays a stream's audio only after the user's action on the page. */
+  canAutoEnableAudio: boolean;
   unavailableFeatures: string[];
   streamGame: StreamGame | null;
   canPickBlackBarPoint: boolean;
@@ -260,6 +263,21 @@ export function RemoteSettingsPanel({
         ))}
       </div>
       {!canFullscreen && <p className="remote-settings-note">{t("remote.fullscreenNotSupported")}</p>}
+      <hr className="remote-settings-divider" />
+      <label className="remote-switch" aria-disabled={!canAutoEnableAudio || undefined}>
+        <input
+          type="checkbox"
+          role="switch"
+          disabled={!canAutoEnableAudio}
+          checked={canAutoEnableAudio && settings.autoEnableAudio}
+          aria-describedby="remote-auto-enable-audio-note"
+          onChange={(event) => onChange({ autoEnableAudio: event.target.checked })}
+        />
+        <span>{t("remote.autoEnableAudio")}</span>
+      </label>
+      <p id="remote-auto-enable-audio-note" className="remote-settings-note">
+        {t(canAutoEnableAudio ? "remote.autoEnableAudioHint" : "remote.autoEnableAudioNotSupported")}
+      </p>
       <hr className="remote-settings-divider" />
       <h3 id="remote-stream-quality-title">{t("remote.streamQuality")}</h3>
       <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-stream-quality-title">
