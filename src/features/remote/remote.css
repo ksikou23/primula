@@ -994,6 +994,11 @@ dialog::backdrop {
   display: grid;
   gap: 0.5rem;
 }
+/* A notice whose only action closes it keeps the button on the line of its text. */
+.remote-dismissible-notice {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
 .remote-capture-overlay {
   padding: 0.75rem;
 }

@@ -490,13 +490,11 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
   );
 
   const wheelNoticeView = connected && streamGame?.wheelMissing && !wheelNoticeClosed && (
-    <div className="remote-capture-notice" role="status">
+    <div className="remote-capture-notice remote-dismissible-notice" role="status">
       <p className="remote-volume-note">{t("remote.wheelMissing")}</p>
-      <div className="remote-volume-row remote-volume-actions">
-        <button type="button" onClick={() => setWheelNoticeClosed(true)}>
-          {t("remote.dismissWheelMissing")}
-        </button>
-      </div>
+      <button type="button" onClick={() => setWheelNoticeClosed(true)}>
+        {t("remote.dismissWheelMissing")}
+      </button>
     </div>
   );
 
