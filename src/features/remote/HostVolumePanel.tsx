@@ -111,14 +111,15 @@ export function VolumeNotices({
   return (
     <>
       {notice.isolationError && (
-        <div className="remote-capture-notice" role="status">
+        <div
+          className={notice.capture ? "remote-capture-notice" : "remote-capture-notice remote-dismissible-notice"}
+          role="status"
+        >
           <p className="remote-volume-note">{t(isolationErrorKey(notice.isolationError))}</p>
           {!notice.capture && (
-            <div className="remote-volume-row remote-volume-actions">
-              <button type="button" onClick={onClose}>
-                {t("remote.hostVolume.dismissIsolation")}
-              </button>
-            </div>
+            <button type="button" onClick={onClose}>
+              {t("remote.hostVolume.dismissIsolation")}
+            </button>
           )}
         </div>
       )}
