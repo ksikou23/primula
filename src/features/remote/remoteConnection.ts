@@ -69,6 +69,8 @@ export interface RemoteConnection {
   sendInput: (input: RemoteInput, view?: number) => void;
   takeControl: () => void;
   restoreWindow: () => void;
+  /** Sets how loud the stream's audio is for every viewer, which only the device with control may do. */
+  setStreamVolume: (percent: number) => void;
   getReceivedStats: () => Promise<ReceivedStats>;
   close: () => void;
 }
@@ -423,6 +425,13 @@ export function connectRemote(events: RemoteConnectionEvents): RemoteConnection 
       }
       if (channel.bufferedAmount >= MAX_INPUT_BUFFERED_BYTES) throw new Error("Input channel is congested");
       channel.send(JSON.stringify({ action: "restore" }));
+    },
+    setStreamVolume(percent) {
+      if (closed || !channel || channel.readyState !== "open" || !inputOwned) {
+        throw new Error("Input channel is not available");
+      }
+      if (channel.bufferedAmount >= MAX_INPUT_BUFFERED_BYTES) throw new Error("Input channel is congested");
+      channel.send(JSON.stringify({ action: "stream_volume", percent }));
     },
     async getReceivedStats() {
       const report = await peer.getStats();

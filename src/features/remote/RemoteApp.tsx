@@ -173,6 +173,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
   useEffect(() => {
     if (canMixAudio) mixAudioWithOtherApps(mixAudio);
   }, [canMixAudio, mixAudio]);
+  const { streamVolume } = settings;
   const {
     blackBarClick,
     blackBarTarget,
@@ -422,6 +423,16 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
   }, [disconnect]);
 
   useWakeLock(connected);
+
+  // The device with control sets the stream's volume, again whenever it gains control.
+  useEffect(() => {
+    if (!inputReady) return;
+    try {
+      connection.current?.setStreamVolume(streamVolume);
+    } catch (reason) {
+      console.error("Failed to set the stream volume:", reason);
+    }
+  }, [inputReady, streamVolume]);
 
   useEffect(() => {
     const fullscreenChanged = () => {
@@ -1921,7 +1932,12 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
               </div>
               {/* Shown right below the toolbar so it stays visible in landscape, where the video fills the screen. */}
               {hostVolumeOpen && (
-                <HostVolumePanel request={remoteActionRequest} onClose={() => setHostVolumeOpen(false)} />
+                <HostVolumePanel
+                  request={remoteActionRequest}
+                  onClose={() => setHostVolumeOpen(false)}
+                  streamVolume={streamVolume}
+                  onStreamVolumeChange={(percent) => updateSettings({ streamVolume: percent })}
+                />
               )}
               {menuBarOpen && menuBar && inputReady && (
                 <MenuBarPanel

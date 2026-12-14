@@ -22,6 +22,8 @@ export type RemoteSettings = {
   autoEnableAudio: boolean;
   /** Plays the stream's audio along with other apps' audio, so neither stops the other. */
   mixAudio: boolean;
+  /** How loud the stream's audio is, as a percentage of the game's, while this browser has control. */
+  streamVolume: number;
   autoDisplay: AutoDisplay;
   threeFingerDisplay: AutoDisplay;
   middleHoldDisplay: AutoDisplay;
@@ -37,6 +39,7 @@ export const BLACK_BAR_TARGETS: readonly BlackBarTarget[] = ["center", "nearest"
 export const STREAM_QUALITIES: readonly StreamQuality[] = ["standard", "saver"];
 export const LANGUAGES: readonly LanguagePreference[] = ["system", "en", "ja"];
 export const THEMES: readonly ThemePreference[] = ["system", "light", "dark"];
+export const MAX_STREAM_VOLUME = 300;
 export const DEFAULT_SETTINGS: RemoteSettings = {
   blackBarClick: true,
   blackBarTarget: "center",
@@ -47,6 +50,7 @@ export const DEFAULT_SETTINGS: RemoteSettings = {
   hideUnavailableButtons: false,
   autoEnableAudio: false,
   mixAudio: false,
+  streamVolume: 100,
   autoDisplay: "none",
   threeFingerDisplay: "none",
   middleHoldDisplay: "none",
@@ -87,7 +91,13 @@ export function loadSettings(): RemoteSettings {
       const flag = (
         key: Exclude<
           keyof RemoteSettings,
-          DisplaySettingKey | "blackBarTarget" | "blackBarPoints" | "streamQuality" | "language" | "theme"
+          | DisplaySettingKey
+          | "blackBarTarget"
+          | "blackBarPoints"
+          | "streamVolume"
+          | "streamQuality"
+          | "language"
+          | "theme"
         >,
       ) => (typeof stored[key] === "boolean" ? stored[key] : DEFAULT_SETTINGS[key]);
       const display = (key: DisplaySettingKey) =>
@@ -104,6 +114,12 @@ export function loadSettings(): RemoteSettings {
         hideUnavailableButtons: flag("hideUnavailableButtons"),
         autoEnableAudio: flag("autoEnableAudio"),
         mixAudio: flag("mixAudio"),
+        streamVolume:
+          Number.isInteger(stored.streamVolume) &&
+          (stored.streamVolume as number) >= 0 &&
+          (stored.streamVolume as number) <= MAX_STREAM_VOLUME
+            ? (stored.streamVolume as number)
+            : DEFAULT_SETTINGS.streamVolume,
         autoDisplay: display("autoDisplay"),
         threeFingerDisplay: display("threeFingerDisplay"),
         middleHoldDisplay: display("middleHoldDisplay"),

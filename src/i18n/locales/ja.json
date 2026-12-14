@@ -88,6 +88,9 @@
       "isolateActive": "PCではゲーム音を鳴らしていません。",
       "isolateNoDevice": "PC本体のPrimulaの「リモート」で専用の出力デバイスを選ぶと使えます。",
       "dismissIsolation": "閉じる",
+      "streamVolume": "配信の音量",
+      "streamVolumeDescription": "PCの音量を変えずに、配信の音だけを100%より大きく、または小さくします。この端末で保存され、この端末が操作しているあいだ、配信を見ているすべての端末に反映されます。大きくしすぎると音が割れることがあります。",
+      "resetStreamVolume": "100%に戻す",
       "isolationErrors": {
         "no_device": "専用の出力デバイスが選ばれていないため、PCでゲーム音が鳴っています。PC本体のPrimulaの「リモート」で選んでください。",
         "default_device": "専用の出力デバイスが既定の出力デバイスになっているため、PCでゲーム音が鳴っています。PCのサウンド設定で、既定の出力デバイスを別のデバイスに変更してください。",

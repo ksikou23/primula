@@ -33,6 +33,7 @@ const REQUIRED_ELEMENTS: &[&str] = &[
     "queue",
     "videoconvert",
     "audioconvert",
+    "volume",
     "audioresample",
     "opusenc",
 ];

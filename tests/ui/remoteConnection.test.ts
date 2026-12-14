@@ -297,6 +297,19 @@ describe("remote WebRTC connection", () => {
     connection.close();
   });
 
+  it("sets the stream volume only with control", async () => {
+    const connection = connectRemote(events());
+    const channel = new FakeChannel();
+    FakeSocket.instances[0].receive({ type: "primulaSession", token: "secret", streamId: "1" });
+    await flush();
+    FakePeer.instances[0].ondatachannel?.({ channel });
+    expect(() => connection.setStreamVolume(200)).toThrow();
+    channel.onmessage?.({ data: '{"type":"control","owned":true}' });
+    connection.setStreamVolume(200);
+    expect(channel.send).toHaveBeenCalledWith('{"action":"stream_volume","percent":200}');
+    connection.close();
+  });
+
   it("reports the action associated with each successful input", async () => {
     const callbacks = events();
     const connection = connectRemote(callbacks);

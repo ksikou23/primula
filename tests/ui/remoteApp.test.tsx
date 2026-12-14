@@ -583,6 +583,7 @@ it("opens remote settings over the stream and keeps input settings on this devic
       hideUnavailableButtons: false,
       autoEnableAudio: false,
       mixAudio: false,
+      streamVolume: 100,
       autoDisplay: "none",
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
@@ -612,6 +613,7 @@ it("resets every remote setting to its default after confirmation", async () => 
     hideUnavailableButtons: true,
     autoEnableAudio: true,
     mixAudio: true,
+    streamVolume: 250,
     autoDisplay: "expanded",
     threeFingerDisplay: "expanded",
     middleHoldDisplay: "expanded",
@@ -653,6 +655,7 @@ it("resets every remote setting to its default after confirmation", async () => 
       hideUnavailableButtons: false,
       autoEnableAudio: false,
       mixAudio: false,
+      streamVolume: 100,
       autoDisplay: "none",
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
@@ -3612,6 +3615,46 @@ it("ignores successful input from an old connection", async () => {
     await act(async () => callbacks[1].onInputResult({ ok: false, error: "Not focused" }));
     await act(async () => callbacks[0].onInputResult({ ok: true, error: null, action: "click" }));
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("remote.inputError: Not focused");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("sends this device's stream volume whenever it gains control or changes it", async () => {
+  localStorage.setItem("primula.remote.settings", JSON.stringify({ streamVolume: 200 }));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  let callbacks!: RemoteConnectionEvents;
+  const setStreamVolume = vi.fn();
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), setStreamVolume, close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.connect").click());
+    await act(async () => callbacks.onConnectionState("connected"));
+    expect(setStreamVolume).not.toHaveBeenCalled();
+    await act(async () => callbacks.onInputState(true));
+    expect(setStreamVolume).toHaveBeenCalledWith(200);
+    await act(async () => button(container, "remote.hostVolume.short").click());
+    const slider = container.querySelector<HTMLInputElement>('input[aria-label="remote.hostVolume.streamVolume"]')!;
+    expect(slider.value).toBe("200");
+    await act(async () => change(slider, "250"));
+    expect(setStreamVolume).toHaveBeenLastCalledWith(250);
+    expect(JSON.parse(localStorage.getItem("primula.remote.settings")!).streamVolume).toBe(250);
+    setStreamVolume.mockClear();
+    await act(async () => callbacks.onInputState(false));
+    await act(async () => button(container, "remote.hostVolume.resetStreamVolume").click());
+    expect(setStreamVolume).not.toHaveBeenCalled();
+    await act(async () => callbacks.onInputState(true));
+    expect(setStreamVolume).toHaveBeenCalledWith(100);
   } finally {
     await act(async () => root.unmount());
     container.remove();

@@ -494,7 +494,8 @@ struct Stream {
 /// before it accepts viewers, so `imagefreeze` repeats the latest frame at the stream's frame rate.
 /// `download` moves captured windows out of GPU memory. FEC is off because `webrtcsink` gives it up
 /// to a third of the bitrate near the maximum, which blurred the video after fades; lost packets are
-/// still retransmitted.
+/// still retransmitted. `stream_volume` lets the controlling device make the audio louder than the
+/// game plays it, which the PC's volume mixer cannot.
 fn stream_description(
     source: capture::CaptureSource,
     quality: StreamQuality,
@@ -509,7 +510,7 @@ fn stream_description(
          start-bitrate={start_bitrate} max-bitrate={max_bitrate} \
          {video} ! imagefreeze is-live=true allow-replace=true ! video/x-raw(ANY),framerate={framerate}/1 \
          ! queue ! videoconvert ! s. \
-         {audio} ! queue ! audioconvert ! audioresample ! s."
+         {audio} ! queue ! audioconvert ! volume name=stream_volume ! audioconvert ! audioresample ! s."
     )
 }
 
@@ -604,6 +605,10 @@ impl Stream {
             Some(crate::data_input::DataInput::new(
                 controller.take().ok_or("Input controller missing")?,
                 &sink,
+                pipeline
+                    .0
+                    .by_name("stream_volume")
+                    .ok_or("Stream volume missing")?,
                 registry,
                 audit,
                 preferred_device,
@@ -1242,6 +1247,9 @@ mod tests {
             assert_eq!(sink.property::<u32>("start-bitrate"), start_bitrate);
             assert_eq!(sink.property::<u32>("max-bitrate"), max_bitrate);
             assert!(!sink.property::<bool>("do-fec"));
+            let volume = pipeline.by_name("stream_volume").unwrap();
+            assert_eq!(volume.factory().unwrap().name(), "volume");
+            assert_eq!(volume.property::<f64>("volume"), 1.0);
         }
     }
 

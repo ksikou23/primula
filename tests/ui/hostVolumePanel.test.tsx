@@ -130,7 +130,11 @@ it("loads the PC volume and throttles slider changes while dragging", async () =
       isolation: off,
     };
   });
-  await act(async () => root.render(<HostVolumePanel request={request} onClose={() => {}} />));
+  await act(async () =>
+    root.render(
+      <HostVolumePanel request={request} onClose={() => {}} streamVolume={100} onStreamVolumeChange={() => {}} />,
+    ),
+  );
   expect(slider().value).toBe("5");
   expect(button("remote.hostVolume.unmute").getAttribute("aria-pressed")).toBe("true");
   expect(container.textContent).not.toContain("remote.hostVolume.capture");
@@ -165,7 +169,11 @@ it("disables controls without audio and reports errors", async () => {
     .fn<(path: string, body: object) => Promise<unknown>>()
     .mockResolvedValueOnce({ volume: null, capture: { percent: 40, muted: false }, captureName: null, isolation: off })
     .mockRejectedValueOnce(new Error("not_viewing"));
-  await act(async () => root.render(<HostVolumePanel request={request} onClose={() => {}} />));
+  await act(async () =>
+    root.render(
+      <HostVolumePanel request={request} onClose={() => {}} streamVolume={100} onStreamVolumeChange={() => {}} />,
+    ),
+  );
   expect(slider().disabled).toBe(true);
   expect(container.textContent).toContain("remote.hostVolume.noAudio");
   expect(container.textContent).toContain("remote.hostVolume.captureLowered");
@@ -180,7 +188,11 @@ it("sends a pending change when the panel closes", async () => {
       ? { volume: { percent: 50, muted: false }, capture: full, captureName: "primula-remote.exe", isolation: off }
       : { volume: { percent: 70, muted: false }, capture: full, captureName: "primula-remote.exe", isolation: off },
   );
-  await act(async () => root.render(<HostVolumePanel request={request} onClose={() => {}} />));
+  await act(async () =>
+    root.render(
+      <HostVolumePanel request={request} onClose={() => {}} streamVolume={100} onStreamVolumeChange={() => {}} />,
+    ),
+  );
   await act(async () => vi.advanceTimersByTimeAsync(0));
   await act(async () => {
     setSlider(60);
@@ -210,7 +222,11 @@ it("toggles audio isolation for the current stream", async () => {
       ? state(body.enabled ? { ...off, enabled: true, active: true } : off)
       : state(off),
   );
-  await act(async () => root.render(<HostVolumePanel request={request} onClose={() => {}} />));
+  await act(async () =>
+    root.render(
+      <HostVolumePanel request={request} onClose={() => {}} streamVolume={100} onStreamVolumeChange={() => {}} />,
+    ),
+  );
   expect(isolateButton().getAttribute("aria-pressed")).toBe("false");
   await act(async () => isolateButton().click());
   expect(request).toHaveBeenLastCalledWith("/api/game/isolation/set", { enabled: true });
@@ -230,7 +246,15 @@ it("explains why audio isolation is unavailable or failed", async () => {
   for (const isolation of responses) {
     const request = vi.fn(async () => ({ volume: null, capture: full, captureName: null, isolation }));
     await act(async () =>
-      root.render(<HostVolumePanel key={JSON.stringify(isolation)} request={request} onClose={() => {}} />),
+      root.render(
+        <HostVolumePanel
+          key={JSON.stringify(isolation)}
+          request={request}
+          onClose={() => {}}
+          streamVolume={100}
+          onStreamVolumeChange={() => {}}
+        />,
+      ),
     );
   }
   expect(container.querySelector('[role="alert"]')!.textContent).toBe("remote.hostVolume.isolationErrors.failed");
@@ -238,7 +262,11 @@ it("explains why audio isolation is unavailable or failed", async () => {
   await act(async () => root.unmount());
   root = createRoot(container);
   const request = vi.fn(async () => ({ volume: null, capture: full, captureName: null, isolation: responses[0] }));
-  await act(async () => root.render(<HostVolumePanel request={request} onClose={() => {}} />));
+  await act(async () =>
+    root.render(
+      <HostVolumePanel request={request} onClose={() => {}} streamVolume={100} onStreamVolumeChange={() => {}} />,
+    ),
+  );
   expect(isolateButton().disabled).toBe(true);
   expect(container.textContent).toContain("remote.hostVolume.isolateNoDevice");
 });

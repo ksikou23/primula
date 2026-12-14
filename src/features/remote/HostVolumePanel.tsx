@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { RotateCcw, Speaker, Volume2, VolumeX, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { MAX_STREAM_VOLUME } from "./deviceSettings";
 
 export type HostVolume = { percent: number; muted: boolean };
 /** Whether the game is routed to the PC's muted dedicated output for this stream; `error` says why it is not. */
@@ -197,8 +198,21 @@ export function CaptureVolumeNotice({
   );
 }
 
-/** Controls the PC-side volume of the streamed game. Slider changes are sent at most every 150 ms. */
-export function HostVolumePanel({ request, onClose }: { request: RemoteRequest; onClose: () => void }) {
+/**
+ * Controls the PC-side volume of the streamed game, whose slider changes are sent at most every 150 ms, and this
+ * device's stream volume, which can make the stream louder than the game.
+ */
+export function HostVolumePanel({
+  request,
+  onClose,
+  streamVolume,
+  onStreamVolumeChange,
+}: {
+  request: RemoteRequest;
+  onClose: () => void;
+  streamVolume: number;
+  onStreamVolumeChange: (percent: number) => void;
+}) {
   const { t } = useTranslation();
   const [volume, setVolume] = useState<HostVolume | null | undefined>(undefined);
   const [isolation, setIsolation] = useState<Isolation | null>(null);
@@ -388,6 +402,28 @@ export function HostVolumePanel({ request, onClose }: { request: RemoteRequest; 
         <button type="button" onClick={() => void load()}>
           {t("remote.hostVolume.refresh")}
         </button>
+      </div>
+      <div className="remote-volume-section">
+        <h3>{t("remote.hostVolume.streamVolume")}</h3>
+        <div className="remote-volume-row">
+          <input
+            type="range"
+            min={0}
+            max={MAX_STREAM_VOLUME}
+            step={10}
+            value={streamVolume}
+            aria-label={t("remote.hostVolume.streamVolume")}
+            onChange={(event) => onStreamVolumeChange(Number(event.currentTarget.value))}
+          />
+          <output className="remote-volume-value">{`${streamVolume}%`}</output>
+        </div>
+        <div className="remote-volume-row remote-volume-actions">
+          <button type="button" disabled={streamVolume === 100} onClick={() => onStreamVolumeChange(100)}>
+            <RotateCcw aria-hidden="true" />
+            <span>{t("remote.hostVolume.resetStreamVolume")}</span>
+          </button>
+        </div>
+        <p className="remote-volume-note">{t("remote.hostVolume.streamVolumeDescription")}</p>
       </div>
       <div className="remote-volume-isolation">
         <div className="remote-volume-row">

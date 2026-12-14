@@ -16,6 +16,8 @@ const RESERVATION_DURATION: Duration = Duration::from_secs(60);
 const DIALOG_FRAME_INTERVAL: Duration = Duration::from_millis(300);
 const DIALOG_CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
 const MENU_BAR_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// The loudest the controlling device may make the stream's audio, as a percentage of the game's.
+const MAX_STREAM_VOLUME_PERCENT: u64 = 300;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
@@ -60,6 +62,8 @@ struct State {
     image: Option<String>,
     dialog_error: bool,
     menu_bar: Vec<crate::menu_bar::MenuBarItem>,
+    /// The `volume` element that sets how loud the stream's audio is.
+    volume: gst::Element,
 }
 
 pub(crate) struct DataInput {
@@ -108,6 +112,19 @@ fn notify_dialog(state: &State, only: Option<u64>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The stream volume in a `stream_volume` request, as the factor for the `volume` element.
+fn requested_stream_volume(value: &serde_json::Value) -> Result<f64, String> {
+    let percent = value
+        .get("percent")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|percent| *percent <= MAX_STREAM_VOLUME_PERCENT)
+        .ok_or("Invalid stream volume")?;
+    if value.as_object().is_none_or(|object| object.len() != 2) {
+        return Err("Invalid stream volume request".to_owned());
+    }
+    Ok(percent as f64 / 100.0)
 }
 
 fn input_view_is_current(
@@ -241,9 +258,11 @@ fn disconnect(
 }
 
 impl DataInput {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         controller: WindowController,
         sink: &gst::Element,
+        volume: gst::Element,
         registry: Option<Arc<UpstreamRegistry>>,
         audit: Option<Arc<AuditLog>>,
         preferred_device: Option<String>,
@@ -267,6 +286,7 @@ impl DataInput {
             image: None,
             dialog_error: false,
             menu_bar: Vec::new(),
+            volume,
         }));
         let (error_tx, errors) = mpsc::channel::<String>();
         let added_state = Arc::clone(&state);
@@ -456,6 +476,14 @@ impl DataInput {
                             serde_json::json!({ "ok": false, "error": "not_controller" })
                                 .to_string(),
                         ));
+                    }
+                    // The audio is the same for every viewer, so the controlling device sets it.
+                    if action == Some("stream_volume") {
+                        let value = parsed.as_ref().map_err(|error| error.to_string())?;
+                        state
+                            .volume
+                            .set_property("volume", requested_stream_volume(value)?);
+                        return Ok(None);
                     }
                     if action == Some("restore") {
                         let value = parsed.as_ref().map_err(|error| error.to_string())?;
@@ -799,6 +827,32 @@ mod tests {
             .field("remote", candidate("192.0.2.23", 50001, "prflx"))
             .build();
         assert_eq!(selected_route(&unselected), None);
+    }
+
+    #[test]
+    fn stream_volume_requests_are_percentages_up_to_the_limit() {
+        let request = |value: serde_json::Value| requested_stream_volume(&value);
+        assert_eq!(
+            request(serde_json::json!({ "action": "stream_volume", "percent": 0 })),
+            Ok(0.0)
+        );
+        assert_eq!(
+            request(serde_json::json!({ "action": "stream_volume", "percent": 250 })),
+            Ok(2.5)
+        );
+        assert_eq!(
+            request(serde_json::json!({ "action": "stream_volume", "percent": 300 })),
+            Ok(3.0)
+        );
+        for invalid in [
+            serde_json::json!({ "action": "stream_volume", "percent": 301 }),
+            serde_json::json!({ "action": "stream_volume", "percent": -1 }),
+            serde_json::json!({ "action": "stream_volume", "percent": 1.5 }),
+            serde_json::json!({ "action": "stream_volume" }),
+            serde_json::json!({ "action": "stream_volume", "percent": 100, "view": 0 }),
+        ] {
+            assert!(request(invalid).is_err());
+        }
     }
 
     #[test]

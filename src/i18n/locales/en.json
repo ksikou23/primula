@@ -88,6 +88,9 @@
       "isolateActive": "Game audio is not playing on the PC.",
       "isolateNoDevice": "Available after choosing a dedicated output device under \"Remote\" in Primula on the PC.",
       "dismissIsolation": "Close",
+      "streamVolume": "Stream volume",
+      "streamVolumeDescription": "Makes the stream louder or quieter than 100% without changing the PC's volume. It is saved on this device and applies to every device watching the stream while this device has control. A high volume can distort the sound.",
+      "resetStreamVolume": "Reset to 100%",
       "isolationErrors": {
         "no_device": "Game audio is playing on the PC because no dedicated output device has been chosen. Choose one under \"Remote\" in Primula on the PC.",
         "default_device": "Game audio is playing on the PC because the dedicated output device is also the default output device. Set a different default output device in the PC's sound settings.",
