@@ -37,6 +37,9 @@
     "autoEnableAudio": "Enable audio when the stream opens",
     "autoEnableAudioHint": "If the browser blocks the audio, you are asked to enable it as before. In a window opened from Primula, the audio is never blocked.",
     "autoEnableAudioNotSupported": "Not available in this device's browser, which enables audio only after you interact with the page.",
+    "mixAudio": "Play audio along with other apps",
+    "mixAudioHint": "The stream and other apps' audio, such as a video in picture-in-picture, play together without stopping each other. The stream's audio is silenced in silent mode.",
+    "mixAudioNotSupported": "Not available in this device's browser.",
     "theme": "Colors",
     "themes": {
       "system": "Follow system setting",

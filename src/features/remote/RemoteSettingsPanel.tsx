@@ -35,6 +35,7 @@ export function RemoteSettingsPanel({
   cancelInput,
   canFullscreen,
   canAutoEnableAudio,
+  canMixAudio,
   unavailableFeatures,
   streamGame,
   canPickBlackBarPoint,
@@ -49,6 +50,8 @@ export function RemoteSettingsPanel({
   canFullscreen: boolean;
   /** Safari on iOS plays a stream's audio only after the user's action on the page. */
   canAutoEnableAudio: boolean;
+  /** Safari 16.4 and later can play the stream's audio along with other apps' audio. */
+  canMixAudio: boolean;
   unavailableFeatures: string[];
   streamGame: StreamGame | null;
   canPickBlackBarPoint: boolean;
@@ -279,6 +282,20 @@ export function RemoteSettingsPanel({
       </label>
       <p id="remote-auto-enable-audio-note" className="remote-settings-note">
         {t(canAutoEnableAudio ? "remote.autoEnableAudioHint" : "remote.autoEnableAudioNotSupported")}
+      </p>
+      <label className="remote-switch" aria-disabled={!canMixAudio || undefined}>
+        <input
+          type="checkbox"
+          role="switch"
+          disabled={!canMixAudio}
+          checked={canMixAudio && settings.mixAudio}
+          aria-describedby="remote-mix-audio-note"
+          onChange={(event) => onChange({ mixAudio: event.target.checked })}
+        />
+        <span>{t("remote.mixAudio")}</span>
+      </label>
+      <p id="remote-mix-audio-note" className="remote-settings-note">
+        {t(canMixAudio ? "remote.mixAudioHint" : "remote.mixAudioNotSupported")}
       </p>
       <hr className="remote-settings-divider" />
       <h3 id="remote-stream-quality-title">{t("remote.streamQuality")}</h3>

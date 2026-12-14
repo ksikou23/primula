@@ -44,3 +44,19 @@ export function pictureInPictureSupported(): boolean {
     webkitPictureInPicture(document.createElement("video"))
   );
 }
+
+type AudioSessionNavigator = Navigator & { audioSession?: { type: string } };
+
+/** Safari 16.4 and later let a page choose how its audio goes with other apps' audio. */
+export function audioSessionSupported(): boolean {
+  return (navigator as AudioSessionNavigator).audioSession !== undefined;
+}
+
+/**
+ * Plays the page's audio along with other apps' audio, which then neither stops nor is stopped by it, or leaves it to
+ * the browser. Mixed audio follows the device's silent mode.
+ */
+export function mixAudioWithOtherApps(mix: boolean) {
+  const session = (navigator as AudioSessionNavigator).audioSession;
+  if (session) session.type = mix ? "ambient" : "auto";
+}

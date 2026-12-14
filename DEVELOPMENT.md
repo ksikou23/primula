@@ -20,7 +20,7 @@ To delete all debug and release builds, including the installers, stop the devel
 
 On iOS, open the remote HTTPS address in Safari and use Share > Add to Home Screen to launch it as a standalone web app. The home-screen app may have separate browser storage, so register it with a new PIN if prompted. It does not work offline; the remote service and network connection must be available.
 
-The remote page's mute button controls playback on that device only. Each connection starts muted and asks whether to enable audio when an audio track arrives, unless the remote settings enable audio when a stream opens; audio then plays at once, and the page still asks if the browser blocks it. A window opened from Primula plays audio at once. If playback fails, the retry button restarts it without changing the mute state.
+The remote page's mute button controls playback on that device only. Each connection starts muted and asks whether to enable audio when an audio track arrives, unless the remote settings enable audio when a stream opens; audio then plays at once, and the page still asks if the browser blocks it. A window opened from Primula plays audio at once. If playback fails, the retry button restarts it without changing the mute state. Where the browser offers `navigator.audioSession` (Safari 16.4 and later), a device setting plays the stream's audio along with other apps' audio, such as a video in picture-in-picture, so neither stops the other; it sets the session type to `ambient`, which silent mode mutes.
 
 Input errors clear when a subsequent position-based operation succeeds; releasing a pressed button alone does not clear them.
 

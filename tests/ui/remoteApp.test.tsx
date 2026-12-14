@@ -582,6 +582,7 @@ it("opens remote settings over the stream and keeps input settings on this devic
       reverseSwipe: true,
       hideUnavailableButtons: false,
       autoEnableAudio: false,
+      mixAudio: false,
       autoDisplay: "none",
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
@@ -610,6 +611,7 @@ it("resets every remote setting to its default after confirmation", async () => 
     reverseSwipe: true,
     hideUnavailableButtons: true,
     autoEnableAudio: true,
+    mixAudio: true,
     autoDisplay: "expanded",
     threeFingerDisplay: "expanded",
     middleHoldDisplay: "expanded",
@@ -650,6 +652,7 @@ it("resets every remote setting to its default after confirmation", async () => 
       reverseSwipe: false,
       hideUnavailableButtons: false,
       autoEnableAudio: false,
+      mixAudio: false,
       autoDisplay: "none",
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
@@ -1559,6 +1562,63 @@ it("leaves the audio to the user on iOS, whatever the setting", async () => {
     expect(audioSwitch.disabled).toBe(true);
     expect(audioSwitch.checked).toBe(false);
     expect(container.textContent).toContain("remote.autoEnableAudioNotSupported");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("plays the audio along with other apps while the setting is on, where the browser allows it", async () => {
+  const audioSession = { type: "auto" };
+  Object.defineProperty(navigator, "audioSession", { value: audioSession, configurable: true });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(false)),
+  );
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.settings").click());
+    const mixSwitch = Array.from(container.querySelectorAll<HTMLInputElement>('input[role="switch"]')).find(
+      (input) => input.closest("label")?.textContent === "remote.mixAudio",
+    )!;
+    expect(mixSwitch.disabled).toBe(false);
+    expect(mixSwitch.checked).toBe(false);
+    expect(audioSession.type).toBe("auto");
+    await act(async () => mixSwitch.click());
+    expect(audioSession.type).toBe("ambient");
+    expect(JSON.parse(localStorage.getItem("primula.remote.settings")!).mixAudio).toBe(true);
+    await act(async () => mixSwitch.click());
+    expect(audioSession.type).toBe("auto");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    delete (navigator as Navigator & { audioSession?: unknown }).audioSession;
+  }
+});
+
+it("offers no audio mixing where the browser lacks it", async () => {
+  localStorage.setItem("primula.remote.settings", JSON.stringify({ mixAudio: true }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(false)),
+  );
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.settings").click());
+    const mixSwitch = Array.from(container.querySelectorAll<HTMLInputElement>('input[role="switch"]')).find(
+      (input) => input.closest("label")?.textContent === "remote.mixAudio",
+    )!;
+    expect(mixSwitch.disabled).toBe(true);
+    expect(mixSwitch.checked).toBe(false);
+    expect(container.textContent).toContain("remote.mixAudioNotSupported");
   } finally {
     await act(async () => root.unmount());
     container.remove();

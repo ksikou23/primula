@@ -30,8 +30,10 @@ import { AudioPromptDialog, MenuBarPanel, StreamHints, TextInputPanel } from "./
 import { blackBarPosition, videoPosition } from "./videoGeometry";
 import {
   appleMobileHomeScreenApp,
+  audioSessionSupported,
   fullscreenSupported,
   isAppleMobile,
+  mixAudioWithOtherApps,
   pictureInPictureSupported,
   webkitPictureInPicture,
   type WebKitPresentationVideo,
@@ -166,6 +168,11 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
   // Read when a connection starts, which keeps its callbacks.
   const autoEnableAudio = useRef(false);
   autoEnableAudio.current = canAutoEnableAudio && settings.autoEnableAudio;
+  const [canMixAudio] = useState(audioSessionSupported);
+  const mixAudio = canMixAudio && settings.mixAudio;
+  useEffect(() => {
+    if (canMixAudio) mixAudioWithOtherApps(mixAudio);
+  }, [canMixAudio, mixAudio]);
   const {
     blackBarClick,
     blackBarTarget,
@@ -1692,6 +1699,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
               cancelInput={() => controls.current?.cancel()}
               canFullscreen={canFullscreen}
               canAutoEnableAudio={canAutoEnableAudio}
+              canMixAudio={canMixAudio}
               unavailableFeatures={unavailableFeatures}
               streamGame={streamGame}
               canPickBlackBarPoint={canPickBlackBarPoint}
