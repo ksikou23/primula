@@ -9,7 +9,14 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Disclosure } from "./RemoteSections";
 import { ServeCommand } from "./ServeCommand";
 
-export type RemoteSettingsValue = { enabled: boolean; origin: string; notifyConnections: boolean; hubOnly: boolean };
+export type RemoteSettingsValue = {
+  enabled: boolean;
+  origin: string;
+  notifyConnections: boolean;
+  hubOnly: boolean;
+  /** Ends a stream after this long without input from a device; 0 never does. */
+  idleStopMinutes: number;
+};
 
 const modes = ["stream", "hub"] as const;
 

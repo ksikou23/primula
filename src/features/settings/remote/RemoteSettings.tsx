@@ -12,6 +12,9 @@ import { RemoteSetup, type RemoteSettingsValue } from "./RemoteSetup";
 import { RunningRemote } from "./RunningRemote";
 import { remoteErrorKey } from "./remoteError";
 
+/** The choices for ending a stream that no device uses; 0 never ends it. */
+const IDLE_STOP_CHOICES = [0, 15, 30, 60, 120, 180];
+
 type Session = {
   port: number;
   gameId: string | null;
@@ -154,6 +157,38 @@ export function RemoteSettings() {
           <Switch.Thumb className="size-4 rounded-full bg-white shadow-sm transition-transform data-checked:translate-x-4" />
         </Switch.Root>
       </div>
+      {!hubOnly && (
+        <div className="flex items-center justify-between gap-4">
+          <div className="space-y-1">
+            <label htmlFor="remote-idle-stop" className="text-base font-semibold">
+              {t("remoteAdmin.idleStop")}
+            </label>
+            <p id="remote-idle-stop-description" className="text-muted-foreground">
+              {t("remoteAdmin.idleStopDescription")}
+            </p>
+          </div>
+          <select
+            id="remote-idle-stop"
+            aria-describedby="remote-idle-stop-description"
+            value={remoteSettings?.idleStopMinutes ?? 0}
+            disabled={busy || !remoteSettings}
+            onChange={(event) => {
+              const minutes = Number(event.currentTarget.value);
+              void run(async () => {
+                await invoke("set_remote_idle_stop_minutes", { minutes });
+                updateSettings({ idleStopMinutes: minutes });
+              });
+            }}
+            className="h-10 shrink-0 rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50"
+          >
+            {IDLE_STOP_CHOICES.map((minutes) => (
+              <option key={minutes} value={minutes}>
+                {minutes === 0 ? t("remoteAdmin.idleStopNever") : t("remoteAdmin.idleStopMinutes", { minutes })}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       {!hubOnly && <RemoteAudioSettings />}
     </>
   );

@@ -85,16 +85,17 @@ fn serve_inner(
                     pid,
                     owner_device_id,
                     quality,
+                    idle_stop_minutes,
                 } => {
                     #[cfg(windows)]
                     {
                         streams
-                            .start_window(hwnd, pid, owner_device_id, quality)
+                            .start_window(hwnd, pid, owner_device_id, quality, idle_stop_minutes)
                             .map(|()| serde_json::json!({}))
                     }
                     #[cfg(not(windows))]
                     {
-                        let _ = (hwnd, pid, owner_device_id, quality);
+                        let _ = (hwnd, pid, owner_device_id, quality, idle_stop_minutes);
                         Err("Window streaming is only supported on Windows".to_owned())
                     }
                 }

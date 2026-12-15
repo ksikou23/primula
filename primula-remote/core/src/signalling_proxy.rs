@@ -38,6 +38,8 @@ pub enum StreamEndReason {
     Stopped,
     Failed,
     Switched,
+    /// No device used the stream for the time set on the PC.
+    Idle,
 }
 
 #[derive(Default)]

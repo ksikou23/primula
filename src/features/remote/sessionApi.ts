@@ -54,7 +54,7 @@ export async function streamAvailable(response: Response): Promise<boolean> {
   return result.streamAvailable;
 }
 
-export type StreamEndReason = "window_closed" | "stopped" | "switched" | "failed";
+export type StreamEndReason = "window_closed" | "stopped" | "idle" | "switched" | "failed";
 
 /** The notice telling why a stream ended, or null when it failed or the reason is unknown. */
 export function endNoticeKey(reason: StreamEndReason | null): string | null {
@@ -65,6 +65,8 @@ export function endNoticeKey(reason: StreamEndReason | null): string | null {
       return "remote.streamSwitched";
     case "stopped":
       return "remote.streamStopped";
+    case "idle":
+      return "remote.streamIdle";
     default:
       return null;
   }
@@ -133,7 +135,8 @@ export async function sessionStatus(response: Response): Promise<SessionStatus> 
     ...lock,
     available: result.streamAvailable,
     streamPending: "streamPending" in result && result.streamPending === true,
-    endReason: result.streamEndReason,
+    // Older PCs do not send the mark.
+    endReason: "streamIdle" in result && result.streamIdle === true ? "idle" : result.streamEndReason,
     switchedStreamIds: result.switchedStreamIds,
   };
 }

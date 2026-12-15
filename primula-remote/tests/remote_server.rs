@@ -980,7 +980,7 @@ fn hubs_pair_with_a_hub_pin_and_use_games_with_their_credential() {
     assert_eq!(
         serde_json::from_str::<Value>(&stream.body).unwrap(),
         json!({
-            "streamAvailable": false, "streamEndReason": null,
+            "streamAvailable": false, "streamEndReason": null, "streamIdle": false,
             "streamId": null, "switchedStreamIds": []
         })
     );

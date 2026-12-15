@@ -251,6 +251,7 @@
     "connectionStalled": "The connection did not complete. Closing and reopening the app may fix it.",
     "windowClosed": "Streaming ended because the game window was closed.",
     "streamStopped": "Streaming stopped.",
+    "streamIdle": "Streaming stopped because there was no input for a while.",
     "video": "Game video",
     "openStream": "Open stream",
     "backToGames": "Back to games",
@@ -378,6 +379,10 @@
     "security": "Review Tailscale access controls and allow only trusted devices. Do not expose this service to the internet using Funnel.",
     "notifyConnections": "Notify on the PC when a device connects",
     "notifyConnectionsDescription": "Shows a Windows notification when a registered device connects to the remote. A device is notified again only after it has not connected for a while.",
+    "idleStop": "Stop streaming when there is no input",
+    "idleStopDescription": "Stops the stream when no device sends input for the chosen time. The game stays open. Input on the PC does not count, so choose a longer time if you only watch, such as with auto-play. A change applies from the next stream.",
+    "idleStopNever": "Never",
+    "idleStopMinutes": "{{minutes}} minutes",
     "connectionNotification": "Connected to Primula remote",
     "lockedPc": "While the PC is locked, Windows does not let the remote control it. Games can be launched, but the PC cannot be unlocked from the remote. Leave the PC unlocked if you will use the remote while away.",
     "foregroundNudge": "The game window may be brought to the front so that it receives input, which can interrupt work on this PC. If it cannot be brought to the front, the cursor may be moved slightly and back. This can trigger mouse-over behavior or affect PC idle detection.",
@@ -542,6 +547,7 @@
         "passkey": "Passkey check"
       },
       "streamEndReasons": {
+        "idle": "No input for a while",
         "window_closed": "The game window closed",
         "stopped": "Stopped",
         "failed": "Error",

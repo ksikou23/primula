@@ -284,6 +284,9 @@ pub(crate) struct RemoteSettings {
     /// Shares only other PCs' games, as their hub, and not this PC's.
     #[serde(default)]
     pub(crate) hub_only: bool,
+    /// Ends a stream after this long without input from a device; 0 never does.
+    #[serde(default)]
+    pub(crate) idle_stop_minutes: u32,
 }
 
 fn default_notify_connections() -> bool {
@@ -297,6 +300,7 @@ impl Default for RemoteSettings {
             origin: String::new(),
             notify_connections: default_notify_connections(),
             hub_only: false,
+            idle_stop_minutes: 0,
         }
     }
 }
@@ -708,6 +712,18 @@ pub(crate) fn set_remote_connection_notifications(
 ) -> Result<(), String> {
     state.update(|current| {
         current.remote.notify_connections = enabled;
+        Ok(())
+    })
+}
+
+/// Takes effect the next time a stream starts.
+#[tauri::command]
+pub(crate) fn set_remote_idle_stop_minutes(
+    state: State<'_, SettingsState>,
+    minutes: u32,
+) -> Result<(), String> {
+    state.update(|current| {
+        current.remote.idle_stop_minutes = minutes;
         Ok(())
     })
 }
@@ -1140,6 +1156,21 @@ mod tests {
         value.as_object_mut().unwrap().remove("remoteAudio");
         let loaded: AppSettings = serde_json::from_value(value).unwrap();
         assert_eq!(loaded.remote_audio, RemoteAudioSettings::default());
+    }
+
+    #[test]
+    fn streams_never_stop_for_lack_of_input_unless_set_to() {
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value["remote"]
+            .as_object_mut()
+            .unwrap()
+            .remove("idleStopMinutes")
+            .unwrap();
+        let loaded: AppSettings = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(loaded.remote.idle_stop_minutes, 0);
+        value["remote"]["idleStopMinutes"] = serde_json::json!(30);
+        let loaded: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.remote.idle_stop_minutes, 30);
     }
 
     #[test]

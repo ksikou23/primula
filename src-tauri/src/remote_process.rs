@@ -405,6 +405,12 @@ fn foreground_command(hwnd: usize, pid: u32) -> serde_json::Value {
     serde_json::json!({ "action": "foreground", "hwnd": hwnd, "pid": pid })
 }
 
+/// How long a stream may go without input from a device before it ends, as set on this PC; 0 never ends it.
+fn idle_stop_minutes(app: &tauri::AppHandle) -> Result<u32, String> {
+    let settings = app.state::<crate::settings::SettingsState>().get()?;
+    Ok(settings.remote.idle_stop_minutes)
+}
+
 /// The remote process can bring the game to the foreground after Windows refuses this process.
 fn try_focus_stream_window(
     hwnd: usize,
@@ -1019,7 +1025,8 @@ impl RemoteSupervisor {
                     })
             });
             let result: Result<Empty, RequestError> = child.request(serde_json::json!({
-                "action": "start_stream", "hwnd": hwnd, "pid": pid
+                "action": "start_stream", "hwnd": hwnd, "pid": pid,
+                "idle_stop_minutes": app.map(idle_stop_minutes).transpose()?.unwrap_or(0),
             }));
             if let Err(error) = result {
                 return Err(match error {
@@ -1158,12 +1165,16 @@ impl RemoteSupervisor {
         pid: u32,
         game_id: &str,
         focus: FocusWindow,
+        idle_stop_minutes: u32,
     ) -> Result<(), String> {
         if hwnd == 0 || pid == 0 {
             return Err("Window handle and process ID must be nonzero".to_owned());
         }
         self.start_stream(
-            serde_json::json!({ "action": "start_stream", "hwnd": hwnd, "pid": pid }),
+            serde_json::json!({
+                "action": "start_stream", "hwnd": hwnd, "pid": pid,
+                "idle_stop_minutes": idle_stop_minutes,
+            }),
             game_id,
             (hwnd, pid, focus),
             None,
@@ -1569,6 +1580,7 @@ fn run_client_action(
                 serde_json::json!({
                     "action": "start_stream", "hwnd": hwnd, "pid": pid,
                     "owner_device_id": device_id, "quality": quality,
+                    "idle_stop_minutes": idle_stop_minutes(app)?,
                 }),
                 &game_id,
                 (hwnd, pid, crate::games::focus_remote_window),
@@ -2012,6 +2024,7 @@ pub(crate) async fn start_remote_stream(
             pid,
             &game_id,
             crate::games::focus_remote_window,
+            idle_stop_minutes(&app)?,
         )
     })
     .await
@@ -2799,7 +2812,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
             "inactive"
         );
         supervisor
-            .start_stream_window(1, 2, "game-1", |_, _, _| Err("focus_error".into()))
+            .start_stream_window(1, 2, "game-1", |_, _, _| Err("focus_error".into()), 0)
             .unwrap();
         let session = supervisor.status().unwrap().unwrap();
         assert_eq!(session.game_id.as_deref(), Some("game-1"));
@@ -2830,7 +2843,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
             .unwrap();
         assert!(
             supervisor
-                .start_stream_window(1, 2, "game-2", |_, _, _| Ok(()))
+                .start_stream_window(1, 2, "game-2", |_, _, _| Ok(()), 0)
                 .is_err()
         );
         assert_eq!(
@@ -2849,7 +2862,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         assert_eq!(session.port, 1234);
         assert!(!session.focus_failed);
         supervisor
-            .start_stream_window(3, 4, "game-2", |_, _, _| Ok(()))
+            .start_stream_window(3, 4, "game-2", |_, _, _| Ok(()), 0)
             .unwrap();
         let session = supervisor.status().unwrap().unwrap();
         assert_eq!(session.game_id.as_deref(), Some("game-2"));
@@ -2895,7 +2908,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
             .unwrap()
             .instance;
         supervisor
-            .start_stream_window(1, 2, "game-1", |_, _, _| Ok(()))
+            .start_stream_window(1, 2, "game-1", |_, _, _| Ok(()), 0)
             .unwrap();
         let prepare = |quality| {
             supervisor
@@ -3029,7 +3042,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         assert_eq!(supervisor.streaming_game(), None);
 
         supervisor
-            .start_stream_window(1, 2, "game-1", |_, _, _| Ok(()))
+            .start_stream_window(1, 2, "game-1", |_, _, _| Ok(()), 0)
             .unwrap();
         assert_eq!(
             supervisor
@@ -3042,7 +3055,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         assert_eq!(supervisor.streaming_game(), None);
 
         supervisor
-            .start_stream_window(1, 2, "game-2", |_, _, _| Ok(()))
+            .start_stream_window(1, 2, "game-2", |_, _, _| Ok(()), 0)
             .unwrap();
         assert_eq!(
             supervisor
@@ -3056,7 +3069,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         assert_eq!(supervisor.streaming_game(), None);
 
         supervisor
-            .start_stream_window(1, 2, "game-3", |_, _, _| Ok(()))
+            .start_stream_window(1, 2, "game-3", |_, _, _| Ok(()), 0)
             .unwrap();
         supervisor.stop().unwrap();
         let deadline = Instant::now() + timeout;
@@ -3253,7 +3266,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         FOCUSED.set(Some((Arc::clone(&supervisor.streaming), None)));
         assert!(
             supervisor
-                .start_stream_window(1, 2, "game-1", focus)
+                .start_stream_window(1, 2, "game-1", focus, 0)
                 .is_err()
         );
         let seen = FOCUSED.with_borrow(|focused| focused.as_ref().unwrap().1.clone());

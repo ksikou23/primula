@@ -52,6 +52,7 @@ const unlocked = { locked: false, passkeyRegistration: false, device: { unlock: 
 function successResponse(
   streamAvailable = true,
   streamEndReason: "window_closed" | "stopped" | "failed" | null = null,
+  streamIdle = false,
 ) {
   return {
     ok: true,
@@ -60,6 +61,7 @@ function successResponse(
       ...unlocked,
       streamAvailable,
       streamEndReason,
+      streamIdle,
       switchedStreamIds: [],
       status: "inactive",
       games: [],
@@ -5490,49 +5492,53 @@ it("updates stream availability and disconnects when streaming stops or registra
 });
 
 it.each([
-  ["window_closed", "remote.windowClosed"],
-  ["stopped", "remote.streamStopped"],
-] as const)("reports %s as a normal end even when signalling fails first", async (endReason, notice) => {
-  vi.useFakeTimers();
-  let closed = false;
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => (closed ? successResponse(false, endReason) : successResponse())),
-  );
-  vi.stubGlobal("MediaStream", FakeMediaStream);
-  let callbacks!: RemoteConnectionEvents;
-  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
-    callbacks = events;
-    return { sendInput: vi.fn(), close: vi.fn() };
-  });
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  try {
-    await act(async () => root.render(<RemoteApp />));
-    await act(async () => button(container, "remote.connect").click());
-    await act(async () => {
-      callbacks.onConnectionState("closed");
-      callbacks.onError(new Error("Signalling connection failed"));
+  ["window_closed", false, "remote.windowClosed"],
+  ["stopped", false, "remote.streamStopped"],
+  ["stopped", true, "remote.streamIdle"],
+] as const)(
+  "reports %s (idle: %s) as a normal end even when signalling fails first",
+  async (endReason, idle, notice) => {
+    vi.useFakeTimers();
+    let closed = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => (closed ? successResponse(false, endReason, idle) : successResponse())),
+    );
+    vi.stubGlobal("MediaStream", FakeMediaStream);
+    let callbacks!: RemoteConnectionEvents;
+    mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+      callbacks = events;
+      return { sendInput: vi.fn(), close: vi.fn() };
     });
-    expect(container.querySelector('[role="alert"]')).toBeNull();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3200);
-    });
-    expect(container.querySelector('[role="alert"]')).toBeNull();
-    closed = true;
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(200);
-    });
-    expect(container.textContent).toContain(notice);
-    expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.querySelector("video")).toBeNull();
-  } finally {
-    await act(async () => root.unmount());
-    container.remove();
-  }
-});
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<RemoteApp />));
+      await act(async () => button(container, "remote.connect").click());
+      await act(async () => {
+        callbacks.onConnectionState("closed");
+        callbacks.onError(new Error("Signalling connection failed"));
+      });
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3200);
+      });
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      closed = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(container.textContent).toContain(notice);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(container.querySelector("video")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  },
+);
 
 it("retains a connection error when the stream failed rather than the game window closing", async () => {
   let failed = false;

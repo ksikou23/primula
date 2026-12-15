@@ -266,6 +266,18 @@ impl std::fmt::Display for WindowClosed {
 
 impl Error for WindowClosed {}
 
+/// No device used the stream for the time set on the PC, which is a normal end of its stream.
+#[derive(Debug)]
+struct StreamIdle;
+
+impl std::fmt::Display for StreamIdle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("No device used the stream")
+    }
+}
+
+impl Error for StreamIdle {}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
     None,
@@ -487,6 +499,9 @@ struct Stream {
     #[cfg(windows)]
     timer_resolution: Option<crate::timer_resolution::TimerResolution>,
     quality: StreamQuality,
+    /// Ends the stream after this long without input from a device.
+    #[cfg(windows)]
+    idle_limit: Option<Duration>,
     stopped: bool,
 }
 
@@ -704,6 +719,8 @@ impl Stream {
             #[cfg(windows)]
             timer_resolution,
             quality,
+            #[cfg(windows)]
+            idle_limit: None,
             stopped: false,
         })
     }
@@ -764,6 +781,11 @@ impl Stream {
         #[cfg(windows)]
         if let Some(data_input) = self.data_input.as_mut() {
             data_input.check()?;
+            if let Some(limit) = self.idle_limit
+                && data_input.idle_for()? >= limit
+            {
+                return Err(Box::new(StreamIdle));
+            }
         }
         if let Ok(name) = self.unexpected_rx.try_recv() {
             return Err(format!("Unexpected video encoder selected: {name}").into());
@@ -959,6 +981,7 @@ impl StreamManager {
         pid: u32,
         preferred_device: Option<String>,
         quality: StreamQuality,
+        idle_stop_minutes: u32,
     ) -> Result<(), String> {
         if hwnd == 0 || pid == 0 {
             return Err("Window handle and process ID must be nonzero".to_owned());
@@ -969,7 +992,13 @@ impl StreamManager {
             preferred_device,
             quality,
             IceNetworks::Tailnet,
-        )
+        )?;
+        if let Some(stream) = self.stream.as_mut()
+            && idle_stop_minutes > 0
+        {
+            stream.idle_limit = Some(Duration::from_secs(u64::from(idle_stop_minutes) * 60));
+        }
+        Ok(())
     }
 
     pub(crate) fn start_synthetic(&mut self) -> Result<(), String> {
@@ -1060,14 +1089,19 @@ impl StreamManager {
             && let Err(error) = stream.check()
         {
             let window_closed = error.is::<WindowClosed>() || stream.window_closed();
+            let idle = !window_closed && error.is::<StreamIdle>();
             if window_closed {
                 eprintln!("WebRTC stream ended because the game window closed: {error}");
+            } else if idle {
+                eprintln!("WebRTC stream ended: {error}");
             } else {
                 eprintln!("WebRTC stream failed: {error}");
             }
             let mut reason = error.to_string();
             let end_reason = if window_closed {
                 StreamEndReason::WindowClosed
+            } else if idle {
+                StreamEndReason::Idle
             } else {
                 StreamEndReason::Failed
             };
@@ -1076,7 +1110,7 @@ impl StreamManager {
                 self.error = Some(reason);
                 return Err(error);
             }
-            if !window_closed {
+            if !window_closed && !idle {
                 self.error = Some(reason);
             }
         }
@@ -1663,6 +1697,67 @@ mod tests {
             manager.status(),
             serde_json::json!({ "active": false, "error": null, "quality": null })
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unused_stream_ends_at_its_idle_limit_without_reporting_a_failure() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let title: Vec<u16> = "Primula stream test\0".encode_utf16().collect();
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                0,
+                0,
+                320,
+                240,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let (game, pid) = (hwnd as usize, std::process::id());
+        let upstream = Arc::new(UpstreamRegistry::default());
+        let mut manager = StreamManager::new(Arc::clone(&upstream), None);
+        manager.start_synthetic().unwrap();
+        let stream = manager.stream.as_mut().unwrap();
+        let element = |name| stream.pipeline.0.by_name(name).unwrap();
+        stream.data_input = Some(crate::data_input::DataInput::new(
+            crate::input::WindowController::new(game, pid).unwrap(),
+            &element("s"),
+            element("stream_volume"),
+            None,
+            None,
+            None,
+            game,
+            pid,
+        ));
+        thread::sleep(Duration::from_millis(50));
+        manager.check().unwrap();
+        assert!(manager.active());
+        manager.stream.as_mut().unwrap().idle_limit = Some(Duration::from_secs(3600));
+        manager.check().unwrap();
+        assert!(manager.active());
+        manager.stream.as_mut().unwrap().idle_limit = Some(Duration::from_millis(50));
+        manager.check().unwrap();
+        assert_eq!(
+            upstream.status().unwrap(),
+            (false, Some(StreamEndReason::Idle))
+        );
+        assert_eq!(
+            manager.status(),
+            serde_json::json!({ "active": false, "error": null, "quality": null })
+        );
+        assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
     }
 
     #[cfg(windows)]

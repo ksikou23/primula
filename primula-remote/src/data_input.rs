@@ -55,6 +55,8 @@ struct State {
     reservation: Option<(String, Instant)>,
     next_id: u64,
     stopped: bool,
+    /// When a device last opened the stream, took control or sent input.
+    last_activity: Instant,
     game: usize,
     pid: u32,
     target: Target,
@@ -279,6 +281,7 @@ impl DataInput {
                 .map(|device| (device, Instant::now() + RESERVATION_DURATION)),
             next_id: 0,
             stopped: false,
+            last_activity: Instant::now(),
             game,
             pid,
             target: Target::Game,
@@ -409,6 +412,7 @@ impl DataInput {
                         let peer = state.peers.get_mut(&id).ok_or("Input peer is missing")?;
                         peer.device_id = Some(device_id.clone());
                         peer.viewer_token = Some(token.to_owned());
+                        state.last_activity = Instant::now();
                         // The data channel is open, so ICE has selected the route by now.
                         if let Some(audit) = &state.audit {
                             let webrtcbin = &state.peers[&id].webrtcbin;
@@ -443,6 +447,7 @@ impl DataInput {
                             return Err("Input viewer disconnected".to_owned());
                         }
                     }
+                    state.last_activity = Instant::now();
                     if action == Some("take_control") {
                         let value = parsed.as_ref().map_err(|error| error.to_string())?;
                         if value.as_object().is_none_or(|object| object.len() != 1) {
@@ -767,6 +772,12 @@ impl DataInput {
             channel.close();
         }
         Ok(())
+    }
+
+    /// How long no device has used the stream. Input made on the PC itself does not count.
+    pub(crate) fn idle_for(&self) -> Result<Duration, String> {
+        let state = self.state.lock().map_err(|_| "Input state lock poisoned")?;
+        Ok(state.last_activity.elapsed())
     }
 
     pub(crate) fn stop(&self) -> Result<(), String> {

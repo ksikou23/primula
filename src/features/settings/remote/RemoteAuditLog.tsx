@@ -76,7 +76,7 @@ const passkeyFailures = new Set([
   "unsupported_algorithm",
 ]);
 const unlockMethods = new Set(["none", "passkey"]);
-const streamEndReasons = new Set(["window_closed", "stopped", "failed", "switched"]);
+const streamEndReasons = new Set(["window_closed", "stopped", "failed", "switched", "idle"]);
 const sources = new Set(["pc", "local", "webrtc", "unknown"]);
 
 /** How many events are shown before and after a warning. */

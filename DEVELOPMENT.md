@@ -48,6 +48,8 @@ The remote settings show a copyable Tailscale Serve command based on the active 
 
 When a game disables its main window for a visible, enabled, owned Windows dialog in the same process, the remote page displays the dialog separately while the game video and audio continue. Restarting a stream in this state captures the owning game window and focuses the dialog. Input is blocked during transitions and until the dialog image has loaded. Only standard Windows dialogs are supported; ambiguous, unsupported, oversized, or unresponsive dialogs show an error instead. Operate those on the PC, or force-close the game if needed.
 
+Primula's remote settings can stop a stream after a chosen time without input from any device; this is off by default and applies from the next stream. Opening the stream, taking control and input from the controlling device count as use, and input on the PC itself does not. The game stays open, and the device is told why the stream stopped. A hub too old to pass on the reason shows a plain stop instead.
+
 Multiple registered devices can watch the same stream. Only one connection controls it at a time; viewers can explicitly take control. Switching to another game warns if another device is watching, and disconnects the previous viewers without closing their game. The switching device has priority to claim control for 60 seconds after the new stream starts.
 
 When launching a game after it closes, the remote page waits for a window or for the previous process to exit before launching it again. After launching, it retries a failed capture pipeline start up to three times. It does not repeat a successful launch or retry a request with an unknown outcome. If the game is already running, launching it focuses its window instead.

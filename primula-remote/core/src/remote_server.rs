@@ -4,7 +4,7 @@ use crate::hub;
 use crate::pairing::{self, Device, DeviceKind, PIN_LIFETIME, Pairing, PairingRejected};
 use crate::peer_events;
 use crate::peers::{self, Peer, PeerClient, PeerError, Peers};
-use crate::signalling_proxy::{self, SessionInfo, Upstream, UpstreamRegistry};
+use crate::signalling_proxy::{self, SessionInfo, StreamEndReason, Upstream, UpstreamRegistry};
 use crate::tailscale::{self, NodeLookup, TailscaleOrigin};
 use crate::unlock::{self, Passkeys, Purpose, UnlockMethod, Unlocks};
 use crate::webauthn::{self, RelyingParty};
@@ -267,11 +267,16 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .unwrap();
-            state
-                .upstream
-                .end(crate::signalling_proxy::StreamEndReason::WindowClosed)
-                .unwrap();
+            state.upstream.end(StreamEndReason::WindowClosed).unwrap();
             assert_availability(&state, &token, false, Some("window_closed")).await;
+            let idle = stream_info(&SessionInfo {
+                available: false,
+                end_reason: Some(StreamEndReason::Idle),
+                stream_id: None,
+                switched: Vec::new(),
+            });
+            assert_eq!(idle["streamEndReason"], "stopped");
+            assert_eq!(idle["streamIdle"], true);
             tokio::time::timeout(Duration::from_secs(5), async {
                 while let Some(Ok(message)) = socket.next().await {
                     if matches!(message, Message::Close(_)) {
@@ -1072,8 +1077,16 @@ async fn session(
 }
 
 fn stream_info(info: &SessionInfo) -> Value {
+    // Pages served by an older hub reject reasons they do not know, so an idle end is sent as a stop
+    // with a separate mark.
+    let idle = info.end_reason == Some(StreamEndReason::Idle);
+    let end_reason = if idle {
+        Some(StreamEndReason::Stopped)
+    } else {
+        info.end_reason
+    };
     serde_json::json!({
-        "streamAvailable": info.available, "streamEndReason": info.end_reason,
+        "streamAvailable": info.available, "streamEndReason": end_reason, "streamIdle": idle,
         "streamId": info.stream_id, "switchedStreamIds": info.switched
     })
 }
@@ -1089,6 +1102,7 @@ async fn peer_stream_info(state: &AppState, peer: &Peer, token: &str) -> Value {
         Some(serde_json::json!({
             "streamAvailable": field("streamAvailable"),
             "streamEndReason": field("streamEndReason"),
+            "streamIdle": field("streamIdle"),
             "streamId": field("streamId"),
             "switchedStreamIds": info.get("switchedStreamIds").filter(|ids| ids.is_array()).cloned().unwrap_or_default(),
         }))
@@ -2248,6 +2262,9 @@ pub enum ParentCommand {
         /// Absent when the stream is started from the PC.
         #[serde(default)]
         quality: StreamQuality,
+        /// Ends the stream after this long without input from a device; 0 never does.
+        #[serde(default)]
+        idle_stop_minutes: u32,
     },
     StartSynthetic {},
     StopStream {},

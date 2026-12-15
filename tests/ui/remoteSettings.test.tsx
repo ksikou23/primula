@@ -848,6 +848,43 @@ it("can be set to be only a hub, which needs no GStreamer", async () => {
     await openTab(container, "remoteAdmin.tabs.settings");
     expect(container.textContent).toContain("remoteAdmin.notifyConnections");
     expect(container.textContent).not.toContain("remoteAdmin.audioIsolation");
+    expect(container.querySelector("#remote-idle-stop")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("saves how long a stream may go without input", async () => {
+  mocks.getRemoteSettings.mockResolvedValue({
+    enabled: true,
+    origin: "https://device.tailnet.ts.net",
+    notifyConnections: true,
+    hubOnly: false,
+    idleStopMinutes: 60,
+  });
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_remote_status") return { gameId: null, origin: "https://device.tailnet.ts.net", port: 4321 };
+    if (command.startsWith("list_remote_")) return [];
+    if (command === "get_remote_last_connected") return {};
+    if (command === "set_remote_idle_stop_minutes") return;
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<RemoteSettings />));
+    await openTab(container, "remoteAdmin.tabs.settings");
+    const select = container.querySelector<HTMLSelectElement>("#remote-idle-stop")!;
+    expect(select.value).toBe("60");
+    await act(async () => {
+      select.value = "30";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("set_remote_idle_stop_minutes", { minutes: 30 });
+    expect(select.value).toBe("30");
   } finally {
     await act(async () => root.unmount());
     container.remove();
