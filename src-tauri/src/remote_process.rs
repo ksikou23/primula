@@ -98,6 +98,16 @@ pub struct PasskeyRegistration {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct StreamEndedEvent {
+    #[allow(dead_code)]
+    event: String,
+    /// No device had used the stream for the time set on this PC.
+    #[serde(default)]
+    idle: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DeviceConnectedEvent {
     #[allow(dead_code)]
     event: String,
@@ -494,10 +504,9 @@ impl RemoteProcess {
                         if value.get("event").and_then(serde_json::Value::as_str)
                             == Some("stream_ended")
                         {
-                            if value.as_object().is_none_or(|object| object.len() != 1) {
-                                return Err("Invalid stream end event".to_owned());
-                            }
-                            streaming.end(instance);
+                            let event: StreamEndedEvent = serde_json::from_value(value)
+                                .map_err(|error| format!("Invalid stream end event: {error}"))?;
+                            streaming.end(instance, event.idle);
                             Ok(None)
                         } else if value.get("event").and_then(serde_json::Value::as_str)
                             == Some("peer_games_changed")
@@ -753,6 +762,8 @@ struct StreamingState {
     /// streamed until a stream starts or the deadline passes. Its audio is then isolated before the
     /// window is focused, which ends its background mute, and stays off the PC during a restart.
     pending: Option<(uuid::Uuid, StreamedGame, Instant)>,
+    /// The game whose stream ended because no device used it, until the audio monitor takes it.
+    idle_ended: Option<StreamedGame>,
     ends: u64,
 }
 
@@ -780,7 +791,7 @@ impl StreamingGame {
         }
     }
 
-    fn end(&self, instance: uuid::Uuid) {
+    fn end(&self, instance: uuid::Uuid, idle: bool) {
         let mut state = self.lock();
         state.ends = state.ends.wrapping_add(1);
         if state
@@ -788,13 +799,14 @@ impl StreamingGame {
             .as_ref()
             .is_some_and(|(current, _)| *current == instance)
         {
-            state.game = None;
+            let ended = state.game.take().map(|(_, game)| game);
+            state.idle_ended = ended.filter(|_| idle);
         }
     }
 
     /// Ends the stream of a remote service that has exited, which no stream start follows.
     fn end_process(&self, instance: uuid::Uuid) {
-        self.end(instance);
+        self.end(instance, false);
         let mut state = self.lock();
         if state
             .pending
@@ -808,6 +820,11 @@ impl StreamingGame {
     /// Reports `game` as streamed until a stream starts or `PENDING_HOLD` from `now`.
     fn hold_pending(&self, instance: uuid::Uuid, game: StreamedGame, now: Instant) {
         self.lock().pending = Some((instance, game, now + PENDING_HOLD));
+    }
+
+    /// The game whose stream ended because no device used it, told once.
+    fn take_idle_ended(&self) -> Option<StreamedGame> {
+        self.lock().idle_ended.take()
     }
 
     fn cancel_pending(&self) {
@@ -2174,6 +2191,11 @@ fn validate_device_id(id: &str) -> Result<(), String> {
 }
 
 impl RemoteSupervisor {
+    /// See `StreamingGame::take_idle_ended`.
+    pub(crate) fn take_idle_ended_game(&self) -> Option<StreamedGame> {
+        self.streaming.take_idle_ended()
+    }
+
     pub(crate) fn streaming_game(&self) -> Option<StreamedGame> {
         self.streaming.game()
     }
@@ -2921,7 +2943,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         assert_eq!(prepare(Some(StreamQuality::Saver)), "stopped");
         assert_eq!(supervisor.status().unwrap().unwrap().game_id, None);
         // The game stays streamed for audio isolation until the new stream starts.
-        supervisor.streaming.end(instance);
+        supervisor.streaming.end(instance, false);
         assert_eq!(
             supervisor
                 .streaming_game()
@@ -3086,7 +3108,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         let second = uuid::Uuid::new_v4();
 
         let ends = streaming.ends();
-        streaming.end(first);
+        streaming.end(first, false);
         let game = |game_id: &str| StreamedGame {
             game_id: game_id.to_owned(),
             process_id: 1,
@@ -3096,13 +3118,45 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         assert_eq!(streaming.game(), None);
 
         streaming.start(second, game("game"), streaming.ends());
-        streaming.end(first);
+        streaming.end(first, false);
         assert_eq!(
             streaming.game().map(|game| game.game_id).as_deref(),
             Some("game")
         );
-        streaming.end(second);
+        streaming.end(second, false);
         assert_eq!(streaming.game(), None);
+    }
+
+    #[test]
+    fn game_of_an_idle_stream_end_is_told_once() {
+        let streaming = StreamingGame::default();
+        let instance = uuid::Uuid::new_v4();
+        let game = StreamedGame {
+            game_id: "game".to_owned(),
+            process_id: 1,
+            remote_process_id: 2,
+        };
+        streaming.start(instance, game.clone(), streaming.ends());
+        streaming.end(instance, false);
+        assert_eq!(streaming.take_idle_ended(), None);
+
+        streaming.start(instance, game.clone(), streaming.ends());
+        streaming.end(uuid::Uuid::new_v4(), true);
+        assert_eq!(streaming.take_idle_ended(), None);
+        streaming.end(instance, true);
+        assert_eq!(streaming.game(), None);
+        assert_eq!(streaming.take_idle_ended(), Some(game));
+        assert_eq!(streaming.take_idle_ended(), None);
+
+        let event = |value| {
+            serde_json::from_value::<StreamEndedEvent>(value)
+                .unwrap()
+                .idle
+        };
+        assert!(event(
+            serde_json::json!({ "event": "stream_ended", "idle": true })
+        ));
+        assert!(!event(serde_json::json!({ "event": "stream_ended" })));
     }
 
     #[test]
@@ -3119,10 +3173,10 @@ while ($null -ne ($line = [Console]::ReadLine())) {
 
         // The hold covers the gap between the old stream's end and the new stream's start.
         streaming.hold_pending(instance, game("game"), Instant::now());
-        streaming.end(instance);
+        streaming.end(instance, false);
         assert_eq!(streamed().as_deref(), Some("game"));
         streaming.start(instance, game("game"), streaming.ends());
-        streaming.end(instance);
+        streaming.end(instance, false);
         assert_eq!(streamed(), None);
 
         // A hold ends when it expires, when the stream is stopped, or when the service exits.

@@ -380,7 +380,7 @@
     "notifyConnections": "Notify on the PC when a device connects",
     "notifyConnectionsDescription": "Shows a Windows notification when a registered device connects to the remote. A device is notified again only after it has not connected for a while.",
     "idleStop": "Stop streaming when there is no input",
-    "idleStopDescription": "Stops the stream when no device sends input for the chosen time. The game stays open. Input on the PC does not count, so choose a longer time if you only watch, such as with auto-play. A change applies from the next stream.",
+    "idleStopDescription": "Stops the stream when no device sends input for the chosen time. The game stays open. If its audio was kept off this PC, it stays muted until you use the PC. Input on the PC does not count, so choose a longer time if you only watch, such as with auto-play. A change applies from the next stream.",
     "idleStopNever": "Never",
     "idleStopMinutes": "{{minutes}} minutes",
     "connectionNotification": "Connected to Primula remote",

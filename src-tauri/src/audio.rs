@@ -16,6 +16,7 @@ use windows::Win32::System::Com::{
     CoUninitialize,
 };
 use windows::core::{BOOL, GUID, Interface, PWSTR, implement};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
 use crate::audio_notices::AudioNotices;
 use crate::games::audio_restore_storage::{AudioRestoreJournal, AudioRestoreRecord};
@@ -486,6 +487,14 @@ fn run_worker(
             // Read once, so a stream starting during the step cannot end the game's background
             // mute before its audio is isolated.
             let streamed = streamed_game(&app);
+            if streamed.is_none()
+                && let Some(game) = app
+                    .try_state::<RemoteSupervisor>()
+                    .and_then(|supervisor| supervisor.take_idle_ended_game())
+                && isolation.isolation.active_process() == Some(game.process_id)
+            {
+                engine.keep_unattended_quiet(game.game_id);
+            }
             isolation.tick(&mut engine, streamed.as_ref());
             engine.tick(streamed.as_ref());
             stream_mute.tick(
@@ -1526,6 +1535,24 @@ fn update_game_focus(
     }
 }
 
+/// A game kept off the PC during a stream that ended because no device used it. Nobody is there, so it
+/// is muted as its audio comes back to the PC, even in the foreground or without background muting,
+/// until someone uses the PC or it is streamed again.
+struct UnattendedGame {
+    game_id: String,
+    /// The PC's last input when the stream ended.
+    input: u32,
+}
+
+/// When the PC last received input, in `GetTickCount` time.
+fn last_input_tick() -> Option<u32> {
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    (unsafe { GetLastInputInfo(&mut info) } != 0).then_some(info.dwTime)
+}
+
 struct ForegroundProcessCache {
     process_id: u32,
     checked_at: Instant,
@@ -1540,6 +1567,8 @@ struct SessionsUpdateContext<'a> {
     available_sessions: &'a HashSet<String>,
     focused_game: Option<&'a str>,
     streamed_game: Option<&'a str>,
+    /// See `UnattendedGame`.
+    unattended_game: Option<&'a str>,
     foreground_known: bool,
     game_focus: &'a HashMap<String, GameFocus>,
 }
@@ -1702,8 +1731,11 @@ fn update_sessions(
             session.information_paused = true;
             continue;
         }
-        if context.configs.is_none() || context.visible_games.is_none() || !context.foreground_known
-        {
+        let unattended = context.unattended_game.is_some()
+            && session.game_id.as_deref() == context.unattended_game;
+        // An unattended game is muted whatever is in the foreground, which a locked PC may not tell.
+        let foreground_known = context.foreground_known || unattended;
+        if context.configs.is_none() || context.visible_games.is_none() || !foreground_known {
             session.pause_for_information(journal, errors);
             continue;
         }
@@ -1725,24 +1757,33 @@ fn update_sessions(
                 .configs
                 .and_then(|configs| configs.iter().find(|config| config.game_id == game_id))
         });
+        let muted_config = config
+            .filter(|_| unattended)
+            .map(|config| BackgroundMuteGame {
+                enabled: true,
+                ..config.clone()
+            });
+        let config = muted_config.as_ref().or(config);
         let focus = session
             .game_id
             .as_deref()
             .and_then(|game_id| context.game_focus.get(game_id));
         let unfocused_since = focus.and_then(|focus| focus.unfocused_since);
-        let mute_now = focus.is_some_and(|focus| focus.stream_ended);
+        let mute_now = unattended || focus.is_some_and(|focus| focus.stream_ended);
         let streamed =
             context.streamed_game.is_some() && session.game_id.as_deref() == context.streamed_game;
         session.update(
             SessionUpdateContext {
                 now: context.now,
                 config,
-                focused_game: if streamed {
+                focused_game: if unattended {
+                    None
+                } else if streamed {
                     context.streamed_game
                 } else {
                     context.focused_game
                 },
-                foreground_known: context.foreground_known,
+                foreground_known,
                 game_window_present,
                 unfocused_since,
                 mute_now,
@@ -1796,6 +1837,7 @@ struct AudioEngine {
     journal: Option<AudioRestoreJournal>,
     sessions: HashMap<String, ManagedSession>,
     game_focus: HashMap<String, GameFocus>,
+    unattended: Option<UnattendedGame>,
     foreground_process_cache: Option<ForegroundProcessCache>,
     configs: Option<Arc<AudioGames>>,
     skip_streaming_games: bool,
@@ -1842,6 +1884,7 @@ impl AudioEngine {
             journal: None,
             sessions: HashMap::new(),
             game_focus: HashMap::new(),
+            unattended: None,
             foreground_process_cache: None,
             configs: None,
             skip_streaming_games: false,
@@ -2107,6 +2150,19 @@ impl AudioEngine {
         )
     }
 
+    /// Mutes the game from the next step, as described at `UnattendedGame`.
+    fn keep_unattended_quiet(&mut self, game_id: String) {
+        let Some(input) = last_input_tick() else {
+            self.errors
+                .log("read-last-input", std::io::Error::last_os_error());
+            return;
+        };
+        self.unattended = Some(UnattendedGame { game_id, input });
+        // Sessions of games without background muting are not managed until now.
+        change_watch::sessions_changed();
+        self.next_session_refresh = Instant::now();
+    }
+
     /// Whether background muting controls a session of `process_id`, so others leave its mute alone.
     fn controls_process(&self, process_id: u32) -> bool {
         self.sessions.values().any(|session| {
@@ -2304,6 +2360,12 @@ impl AudioEngine {
         }
         self.refresh_configuration(now);
         self.ensure_journal();
+        if self.unattended.as_ref().is_some_and(|unattended| {
+            streamed.is_some_and(|game| game.game_id == unattended.game_id)
+                || last_input_tick() != Some(unattended.input)
+        }) {
+            self.unattended = None;
+        }
         if now >= self.next_cleanup_retry {
             self.next_cleanup_retry = now + CLEANUP_RETRY_INTERVAL;
             for session in self.sessions.values_mut() {
@@ -2465,6 +2527,7 @@ impl AudioEngine {
                 available_sessions: &self.available_sessions,
                 focused_game: foreground.as_ref().and_then(Option::as_deref),
                 streamed_game: streamed_game.as_deref(),
+                unattended_game: self.unattended.as_ref().map(|game| game.game_id.as_str()),
                 foreground_known,
                 game_focus: &self.game_focus,
             },
@@ -2653,7 +2716,8 @@ impl AudioEngine {
                 .as_deref()
                 .and_then(|configs| configs.games.iter().find(|game| game.game_id == game_id))
         });
-        if !eligible_game.is_some_and(|game| game.enabled) {
+        let unattended = self.unattended.as_ref().map(|game| game.game_id.as_str());
+        if !eligible_game.is_some_and(|game| game.enabled || unattended == Some(&game.game_id)) {
             return;
         }
         let game_id = snapshot.game_id.clone();
@@ -3747,6 +3811,7 @@ mod tests {
                 update_sessions(
                     &mut sessions,
                     SessionsUpdateContext {
+                        unattended_game: None,
                         now: time,
                         configs: Some(&configs),
                         visible_games: Some(&visible_games),
@@ -3773,6 +3838,7 @@ mod tests {
                 update_sessions(
                     &mut sessions,
                     SessionsUpdateContext {
+                        unattended_game: None,
                         now: time,
                         configs: Some(&configs),
                         visible_games: Some(&visible_games),
@@ -3923,6 +3989,7 @@ mod tests {
                 update_sessions(
                     &mut sessions,
                     SessionsUpdateContext {
+                        unattended_game: None,
                         now: time,
                         configs: (unavailable != 0).then_some(&configs),
                         visible_games: (unavailable != 1).then_some(&visible),
@@ -3946,6 +4013,7 @@ mod tests {
                 update_sessions(
                     &mut sessions,
                     SessionsUpdateContext {
+                        unattended_game: None,
                         now: time,
                         configs: Some(&configs),
                         visible_games: Some(&visible),
@@ -4750,6 +4818,7 @@ mod tests {
             update_sessions(
                 &mut sessions,
                 SessionsUpdateContext {
+                    unattended_game: None,
                     now: time,
                     configs: Some(&configs),
                     visible_games: Some(&visible_games),
@@ -4788,6 +4857,7 @@ mod tests {
             update_sessions(
                 &mut sessions,
                 SessionsUpdateContext {
+                    unattended_game: None,
                     now: time,
                     configs: Some(&configs),
                     visible_games: Some(&visible_games),
@@ -4854,6 +4924,7 @@ mod tests {
             update_sessions(
                 &mut sessions,
                 SessionsUpdateContext {
+                    unattended_game: None,
                     now: time,
                     configs: Some(&configs),
                     visible_games: Some(&visible_games),
@@ -5198,6 +5269,7 @@ mod tests {
             update_sessions(
                 &mut sessions,
                 SessionsUpdateContext {
+                    unattended_game: None,
                     now: time,
                     configs: Some(&configs),
                     visible_games: Some(&visible_games),
@@ -5236,6 +5308,69 @@ mod tests {
             volume: 0.8,
             muted: false,
         }));
+    }
+
+    #[test]
+    fn unattended_game_is_muted_in_the_foreground_until_someone_uses_the_pc() {
+        let mut journal = Some(AudioRestoreJournal::in_memory());
+        let (session, state) = resumed_session(true, &mut journal);
+        let mut sessions = HashMap::from([(session.key.identifier.clone(), session)]);
+        // Background muting is off, so only the unattended game's own rule can mute it.
+        let configs = [BackgroundMuteGame {
+            game_id: "game".into(),
+            executable_path: r"C:\Games\game.exe".into(),
+            enabled: false,
+            delay_seconds: 30,
+        }];
+        let visible_games = HashSet::from(["game".to_owned()]);
+        let available_sessions = HashSet::from(["endpoint::session".to_owned()]);
+        let now = Instant::now();
+        let mut game_focus = HashMap::new();
+        let mut errors = ErrorLog::default();
+        let mut update = |seconds: u64, unattended_game: Option<&str>, foreground_known: bool| {
+            let time = now + Duration::from_secs(seconds);
+            update_game_focus(&mut game_focus, &visible_games, Some("game"), None, time);
+            update_sessions(
+                &mut sessions,
+                SessionsUpdateContext {
+                    now: time,
+                    configs: Some(&configs),
+                    visible_games: Some(&visible_games),
+                    uncertain_games: &HashSet::new(),
+                    available_sessions: &available_sessions,
+                    focused_game: foreground_known.then_some("game"),
+                    foreground_known,
+                    game_focus: &game_focus,
+                    streamed_game: None,
+                    unattended_game,
+                },
+                &mut journal,
+                &mut errors,
+            );
+        };
+        let audible = AudioState {
+            volume: 0.8,
+            muted: false,
+        };
+        let silent = AudioState {
+            volume: 0.0,
+            muted: true,
+        };
+        for seconds in [0, 1, 3] {
+            update(seconds, None, true);
+        }
+        assert!(state.lock().unwrap().matches(audible));
+
+        // Muted in the same update, even where the foreground window cannot be read.
+        update(4, Some("game"), false);
+        assert!(state.lock().unwrap().matches(silent));
+        update(60, Some("game"), true);
+        assert!(state.lock().unwrap().matches(silent));
+
+        for seconds in [61, 63] {
+            update(seconds, None, true);
+        }
+        assert!(state.lock().unwrap().matches(audible));
     }
 
     #[test]
@@ -5432,6 +5567,7 @@ mod tests {
             update_sessions(
                 &mut sessions,
                 SessionsUpdateContext {
+                    unattended_game: None,
                     now: time,
                     configs: Some(&configs),
                     visible_games: Some(&visible),
@@ -5732,6 +5868,7 @@ mod tests {
             update_sessions(
                 &mut sessions,
                 SessionsUpdateContext {
+                    unattended_game: None,
                     now: time,
                     configs: Some(&configs),
                     visible_games: Some(&visible),
@@ -5760,6 +5897,7 @@ mod tests {
             update_sessions(
                 &mut sessions,
                 SessionsUpdateContext {
+                    unattended_game: None,
                     now: time,
                     configs: Some(&configs),
                     visible_games: Some(&resolved),

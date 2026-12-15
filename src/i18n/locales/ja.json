@@ -380,7 +380,7 @@
     "notifyConnections": "端末の接続をPCで通知",
     "notifyConnectionsDescription": "登録済み端末がリモートに接続すると、Windowsの通知を表示します。同じ端末からは、しばらく接続がなかった後の接続だけを通知します。",
     "idleStop": "操作がないときに配信を停止",
-    "idleStopDescription": "端末からの操作が選んだ時間ないと、配信を停止します。ゲームは終了しません。PCでの操作は数えないため、オート再生を見るだけのときは長めの時間を選んでください。変更は次に始める配信から反映されます。",
+    "idleStopDescription": "端末からの操作が選んだ時間ないと、配信を停止します。ゲームは終了しません。PCで鳴らさないようにしていたゲーム音は、PCを操作するまで消音します。PCでの操作は数えないため、オート再生を見るだけのときは長めの時間を選んでください。変更は次に始める配信から反映されます。",
     "idleStopNever": "停止しない",
     "idleStopMinutes": "{{minutes}}分",
     "connectionNotification": "Primula リモートに接続しました",

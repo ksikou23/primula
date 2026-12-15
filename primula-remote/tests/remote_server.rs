@@ -136,7 +136,7 @@ impl TestServer {
             let mut line = String::new();
             assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
             let value: Value = serde_json::from_str(&line).unwrap();
-            if value == json!({ "event": "stream_ended" }) {
+            if value == json!({ "event": "stream_ended", "idle": false }) {
                 self.stream_ends += 1;
                 continue;
             }

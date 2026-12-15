@@ -11,9 +11,13 @@ use std::{
     time::Duration,
 };
 
-fn emit_stream_ended() -> io::Result<()> {
+/// `idle` tells that no device had used the stream, so that Primula keeps the game quiet on the PC.
+fn emit_stream_ended(idle: bool) -> io::Result<()> {
     let mut output = io::stdout().lock();
-    serde_json::to_writer(&mut output, &serde_json::json!({ "event": "stream_ended" }))?;
+    serde_json::to_writer(
+        &mut output,
+        &serde_json::json!({ "event": "stream_ended", "idle": idle }),
+    )?;
     output.write_all(b"\n")?;
     output.flush()
 }
@@ -128,7 +132,7 @@ fn serve_inner(
             };
             // Report the end before the reply so the parent never sees a stale active stream.
             if was_active && !streams.active() {
-                emit_stream_ended()?;
+                emit_stream_ended(streams.ended_idle()?)?;
             }
             if was_active != streams.active() {
                 server.games_changed();
@@ -140,7 +144,7 @@ fn serve_inner(
         let was_active = streams.active();
         let checked = streams.check();
         if was_active && !streams.active() {
-            emit_stream_ended()?;
+            emit_stream_ended(streams.ended_idle()?)?;
             server.games_changed();
         }
         checked?;

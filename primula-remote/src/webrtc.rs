@@ -1121,6 +1121,11 @@ impl StreamManager {
         self.stream.is_some()
     }
 
+    /// Whether the last stream ended because no device used it.
+    pub(crate) fn ended_idle(&self) -> Result<bool, String> {
+        Ok(self.upstream.status()?.1 == Some(StreamEndReason::Idle))
+    }
+
     pub(crate) fn status(&self) -> serde_json::Value {
         let quality = self.stream.as_ref().map(|stream| stream.quality);
         serde_json::json!({ "active": self.active(), "error": self.error, "quality": quality })
@@ -1753,6 +1758,7 @@ mod tests {
             upstream.status().unwrap(),
             (false, Some(StreamEndReason::Idle))
         );
+        assert!(manager.ended_idle().unwrap());
         assert_eq!(
             manager.status(),
             serde_json::json!({ "active": false, "error": null, "quality": null })
