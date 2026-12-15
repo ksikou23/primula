@@ -68,6 +68,7 @@ export function RemoteSettingsPanel({
     mouseHover,
     reverseWheel,
     reverseSwipe,
+    fixedWheelScroll,
     hideUnavailableButtons,
   } = settings;
   const savedGamePoint = streamGame ? blackBarPoints[streamGame.gameId] : undefined;
@@ -219,6 +220,19 @@ export function RemoteSettingsPanel({
         />
         <span>{t("remote.reverseSwipe")}</span>
       </label>
+      <label className="remote-switch">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={fixedWheelScroll}
+          aria-describedby="remote-fixed-wheel-scroll-note"
+          onChange={(event) => onChange({ fixedWheelScroll: event.target.checked })}
+        />
+        <span>{t("remote.fixedWheelScroll")}</span>
+      </label>
+      <p id="remote-fixed-wheel-scroll-note" className="remote-settings-note">
+        {t("remote.fixedWheelScrollHint")}
+      </p>
       <label className="remote-switch">
         <input
           type="checkbox"

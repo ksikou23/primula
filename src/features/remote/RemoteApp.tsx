@@ -89,6 +89,10 @@ const STREAM_ONLY_KEY = "primula-remote-stream-only";
 
 /** How long Primula's window of the remote shows why its stream ended before it closes. */
 const STREAM_END_CLOSE_MS = 3000;
+// How far one wheel event scrolls the page. One notch scrolls about 100px on Windows, which felt too little on an iPad.
+const WHEEL_STEP_PX = 150;
+// How quickly the page closes in on where the wheel sent it; about 95% of the way takes three times this.
+const WHEEL_EASE_MS = 60;
 
 function storedStreamOnly(): boolean {
   try {
@@ -181,6 +185,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
     mouseHover,
     reverseWheel,
     reverseSwipe,
+    fixedWheelScroll,
     hideUnavailableButtons,
     autoDisplay,
     threeFingerDisplay,
@@ -581,6 +586,57 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
     element.addEventListener("wheel", wheel, { passive: false });
     return () => element.removeEventListener("wheel", wheel);
   }, [registration, inputReady, blackBarClick, blackBarTarget, savedPoint, pickingBlackBarPoint, reverseWheel]);
+
+  useEffect(() => {
+    if (!fixedWheelScroll || displayMode !== "normal") return;
+    let frame: number | undefined;
+    let last = 0;
+    // Kept here because Safari rounds the page's own position, which would stall small movements.
+    let position = 0;
+    let target = 0;
+    const stop = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+    };
+    const step = (now: number) => {
+      position += (target - position) * (1 - Math.exp(-Math.max(0, now - last) / WHEEL_EASE_MS));
+      last = now;
+      const done = Math.abs(target - position) < 0.5;
+      window.scrollTo(0, done ? target : position);
+      frame = done ? undefined : requestAnimationFrame(step);
+    };
+    const wheel = (event: WheelEvent) => {
+      // The video already sent this one to the game.
+      if (event.defaultPrevented) return;
+      // Zooming, sideways scrolling, and dialogs and messages that scroll by themselves stay with the browser.
+      if (event.ctrlKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest("dialog, .remote-sandboxie-reminder-message, .remote-display-error")
+      )
+        return;
+      event.preventDefault();
+      const direction = Math.sign(event.deltaY);
+      const moving = frame !== undefined;
+      if (!moving) position = window.scrollY;
+      // Turning the wheel the other way takes effect at once instead of first undoing what is left.
+      const from = moving && Math.sign(target - position) === direction ? target : position;
+      const end = document.documentElement.scrollHeight - window.innerHeight;
+      target = Math.max(0, Math.min(end, from + direction * WHEEL_STEP_PX));
+      if (!moving) {
+        last = performance.now();
+        frame = requestAnimationFrame(step);
+      }
+    };
+    window.addEventListener("wheel", wheel, { passive: false });
+    // A touch or a press on the scroll bar takes over from the wheel.
+    window.addEventListener("pointerdown", stop);
+    return () => {
+      stop();
+      window.removeEventListener("wheel", wheel);
+      window.removeEventListener("pointerdown", stop);
+    };
+  }, [fixedWheelScroll, displayMode]);
 
   const checkSession = useCallback(
     async (signal?: AbortSignal, background = false, autoUnlock = false) => {

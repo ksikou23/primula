@@ -214,6 +214,8 @@
     "mouseHover": "Send cursor movement to the game when using a mouse",
     "reverseWheel": "Reverse mouse wheel scrolling",
     "reverseSwipe": "Reverse vertical swipe scrolling",
+    "fixedWheelScroll": "Scroll the remote's pages by a fixed amount with the mouse wheel",
+    "fixedWheelScrollHint": "The game list, settings and other pages move by the same amount however fast you turn the wheel, as in a streamed game. They may move too fast with a trackpad.",
     "hideUnavailableButtons": "Hide buttons for features this device's browser cannot use",
     "hideUnavailableButtonsTargets": "Applies to: {{targets}}",
     "hideUnavailableButtonsNoTargets": "Applies to: none",

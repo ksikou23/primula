@@ -582,6 +582,7 @@ it("opens remote settings over the stream and keeps input settings on this devic
       mouseHover: true,
       reverseWheel: true,
       reverseSwipe: true,
+      fixedWheelScroll: false,
       hideUnavailableButtons: false,
       autoEnableAudio: false,
       mixAudio: false,
@@ -604,6 +605,89 @@ it("opens remote settings over the stream and keeps input settings on this devic
   }
 });
 
+it("scrolls every remote page by a fixed distance for each wheel event only when the setting is on", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string) => successResponse(false)),
+  );
+  let now = 0;
+  let frame: FrameRequestCallback | null = null;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frame = callback;
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {
+    frame = null;
+  });
+  let scrollY = 0;
+  vi.spyOn(window, "scrollY", "get").mockImplementation(() => scrollY);
+  vi.spyOn(document.documentElement, "scrollHeight", "get").mockReturnValue(window.innerHeight + 250);
+  const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(((_x: number, y: number) => {
+    scrollY = y;
+  }) as typeof window.scrollTo);
+  const runFrame = () => {
+    const callback = frame!;
+    frame = null;
+    now += 16;
+    callback(now);
+  };
+  const settle = () => {
+    while (frame) runFrame();
+  };
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const wheel = (init: WheelEventInit, target = ".remote-games") => {
+    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, ...init });
+    container.querySelector(target)!.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    expect(wheel({ deltaY: 4 })).toBe(false);
+    await act(async () => button(container, "remote.settings").click());
+    await act(async () =>
+      [...container.querySelectorAll("label")]
+        .find((label) => label.textContent === "remote.fixedWheelScroll")!
+        .querySelector("input")!
+        .click(),
+    );
+    expect(wheel({ deltaY: 4 }, ".remote-settings")).toBe(true);
+    // The page moves there over several frames instead of jumping.
+    runFrame();
+    expect(scrollY).toBeGreaterThan(0);
+    expect(scrollY).toBeLessThan(50);
+    settle();
+    expect(scrollY).toBe(150);
+    await act(async () => button(container, "remote.closeSettings").click());
+    expect(wheel({ deltaY: 4 })).toBe(true);
+    runFrame();
+    // Steps add up while the page is still moving, up to its end.
+    expect(wheel({ deltaY: 250 })).toBe(true);
+    settle();
+    expect(scrollY).toBe(250);
+    expect(wheel({ deltaY: -4 })).toBe(true);
+    settle();
+    expect(scrollY).toBe(100);
+    expect(wheel({ deltaX: 10, deltaY: 1 })).toBe(false);
+    expect(wheel({ deltaY: 4, ctrlKey: true })).toBe(false);
+    expect(frame).toBeNull();
+    // A touch stops the movement where it is.
+    wheel({ deltaY: -4 });
+    runFrame();
+    const stopped = scrollY;
+    window.dispatchEvent(new Event("pointerdown"));
+    settle();
+    expect(scrollY).toBe(stopped);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    scrollTo.mockRestore();
+  }
+});
+
 it("resets every remote setting to its default after confirmation", async () => {
   const saved = {
     blackBarClick: false,
@@ -612,6 +696,7 @@ it("resets every remote setting to its default after confirmation", async () => 
     mouseHover: false,
     reverseWheel: true,
     reverseSwipe: true,
+    fixedWheelScroll: true,
     hideUnavailableButtons: true,
     autoEnableAudio: true,
     mixAudio: true,
@@ -654,6 +739,7 @@ it("resets every remote setting to its default after confirmation", async () => 
       mouseHover: true,
       reverseWheel: false,
       reverseSwipe: false,
+      fixedWheelScroll: false,
       hideUnavailableButtons: false,
       autoEnableAudio: false,
       mixAudio: false,
@@ -4653,6 +4739,9 @@ it("independently reverses wheel and swipe scrolling in the video and black bars
       [...container.querySelectorAll("label")]
         .find((label) => label.textContent === key)!
         .querySelector<HTMLInputElement>("input")!;
+    // Wheel input sent to the game must not scroll the page as well.
+    const requestFrame = vi.spyOn(window, "requestAnimationFrame");
+    await act(async () => option("remote.fixedWheelScroll").click());
     const wheelOption = option("remote.reverseWheel");
     const swipeOption = option("remote.reverseSwipe");
     expect(wheelOption.checked).toBe(false);
@@ -4694,6 +4783,8 @@ it("independently reverses wheel and swipe scrolling in the video and black bars
         { action: "scroll", x: 0.5, y: 0.5, delta: -swipeDown },
       ]);
     }
+    expect(requestFrame).not.toHaveBeenCalled();
+    requestFrame.mockRestore();
   } finally {
     await act(async () => root.unmount());
     container.remove();

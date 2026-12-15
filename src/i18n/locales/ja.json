@@ -214,6 +214,8 @@
     "mouseHover": "マウス使用時、カーソルの移動をゲームに反映",
     "reverseWheel": "マウスホイールのスクロール方向を反転",
     "reverseSwipe": "上下スワイプのスクロール方向を反転",
+    "fixedWheelScroll": "マウスホイールでリモートの画面を一定量ずつスクロール",
+    "fixedWheelScrollHint": "ゲーム一覧や設定などの画面が、ホイールを回す勢いに関係なく、配信中のゲームと同じように一定量ずつ動きます。トラックパッドでは速く動きすぎることがあります。",
     "hideUnavailableButtons": "この端末のブラウザで使用できない機能のボタンを非表示にする",
     "hideUnavailableButtonsTargets": "対象：{{targets}}",
     "hideUnavailableButtonsNoTargets": "対象：なし",

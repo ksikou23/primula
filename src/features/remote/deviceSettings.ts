@@ -17,6 +17,8 @@ export type RemoteSettings = {
   mouseHover: boolean;
   reverseWheel: boolean;
   reverseSwipe: boolean;
+  /** Scrolls the page by a fixed distance for each wheel event, the way the stream sends them to the PC. */
+  fixedWheelScroll: boolean;
   hideUnavailableButtons: boolean;
   /** Plays the stream with its audio at once, unless the browser blocks it, instead of offering the audio. */
   autoEnableAudio: boolean;
@@ -47,6 +49,7 @@ export const DEFAULT_SETTINGS: RemoteSettings = {
   mouseHover: true,
   reverseWheel: false,
   reverseSwipe: false,
+  fixedWheelScroll: false,
   hideUnavailableButtons: false,
   autoEnableAudio: false,
   mixAudio: false,
@@ -111,6 +114,7 @@ export function loadSettings(): RemoteSettings {
         mouseHover: flag("mouseHover"),
         reverseWheel: flag("reverseWheel"),
         reverseSwipe: flag("reverseSwipe"),
+        fixedWheelScroll: flag("fixedWheelScroll"),
         hideUnavailableButtons: flag("hideUnavailableButtons"),
         autoEnableAudio: flag("autoEnableAudio"),
         mixAudio: flag("mixAudio"),
