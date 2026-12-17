@@ -1095,7 +1095,7 @@
     "delete": "Delete",
     "deleteGame": "Delete {{title}}",
     "deleteConfirmationTitle": "Delete game",
-    "deleteConfirmation": "Remove the registration for \"{{title}}\"? The game files will not be deleted.",
+    "deleteConfirmation": "Delete the registration and playtime records for \"{{title}}\"? This cannot be undone. The game files will not be deleted.",
     "deleted": "Game registration deleted.",
     "deleteNotFound": "The game was not found. Reopen the game list.",
     "deleteError": "Could not delete the game registration. Please try again.",

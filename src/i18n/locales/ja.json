@@ -1100,7 +1100,7 @@
     "delete": "削除",
     "deleteGame": "{{title}}を削除",
     "deleteConfirmationTitle": "ゲームを削除",
-    "deleteConfirmation": "「{{title}}」の登録情報を削除しますか？ ゲームのファイルは削除されません。",
+    "deleteConfirmation": "「{{title}}」の登録情報とプレイ時間の記録を削除しますか？ この操作は元に戻せません。ゲームのファイルは削除されません。",
     "deleted": "ゲームの登録情報を削除しました。",
     "deleteNotFound": "ゲームが見つかりません。ゲーム一覧を開き直してください。",
     "deleteError": "ゲームの登録情報を削除できませんでした。再試行してください。",
