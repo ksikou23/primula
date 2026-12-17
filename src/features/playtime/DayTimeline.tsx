@@ -13,12 +13,12 @@ const position = (minute: number) => `${(minute / 1440) * 100}%`;
 export function DayTimeline({
   activities,
   settings,
-  showGames,
+  onOpenGame,
 }: {
   activities: DailyActivity[];
   settings: PlaytimeSettings;
-  /** Whether rows name their game; the page of a single game shows only the times. */
-  showGames: boolean;
+  /** Opens a game from its row; without it only the times are shown, for the page of a single game. */
+  onOpenGame?: (gameId: string) => void;
 }) {
   const { t } = useTranslation();
   const gameTitle = useGameTitle();
@@ -26,7 +26,7 @@ export function DayTimeline({
     <div>
       <div
         aria-hidden="true"
-        className={`relative h-5 text-xs text-muted-foreground tabular-nums ${showGames ? "ml-16" : ""}`}
+        className={`relative h-5 text-xs text-muted-foreground tabular-nums ${onOpenGame ? "ml-16" : ""}`}
       >
         {TICK_HOURS.map((hour) => (
           <span
@@ -40,12 +40,13 @@ export function DayTimeline({
       </div>
       <ul className="space-y-5">
         {activities.map((activity) => {
+          const title = gameTitle(activity.gameId, activity.title) ?? t("games.unknownTitle");
           const blocks = activityBlocks(activity.activityMinutes);
           const times = (
             <>
               <div
                 aria-hidden="true"
-                className={`relative overflow-hidden rounded-sm bg-muted ${showGames ? "h-6" : "h-10"}`}
+                className={`relative overflow-hidden rounded-sm bg-muted ${onOpenGame ? "h-6" : "h-10"}`}
               >
                 {TICK_HOURS.slice(1, -1).map((hour) => (
                   <div
@@ -81,16 +82,25 @@ export function DayTimeline({
           );
           return (
             <li key={activity.gameId}>
-              {showGames ? (
+              {onOpenGame ? (
                 <div className="flex items-start gap-4">
-                  <div className="w-12 shrink-0">
+                  <button
+                    type="button"
+                    className="w-12 shrink-0 rounded-md focus-visible:outline-2 focus-visible:outline-ring"
+                    aria-label={t("games.openDetails", { title })}
+                    onClick={() => onOpenGame(activity.gameId)}
+                  >
                     <GameThumbnail gameId={activity.gameId} revision="" />
-                  </div>
+                  </button>
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-baseline justify-between gap-4">
-                      <span className="min-w-0 break-words font-medium">
-                        {gameTitle(activity.gameId, activity.title) ?? t("games.unknownTitle")}
-                      </span>
+                      <button
+                        type="button"
+                        className="min-w-0 break-words rounded-sm text-left font-medium underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                        onClick={() => onOpenGame(activity.gameId)}
+                      >
+                        {title}
+                      </button>
                       <span className="shrink-0 font-medium tabular-nums">
                         {formatPlaytime(activity.playtimeSeconds, settings, t)}
                       </span>

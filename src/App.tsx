@@ -45,9 +45,10 @@ function featureLabelKey(id: FeatureId) {
   return feature.labelKey;
 }
 
-/** The position to return to after a game opened from the screen is closed; only the game and brand lists keep it. */
+/** The position to return to after a game opened from the screen is closed; the home screen does not keep it. */
 function scrollYToRestore(screen: Screen) {
-  return screen.type === "feature" && (screen.feature === "games" || screen.feature === "brands")
+  return screen.type === "feature" &&
+    (screen.feature === "games" || screen.feature === "brands" || screen.feature === "review")
     ? window.scrollY
     : undefined;
 }
@@ -58,6 +59,7 @@ function App() {
   const brandListScrollY = useRef<number | null>(null);
   const [refreshVersions, setRefreshVersions] = useState({ games: 0, review: 0 });
   const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
+  const [reviewDate, setReviewDate] = useState<string | null>(null);
   const { t } = useTranslation();
   const update = useErogamescapeUpdate();
   const gameData = useGameData();
@@ -82,6 +84,7 @@ function App() {
       brandListScrollY.current = null;
       setSelectedBrand(null);
     }
+    if (feature === "review") setReviewDate(null);
     if (screen.feature === feature && (feature === "games" || feature === "review")) {
       if (feature === "review") window.scrollTo({ top: 0, left: 0, behavior: "instant" });
       setRefreshVersions((current) => ({ ...current, [feature]: current[feature] + 1 }));
@@ -199,12 +202,15 @@ function App() {
 
               const props = {
                 selectedBrand,
+                reviewDate,
+                onReviewDateChange: setReviewDate,
                 onSelectBrand: (key: string | null) => {
                   if (selectedBrand === null && key !== null) brandListScrollY.current = window.scrollY;
                   if (selectedBrand !== null && key === null) pendingScrollY.current = brandListScrollY.current ?? 0;
                   setSelectedBrand(key);
                 },
                 onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => {
+                  if (screen.feature === "review") pendingScrollY.current = 0;
                   setScreen({
                     type: "gameDetail",
                     feature: screen.feature,

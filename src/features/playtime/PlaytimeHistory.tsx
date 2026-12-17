@@ -44,30 +44,38 @@ export function PlaytimeHistory({
   initialHistory,
   initialSettings,
   initialSavedRevision,
+  initialDate,
+  onOpenGame,
 }: {
   gameId?: string;
   saved: PlaytimeSaved;
   initialHistory?: History;
   initialSettings?: PlaytimeSettings;
   initialSavedRevision?: number;
+  /** The day to show first instead of the one of `initialHistory`. */
+  initialDate?: string;
+  /** Opens a game of the shown day; left out on the page of a single game. */
+  onOpenGame?: (gameId: string, date: string) => void;
 }) {
   const { t, i18n } = useTranslation();
   const titleChanges = useGameTitlesChanged();
-  const [date, setDate] = useState<string | null>(() => initialHistory?.date ?? null);
+  const [date, setDate] = useState<string | null>(() => initialDate ?? initialHistory?.date ?? null);
   const [today, setToday] = useState(localToday);
   const [daysState, setDaysState] = useState<DaysState>({ status: "loading" });
   const [daysRetry, setDaysRetry] = useState(0);
   const [request, setRequest] = useState<{ date: string | null; version: number; dateChange: boolean }>({
     date: null,
     version: 0,
-    dateChange: false,
+    dateChange: initialDate !== undefined,
   });
+  const [seeded] = useState(() =>
+    Boolean(initialHistory && initialSettings && (initialDate ?? initialHistory.date) === initialHistory.date),
+  );
   const [state, setState] = useState<State>(() =>
-    initialHistory && initialSettings
+    seeded && initialHistory && initialSettings
       ? { status: "loaded", history: initialHistory, settings: initialSettings }
       : { status: "loading" },
   );
-  const [seeded] = useState(() => Boolean(initialHistory && initialSettings));
   const [initialGameId] = useState(gameId);
   const selectedDateRef = useRef(date);
   const lastRevision = useRef(initialSavedRevision ?? 0);
@@ -274,7 +282,11 @@ export function PlaytimeHistory({
         )}
       </div>
       {activities && settings ? (
-        <DayTimeline activities={activities} settings={settings} showGames={gameId === undefined} />
+        <DayTimeline
+          activities={activities}
+          settings={settings}
+          onOpenGame={onOpenGame && ((id) => onOpenGame(id, selectedDate))}
+        />
       ) : state.status === "error" ? (
         <p role="alert" className="text-sm text-destructive">
           {t(

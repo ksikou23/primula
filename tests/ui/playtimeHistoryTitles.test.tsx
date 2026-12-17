@@ -43,13 +43,38 @@ it("hides the game title in game history but keeps it in the daily review", asyn
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
+  const openGame = vi.fn();
   const saved = { initialized: true, error: false, revision: 0, dateRevisions: {}, resyncRevision: 0 };
   try {
     await act(async () => root.render(<PlaytimeHistory gameId="game-1" saved={saved} />));
     expect(container.textContent).not.toContain("Game title");
     expect(container.textContent).toContain("history.dailyTotal");
     expect(container.textContent).toContain("00:05–00:09");
-    await act(async () => root.render(<PlaytimeHistory saved={saved} />));
+    await act(async () => root.render(<PlaytimeHistory saved={saved} onOpenGame={openGame} />));
+    expect(container.textContent).toContain("Game title");
+    const links = Array.from(container.querySelectorAll("button")).filter(
+      (button) => button.textContent === "Game title" || button.getAttribute("aria-label") === "games.openDetails",
+    );
+    expect(links).toHaveLength(2);
+    for (const link of links) await act(async () => link.click());
+    expect(openGame.mock.calls).toEqual([
+      ["game-1", "2026-01-01"],
+      ["game-1", "2026-01-01"],
+    ]);
+    // Reopened for a day other than the shared one, as when coming back from a game.
+    await act(async () =>
+      root.render(
+        <PlaytimeHistory
+          key="returned"
+          saved={saved}
+          initialHistory={{ date: "2026-01-02", activities: [] }}
+          initialSettings={{ activeOnly: false, displayDays: false, displayFormat: "colon" }}
+          initialDate="2026-01-01"
+          onOpenGame={openGame}
+        />,
+      ),
+    );
+    expect(mocks.invoke).toHaveBeenCalledWith("get_playtime_history", { gameId: null, date: "2026-01-01" });
     expect(container.textContent).toContain("Game title");
   } finally {
     await act(async () => root.unmount());

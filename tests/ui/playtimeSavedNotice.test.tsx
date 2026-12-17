@@ -27,7 +27,9 @@ it("reconnects a temporary subscription failure before displaying an error", asy
   const root = createRoot(container);
   try {
     await initializeGameData();
-    await act(async () => root.render(<DailyReviewFeature />));
+    await act(async () =>
+      root.render(<DailyReviewFeature reviewDate={null} onReviewDateChange={() => {}} onOpenGame={() => {}} />),
+    );
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });

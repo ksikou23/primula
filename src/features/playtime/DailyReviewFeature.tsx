@@ -6,7 +6,16 @@ import { usePlaytimeSaved } from "./usePlaytimeSaved";
 import { useGameData, initialPlaytimeHistory } from "@/gameData";
 import { useSettingsSnapshot } from "@/settings";
 
-export function DailyReviewFeature() {
+export function DailyReviewFeature({
+  reviewDate,
+  onReviewDateChange,
+  onOpenGame,
+}: {
+  /** The day to show first instead of the latest one with records. */
+  reviewDate: string | null;
+  onReviewDateChange: (date: string) => void;
+  onOpenGame: (gameId: string) => void;
+}) {
   const { t } = useTranslation();
   const saved = usePlaytimeSaved();
   const { data } = useGameData();
@@ -26,6 +35,12 @@ export function DailyReviewFeature() {
         initialHistory={history}
         initialSettings={playtime}
         initialSavedRevision={data?.playtimeRevision}
+        initialDate={reviewDate ?? undefined}
+        onOpenGame={(gameId, date) => {
+          // Coming back from the game shows the same day again.
+          onReviewDateChange(date);
+          onOpenGame(gameId);
+        }}
       />
     </section>
   );

@@ -29,6 +29,7 @@ vi.mock("../../src/features/playtime/DayTimeline", () => ({
 vi.mock("../../src/features/playtime/PlaytimeHistoryDateSelector", () => ({
   PlaytimeHistoryDateSelector: ({ selectedDate }: { selectedDate: string }) => <div>{selectedDate}</div>,
 }));
+const reviewProps = { reviewDate: null, onReviewDateChange: () => {}, onOpenGame: () => {} };
 const games = ["a", "b", "empty"].map((gameId) => ({
   gameId,
   title: gameId,
@@ -113,7 +114,7 @@ it("updates the displayed previous day when a save arrives between rendering and
       data.latestHistory[0].record = { date: "2026-11-25", playtimeSeconds: 5, activityMinutes: minutes };
       save({ payload: ["2026-11-24", "2026-11-25"] });
     }, []);
-    return <DailyReviewFeature />;
+    return <DailyReviewFeature {...reviewProps} />;
   }
   try {
     await act(async () => root.render(<SaveDuringMount />));
@@ -122,7 +123,7 @@ it("updates the displayed previous day when a save arrives between rendering and
     expect(mocks.invoke).toHaveBeenCalledWith("get_playtime_history", { gameId: null, date: "2026-11-24" });
     expect(mocks.listen.mock.calls.filter(([name]) => name === "playtime-saved")).toHaveLength(1);
     mocks.invoke.mockClear();
-    await act(async () => root.render(<DailyReviewFeature key="reopened" />));
+    await act(async () => root.render(<DailyReviewFeature key="reopened" {...reviewProps} />));
     expect(container.textContent).toContain("2026-11-25");
     expect(container.textContent).toContain("seconds:5");
     expect(mocks.invoke.mock.calls.some(([command]) => command === "get_playtime_history")).toBe(false);

@@ -60,7 +60,7 @@ it("immediately displays the shared day, loads only date candidates, and preserv
     await act(async () =>
       root.render(
         <StrictMode>
-          <PlaytimeHistory saved={saved} initialHistory={history} initialSettings={settings} />
+          <PlaytimeHistory onOpenGame={() => {}} saved={saved} initialHistory={history} initialSettings={settings} />
         </StrictMode>,
       ),
     );
@@ -75,7 +75,7 @@ it("immediately displays the shared day, loads only date candidates, and preserv
     await act(async () =>
       root.render(
         <StrictMode>
-          <PlaytimeHistory saved={saved} initialHistory={updated} initialSettings={settings} />
+          <PlaytimeHistory onOpenGame={() => {}} saved={saved} initialHistory={updated} initialSettings={settings} />
         </StrictMode>,
       ),
     );
@@ -89,6 +89,7 @@ it("immediately displays the shared day, loads only date candidates, and preserv
       root.render(
         <StrictMode>
           <PlaytimeHistory
+            onOpenGame={() => {}}
             saved={{ ...saved, revision: 1, dateRevisions: { "2026-02-01": 1 } }}
             initialHistory={latest}
             initialSettings={settings}
@@ -100,7 +101,15 @@ it("immediately displays the shared day, loads only date candidates, and preserv
     expect(container.textContent).not.toContain("New day activity");
     expect(mocks.invoke.mock.calls.every(([command]) => command === "get_playtime_days")).toBe(true);
     await act(async () =>
-      root.render(<PlaytimeHistory key="reopened" saved={saved} initialHistory={latest} initialSettings={settings} />),
+      root.render(
+        <PlaytimeHistory
+          onOpenGame={() => {}}
+          key="reopened"
+          saved={saved}
+          initialHistory={latest}
+          initialSettings={settings}
+        />,
+      ),
     );
     expect(container.textContent).toContain("New day activity");
   } finally {
@@ -137,6 +146,7 @@ it.each([true, false])(
       await act(async () =>
         root.render(
           <PlaytimeHistory
+            onOpenGame={() => {}}
             saved={saved}
             initialHistory={{
               date: "2026-02-01",
@@ -215,7 +225,7 @@ it("delays the loading notice on date changes and resets it for each request", a
       ],
     });
   try {
-    await act(async () => root.render(<PlaytimeHistory saved={saved} />));
+    await act(async () => root.render(<PlaytimeHistory onOpenGame={() => {}} saved={saved} />));
     expect(container.textContent).toContain("history.loading");
     await act(async () => finish("2026-02-01", "initial"));
 
@@ -235,7 +245,9 @@ it("delays the loading notice on date changes and resets it for each request", a
     await act(async () => {
       await vi.advanceTimersByTimeAsync(100);
     });
-    await act(async () => root.render(<PlaytimeHistory saved={{ ...saved, revision: 1, resyncRevision: 1 }} />));
+    await act(async () =>
+      root.render(<PlaytimeHistory onOpenGame={() => {}} saved={{ ...saved, revision: 1, resyncRevision: 1 }} />),
+    );
     expect(container.textContent).not.toContain("history.loading");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(999);
