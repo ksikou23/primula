@@ -12,7 +12,7 @@ import {
   trackErogamescapeOperation,
   useErogamescapeUpdate,
 } from "@/features/settings/general/erogamescapeUpdate";
-import { showsRomanized } from "./gameLanguage";
+import { useSettingsSnapshot } from "@/settings";
 import { GameUnlink } from "./GameUnlink";
 import {
   displaySearchResults,
@@ -21,7 +21,7 @@ import {
   type LinkInfo,
   type SearchResult,
 } from "./linkResults";
-import { linkSite, type LinkSite, type LinkSiteKind } from "./linkSites";
+import { linkSite, mainLinkSite, type LinkSite, type LinkSiteKind } from "./linkSites";
 import { useGameTitlesChanged } from "./useGameTitlesChanged";
 
 /** Tells a browser check in front of ErogameScape, which retrying soon will not get past, from other failures. */
@@ -139,7 +139,8 @@ export function GameLinkDialog({
 }) {
   const { t, i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language;
-  const [siteKind, setSiteKind] = useState<LinkSiteKind>(showsRomanized(language) ? "vndb" : "erogamescape");
+  const { values } = useSettingsSnapshot();
+  const [siteKind, setSiteKind] = useState(() => mainLinkSite(values.mainLinkSite, language));
   const site = linkSite(siteKind, language, t("erogamescape.unknownType"));
   const titleChanges = useGameTitlesChanged();
   const { update, statusError } = useErogamescapeUpdate();

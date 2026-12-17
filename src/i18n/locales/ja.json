@@ -690,6 +690,8 @@
     "unknownType": "区分不明",
     "showMore": "さらに表示",
     "onRegistration": "ゲーム登録時に紐づけを確認",
+    "mainSite": "メインで使用するサイト",
+    "mainSiteDescription": "紐づけ画面を開いたときに、最初に検索するサイトです。",
     "update": "情報を一括更新",
     "updateDescription": "ErogameScapeとVNDBの情報を更新します。",
     "erogamescapeUpdateError": "ErogameScapeの情報を更新できませんでした。保存済みの情報は残っています。",

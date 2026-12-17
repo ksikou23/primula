@@ -692,6 +692,8 @@
     "unknownType": "Type unknown",
     "showMore": "Show more",
     "onRegistration": "Offer linking when registering a game",
+    "mainSite": "Main site",
+    "mainSiteDescription": "The site searched first when the linking dialog opens.",
     "update": "Update information",
     "updateDescription": "Updates ErogameScape and VNDB information.",
     "erogamescapeUpdateError": "Could not update ErogameScape information. Previously saved information remains.",

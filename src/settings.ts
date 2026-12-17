@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
+import type { LinkSiteKind } from "./features/games/linkSites";
 import type { PlaytimeSettings } from "./features/playtime/playtime";
 import type { LanguagePreference } from "./i18n";
 import type { ThemeMode } from "./theme";
@@ -21,6 +22,8 @@ type UiSettings = {
   accentColor: string;
   autoRefresh: boolean;
   erogamescapeOnRegistration: boolean;
+  /** The site the link dialog starts on, or `null` until one is chosen. */
+  mainLinkSite: LinkSiteKind | null;
   thumbnailPriority: ThumbnailSource[];
   gameSort: GameSort;
   gameSortReversed: boolean;

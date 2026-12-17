@@ -27,6 +27,11 @@ export type LinkSite = {
 
 export type LinkSiteKind = "erogamescape" | "vndb";
 
+/** The site to start linking on: the one chosen in the settings, or else the one that suits the language. */
+export function mainLinkSite(chosen: LinkSiteKind | null, language: string): LinkSiteKind {
+  return chosen ?? (showsRomanized(language) ? "vndb" : "erogamescape");
+}
+
 export function linkSite(kind: LinkSiteKind, language: string, unknownType: string): LinkSite {
   if (kind === "erogamescape") {
     return {

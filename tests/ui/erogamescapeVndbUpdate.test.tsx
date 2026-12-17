@@ -23,10 +23,13 @@ const state = vi.hoisted(() => ({
   },
 }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string, values?: object) => `${key}${values ? JSON.stringify(values) : ""}` }),
+  useTranslation: () => ({
+    t: (key: string, values?: object) => `${key}${values ? JSON.stringify(values) : ""}`,
+    i18n: { language: "ja" },
+  }),
 }));
 vi.mock("../../src/settings", () => ({
-  useSettingsSnapshot: () => ({ values: { erogamescapeOnRegistration: false }, saving: {} }),
+  useSettingsSnapshot: () => ({ values: { erogamescapeOnRegistration: false, mainLinkSite: null }, saving: {} }),
   setUiSetting: vi.fn(),
 }));
 vi.mock("../../src/features/settings/general/erogamescapeUpdate", () => ({
@@ -74,6 +77,7 @@ it("places the update action and its status in a separate section from ErogameSc
     const [settings, update] = container.querySelectorAll("section");
     expect(settings.textContent).toContain("erogamescape.onRegistration");
     expect(settings.textContent).not.toContain("erogamescape.update");
+    expect(settings.querySelector('[role="combobox"]')!.textContent).toBe("ErogameScape");
     expect(update.textContent).toContain("externalInformationUpdate.title");
     expect(update.textContent).toContain("erogamescape.vndbUpdateError");
     const button = update.querySelector("button")!;

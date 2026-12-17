@@ -63,6 +63,13 @@ pub(crate) enum StartupBehavior {
     StartInTray,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LinkSite {
+    Erogamescape,
+    Vndb,
+}
+
 fn valid_thumbnail_priority(sources: &[ThumbnailSource]) -> bool {
     sources.len() == 6
         && sources
@@ -81,6 +88,8 @@ pub(crate) struct UiSettings {
     accent_color: String,
     auto_refresh: bool,
     erogamescape_on_registration: bool,
+    /// The site the link dialog starts on. Until one is chosen, the display language decides.
+    main_link_site: Option<LinkSite>,
     thumbnail_priority: Vec<ThumbnailSource>,
     #[serde(default)]
     game_sort: GameSort,
@@ -107,6 +116,7 @@ impl Default for UiSettings {
             accent_color: "#8563d6".to_owned(),
             auto_refresh: true,
             erogamescape_on_registration: true,
+            main_link_site: None,
             thumbnail_priority: vec![
                 ThumbnailSource::Fanza,
                 ThumbnailSource::Booth,
@@ -388,6 +398,7 @@ pub(crate) enum UiSetting {
     AccentColor(String),
     AutoRefresh(bool),
     ErogamescapeOnRegistration(bool),
+    MainLinkSite(LinkSite),
     ThumbnailPriority(Vec<ThumbnailSource>),
     GameSort(GameSort),
     GameSortReversed(bool),
@@ -623,6 +634,7 @@ pub(crate) fn set_ui_setting(
                 UiSetting::ErogamescapeOnRegistration(value) => {
                     settings.ui.erogamescape_on_registration = value
                 }
+                UiSetting::MainLinkSite(value) => settings.ui.main_link_site = Some(value),
                 UiSetting::ThumbnailPriority(value) => {
                     if !valid_thumbnail_priority(&value) {
                         return Err("Invalid thumbnail priority".to_owned());
@@ -955,6 +967,14 @@ mod tests {
     }
 
     #[test]
+    fn settings_saved_before_the_main_link_site_leave_it_unchosen() {
+        let mut old = serde_json::to_value(UiSettings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("mainLinkSite");
+        let settings: UiSettings = serde_json::from_value(old).unwrap();
+        assert_eq!(settings.main_link_site, None);
+    }
+
+    #[test]
     fn missing_thumbnail_priority_is_migrated_without_losing_other_settings() {
         let path =
             std::env::temp_dir().join(format!("primula-settings-{}.json", uuid::Uuid::new_v4()));
@@ -1244,6 +1264,9 @@ mod tests {
             setting,
             UiSetting::ErogamescapeOnRegistration(false)
         ));
+        let setting: UiSetting =
+            serde_json::from_str(r#"{"key":"mainLinkSite","value":"vndb"}"#).unwrap();
+        assert!(matches!(setting, UiSetting::MainLinkSite(LinkSite::Vndb)));
         let setting: UiSetting =
             serde_json::from_str(r#"{"key":"gameSort","value":"recently_played"}"#).unwrap();
         assert!(matches!(
