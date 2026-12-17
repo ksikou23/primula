@@ -116,7 +116,7 @@ export function useThumbnailCache(listVisible: boolean) {
       if (!main) return;
       const style = window.getComputedStyle(main);
       const width = main.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      const count = estimateThumbnailCount(width, window.innerHeight, window.innerWidth);
+      const count = estimateThumbnailCount(width, window.innerHeight);
       if (count === null) return;
       setVisibleThumbnailTargets(games.slice(0, count).map((game) => game.gameId));
     }

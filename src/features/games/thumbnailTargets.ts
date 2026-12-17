@@ -26,16 +26,13 @@ export class RunningThumbnailTargets {
   }
 }
 
-export function estimateThumbnailCount(width: number, height: number, viewportWidth: number): number | null {
-  if (![width, height, viewportWidth].every(Number.isFinite) || width <= 0 || height <= 0 || viewportWidth <= 0)
-    return null;
+/** Estimates how many games the list will show. The columns follow `.game-grid` in index.css. */
+export function estimateThumbnailCount(width: number, height: number): number | null {
+  if (![width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
   const contentWidth = Math.min(width, 1856);
-  let columns = viewportWidth >= 1024 ? 5 : viewportWidth >= 768 ? 4 : viewportWidth >= 640 ? 3 : 2;
-  if (contentWidth >= 1848) columns = 8;
-  else if (contentWidth >= 1616) columns = 7;
-  else if (contentWidth >= 1384) columns = 6;
+  const coverWidth = Math.max(128, Math.min((height - 340) / 3, 240));
+  const columns = Math.ceil((contentWidth + 16) / (coverWidth + 16));
   const imageWidth = (contentWidth - (columns - 1) * 16) / columns;
-  if (imageWidth <= 0) return null;
   return (Math.ceil(height / (imageWidth * 1.5)) + 1) * columns;
 }
 

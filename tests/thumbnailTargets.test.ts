@@ -25,7 +25,12 @@ test("measures initial viewport rows and one extra row", () => {
 });
 
 test("estimates more than the visible image rows and rejects unavailable dimensions", () => {
-  assert.equal(estimateThumbnailCount(1000, 800, 1280), 20);
-  assert.equal(estimateThumbnailCount(0, 800, 1280), null);
-  assert.equal(estimateThumbnailCount(Number.NaN, 800, 1280), null);
+  // 6, 3, 7, 8 and 7 columns, as the list has in windows of these sizes.
+  assert.equal(estimateThumbnailCount(952, 800), 5 * 6);
+  assert.equal(estimateThumbnailCount(472, 800), 5 * 3);
+  assert.equal(estimateThumbnailCount(1592, 1040), 5 * 7);
+  assert.equal(estimateThumbnailCount(2232, 1400), 6 * 8);
+  assert.equal(estimateThumbnailCount(952, 600), 5 * 7);
+  assert.equal(estimateThumbnailCount(0, 800), null);
+  assert.equal(estimateThumbnailCount(Number.NaN, 800), null);
 });

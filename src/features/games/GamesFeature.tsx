@@ -398,10 +398,7 @@ export function GamesFeature({
               {t("games.pcFilter.empty")}
             </p>
           )}
-          <ul
-            ref={gridRef}
-            className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 @[1384px]:grid-cols-6 @[1616px]:grid-cols-7 @[1848px]:grid-cols-8"
-          >
+          <ul ref={gridRef} className="game-grid">
             {displayedGames.map((game) =>
               isPeerGame(game) ? (
                 <PeerGameListItem key={game.gameId} game={game} />
@@ -445,9 +442,10 @@ const GameListItem = memo(function GameListItem({
       <button
         type="button"
         className="mt-2 w-full rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"
+        title={game.title ?? undefined}
         onClick={open}
       >
-        <span className="line-clamp-3 break-words font-medium">{game.title ?? t("games.unknownTitle")}</span>
+        <span className="line-clamp-2 break-words text-sm font-medium">{game.title ?? t("games.unknownTitle")}</span>
       </button>
     </li>
   );

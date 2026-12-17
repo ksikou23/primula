@@ -137,9 +137,10 @@ export const PeerGameListItem = memo(function PeerGameListItem({ game }: { game:
         type="button"
         className="mt-2 w-full rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"
         disabled={busy}
+        title={title}
         onClick={() => void open()}
       >
-        <span className="line-clamp-3 break-words font-medium">{title}</span>
+        <span className="line-clamp-2 break-words text-sm font-medium">{title}</span>
       </button>
       {game.running === null && !game.streaming && (
         <p role="status" className="break-words text-sm text-muted-foreground">
