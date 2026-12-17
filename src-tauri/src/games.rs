@@ -62,6 +62,8 @@ pub(crate) struct GameListItem {
     release_date: Option<String>,
     last_played_at: Option<String>,
     total_playtime_seconds: u64,
+    /// How long the game usually takes: the median on ErogameScape, or else the average on VNDB.
+    typical_playtime_minutes: Option<u32>,
 }
 
 // Remote responses are relayed through a 64 KiB stdio command limit.
@@ -420,6 +422,7 @@ mod remote_tests {
             release_date: Some("2024-01-02".to_owned()),
             last_played_at: None,
             total_playtime_seconds: 42,
+            typical_playtime_minutes: None,
         }
     }
 
@@ -810,7 +813,7 @@ pub(crate) mod storage {
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 15;
+    const SCHEMA_VERSION: i64 = 16;
 
     const LAUNCHER_SCHEMA: &str = "
 CREATE TABLE game_launcher_steps (
@@ -858,6 +861,11 @@ CREATE TABLE game_vndb_links (
     FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE,
     FOREIGN KEY (vndb_id) REFERENCES vndb_vn(id)
 );";
+
+    pub(crate) const EROGAMESCAPE_PLAYTIME_SCHEMA: &str =
+        "ALTER TABLE erogamescape_games ADD COLUMN median_playtime_hours INTEGER;";
+    pub(crate) const VNDB_LENGTH_SCHEMA: &str =
+        "ALTER TABLE vndb_vn ADD COLUMN length_minutes INTEGER;";
 
     const BRAND_SCHEMA: &str = "
 CREATE TABLE local_brands (
@@ -983,7 +991,7 @@ CREATE TABLE game_erogamescape_links (
                      ALTER TABLE erogamescape_games ADD COLUMN erogame INTEGER CHECK (erogame IN (0, 1));",
                 )?;
             }
-            8..=14 => {}
+            8..=15 => {}
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
         }
@@ -1007,6 +1015,10 @@ CREATE TABLE game_erogamescape_links (
         }
         if version < 15 {
             transaction.execute_batch(VNDB_LINK_SCHEMA)?;
+        }
+        if version < 16 {
+            transaction.execute_batch(EROGAMESCAPE_PLAYTIME_SCHEMA)?;
+            transaction.execute_batch(VNDB_LENGTH_SCHEMA)?;
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         transaction.commit()?;
@@ -1247,7 +1259,8 @@ CREATE TABLE game_erogamescape_links (
                                   WHERE daily_playtimes.game_id = g.game_id), 0),
                         v.aliases, v.title, v.alttitle, v.english_title, g.user_title,
                         v.id, {SHARES_VNDB_ENTRY}, e.game_name,
-                        g.registered_window_title, g.latest_window_title
+                        g.registered_window_title, g.latest_window_title,
+                        e.median_playtime_hours * 60, v.length_minutes
                  FROM games g
                  LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
                  LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
@@ -1299,6 +1312,11 @@ CREATE TABLE game_erogamescape_links (
                     ),
                     _ => None,
                 };
+                let erogamescape_minutes = row.get::<_, Option<u32>>(15)?;
+                let vndb_minutes = row.get::<_, Option<u32>>(16)?;
+                // The length of a shared entry may be that of all parts of a work together.
+                let typical_playtime_minutes =
+                    erogamescape_minutes.or(vndb_minutes.filter(|_| !shared));
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
@@ -1308,6 +1326,7 @@ CREATE TABLE game_erogamescape_links (
                     vndb_aliases,
                     romanized_title,
                     row.get::<_, Option<String>>(10)?,
+                    typical_playtime_minutes,
                 ))
             })?;
             for row in rows {
@@ -1320,6 +1339,7 @@ CREATE TABLE game_erogamescape_links (
                     vndb_aliases,
                     romanized_title,
                     vndb_id,
+                    typical_playtime_minutes,
                 ) = row?;
                 sort_data.insert(
                     game_id,
@@ -1331,6 +1351,7 @@ CREATE TABLE game_erogamescape_links (
                         vndb_aliases,
                         romanized_title,
                         vndb_id,
+                        typical_playtime_minutes,
                     ),
                 );
             }
@@ -1346,6 +1367,7 @@ CREATE TABLE game_erogamescape_links (
                     vndb_aliases,
                     romanized_title,
                     vndb_id,
+                    typical_playtime_minutes,
                 ) = sort_data
                     .remove(&game.game_id)
                     .ok_or("Missing game sort data")?;
@@ -1362,6 +1384,7 @@ CREATE TABLE game_erogamescape_links (
                     release_date,
                     last_played_at,
                     total_playtime_seconds,
+                    typical_playtime_minutes,
                 })
             })
             .collect::<StorageResult<Vec<_>>>()?;
@@ -1747,6 +1770,8 @@ CREATE TABLE game_erogamescape_links (
                  ALTER TABLE vndb_vn DROP COLUMN release_date;
                  ALTER TABLE vndb_vn DROP COLUMN cover_url;
                  ALTER TABLE vndb_vn DROP COLUMN developer_id;
+                 ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
+                 ALTER TABLE vndb_vn DROP COLUMN length_minutes;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -1782,6 +1807,8 @@ CREATE TABLE game_erogamescape_links (
                  ALTER TABLE vndb_vn DROP COLUMN release_date;
                  ALTER TABLE vndb_vn DROP COLUMN cover_url;
                  ALTER TABLE vndb_vn DROP COLUMN developer_id;
+                 ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
+                 ALTER TABLE vndb_vn DROP COLUMN length_minutes;
                  PRAGMA user_version = 11;",
             )
             .unwrap();
@@ -1816,6 +1843,8 @@ CREATE TABLE game_erogamescape_links (
                  ALTER TABLE vndb_vn DROP COLUMN release_date;
                  ALTER TABLE vndb_vn DROP COLUMN cover_url;
                  ALTER TABLE vndb_vn DROP COLUMN developer_id;
+                 ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
+                 ALTER TABLE vndb_vn DROP COLUMN length_minutes;
                  PRAGMA user_version = 12;",
             )
             .unwrap();
@@ -1843,6 +1872,8 @@ CREATE TABLE game_erogamescape_links (
                  ALTER TABLE vndb_vn DROP COLUMN release_date;
                  ALTER TABLE vndb_vn DROP COLUMN cover_url;
                  ALTER TABLE vndb_vn DROP COLUMN developer_id;
+                 ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
+                 ALTER TABLE vndb_vn DROP COLUMN length_minutes;
                  PRAGMA user_version = 13;",
             )
             .unwrap();
@@ -1853,6 +1884,63 @@ CREATE TABLE game_erogamescape_links (
                 })
                 .unwrap();
             assert_eq!((title.as_str(), cover), ("VN title", None));
+        }
+
+        #[test]
+        fn migrates_schema_fifteen_adding_typical_playtimes() {
+            let (db, _) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            db.execute_batch(
+                "INSERT INTO erogamescape_games (erogamescape_game_id, game_name) VALUES (1, 'Game');
+                 ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
+                 ALTER TABLE vndb_vn DROP COLUMN length_minutes;
+                 PRAGMA user_version = 15;",
+            )
+            .unwrap();
+            let (db, _) = prepare_connection(db).unwrap();
+            let saved: (String, Option<u32>) = db
+                .query_row(
+                    "SELECT game_name, median_playtime_hours FROM erogamescape_games",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(saved, ("Game".into(), None));
+        }
+
+        #[test]
+        fn typical_playtime_prefers_erogamescape_and_skips_shared_vndb_entries() {
+            let (mut db, flag) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let one = insert_plain_game(&mut db, &flag, r"C:\Games\one.exe", "One")
+                .unwrap()
+                .unwrap();
+            let two = insert_plain_game(&mut db, &flag, r"C:\Games\two.exe", "Two")
+                .unwrap()
+                .unwrap();
+            let typical = |db: &mut Connection, id: &str| {
+                read_games_for_display(db)
+                    .unwrap()
+                    .into_iter()
+                    .find(|game| game.game_id == id)
+                    .unwrap()
+                    .typical_playtime_minutes
+            };
+            assert_eq!(typical(&mut db, &one), None);
+            db.execute_batch(
+                "INSERT INTO vndb_vn (id, title, aliases, length_minutes)
+                 VALUES ('v1', 'Title', '[]', 1510);
+                 INSERT INTO erogamescape_games (erogamescape_game_id, median_playtime_hours)
+                 VALUES (1, 20);",
+            )
+            .unwrap();
+            db.execute("INSERT INTO game_vndb_links VALUES (?1, 'v1')", [&one])
+                .unwrap();
+            assert_eq!(typical(&mut db, &one), Some(1510));
+            db.execute("INSERT INTO game_vndb_links VALUES (?1, 'v1')", [&two])
+                .unwrap();
+            assert_eq!(typical(&mut db, &one), None);
+            db.execute("INSERT INTO game_erogamescape_links VALUES (?1, 1)", [&one])
+                .unwrap();
+            assert_eq!(typical(&mut db, &one), Some(1200));
         }
 
         #[test]
@@ -1875,6 +1963,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE provisional_games;
                  DROP TABLE detection_exclusions;
                  DROP TABLE vndb_producers;
+                 ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
                  PRAGMA user_version = 8;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -1911,6 +2000,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE provisional_games;
                  DROP TABLE detection_exclusions;
                  DROP TABLE vndb_producers;
+                 ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
                  PRAGMA user_version = 9;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();

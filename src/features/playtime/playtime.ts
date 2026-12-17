@@ -104,6 +104,16 @@ export function formatIdleTimeout(minutes: number, t: TFunction): string {
   return t("playtime.idleTimeoutHoursMinutes", { hours, minutes: rest });
 }
 
+/** Formats how long a game usually takes, to the half hour, with how much of it was played. */
+export function formatTypicalPlaytime(minutes: number, playedSeconds: number, t: TFunction): string {
+  const typical =
+    minutes < 60
+      ? t("playtime.typicalMinutes", { minutes })
+      : t("playtime.typicalHours", { hours: Math.round(minutes / 30) / 2 });
+  const percent = Math.floor((playedSeconds / (minutes * 60)) * 100);
+  return percent > 100 ? typical : t("playtime.typicalProgress", { typical, percent });
+}
+
 export function formatPlaytime(seconds: number, settings: PlaytimeSettings, t: TFunction): string {
   const minutes = Math.floor((seconds + 30) / 60);
   const days = settings.displayDays ? Math.floor(minutes / 1440) : 0;

@@ -15,7 +15,7 @@ use crate::bulk_update::Counts;
 
 const API_URL: &str = "https://api.vndb.org/kana/vn";
 const RELEASE_API_URL: &str = "https://api.vndb.org/kana/release";
-const FIELDS: &str = "title,alttitle,aliases,titles{lang,title,latin},released,platforms,image.url,developers{id,name,original}";
+const FIELDS: &str = "title,alttitle,aliases,titles{lang,title,latin},released,length_minutes,platforms,image.url,developers{id,name,original}";
 const BATCH_SIZE: usize = 100;
 const MAX_GROUP_REQUESTS: usize = 20;
 const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
@@ -61,6 +61,8 @@ struct Vn {
     aliases: Vec<String>,
     titles: Vec<VnTitle>,
     released: Option<String>,
+    /// The average of the play times voted. `None` without votes.
+    length_minutes: Option<u32>,
     /// Empty while VNDB lists no full release, as for games with only a demo.
     platforms: Vec<String>,
     image: Option<VnImage>,
@@ -178,6 +180,7 @@ fn parse_response(body: &[u8]) -> Result<(bool, Vec<Vn>), String> {
             "aliases",
             "titles",
             "released",
+            "length_minutes",
             "platforms",
             "image",
             "developers",
@@ -415,11 +418,13 @@ fn save_games(connection: &mut Connection, games: &[Vn]) -> Result<(), String> {
         transaction
             .execute(
                 "INSERT INTO vndb_vn (id, title, alttitle, aliases, english_title, release_date,
-                 cover_url, developer_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 cover_url, developer_id, length_minutes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(id) DO UPDATE SET title = excluded.title,
              alttitle = excluded.alttitle, aliases = excluded.aliases,
              english_title = excluded.english_title, release_date = excluded.release_date,
-             cover_url = excluded.cover_url, developer_id = excluded.developer_id",
+             cover_url = excluded.cover_url, developer_id = excluded.developer_id,
+             length_minutes = excluded.length_minutes",
                 params![
                     game.id,
                     game.title,
@@ -429,6 +434,7 @@ fn save_games(connection: &mut Connection, games: &[Vn]) -> Result<(), String> {
                     game.release_date(),
                     game.image.as_ref().map(|image| &image.url),
                     game.developers.first().map(|developer| &developer.id),
+                    game.length_minutes.filter(|minutes| *minutes > 0),
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -895,6 +901,9 @@ mod tests {
             .execute_batch(crate::games::storage::VNDB_DETAILS_SCHEMA)
             .unwrap();
         connection
+            .execute_batch(crate::games::storage::VNDB_LENGTH_SCHEMA)
+            .unwrap();
+        connection
             .execute_batch("CREATE TABLE erogamescape_games (vndb_id TEXT);")
             .unwrap();
         connection
@@ -908,6 +917,7 @@ mod tests {
             aliases: vec!["Alias".into()],
             titles: Vec::new(),
             released: None,
+            length_minutes: None,
             platforms: Vec::new(),
             image: None,
             developers: Vec::new(),
@@ -1037,7 +1047,7 @@ mod tests {
 
     #[test]
     fn http_rate_limit_retries_and_sends_requested_fields() {
-        let body = r#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":[],"titles":[],"released":null,"platforms":[],"image":null,"developers":[]}]}"#;
+        let body = r#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":[],"titles":[],"length_minutes":null,"released":null,"platforms":[],"image":null,"developers":[]}]}"#;
         let (url, server) = mock_server(vec![
             http_response("429 Too Many Requests", "Retry-After: 0\r\n", ""),
             http_response("200 OK", "Content-Type: application/json\r\n", body),
@@ -1158,7 +1168,7 @@ mod tests {
 
     #[test]
     fn long_rate_limit_cooldown_blocks_a_following_operation() {
-        let body = r#"{"more":false,"results":[{"id":"v2","title":"Title","alttitle":null,"aliases":[],"titles":[],"released":null,"platforms":[],"image":null,"developers":[]}]}"#;
+        let body = r#"{"more":false,"results":[{"id":"v2","title":"Title","alttitle":null,"aliases":[],"titles":[],"length_minutes":null,"released":null,"platforms":[],"image":null,"developers":[]}]}"#;
         let (url, server) = mock_server(vec![
             http_response("429 Too Many Requests", "Retry-After: 120\r\n", ""),
             http_response("200 OK", "Content-Type: application/json\r\n", body),
@@ -1450,13 +1460,13 @@ mod tests {
     #[test]
     fn response_validation_rejects_missing_fields_unexpected_and_duplicate_ids() {
         let ids = vec!["v1".to_owned(), "v2".to_owned()];
-        let valid = br#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":[],"titles":[],"released":null,"platforms":[],"image":null,"developers":[]}]}"#;
+        let valid = br#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":[],"titles":[],"length_minutes":null,"released":null,"platforms":[],"image":null,"developers":[]}]}"#;
         assert_eq!(parse_response(valid).unwrap().1.len(), 1);
         for invalid in [
-            r#"{"more":false,"results":[{"id":"v1","title":"Title","aliases":[],"titles":[],"released":null,"platforms":[],"image":null,"developers":[]}]}"#,
-            r#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":null,"titles":[],"released":null,"platforms":[],"image":null,"developers":[]}]}"#,
-            r#"{"more":false,"results":[{"id":"v3","title":"Title","alttitle":null,"aliases":[],"titles":[],"released":null,"platforms":[],"image":null,"developers":[]}]}"#,
-            r#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":[],"titles":[],"released":null,"platforms":[],"image":null,"developers":[]},{"id":"v1","title":"Title","alttitle":null,"aliases":[],"titles":[],"released":null,"platforms":[],"image":null,"developers":[]}]}"#,
+            r#"{"more":false,"results":[{"id":"v1","title":"Title","aliases":[],"titles":[],"length_minutes":null,"released":null,"platforms":[],"image":null,"developers":[]}]}"#,
+            r#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":null,"titles":[],"length_minutes":null,"released":null,"platforms":[],"image":null,"developers":[]}]}"#,
+            r#"{"more":false,"results":[{"id":"v3","title":"Title","alttitle":null,"aliases":[],"titles":[],"length_minutes":null,"released":null,"platforms":[],"image":null,"developers":[]}]}"#,
+            r#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":[],"titles":[],"length_minutes":null,"released":null,"platforms":[],"image":null,"developers":[]},{"id":"v1","title":"Title","alttitle":null,"aliases":[],"titles":[],"length_minutes":null,"released":null,"platforms":[],"image":null,"developers":[]}]}"#,
             r#"{"more":false,"results":[{"id":"v1","title":"Title","alttitle":null,"aliases":[]}]}"#,
             r#"{"results":[]}"#,
         ] {
@@ -1471,10 +1481,10 @@ mod tests {
         let body = r#"{"more":false,"results":[
             {"id":"v1","title":"Taitoru","alttitle":"タイトル","aliases":[],
              "titles":[{"lang":"ja","title":"タイトル"},{"lang":"en","title":"The Title"}],
-             "released":"2025-10","platforms":[],"image":{"url":"https://t.vndb.org/cv/01/1.jpg"},
+             "length_minutes":1510,"released":"2025-10","platforms":[],"image":{"url":"https://t.vndb.org/cv/01/1.jpg"},
              "developers":[{"id":"p1","name":"Brand","original":"ブランド"},{"id":"p2","name":"Other","original":null}]},
             {"id":"v2","title":"Title","alttitle":null,"aliases":[],"titles":[],
-             "released":"TBA","platforms":[],"image":null,"developers":[]}]}"#;
+             "length_minutes":null,"released":"TBA","platforms":[],"image":null,"developers":[]}]}"#;
         let (_, games) = parse_response(body.as_bytes()).unwrap();
         let mut connection = database();
         save_games(&mut connection, &games).unwrap();
@@ -1499,6 +1509,14 @@ mod tests {
             .map(|value| Some(value.to_owned()))
         );
         assert_eq!(details("v2"), [None, None, None, None]);
+        let lengths: Vec<Option<u32>> = connection
+            .prepare("SELECT length_minutes FROM vndb_vn ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(lengths, [Some(1510), None]);
         let producers: (String, String) = connection
             .query_row("SELECT name, original FROM vndb_producers", [], |row| {
                 Ok((row.get(0)?, row.get(1)?))

@@ -518,6 +518,7 @@ mod tests {
             aliases: Vec::new(),
             titles: Vec::new(),
             released: None,
+            length_minutes: None,
             platforms: vec!["win".into()],
             image: None,
             developers: Vec::new(),

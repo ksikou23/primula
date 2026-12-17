@@ -93,7 +93,7 @@ it("shows the brand, then the game and brand links", async () => {
     await initializeGameData();
     await act(async () => render("remote"));
     const title = container.querySelector("h1")!;
-    const brandRow = title.nextElementSibling!;
+    const brandRow = title.nextElementSibling!.firstElementChild!.firstElementChild!;
     const links = brandRow.nextElementSibling!;
     expect(title.textContent).toBe("Game Title");
     expect(brandRow.textContent).toContain("Remote Brand");
@@ -137,7 +137,7 @@ it("shows the brand, then the game and brand links", async () => {
     brands.games[0].effective = null;
     await act(async () => refreshGameData());
     await act(async () => render("unassigned"));
-    const unassignedRow = container.querySelector("h1")!.nextElementSibling!;
+    const unassignedRow = container.querySelector("h1")!.nextElementSibling!.firstElementChild!.firstElementChild!;
     expect(unassignedRow.textContent).toContain("brands.unassigned");
     expect(unassignedRow.querySelector("button")).toBeNull();
     // The first load and the two refreshes above: showing a game loads nothing by itself.
@@ -282,6 +282,57 @@ it("changes the brand through the game settings menu", async () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(container.textContent).toContain("Local Brand");
     expect(container.textContent).not.toContain("brands.manualLocal");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("compares the total playtime with how long the game usually takes", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  let typicalPlaytimeMinutes: number | null = null;
+  let totalPlaytimeSeconds = 12.5 * 3600;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_game") return game;
+    if (command === "get_game_data_snapshot") {
+      return gameDataFixture([{ ...games[0], totalPlaytimeSeconds, typicalPlaytimeMinutes }], snapshot());
+    }
+    if (command === "get_erogamescape_link") return { linkedId: 123, linkedTitle: "Game Title" };
+    if (command === "list_playtime_games" || command === "list_game_background_mute_overrides") return [];
+    if (command === "get_background_mute_settings") return { delaySeconds: 0 };
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const bar = () => container.querySelector<HTMLElement>('[style*="width"]');
+  try {
+    await initializeGameData();
+    await act(async () =>
+      root.render(
+        <GameDetailFeature
+          gameId="game"
+          initialGame={game}
+          backLabel="Back"
+          onBack={() => {}}
+          onOpenBrand={() => {}}
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("playtime.total");
+    expect(container.textContent).not.toContain("playtime.typical");
+    expect(bar()).toBeNull();
+
+    typicalPlaytimeMinutes = 1500;
+    await act(async () => refreshGameData());
+    expect(container.textContent).toContain("playtime.typicalProgress");
+    expect(bar()!.style.width).toBe("50%");
+
+    totalPlaytimeSeconds = 30 * 3600;
+    await act(async () => refreshGameData());
+    expect(container.textContent).not.toContain("playtime.typicalProgress");
+    expect(container.textContent).toContain("playtime.typicalHours");
+    expect(bar()!.style.width).toBe("100%");
   } finally {
     await act(async () => root.unmount());
     container.remove();

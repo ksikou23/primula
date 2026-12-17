@@ -169,27 +169,29 @@ export function GameMetadata({
           </Dialog.Portal>
         </Dialog.Root>
       </div>
-      <div className="flex flex-wrap items-start gap-x-4 gap-y-1 text-sm">
-        {linked && linked.linkedId === null && !linked.vndbId && (
-          <p className="text-muted-foreground">{t("erogamescape.notLinked")}</p>
-        )}
-        {linked && linked.linkedId !== null && (
-          <>
-            <span className="text-muted-foreground">ErogameScape:</span>
-            <GamePageLink
-              key={linked.linkedId}
-              site="ErogameScape"
-              id={linked.linkedId}
-              title={linked.title?.trim() || String(linked.linkedId)}
-              url={erogamescapeGameUrl(linked.linkedId)}
-            />
-          </>
-        )}
-        {effective?.kind === "erogamescape" && (
-          <BrandLink key={brandKey(effective)} brand={effective} label={t("brands.gameBrand")} />
-        )}
+      <div className="space-y-1 text-sm">
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-1">
+          {linked && linked.linkedId === null && !linked.vndbId && (
+            <p className="text-muted-foreground">{t("erogamescape.notLinked")}</p>
+          )}
+          {linked && linked.linkedId !== null && (
+            <>
+              <span className="text-muted-foreground">ErogameScape:</span>
+              <GamePageLink
+                key={linked.linkedId}
+                site="ErogameScape"
+                id={linked.linkedId}
+                title={linked.title?.trim() || String(linked.linkedId)}
+                url={erogamescapeGameUrl(linked.linkedId)}
+              />
+            </>
+          )}
+          {effective?.kind === "erogamescape" && (
+            <BrandLink key={brandKey(effective)} brand={effective} label={t("brands.gameBrand")} />
+          )}
+        </div>
         {linked?.vndbId && (
-          <>
+          <div className="flex flex-wrap items-start gap-x-4 gap-y-1">
             <span className="text-muted-foreground">VNDB:</span>
             <GamePageLink
               key={linked.vndbId}
@@ -198,7 +200,7 @@ export function GameMetadata({
               title={linked.title?.trim() || linked.vndbId}
               url={vndbGameUrl(linked.vndbId)}
             />
-          </>
+          </div>
         )}
       </div>
     </>

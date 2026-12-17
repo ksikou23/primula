@@ -287,7 +287,7 @@ fn parse_search(html: &str, query: &str) -> Result<Vec<SearchResult>, String> {
     Ok(results)
 }
 
-const GAME_COLUMNS: [&str; 16] = [
+const GAME_COLUMNS: [&str; 17] = [
     "id",
     "brandname",
     "gamename",
@@ -304,6 +304,7 @@ const GAME_COLUMNS: [&str; 16] = [
     "vndb",
     "model",
     "erogame",
+    "total_play_time_median",
 ];
 const BRAND_COLUMNS: [&str; 4] = ["id", "brandname", "brandfurigana", "kind"];
 
@@ -522,6 +523,7 @@ struct RemoteGame {
     fields: Vec<Option<String>>,
     model: Option<String>,
     erogame: Option<bool>,
+    median_playtime_hours: Option<u32>,
 }
 
 fn optional(value: &str) -> Option<String> {
@@ -570,12 +572,17 @@ fn parse_games(rows: Vec<Vec<String>>) -> Result<Vec<RemoteGame>, String> {
                 "false" => Some(false),
                 _ => return Err("Invalid erogame value".into()),
             };
+            let median_playtime_hours = optional(&row[16])
+                .map(|value| value.parse::<u32>().map_err(|e| e.to_string()))
+                .transpose()?
+                .filter(|hours| *hours > 0);
             Ok(RemoteGame {
                 id,
                 brand_id,
                 fields,
                 model: optional(&row[14]),
                 erogame,
+                median_playtime_hours,
             })
         })
         .collect()
@@ -617,8 +624,8 @@ fn save_game(connection: &Connection, game: &RemoteGame) -> Result<(), String> {
         "INSERT INTO erogamescape_games
          (erogamescape_game_id, erogamescape_brand_id, game_name, furigana, release_date,
           dlsite_domain, dlsite_id, fanza_genre, fanza_subgenre, fanza_id, steam_id, booth_subdomain, booth_id, vndb_id,
-          model, erogame)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+          model, erogame, median_playtime_hours)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT(erogamescape_game_id) DO UPDATE SET
          erogamescape_brand_id = excluded.erogamescape_brand_id, game_name = excluded.game_name,
          furigana = excluded.furigana, release_date = excluded.release_date,
@@ -627,10 +634,12 @@ fn save_game(connection: &Connection, game: &RemoteGame) -> Result<(), String> {
          fanza_id = excluded.fanza_id, steam_id = excluded.steam_id,
          booth_subdomain = excluded.booth_subdomain, booth_id = excluded.booth_id,
          vndb_id = COALESCE(excluded.vndb_id, vndb_id),
-         model = excluded.model, erogame = excluded.erogame",
+         model = excluded.model, erogame = excluded.erogame,
+         median_playtime_hours = excluded.median_playtime_hours",
         params![game.id, game.brand_id, game.fields[0], game.fields[1], game.fields[2],
             game.fields[3], game.fields[4], game.fields[5], game.fields[6], game.fields[7],
-            game.fields[8], game.fields[9], game.fields[10], game.fields[11], game.model, game.erogame],
+            game.fields[8], game.fields[9], game.fields[10], game.fields[11], game.model, game.erogame,
+            game.median_playtime_hours],
     ).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -1166,6 +1175,9 @@ mod tests {
             .execute_batch(crate::games::storage::EROGAMESCAPE_SCHEMA)
             .unwrap();
         connection
+            .execute_batch(crate::games::storage::EROGAMESCAPE_PLAYTIME_SCHEMA)
+            .unwrap();
+        connection
     }
 
     #[test]
@@ -1304,6 +1316,7 @@ mod tests {
         assert_eq!(games[0].fields[0].as_deref(), Some("CLANNAD"));
         assert_eq!(games[0].model.as_deref(), Some("PC"));
         assert_eq!(games[0].erogame, Some(false));
+        assert!(games[0].median_playtime_hours.is_some());
         let brands = parse_brands(
             state
                 .fetch_rows(
@@ -1519,6 +1532,28 @@ mod tests {
                 .unwrap();
             assert_eq!((stored.0.as_deref(), stored.1), expected);
         }
+    }
+
+    #[test]
+    fn median_playtime_is_saved_and_zero_is_unknown() {
+        let connection = test_database();
+        let mut row = vec![String::new(); GAME_COLUMNS.len()];
+        row[0] = "5".into();
+        for (value, expected) in [("15", Some(15)), ("0", None), ("", None)] {
+            row[16] = value.into();
+            let game = parse_games(vec![row.clone()]).unwrap().remove(0);
+            save_game(&connection, &game).unwrap();
+            let stored: Option<u32> = connection
+                .query_row(
+                    "SELECT median_playtime_hours FROM erogamescape_games",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(stored, expected);
+        }
+        row[16] = "invalid".into();
+        assert!(parse_games(vec![row]).is_err());
     }
 
     #[test]

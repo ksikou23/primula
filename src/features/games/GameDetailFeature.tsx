@@ -8,7 +8,7 @@ import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { useGameData, initialPlaytimeHistory, reloadGameData } from "@/gameData";
 import { useSettingsSnapshot } from "@/settings";
 import { PlaytimeHistory } from "../playtime/PlaytimeHistory";
-import { formatPlaytime } from "../playtime/playtime";
+import { formatPlaytime, formatTypicalPlaytime } from "../playtime/playtime";
 import { usePlaytimeSaved } from "../playtime/usePlaytimeSaved";
 import type { InitialGameBrand } from "../brands/brands";
 import { GameSettings } from "./GameSettings";
@@ -96,6 +96,7 @@ export function GameDetailFeature({
       : { status: "loading" };
   const displayed = current ?? initialGame;
   const lastGame = displayed ? { ...displayed, gameId } : null;
+  const typicalMinutes = current?.typicalPlaytimeMinutes;
   const [deleted, setDeleted] = useState(false);
   const [brandDialogOpen, setBrandDialogOpen] = useState(false);
   const [thumbnailRevision, setThumbnailRevision] = useState(0);
@@ -152,7 +153,7 @@ export function GameDetailFeature({
   }, [gameId]);
 
   return (
-    <section className="mx-auto w-full max-w-5xl space-y-4">
+    <section className="mx-auto w-full max-w-3xl space-y-4">
       <div className="flex min-h-8 items-start justify-between gap-4">
         <Button type="button" variant="outline" size="sm" onClick={onBack}>
           <ArrowLeft aria-hidden="true" />
@@ -178,42 +179,61 @@ export function GameDetailFeature({
       {!deleted && lastGame?.gameId === gameId && (
         <div hidden={!showGame}>
           <div className="flex items-start gap-6">
-            <div className="relative w-40 shrink-0">
+            <div className="relative w-32 shrink-0">
               <GameThumbnail gameId={gameId} revision={String(thumbnailRevision)} />
               {runningGames.status === "loaded" && runningGames.gameIds.has(gameId) && <GameRunningBadge />}
             </div>
             <div className="min-w-0 flex-1 space-y-3">
               <GameDetailTitle title={lastGame.title ?? t("games.unknownTitle")} />
-              {showGame && (
-                <GameMetadata
-                  gameId={gameId}
-                  initialBrand={initialGame?.initialBrand}
-                  brandDialogOpen={brandDialogOpen}
-                  onBrandDialogOpenChange={setBrandDialogOpen}
-                  onOpenBrand={onOpenBrand}
-                />
-              )}
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-                  <Button type="button" disabled={launching} onClick={() => void launch()}>
-                    <Play aria-hidden="true" />
-                    {t("games.launchOrShowLabel")}
-                  </Button>
-                  {current && (
-                    <p className="text-lg font-semibold tabular-nums">
+              <div className="flex flex-wrap items-start gap-x-8 gap-y-3">
+                <div className="min-w-0 flex-1 basis-72 space-y-3">
+                  {showGame && (
+                    <GameMetadata
+                      gameId={gameId}
+                      initialBrand={initialGame?.initialBrand}
+                      brandDialogOpen={brandDialogOpen}
+                      onBrandDialogOpenChange={setBrandDialogOpen}
+                      onOpenBrand={onOpenBrand}
+                    />
+                  )}
+                  <div className="space-y-1">
+                    <Button type="button" disabled={launching} onClick={() => void launch()}>
+                      <Play aria-hidden="true" />
+                      {t("games.launchOrShowLabel")}
+                    </Button>
+                    {launchNotice && (
+                      <p role="status" className="text-sm text-muted-foreground">
+                        {t(launchNotice)}
+                      </p>
+                    )}
+                    {launchError && (
+                      <p role="alert" className="text-sm text-destructive">
+                        {t(launchError)}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                {current && (
+                  <div className="w-56 space-y-1 tabular-nums">
+                    <p className="text-lg font-semibold">
                       {t("playtime.total", { time: formatPlaytime(current.totalPlaytimeSeconds, settings, t) })}
                     </p>
-                  )}
-                </div>
-                {launchNotice && (
-                  <p role="status" className="text-sm text-muted-foreground">
-                    {t(launchNotice)}
-                  </p>
-                )}
-                {launchError && (
-                  <p role="alert" className="text-sm text-destructive">
-                    {t(launchError)}
-                  </p>
+                    {typicalMinutes && (
+                      <>
+                        <p className="text-sm text-muted-foreground">
+                          {formatTypicalPlaytime(typicalMinutes, current.totalPlaytimeSeconds, t)}
+                        </p>
+                        <div aria-hidden="true" className="h-2 overflow-hidden rounded-full bg-muted">
+                          <div
+                            className="h-full bg-primary"
+                            style={{
+                              width: `${Math.min(100, (current.totalPlaytimeSeconds / (typicalMinutes * 60)) * 100)}%`,
+                            }}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
             </div>

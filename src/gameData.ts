@@ -27,6 +27,8 @@ export type Game = {
   releaseDate: string | null;
   lastPlayedAt: string | null;
   totalPlaytimeSeconds: number;
+  /** How long the game usually takes, from ErogameScape or VNDB. */
+  typicalPlaytimeMinutes?: number | null;
 };
 export type LatestHistoryRecord = {
   date: string;
