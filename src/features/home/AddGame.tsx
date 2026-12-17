@@ -38,8 +38,8 @@ export function AddGame() {
             type="button"
             variant="outline"
             title={t("home.addFromWindowDescription")}
-            aria-expanded={windowsOpen}
-            onClick={() => setWindowsOpen(!windowsOpen)}
+            aria-haspopup="dialog"
+            onClick={() => setWindowsOpen(true)}
           >
             <AppWindow aria-hidden="true" />
             {t("home.addFromWindow")}

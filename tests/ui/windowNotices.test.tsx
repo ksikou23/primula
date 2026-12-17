@@ -47,7 +47,7 @@ afterEach(async () => {
 
 async function openWindowList() {
   await act(async () => root.render(<AddGame />));
-  const open = Array.from(container.querySelectorAll("button")).find(
+  const open = Array.from(document.querySelectorAll("button")).find(
     (element) => element.textContent === "home.addFromWindow",
   );
   await act(async () => {
@@ -73,16 +73,16 @@ it.each(["list_windows", "registered_window_paths"])(
     });
     await openWindowList();
     const message = failedCommand === "list_windows" ? "home.loadError" : "home.registeredWindowsCheckError";
-    expect(container.textContent).not.toContain(message);
+    expect(document.body.textContent).not.toContain(message);
     if (failedCommand === "registered_window_paths") {
-      expect(container.querySelector<HTMLButtonElement>('button[aria-label="home.registerWindow"]')?.disabled).toBe(
+      expect(document.querySelector<HTMLButtonElement>('button[aria-label="home.registerWindow"]')?.disabled).toBe(
         true,
       );
     }
     await advance(2999);
-    expect(container.textContent).not.toContain(message);
+    expect(document.body.textContent).not.toContain(message);
     await advance(1);
-    expect(container.textContent).toContain(message);
+    expect(document.body.textContent).toContain(message);
     expect(mocks.invoke.mock.calls.filter(([command]) => command === failedCommand).length).toBeGreaterThan(1);
   },
 );
@@ -103,16 +103,16 @@ it("suppresses a recovered automatic failure but shows a manual failure immediat
   fail = false;
   await advance(1000);
   await advance(3000);
-  expect(container.textContent).not.toContain("home.loadError");
+  expect(document.body.textContent).not.toContain("home.loadError");
   fail = true;
-  const button = Array.from(container.querySelectorAll("button")).find(
+  const button = Array.from(document.querySelectorAll("button")).find(
     (element) => element.textContent === "home.loadWindows",
   );
   expect(button).toBeDefined();
   await act(async () => {
     button!.click();
   });
-  expect(container.textContent).toContain("home.loadError");
+  expect(document.body.textContent).toContain("home.loadError");
 });
 
 it("asks before registering normally when Sandboxie detection fails", async () => {
@@ -127,7 +127,7 @@ it("asks before registering normally when Sandboxie detection fails", async () =
     throw new Error(`Unexpected command: ${command}`);
   });
   await openWindowList();
-  const register = container.querySelector<HTMLButtonElement>('button[aria-label="home.registerWindow"]');
+  const register = document.querySelector<HTMLButtonElement>('button[aria-label="home.registerWindow"]');
   expect(register).not.toBeNull();
   await act(async () => {
     register!.click();
@@ -163,16 +163,16 @@ it("lists windows only while the list is open", async () => {
   await advance(10_000);
   expect(mocks.invoke).not.toHaveBeenCalled();
 
-  const open = Array.from(container.querySelectorAll("button")).find(
+  const open = Array.from(document.querySelectorAll("button")).find(
     (element) => element.textContent === "home.addFromWindow",
   );
   await act(async () => {
     open!.click();
   });
   expect(mocks.invoke).toHaveBeenCalledWith("list_windows");
-  expect(container.textContent).toContain("Test");
+  expect(document.body.textContent).toContain("Test");
 
-  const close = Array.from(container.querySelectorAll("button")).find(
+  const close = Array.from(document.querySelectorAll("button")).find(
     (element) => element.textContent === "common.close",
   );
   await act(async () => {
