@@ -50,9 +50,7 @@ export function Sidebar({ activeFeature, onFeatureSelect }: SidebarProps) {
     <ShadcnSidebar collapsible="icon">
       <SidebarHeader className="p-3">
         <div className="flex h-9 items-center gap-2 overflow-hidden group-data-[collapsible=icon]:justify-center">
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sm font-semibold text-sidebar-primary-foreground">
-            P
-          </span>
+          <img src="/icon.svg" alt="" className="size-8 shrink-0" />
           <span className="truncate font-semibold group-data-[collapsible=icon]:hidden">Primula</span>
         </div>
       </SidebarHeader>

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- The icon for 32 pixels and below: only the card and the flower, so that they stay legible -->
+  <rect width="128" height="128" rx="28" fill="#7d5ace" />
+  <g transform="translate(64 64) rotate(14)">
+    <rect x="-38" y="-48" width="76" height="96" rx="8" fill="#fffaf0" />
+    <g transform="translate(0 1) scale(0.74)">
+      <path id="petal" d="M0 -6C-13 -18 -25 -30 -21 -42C-18 -51 -6 -51 0 -42C6 -51 18 -51 21 -42C25 -30 13 -18 0 -6Z" fill="#7d5ace" />
+      <use href="#petal" transform="rotate(72)" />
+      <use href="#petal" transform="rotate(144)" />
+      <use href="#petal" transform="rotate(216)" />
+      <use href="#petal" transform="rotate(288)" />
+      <path d="M0 -15L4.85 -6.67L14.27 -4.64L7.85 2.55L8.82 12.14L0 8.25L-8.82 12.14L-7.85 2.55L-14.27 -4.64L-4.85 -6.67Z" fill="#ffc93c" stroke="#ffc93c" stroke-width="3" stroke-linejoin="round" />
+    </g>
+  </g>
+</svg>
