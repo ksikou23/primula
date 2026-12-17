@@ -360,7 +360,7 @@ fn title_candidates(windows: &[String], installation: &[String], settled: bool) 
     }
 }
 
-/// The title the user is asked to confirm, which is never empty.
+/// The title the game is registered under unless the list names it exactly, which is never empty.
 fn guess_title(
     app: &tauri::AppHandle,
     windows: &[String],

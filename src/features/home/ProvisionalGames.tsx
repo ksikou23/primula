@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
-import { Dialog } from "@base-ui/react/dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { watchBackendChanges } from "@/lib/backendChanges";
 import { useSettingsSnapshot } from "@/settings";
 import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
@@ -22,7 +20,7 @@ type ProvisionalGame = {
   totalSeconds: number;
 };
 
-const errorKeys = ["duplicate", "invalid_title", "not_found"];
+const errorKeys = ["duplicate", "not_found"];
 
 const backdropClass = "fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs";
 const popupClass =
@@ -33,12 +31,10 @@ export function ProvisionalGames() {
   const { t } = useTranslation();
   const { values, playtime } = useSettingsSnapshot();
   const [games, setGames] = useState<ProvisionalGame[]>([]);
-  const [confirming, setConfirming] = useState<ProvisionalGame | null>(null);
-  const [title, setTitle] = useState("");
-  /** Set once Sandboxie could not be detected, so that registering again accepts that. */
-  const [unverified, setUnverified] = useState(false);
+  /** The game Sandboxie could not be detected for, which is registered only once the user accepts that. */
+  const [unverified, setUnverified] = useState<ProvisionalGame | null>(null);
   const [dismissing, setDismissing] = useState<ProvisionalGame | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ gameId: string; key: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [linkGameId, setLinkGameId] = useState<string | null>(null);
@@ -63,13 +59,12 @@ export function ProvisionalGames() {
 
   function close() {
     if (busyRef.current) return;
-    setConfirming(null);
     setDismissing(null);
-    setUnverified(false);
+    setUnverified(null);
     setError(null);
   }
 
-  async function run(operation: () => Promise<void>) {
+  async function run(game: ProvisionalGame, operation: () => Promise<void>) {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
@@ -80,12 +75,15 @@ export function ProvisionalGames() {
       close();
     } catch (reason) {
       if (reason === "sandboxie_detection_error") {
-        setUnverified(true);
-      } else if (typeof reason === "string" && errorKeys.includes(reason)) {
-        setError(reason);
+        setUnverified(game);
+        return;
+      }
+      setUnverified(null);
+      if (typeof reason === "string" && errorKeys.includes(reason)) {
+        setError({ gameId: game.gameId, key: reason });
       } else {
         console.error("Failed to change a provisional game:", reason);
-        setError("default");
+        setError({ gameId: game.gameId, key: "default" });
       }
     } finally {
       busyRef.current = false;
@@ -94,10 +92,10 @@ export function ProvisionalGames() {
   }
 
   function register(game: ProvisionalGame, allowUnverified: boolean) {
-    return run(async () => {
-      // The dialog shows every failure, so the home screen needs no notice for it.
+    return run(game, async () => {
+      // The list shows every failure, so the home screen needs no notice for it.
       const gameId = await trackErogamescapeOperation(
-        () => invoke<string>("confirm_provisional_game", { gameId: game.gameId, title, allowUnverified }),
+        () => invoke<string>("confirm_provisional_game", { gameId: game.gameId, title: game.title, allowUnverified }),
         { reportFailure: false },
       );
       gameRegistrationEvents.dispatchEvent(new Event("change"));
@@ -107,7 +105,7 @@ export function ProvisionalGames() {
 
   const errorMessage = error !== null && (
     <p role="alert" className="text-sm text-destructive">
-      {t(`home.provisional.errors.${error}`)}
+      {t(`home.provisional.errors.${error.key}`)}
     </p>
   );
 
@@ -143,10 +141,8 @@ export function ProvisionalGames() {
                   <Button
                     size="sm"
                     aria-label={t("home.provisional.registerLabel", { title: game.title })}
-                    onClick={() => {
-                      setTitle(game.title);
-                      setConfirming(game);
-                    }}
+                    disabled={busy}
+                    onClick={() => void register(game, false)}
                   >
                     {t("home.provisional.register")}
                   </Button>
@@ -154,73 +150,52 @@ export function ProvisionalGames() {
                     size="sm"
                     variant="outline"
                     aria-label={t("home.provisional.dismissLabel", { title: game.title })}
-                    onClick={() => setDismissing(game)}
+                    disabled={busy}
+                    onClick={() => {
+                      setError(null);
+                      setDismissing(game);
+                    }}
                   >
                     {t("home.provisional.dismiss")}
                   </Button>
                 </div>
+                {dismissing === null && error?.gameId === game.gameId && errorMessage}
               </li>
             ))}
           </ul>
         </section>
       )}
-      <Dialog.Root
-        open={confirming !== null}
+      <AlertDialog.Root
+        open={unverified !== null}
         onOpenChange={(open) => {
           if (!open) close();
         }}
       >
-        <Dialog.Portal>
-          <Dialog.Backdrop className={backdropClass} />
-          <Dialog.Popup className={popupClass}>
-            <Dialog.Title className="text-lg font-semibold">
-              {t(unverified ? "home.sandboxieDetectionTitle" : "home.provisional.registerTitle")}
-            </Dialog.Title>
-            {confirming && (
-              <form
-                className="flex flex-col gap-4"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void register(confirming, unverified);
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className={backdropClass} />
+          <AlertDialog.Popup className={popupClass}>
+            <AlertDialog.Title className="text-lg font-semibold">{t("home.sandboxieDetectionTitle")}</AlertDialog.Title>
+            <AlertDialog.Description className="text-sm text-muted-foreground">
+              {t("home.sandboxieDetectionDescription")}
+            </AlertDialog.Description>
+            <div className="flex justify-end gap-2">
+              <AlertDialog.Close render={<Button type="button" variant="outline" disabled={busy} />}>
+                {t("common.cancel")}
+              </AlertDialog.Close>
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={busy}
+                onClick={() => {
+                  if (unverified) void register(unverified, true);
                 }}
               >
-                {unverified ? (
-                  <p className="text-sm text-muted-foreground">{t("home.sandboxieDetectionDescription")}</p>
-                ) : (
-                  <>
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium">{t("home.gameFile.executable")}</p>
-                      <p className="text-sm break-all text-muted-foreground">{confirming.executablePath}</p>
-                    </div>
-                    <label className="space-y-1">
-                      <span className="text-sm font-medium">{t("home.gameFile.gameTitle")}</span>
-                      <Input
-                        autoFocus
-                        value={title}
-                        disabled={busy}
-                        onChange={(event) => setTitle(event.target.value)}
-                      />
-                    </label>
-                  </>
-                )}
-                {errorMessage}
-                <div className="flex justify-end gap-2">
-                  <Button type="button" variant="outline" disabled={busy} onClick={close}>
-                    {t("common.cancel")}
-                  </Button>
-                  <Button
-                    type="submit"
-                    variant={unverified ? "destructive" : "default"}
-                    disabled={busy || title.trim() === ""}
-                  >
-                    {t(unverified ? "home.sandboxieRegisterNormal" : "home.provisional.register")}
-                  </Button>
-                </div>
-              </form>
-            )}
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
+                {t("home.sandboxieRegisterNormal")}
+              </Button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
       <AlertDialog.Root
         open={dismissing !== null}
         onOpenChange={(open) => {
@@ -247,7 +222,7 @@ export function ProvisionalGames() {
                 disabled={busy}
                 onClick={() => {
                   if (!dismissing) return;
-                  void run(() => invoke("dismiss_provisional_game", { gameId: dismissing.gameId }));
+                  void run(dismissing, () => invoke("dismiss_provisional_game", { gameId: dismissing.gameId }));
                 }}
               >
                 {t("home.provisional.dismiss")}

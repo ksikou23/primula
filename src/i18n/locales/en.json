@@ -991,7 +991,6 @@
       "playtime": "Playtime: {{time}}",
       "register": "Register",
       "registerLabel": "Register {{title}}",
-      "registerTitle": "Register game",
       "dismiss": "Not a game",
       "dismissLabel": "{{title}} is not a game",
       "dismissTitle": "Remove this game?",
@@ -999,7 +998,6 @@
       "notification": "Found a game and is recording its playtime. You can register it on the home screen.",
       "errors": {
         "duplicate": "This executable is already registered.",
-        "invalid_title": "Enter a title.",
         "not_found": "This game has already been removed.",
         "default": "Something went wrong. Try again."
       }

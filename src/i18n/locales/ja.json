@@ -996,7 +996,6 @@
       "playtime": "プレイ時間: {{time}}",
       "register": "登録する",
       "registerLabel": "{{title}}を登録する",
-      "registerTitle": "ゲームを登録",
       "dismiss": "ゲームではない",
       "dismissLabel": "{{title}}はゲームではない",
       "dismissTitle": "仮登録を取り消しますか？",
@@ -1004,7 +1003,6 @@
       "notification": "ゲームを見つけたため、仮登録してプレイ時間を記録しています。ホーム画面で登録できます。",
       "errors": {
         "duplicate": "この実行ファイルは既に登録されています。",
-        "invalid_title": "タイトルを入力してください。",
         "not_found": "この仮登録は既に削除されています。",
         "default": "処理できませんでした。再試行してください。"
       }
