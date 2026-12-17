@@ -26,7 +26,7 @@ export function DayTimeline({
     <div>
       <div
         aria-hidden="true"
-        className={`relative h-5 text-xs text-muted-foreground tabular-nums ${onOpenGame ? "ml-16" : ""}`}
+        className={`relative h-5 text-xs text-muted-foreground tabular-nums ${onOpenGame ? "ml-13" : ""}`}
       >
         {TICK_HOURS.map((hour) => (
           <span
@@ -60,7 +60,8 @@ export function DayTimeline({
                     <TooltipTrigger
                       render={
                         <div
-                          className="absolute inset-y-0 min-w-1 rounded-xs bg-primary"
+                          // The wider area makes short blocks easier to point at.
+                          className="absolute inset-y-0 min-w-1 rounded-xs bg-primary after:absolute after:-inset-x-1 after:inset-y-0"
                           style={{ left: position(block.start), width: position(block.end - block.start) }}
                         />
                       }
@@ -71,12 +72,8 @@ export function DayTimeline({
                   </Tooltip>
                 ))}
               </div>
-              <p className="flex flex-wrap gap-x-4 text-sm text-muted-foreground tabular-nums">
-                {blocks.map((block) => (
-                  <span key={block.start}>
-                    {formatMinute(block.start)}–{formatMinute(block.end)}
-                  </span>
-                ))}
+              <p className="sr-only">
+                {blocks.map((block) => `${formatMinute(block.start)}–${formatMinute(block.end)}`).join(", ")}
               </p>
             </>
           );
@@ -86,7 +83,7 @@ export function DayTimeline({
                 <div className="flex items-start gap-4">
                   <button
                     type="button"
-                    className="w-12 shrink-0 rounded-md focus-visible:outline-2 focus-visible:outline-ring"
+                    className="w-9 shrink-0 rounded-md focus-visible:outline-2 focus-visible:outline-ring"
                     aria-label={t("games.openDetails", { title })}
                     onClick={() => onOpenGame(activity.gameId)}
                   >
