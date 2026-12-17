@@ -321,12 +321,15 @@ it("opens the brand list at the top from the sidebar and restores its position f
     await act(async () => {
       brandDetailButton().click();
     });
+    vi.stubGlobal("scrollY", 310);
     await act(async () => {
       button("game").click();
     });
+    vi.stubGlobal("scrollY", 30);
     await act(async () => {
       button("history.backTo").click();
     });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 310, left: 0, behavior: "instant" });
     await act(async () => {
       button("brands.back").click();
     });
@@ -344,7 +347,7 @@ it("opens the brand list at the top from the sidebar and restores its position f
       button("open brands").click();
     });
     expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, left: 0, behavior: "instant" });
-    expect(scrollTo).toHaveBeenCalledTimes(5);
+    expect(scrollTo).toHaveBeenCalledTimes(6);
   } finally {
     await act(async () => root.unmount());
     container.remove();

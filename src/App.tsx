@@ -45,6 +45,13 @@ function featureLabelKey(id: FeatureId) {
   return feature.labelKey;
 }
 
+/** The position to return to after a game opened from the screen is closed; only the game and brand lists keep it. */
+function scrollYToRestore(screen: Screen) {
+  return screen.type === "feature" && (screen.feature === "games" || screen.feature === "brands")
+    ? window.scrollY
+    : undefined;
+}
+
 function App() {
   const [screen, setScreen] = useState<Screen>({ type: "feature", feature: "home" });
   const pendingScrollY = useRef<number | null>(null);
@@ -119,7 +126,7 @@ function App() {
                   linkedId: game.linkedId,
                 },
                 returnTo: screen,
-                returnScrollY: screen.type === "feature" && screen.feature === "games" ? window.scrollY : undefined,
+                returnScrollY: scrollYToRestore(screen),
               })
             }
             onOpenBrand={(key) => {
@@ -204,7 +211,7 @@ function App() {
                     gameId,
                     initialGame,
                     returnTo: screen,
-                    returnScrollY: screen.feature === "games" ? window.scrollY : undefined,
+                    returnScrollY: scrollYToRestore(screen),
                   });
                 },
               };
