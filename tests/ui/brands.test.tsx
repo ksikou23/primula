@@ -204,10 +204,10 @@ it("lists local and used remote brands, groups unassigned games and opens a game
     expect(container.textContent).not.toContain("Unused Brand");
     expect(container.querySelector('[data-testid="thumbnail-one"]')).not.toBeNull();
     expect(container.textContent).not.toContain("brands.gameCount");
-    const unassignedSummary = Array.from(container.querySelectorAll("span"))
-      .find((span) => span.textContent === "brands.unassignedCount")
-      ?.closest(".rounded-xl");
-    expect(unassignedSummary?.textContent).toContain("1 / 2");
+    const unassignedCount = Array.from(container.querySelectorAll("dt")).find(
+      (term) => term.textContent === "brands.unassignedCount",
+    )?.nextElementSibling;
+    expect(unassignedCount?.textContent).toBe("1 / 2");
     const unassigned = Array.from(container.querySelectorAll("button")).find((button) =>
       button.textContent?.includes("brands.unassigned"),
     )!;

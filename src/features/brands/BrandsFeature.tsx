@@ -4,20 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog } from "@base-ui/react/dialog";
 import { Select } from "@base-ui/react/select";
-import {
-  ArrowDown,
-  ArrowLeft,
-  ArrowUp,
-  Building2,
-  Check,
-  ChevronDown,
-  ImageOff,
-  Pencil,
-  Plus,
-  Tag,
-  Tags,
-  Trash2,
-} from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ImageOff, Pencil, Plus, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -311,7 +298,24 @@ export function BrandsFeature({
 
   return (
     <section className="@container mx-auto w-full max-w-[1856px] space-y-6">
-      <h1 className="text-2xl font-semibold tracking-tight">{t("brands.title")}</h1>
+      <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
+        <h1 className="text-2xl font-semibold tracking-tight">{t("brands.title")}</h1>
+        {!loadError && data && selectedBrand === null && (
+          <dl className="flex flex-wrap gap-x-4 text-sm tabular-nums">
+            <div className="flex gap-1.5">
+              <dt className="text-muted-foreground">{t("brands.brandCount")}</dt>
+              <dd className="font-medium">{formatCount(brands.length)}</dd>
+            </div>
+            <div className="flex gap-1.5">
+              <dt className="text-muted-foreground">{t("brands.unassignedCount")}</dt>
+              <dd className="font-medium">
+                {formatCount(unassignedCount)}
+                <span className="font-normal text-muted-foreground"> / {formatCount(data.games.length)}</span>
+              </dd>
+            </div>
+          </dl>
+        )}
+      </div>
       {loadError ? (
         <div role="alert" className="space-y-2 text-sm text-destructive">
           <p>{t("brands.loadError")}</p>
@@ -383,38 +387,6 @@ export function BrandsFeature({
       ) : (
         <>
           <div className="space-y-6">
-            <div className="rounded-2xl border border-primary/15 bg-gradient-to-br from-primary/10 via-card to-card p-6 shadow-sm">
-              <div className="flex items-center gap-4">
-                <span className="hidden rounded-xl bg-primary/10 p-3 text-primary sm:inline-flex">
-                  <Tags aria-hidden="true" className="size-6" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="rounded-xl border border-border/70 bg-background/70 p-3">
-                      <div className="flex items-center gap-2 text-muted-foreground">
-                        <Building2 aria-hidden="true" className="size-4" />
-                        <span className="text-xs">{t("brands.brandCount")}</span>
-                      </div>
-                      <p className="mt-1 text-xl font-semibold tabular-nums">{formatCount(brands.length)}</p>
-                    </div>
-                    <div className="rounded-xl border border-border/70 bg-background/70 p-3">
-                      <div className="flex items-center gap-2 text-muted-foreground">
-                        <Tag aria-hidden="true" className="size-4" />
-                        <span className="text-xs">{t("brands.unassignedCount")}</span>
-                      </div>
-                      <p className="mt-1 text-xl font-semibold tabular-nums">
-                        {formatCount(unassignedCount)}
-                        <span className="text-sm font-normal text-muted-foreground">
-                          {" "}
-                          / {formatCount(data?.games.length ?? 0)}
-                        </span>
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <label htmlFor="brands-sort" className="text-muted-foreground">
