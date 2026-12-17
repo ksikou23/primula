@@ -8,7 +8,7 @@ import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { useGameData, initialPlaytimeHistory, reloadGameData } from "@/gameData";
 import { useSettingsSnapshot } from "@/settings";
 import { PlaytimeHistory } from "../playtime/PlaytimeHistory";
-import { formatPlaytime, type PlaytimeSettings } from "../playtime/playtime";
+import { formatPlaytime } from "../playtime/playtime";
 import { usePlaytimeSaved } from "../playtime/usePlaytimeSaved";
 import type { InitialGameBrand } from "../brands/brands";
 import { GameSettings } from "./GameSettings";
@@ -21,10 +21,6 @@ import { useGameLaunch } from "./useGameLaunch";
 export type GameDetails = { title: string | null; executablePath: string; linkedId: number | null };
 export type InitialGameDetails = GameDetails & { initialBrand?: InitialGameBrand; initialRunning?: boolean };
 type GameState = { status: "loading" } | { status: "error"; error: unknown } | ({ status: "loaded" } & GameDetails);
-type TotalState =
-  | { status: "loading" }
-  | { status: "error"; error: unknown }
-  | { status: "loaded"; seconds: number; settings: PlaytimeSettings };
 
 function GameDetailTitle({ title }: { title: string }) {
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -101,11 +97,6 @@ export function GameDetailFeature({
   const displayed = current ?? initialGame;
   const lastGame = displayed ? { ...displayed, gameId } : null;
   const [deleted, setDeleted] = useState(false);
-  const total: TotalState = current
-    ? { status: "loaded", seconds: current.totalPlaytimeSeconds, settings }
-    : data || error
-      ? { status: "error", error: data ? "not_found" : error }
-      : { status: "loading" };
   const [brandDialogOpen, setBrandDialogOpen] = useState(false);
   const [thumbnailRevision, setThumbnailRevision] = useState(0);
   const runningGames = useRunningGames();
@@ -161,7 +152,7 @@ export function GameDetailFeature({
   }, [gameId]);
 
   return (
-    <section className="mx-auto w-full max-w-3xl space-y-6">
+    <section className="mx-auto w-full max-w-5xl space-y-4">
       <div className="flex min-h-8 items-start justify-between gap-4">
         <Button type="button" variant="outline" size="sm" onClick={onBack}>
           <ArrowLeft aria-hidden="true" />
@@ -186,17 +177,16 @@ export function GameDetailFeature({
       )}
       {!deleted && lastGame?.gameId === gameId && (
         <div hidden={!showGame}>
-          <div className="flex flex-wrap items-start gap-4">
+          <div className="flex items-start gap-6">
             <div className="relative w-40 shrink-0">
               <GameThumbnail gameId={gameId} revision={String(thumbnailRevision)} />
               {runningGames.status === "loaded" && runningGames.gameIds.has(gameId) && <GameRunningBadge />}
             </div>
-            <div className="min-w-0 flex-1 basis-40 space-y-3">
+            <div className="min-w-0 flex-1 space-y-3">
               <GameDetailTitle title={lastGame.title ?? t("games.unknownTitle")} />
               {showGame && (
                 <GameMetadata
                   gameId={gameId}
-                  executablePath={lastGame.executablePath}
                   initialBrand={initialGame?.initialBrand}
                   brandDialogOpen={brandDialogOpen}
                   onBrandDialogOpenChange={setBrandDialogOpen}
@@ -204,10 +194,17 @@ export function GameDetailFeature({
                 />
               )}
               <div className="space-y-1">
-                <Button type="button" disabled={launching} onClick={() => void launch()}>
-                  <Play aria-hidden="true" />
-                  {t("games.launchOrShowLabel")}
-                </Button>
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                  <Button type="button" disabled={launching} onClick={() => void launch()}>
+                    <Play aria-hidden="true" />
+                    {t("games.launchOrShowLabel")}
+                  </Button>
+                  {current && (
+                    <p className="text-lg font-semibold tabular-nums">
+                      {t("playtime.total", { time: formatPlaytime(current.totalPlaytimeSeconds, settings, t) })}
+                    </p>
+                  )}
+                </div>
                 {launchNotice && (
                   <p role="status" className="text-sm text-muted-foreground">
                     {t(launchNotice)}
@@ -244,17 +241,6 @@ export function GameDetailFeature({
               {t("history.autoUpdateError")}
             </p>
           )}
-          <div className="min-h-5 text-sm">
-            {total.status === "loaded" ? (
-              <p className="text-muted-foreground">
-                {t("playtime.total", { time: formatPlaytime(total.seconds, total.settings, t) })}
-              </p>
-            ) : total.status === "error" ? (
-              <p role="alert" className="text-destructive">
-                {t("history.totalLoadError")}
-              </p>
-            ) : null}
-          </div>
           {(current || !data) && (
             <PlaytimeHistory
               gameId={gameId}

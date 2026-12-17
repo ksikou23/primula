@@ -243,7 +243,7 @@ export function PlaytimeHistory({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {daysState.status === "error" && daysState.error !== "unsupported_platform" && (
         <p role="alert" className="text-sm text-destructive">
           {t("history.datesLoadError")}

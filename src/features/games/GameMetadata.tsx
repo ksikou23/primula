@@ -18,14 +18,12 @@ import { erogamescapeGameUrl, vndbGameUrl } from "./linkResults";
 
 export function GameMetadata({
   gameId,
-  executablePath,
   initialBrand,
   brandDialogOpen,
   onBrandDialogOpenChange,
   onOpenBrand,
 }: {
   gameId: string;
-  executablePath: string;
   initialBrand?: InitialGameBrand;
   brandDialogOpen: boolean;
   onBrandDialogOpenChange: (open: boolean) => void;
@@ -171,7 +169,6 @@ export function GameMetadata({
           </Dialog.Portal>
         </Dialog.Root>
       </div>
-      <p className="break-all text-sm text-muted-foreground">{executablePath}</p>
       <div className="flex flex-wrap items-start gap-x-4 gap-y-1 text-sm">
         {linked && linked.linkedId === null && !linked.vndbId && (
           <p className="text-muted-foreground">{t("erogamescape.notLinked")}</p>

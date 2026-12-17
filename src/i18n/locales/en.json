@@ -897,7 +897,6 @@
     "empty": "There are no records for this day.",
     "loadError": "Could not load play records.",
     "gameLoadError": "Could not load game details.",
-    "totalLoadError": "Could not load total playtime.",
     "autoUpdateError": "Could not connect to automatic updates. Retrying the connection.",
     "gameNotFound": "The game was not found. Reopen the game list.",
     "unsupportedPlatform": "Play records are only available on Windows.",

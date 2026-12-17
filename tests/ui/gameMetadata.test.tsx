@@ -62,7 +62,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("shows brand, executable path, and game and brand links in order", async () => {
+it("shows the brand, then the game and brand links", async () => {
   const brands = snapshot();
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "get_game") return game;
@@ -94,8 +94,7 @@ it("shows brand, executable path, and game and brand links in order", async () =
     await act(async () => render("remote"));
     const title = container.querySelector("h1")!;
     const brandRow = title.nextElementSibling!;
-    const path = brandRow.nextElementSibling!;
-    const links = path.nextElementSibling!;
+    const links = brandRow.nextElementSibling!;
     expect(title.textContent).toBe("Game Title");
     expect(brandRow.textContent).toContain("Remote Brand");
     expect(brandRow.textContent).not.toContain("10");
@@ -106,7 +105,6 @@ it("shows brand, executable path, and game and brand links in order", async () =
     });
     expect(openBrand).toHaveBeenLastCalledWith("erogamescape:10");
     expect(brandRow.querySelector('[aria-label="brands.openBrandPage"]')).toBeNull();
-    expect(path.textContent).toBe("C:\\game.exe");
     const gameLink = links.querySelector<HTMLButtonElement>('[aria-label="erogamescape.openGamePage"]')!;
     const brandLink = links.querySelector<HTMLButtonElement>('[aria-label="brands.openBrandPage"]')!;
     expect(gameLink.textContent?.trim()).toBe("erogamescape.gamePage");
@@ -155,7 +153,7 @@ it("shows brand, executable path, and game and brand links in order", async () =
   }
 });
 
-it("keeps the loaded brand, path, and game link when a refresh fails", async () => {
+it("keeps the loaded brand and game link when a refresh fails", async () => {
   mocks.invoke.mockResolvedValue(gameDataFixture(games, snapshot()));
   vi.spyOn(console, "error").mockImplementation(() => {});
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -181,7 +179,6 @@ it("keeps the loaded brand, path, and game link when a refresh fails", async () 
     });
     expect(getGameDataState().error).toBeInstanceOf(Error);
     expect(container.textContent).toContain("Remote Brand");
-    expect(container.textContent).toContain("C:\\game.exe");
     expect(container.querySelector('[aria-label="erogamescape.openGamePage"]')).not.toBeNull();
   } finally {
     await act(async () => root.unmount());

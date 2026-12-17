@@ -491,13 +491,7 @@ it("allows a game without a work link to use a cached ErogameScape brand", async
         <button type="button" onClick={() => setOpen(true)}>
           open
         </button>
-        <GameMetadata
-          gameId="two"
-          executablePath="two.exe"
-          brandDialogOpen={open}
-          onBrandDialogOpenChange={setOpen}
-          onOpenBrand={() => {}}
-        />
+        <GameMetadata gameId="two" brandDialogOpen={open} onBrandDialogOpenChange={setOpen} onOpenBrand={() => {}} />
       </>
     );
   }

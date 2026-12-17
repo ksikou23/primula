@@ -33,7 +33,7 @@ export function PlaytimeBars({
       <div aria-hidden="true" className="h-5 border-b border-dashed text-xs text-muted-foreground tabular-nums">
         {longest > 0 && formatPlaytime(longest, settings, t)}
       </div>
-      <div className="flex h-36 gap-0.5 border-b sm:gap-1">
+      <div className="flex h-28 gap-0.5 border-b sm:gap-1">
         {bars.map((bar) => {
           const time = formatPlaytime(bar.seconds, settings, t);
           return (

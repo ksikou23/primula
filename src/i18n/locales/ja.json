@@ -902,7 +902,6 @@
     "empty": "この日の記録はありません。",
     "loadError": "プレイ記録を読み込めませんでした。",
     "gameLoadError": "ゲーム情報を読み込めませんでした。",
-    "totalLoadError": "累計プレイ時間を読み込めませんでした。",
     "autoUpdateError": "自動更新に接続できません。再接続を試みます。",
     "gameNotFound": "ゲームが見つかりません。ゲーム一覧を開き直してください。",
     "unsupportedPlatform": "プレイ記録はWindowsでのみ利用できます。",
