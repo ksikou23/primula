@@ -42,7 +42,7 @@ export function GameCover({
           type="button"
           variant="outline"
           size="icon"
-          className="absolute right-2 bottom-2"
+          className="absolute right-2 bottom-2 dark:bg-background dark:hover:bg-muted"
           disabled={busy}
           onClick={() => void launch()}
           aria-label={t("games.launchOrShow", { title: displayTitle })}
