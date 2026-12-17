@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { WindowFeature } from "../../src/features/window/WindowFeature";
+import { AddGame } from "../../src/features/home/AddGame";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), t: (key: string) => key }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -46,9 +46,9 @@ afterEach(async () => {
 });
 
 async function openWindowList() {
-  await act(async () => root.render(<WindowFeature />));
+  await act(async () => root.render(<AddGame />));
   const open = Array.from(container.querySelectorAll("button")).find(
-    (element) => element.textContent === "home.showWindowList",
+    (element) => element.textContent === "home.addFromWindow",
   );
   await act(async () => {
     open!.click();
@@ -159,12 +159,12 @@ it("lists windows only while the list is open", async () => {
     if (command === "window_executable_icon") return null;
     throw new Error(`Unexpected command: ${command}`);
   });
-  await act(async () => root.render(<WindowFeature />));
+  await act(async () => root.render(<AddGame />));
   await advance(10_000);
   expect(mocks.invoke).not.toHaveBeenCalled();
 
   const open = Array.from(container.querySelectorAll("button")).find(
-    (element) => element.textContent === "home.showWindowList",
+    (element) => element.textContent === "home.addFromWindow",
   );
   await act(async () => {
     open!.click();
@@ -181,5 +181,5 @@ it("lists windows only while the list is open", async () => {
   mocks.invoke.mockClear();
   await advance(10_000);
   expect(mocks.invoke).not.toHaveBeenCalled();
-  expect(document.activeElement?.textContent).toBe("home.showWindowList");
+  expect(document.activeElement?.textContent).toBe("home.addFromWindow");
 });

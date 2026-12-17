@@ -33,7 +33,7 @@ it.each(["running_games_error", "unsupported_platform"])(
     const root = createRoot(container);
     try {
       await initializeRunningGames();
-      await act(async () => root.render(<RunningGames onOpenGame={() => {}} />));
+      await act(async () => root.render(<RunningGames thumbnailRevision={() => ""} onOpenGame={() => {}} />));
       if (error === "unsupported_platform") {
         expect(container.textContent).toContain("home.runningGamesUnsupported");
       } else {
@@ -80,7 +80,7 @@ it("shows a running game without launching it and retains an error if it exits",
   const openGame = vi.fn();
   try {
     await initializeRunningGames();
-    await act(async () => root.render(<RunningGames onOpenGame={openGame} />));
+    await act(async () => root.render(<RunningGames thumbnailRevision={() => ""} onOpenGame={openGame} />));
     const title = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Game")!;
     await act(async () => {
       title.click();
@@ -151,7 +151,7 @@ it("reads the audio again when background muting starts or finishes", async () =
   const muteButton = () => container.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
   try {
     await initializeRunningGames();
-    await act(async () => root.render(<RunningGames onOpenGame={() => {}} />));
+    await act(async () => root.render(<RunningGames thumbnailRevision={() => ""} onOpenGame={() => {}} />));
     expect(muteButton().getAttribute("aria-pressed")).toBe("false");
 
     muted = true;
@@ -203,7 +203,7 @@ it("reads the playtime when it is saved or the window regains focus instead of e
   const reads = () => mocks.invoke.mock.calls.filter(([command]) => command === "get_playtime_status").length;
   try {
     await initializeRunningGames();
-    await act(async () => root.render(<RunningGames onOpenGame={() => {}} />));
+    await act(async () => root.render(<RunningGames thumbnailRevision={() => ""} onOpenGame={() => {}} />));
     expect(reads()).toBe(1);
     expect(container.textContent).toContain("playtime.total");
 

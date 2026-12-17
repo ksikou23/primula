@@ -1,0 +1,103 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vitest";
+import { HomeFeature } from "../../src/features/home/HomeFeature";
+import { disposeRunningGames, initializeRunningGames } from "../../src/features/games/runningGames";
+import { disposeGameData, initializeGameData } from "../../src/gameData";
+import { gameDataFixture } from "./gameDataFixture";
+
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), t: (key: string) => key }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: mocks.t, i18n: { language: "en" } }) }));
+vi.mock("@/settings", () => ({
+  useSettingsSnapshot: () => ({ playtime: { displayDays: false, displayFormat: "colon" } }),
+}));
+vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => null }));
+vi.mock("../../src/features/home/ProvisionalGames", () => ({ ProvisionalGames: () => null }));
+
+const game = (gameId: string, lastPlayedAt: string | null) => ({
+  gameId,
+  title: `Title ${gameId}`,
+  executablePath: "C:\\Games\\Title\\game.exe",
+  linkedId: null,
+  furigana: null,
+  vndbAliases: [],
+  releaseDate: null,
+  lastPlayedAt,
+  totalPlaytimeSeconds: 60,
+});
+const played = [game("old", "2026-01-01T00:00:00Z"), game("new", "2026-01-03T00:00:00Z"), game("unplayed", null)];
+
+async function renderHome(
+  games: typeof played,
+  running: string[],
+  check: (container: HTMLElement, openGame: unknown) => Promise<void> | void,
+) {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_game_data_snapshot") return gameDataFixture(games, { brands: [], games: [] });
+    if (command === "get_running_games")
+      return {
+        status: "loaded",
+        result: {
+          games: games.filter(({ gameId }) => running.includes(gameId)),
+          incomplete: false,
+          uncertainGameIds: [],
+        },
+      };
+    if (command === "get_playtime_status") return { games: [], notices: [], shutdownFailed: false };
+    if (command === "get_running_games_audio") return running.map(() => ({ error: "audio_unavailable" }));
+    if (command === "launch_game") return;
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const openGame = vi.fn();
+  try {
+    await Promise.all([initializeGameData(), initializeRunningGames()]);
+    await act(async () => root.render(<HomeFeature onOpenGame={openGame} />));
+    await check(container, openGame);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    disposeGameData();
+    disposeRunningGames();
+    mocks.invoke.mockReset();
+    vi.restoreAllMocks();
+  }
+}
+
+const recentTitles = (container: HTMLElement) =>
+  Array.from(container.querySelectorAll("li"), (item) => item.textContent);
+
+it("lists the played games from the latest, to launch or open them", async () => {
+  await renderHome(played, [], async (container, openGame) => {
+    expect(container.textContent).not.toContain("home.runningGamesTitle");
+    expect(recentTitles(container)).toEqual(["Title new", "Title old"]);
+    const latest = container.querySelector("li")!;
+    await act(async () => latest.querySelector<HTMLButtonElement>('[aria-label="games.launchOrShow"]')!.click());
+    expect(mocks.invoke).toHaveBeenCalledWith("launch_game", { gameId: "new" });
+    expect(openGame).not.toHaveBeenCalled();
+    await act(async () => latest.querySelector<HTMLButtonElement>('[aria-label="games.openDetails"]')!.click());
+    expect(openGame).toHaveBeenCalledWith("new", expect.objectContaining({ title: "Title new" }));
+  });
+});
+
+it("shows a running game only as running", async () => {
+  await renderHome(played, ["new"], (container) => {
+    expect(container.textContent).toContain("home.runningGamesTitle");
+    expect(container.textContent!.split("Title new")).toHaveLength(2);
+    expect(container.textContent).toContain("Title old");
+  });
+});
+
+it("tells how to add a game while none is registered", async () => {
+  await renderHome([], [], (container) => {
+    expect(container.textContent).toContain("home.noGames");
+    expect(container.textContent).not.toContain("home.recentGamesTitle");
+  });
+});

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useSettingsSnapshot } from "@/settings";
 import { useGameData } from "@/gameData";
 import { sortGames } from "./gameSorting";
+import { recentGames } from "./recentGames";
 import { useRunningGamesSnapshot } from "./runningGames";
 import {
   invalidateThumbnailCache,
@@ -105,6 +106,7 @@ export function useThumbnailCache(listVisible: boolean) {
           i18n.getFixedT(locale)("games.unknownTitle"),
         )
       : undefined;
+    const recent = data ? recentGames(data.games, runningSnapshot) : [];
 
     function updateEstimate() {
       if (!games) return;
@@ -118,7 +120,7 @@ export function useThumbnailCache(listVisible: boolean) {
       const width = main.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       const count = estimateThumbnailCount(width, window.innerHeight);
       if (count === null) return;
-      setVisibleThumbnailTargets(games.slice(0, count).map((game) => game.gameId));
+      setVisibleThumbnailTargets([...recent, ...games.slice(0, count)].map((game) => game.gameId));
     }
 
     updateEstimate();
@@ -126,5 +128,5 @@ export function useThumbnailCache(listVisible: boolean) {
     return () => {
       window.removeEventListener("resize", updateEstimate);
     };
-  }, [data, listVisible, values.gameSort, values.gameSortReversed, locale, i18n]);
+  }, [data, runningSnapshot, listVisible, values.gameSort, values.gameSortReversed, locale, i18n]);
 }

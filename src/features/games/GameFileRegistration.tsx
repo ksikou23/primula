@@ -216,39 +216,3 @@ export function GameFileRegistration() {
     </>
   );
 }
-
-/** The home screen's way to choose a game's executable or shortcut in a file dialog. */
-export function GameFileFeature() {
-  const { t } = useTranslation();
-  const [picking, setPicking] = useState(false);
-  const [error, setError] = useState(false);
-
-  async function pick() {
-    setPicking(true);
-    setError(false);
-    try {
-      const path = await invoke<string | null>("pick_game_file", { filterName: t("home.gameFile.filter") });
-      if (path !== null) requestGameFileRegistration([path]);
-    } catch (reason) {
-      console.error("Failed to choose a game file:", reason);
-      setError(true);
-    } finally {
-      setPicking(false);
-    }
-  }
-
-  return (
-    <section className="space-y-4">
-      <h2 className="text-lg font-semibold">{t("home.gameFile.title")}</h2>
-      <p className="text-sm whitespace-pre-line text-muted-foreground">{t("home.gameFile.description")}</p>
-      <Button disabled={picking} onClick={() => void pick()}>
-        {t("home.gameFile.choose")}
-      </Button>
-      {error && (
-        <p role="alert" className="text-sm text-destructive">
-          {t("home.gameFile.errors.dialog_error")}
-        </p>
-      )}
-    </section>
-  );
-}

@@ -20,9 +20,12 @@ import { formatClock, formatPlaytime, type PlaytimeStatus } from "../playtime/pl
  */
 const audioRefreshInterval = 5000;
 
+/** The running games, or nothing while there are none. */
 export function RunningGames({
+  thumbnailRevision,
   onOpenGame,
 }: {
+  thumbnailRevision: (gameId: string) => string;
   onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -32,8 +35,6 @@ export function RunningGames({
   const [playtime, setPlaytime] = useState<PlaytimeStatus | null>(null);
   const [playtimeError, setPlaytimeError] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [thumbnailRevisions, setThumbnailRevisions] = useState<Record<string, number>>({});
-  const [thumbnailResync, setThumbnailResync] = useState(0);
   const [focusing, setFocusing] = useState<Set<string>>(() => new Set());
   const [focusErrors, setFocusErrors] = useState<Record<string, { title: string; message: string }>>({});
   const focusingRef = useRef(new Set<string>());
@@ -114,52 +115,6 @@ export function RunningGames({
     };
   }, [runningGameKey]);
 
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: UnlistenFn | undefined;
-    let retry: number | undefined;
-    let failed = false;
-
-    function disconnect(stop: UnlistenFn) {
-      void Promise.resolve()
-        .then(stop)
-        .catch((error: unknown) => {
-          console.error("Failed to unsubscribe from running game thumbnail updates:", error);
-        });
-    }
-
-    async function connect() {
-      try {
-        const stop = await listen<string[]>("thumbnail-invalidated", ({ payload }) => {
-          if (cancelled) return;
-          setThumbnailRevisions((current) => {
-            const next = { ...current };
-            for (const id of payload) next[id] = (next[id] ?? 0) + 1;
-            return next;
-          });
-        });
-        if (cancelled) {
-          disconnect(stop);
-          return;
-        }
-        unlisten = stop;
-        if (failed) setThumbnailResync((current) => current + 1);
-      } catch (error) {
-        if (cancelled) return;
-        console.error("Failed to subscribe to running game thumbnail updates:", error);
-        failed = true;
-        retry = window.setTimeout(() => void connect(), 10_000);
-      }
-    }
-
-    void connect();
-    return () => {
-      cancelled = true;
-      if (retry !== undefined) window.clearTimeout(retry);
-      if (unlisten) disconnect(unlisten);
-    };
-  }, []);
-
   // The playtime is shown in minutes, so it is read when the backend saves it, about once a minute while a game is
   // played, when counting stops or resumes for lack of input, and when the running games change or the window is
   // looked at again.
@@ -228,6 +183,12 @@ export function RunningGames({
     }
   }
 
+  const nothingToShow =
+    state.status === "loading" ||
+    (state.status === "error" && state.error !== "unsupported_platform" && !showRunningError) ||
+    (state.status === "loaded" && state.result.games.length === 0 && !state.result.incomplete);
+  if (nothingToShow && Object.keys(focusErrors).length === 0) return null;
+
   return (
     <section className="space-y-4">
       <h2 className="text-lg font-semibold">{t("home.runningGamesTitle")}</h2>
@@ -252,35 +213,25 @@ export function RunningGames({
           </Button>
         </div>
       ))}
-      {state.status === "loading" ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          {t("home.runningGamesLoading")}
-        </p>
-      ) : state.status === "error" ? (
-        state.error !== "unsupported_platform" && !showRunningError ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            {t("home.runningGamesLoading")}
+      {nothingToShow ? null : state.status === "error" ? (
+        <div className="space-y-2">
+          <p role="alert" className="text-sm text-destructive">
+            {t(state.error === "unsupported_platform" ? "home.runningGamesUnsupported" : "home.runningGamesError")}
           </p>
-        ) : (
-          <div className="space-y-2">
-            <p role="alert" className="text-sm text-destructive">
-              {t(state.error === "unsupported_platform" ? "home.runningGamesUnsupported" : "home.runningGamesError")}
-            </p>
-            {state.error !== "unsupported_platform" && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  void refreshRunningGames();
-                  setRetry((value) => value + 1);
-                }}
-              >
-                {t("audio.retry")}
-              </Button>
-            )}
-          </div>
-        )
+          {state.error !== "unsupported_platform" && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void refreshRunningGames();
+                setRetry((value) => value + 1);
+              }}
+            >
+              {t("audio.retry")}
+            </Button>
+          )}
+        </div>
       ) : (
         <>
           {showPlaytimeError && (
@@ -298,11 +249,7 @@ export function RunningGames({
                     key={game.gameId}
                     className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground"
                   >
-                    <GameThumbnail
-                      gameId={game.gameId}
-                      revision={`${thumbnailResync}-${thumbnailRevisions[game.gameId] ?? 0}`}
-                      compact
-                    />
+                    <GameThumbnail gameId={game.gameId} revision={thumbnailRevision(game.gameId)} compact />
                     <div className="min-w-0 flex-1">
                       <button
                         type="button"
@@ -368,9 +315,7 @@ export function RunningGames({
               })}
             </ul>
           ) : (
-            <p className="text-sm text-muted-foreground">
-              {t(state.result.incomplete ? "home.noConfirmedRunningGames" : "home.noRunningGames")}
-            </p>
+            <p className="text-sm text-muted-foreground">{t("home.noConfirmedRunningGames")}</p>
           )}
         </>
       )}

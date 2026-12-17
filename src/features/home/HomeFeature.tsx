@@ -1,24 +1,23 @@
-import { useTranslation } from "react-i18next";
-import { WindowFeature } from "../window/WindowFeature";
-import { GameFileFeature } from "../games/GameFileRegistration";
-import { ProvisionalGames } from "./ProvisionalGames";
-import { RunningGames } from "./RunningGames";
 import type { InitialGameDetails } from "../games/GameDetailFeature";
+import { useThumbnailRevisions } from "../games/useThumbnailRevisions";
+import { AddGame } from "./AddGame";
+import { ProvisionalGames } from "./ProvisionalGames";
+import { RecentGames } from "./RecentGames";
+import { RunningGames } from "./RunningGames";
 
 export function HomeFeature({
   onOpenGame,
 }: {
   onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => void;
 }) {
-  const { t } = useTranslation();
+  const thumbnailRevision = useThumbnailRevisions();
 
   return (
-    <section className="mx-auto w-full max-w-3xl space-y-6">
-      <h1 className="text-2xl font-semibold tracking-tight">{t("home.title")}</h1>
-      <RunningGames onOpenGame={onOpenGame} />
+    <section className="mx-auto w-full max-w-5xl space-y-6">
+      <AddGame />
+      <RunningGames thumbnailRevision={thumbnailRevision} onOpenGame={onOpenGame} />
       <ProvisionalGames />
-      <WindowFeature />
-      <GameFileFeature />
+      <RecentGames thumbnailRevision={thumbnailRevision} onOpenGame={onOpenGame} />
     </section>
   );
 }

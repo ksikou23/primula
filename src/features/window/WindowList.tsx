@@ -27,35 +27,8 @@ type RegistrationMessage =
   | "invalidGamePath"
   | "registerGameError";
 
-/** Offers to add a game from an open window; the windows are listed and refreshed only while the list is open. */
-export function WindowFeature() {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const [closedByUser, setClosedByUser] = useState(false);
-
-  if (open) {
-    return (
-      <WindowList
-        onClose={() => {
-          setOpen(false);
-          setClosedByUser(true);
-        }}
-      />
-    );
-  }
-  return (
-    <section className="space-y-4">
-      <h2 className="text-lg font-semibold">{t("home.addFromWindowTitle")}</h2>
-      <p className="text-sm text-muted-foreground">{t("home.addFromWindowDescription")}</p>
-      {/* Returns focus here after the list is closed, but leaves it alone when the page first opens. */}
-      <Button autoFocus={closedByUser} onClick={() => setOpen(true)}>
-        {t("home.showWindowList")}
-      </Button>
-    </section>
-  );
-}
-
-function WindowList({ onClose }: { onClose: () => void }) {
+/** The open windows a game can be added from, listed and refreshed only while this is shown. */
+export function WindowList({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const showHiddenExecutablesId = useId();
   const autoRefreshId = useId();
