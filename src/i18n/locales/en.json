@@ -696,10 +696,7 @@
     "mainSiteDescription": "The site searched first when the linking dialog opens.",
     "update": "Update information",
     "updateDescription": "Updates ErogameScape and VNDB information.",
-    "erogamescapeUpdateError": "Could not update ErogameScape information. Previously saved information remains.",
-    "vndbUpdateError": "ErogameScape was updated, but some or all VNDB information could not be retrieved. Previously saved information remains.",
     "vndbWaiting": "Waiting to retry due to VNDB rate limits.",
-    "vndbResult": "VNDB: {{found}} saved, {{missing}} not found, {{invalid}} invalid IDs, {{failed}} failed, {{unprocessed}} not processed",
     "vndbLink": {
       "not_found": "The ErogameScape link was saved, but the corresponding VNDB entry was not found.",
       "invalid_id": "The ErogameScape link was saved, but the VNDB ID is invalid.",
@@ -712,14 +709,28 @@
     "statusError": "Could not retrieve update status. Please retry.",
     "progress": {
       "preparing": "Preparing the update.",
-      "games": "Games saved: {{completed}} / {{total}}",
-      "brands": "Brands saved: {{completed}} / {{total}}",
-      "vndb": "VNDB entries checked: {{completed}} / {{total}}"
+      "count": "{{completed}} / {{total}}"
     },
     "updateStatus": {
       "running": "Updating information.",
       "success": "Information updated.",
-      "failed": "Could not update information. Previously saved changes remain."
+      "failed": "Some or all external service information could not be updated. Previously saved information remains."
+    },
+    "updateTarget": {
+      "games": "ErogameScape games",
+      "brands": "ErogameScape brands",
+      "vndb": "VNDB games and brands"
+    },
+    "updateStep": {
+      "done": "Done",
+      "failed": "Failed"
+    },
+    "updateResult": {
+      "found": "{{number}} updated",
+      "missing": "{{number}} not found",
+      "invalid": "{{number}} invalid IDs",
+      "failed": "{{number}} failed",
+      "unprocessed": "{{number}} not processed"
     }
   },
   "externalInformationUpdate": {

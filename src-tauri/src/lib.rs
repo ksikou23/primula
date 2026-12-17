@@ -104,14 +104,8 @@ fn get_erogamescape_update_status() -> serde_json::Value {
         "completed": 0,
         "total": 0,
         "generation": 0,
-        "erogamescapeFailed": false,
         "vndbWaiting": false,
-        "vndbCountsReady": false,
-        "vndbFound": 0,
-        "vndbMissing": 0,
-        "vndbInvalid": 0,
-        "vndbFailed": 0,
-        "vndbUnprocessed": 0
+        "results": {}
     })
 }
 

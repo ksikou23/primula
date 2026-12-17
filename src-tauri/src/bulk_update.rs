@@ -1,6 +1,23 @@
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use serde::Serialize;
+
+/// The outcome of updating entries of one kind.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct Counts {
+    pub(crate) found: usize,
+    pub(crate) missing: usize,
+    pub(crate) invalid: usize,
+    pub(crate) failed: usize,
+    pub(crate) unprocessed: usize,
+}
+
+impl Counts {
+    pub(crate) fn completed(self) -> usize {
+        self.found + self.missing + self.invalid + self.failed
+    }
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -10,14 +27,9 @@ pub(crate) struct UpdateStatus {
     completed: usize,
     total: usize,
     generation: u64,
-    erogamescape_failed: bool,
     pub(crate) vndb_waiting: bool,
-    vndb_counts_ready: bool,
-    vndb_found: usize,
-    vndb_missing: usize,
-    vndb_invalid: usize,
-    vndb_failed: usize,
-    vndb_unprocessed: usize,
+    /// The counts of each stage reached so far.
+    results: BTreeMap<&'static str, Counts>,
 }
 
 impl Default for UpdateStatus {
@@ -28,14 +40,8 @@ impl Default for UpdateStatus {
             completed: 0,
             total: 0,
             generation: 0,
-            erogamescape_failed: false,
             vndb_waiting: false,
-            vndb_counts_ready: false,
-            vndb_found: 0,
-            vndb_missing: 0,
-            vndb_invalid: 0,
-            vndb_failed: 0,
-            vndb_unprocessed: 0,
+            results: BTreeMap::new(),
         }
     }
 }
@@ -109,43 +115,20 @@ impl Coordinator {
     pub(crate) fn progress(
         &self,
         stage: &'static str,
-        completed: usize,
+        counts: Counts,
         total: usize,
     ) -> Result<(), String> {
         let mut state = self.state.lock().map_err(|error| error.to_string())?;
         state.update.stage = stage;
-        state.update.completed = completed;
+        state.update.completed = counts.completed();
         state.update.total = total;
-        Ok(())
-    }
-
-    pub(crate) fn erogamescape_failed(&self) -> Result<(), String> {
-        let mut state = self.state.lock().map_err(|error| error.to_string())?;
-        state.update.erogamescape_failed = true;
+        state.update.results.insert(stage, counts);
         Ok(())
     }
 
     pub(crate) fn finish_update(&self, success: bool) -> Result<(), String> {
         let mut state = self.state.lock().map_err(|error| error.to_string())?;
         state.update.status = if success { "success" } else { "failed" };
-        Ok(())
-    }
-
-    pub(crate) fn vndb_progress(
-        &self,
-        counts: crate::vndb::Counts,
-        total: usize,
-    ) -> Result<(), String> {
-        let mut state = self.state.lock().map_err(|error| error.to_string())?;
-        state.update.stage = "vndb";
-        state.update.completed = counts.found + counts.missing + counts.invalid + counts.failed;
-        state.update.total = total;
-        state.update.vndb_counts_ready = true;
-        state.update.vndb_found = counts.found;
-        state.update.vndb_missing = counts.missing;
-        state.update.vndb_invalid = counts.invalid;
-        state.update.vndb_failed = counts.failed;
-        state.update.vndb_unprocessed = counts.unprocessed;
         Ok(())
     }
 

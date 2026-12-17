@@ -694,10 +694,7 @@
     "mainSiteDescription": "紐づけ画面を開いたときに、最初に検索するサイトです。",
     "update": "情報を一括更新",
     "updateDescription": "ErogameScapeとVNDBの情報を更新します。",
-    "erogamescapeUpdateError": "ErogameScapeの情報を更新できませんでした。保存済みの情報は残っています。",
-    "vndbUpdateError": "ErogameScapeの更新は完了しましたが、VNDB情報の一部または全部を取得できませんでした。保存済みの情報は残っています。",
     "vndbWaiting": "VNDBのアクセス制限により、再試行まで待機中です。",
-    "vndbResult": "VNDB: 保存 {{found}} 件、該当なし {{missing}} 件、不正ID {{invalid}} 件、失敗 {{failed}} 件、未処理 {{unprocessed}} 件",
     "vndbLink": {
       "not_found": "ErogameScapeとの紐づけは完了しましたが、対応するVNDB作品が見つかりませんでした。",
       "invalid_id": "ErogameScapeとの紐づけは完了しましたが、VNDB IDが不正です。",
@@ -710,14 +707,28 @@
     "statusError": "更新状態を取得できません。再試行してください。",
     "progress": {
       "preparing": "更新を準備中です。",
-      "games": "作品を保存中: {{completed}} / {{total}} 件",
-      "brands": "ブランドを保存中: {{completed}} / {{total}} 件",
-      "vndb": "VNDB作品を確認中: {{completed}} / {{total}} 件"
+      "count": "{{completed}} / {{total}} 件"
     },
     "updateStatus": {
       "running": "情報を更新中です。",
       "success": "情報の更新が完了しました。",
-      "failed": "情報の更新に失敗しました。保存済みの変更は残っています。"
+      "failed": "外部サービス情報の一部または全部を更新できませんでした。保存済みの情報は残っています。"
+    },
+    "updateTarget": {
+      "games": "ErogameScapeの作品",
+      "brands": "ErogameScapeのブランド",
+      "vndb": "VNDBの作品・ブランド"
+    },
+    "updateStep": {
+      "done": "完了",
+      "failed": "失敗"
+    },
+    "updateResult": {
+      "found": "更新 {{number}} 件",
+      "missing": "該当なし {{number}} 件",
+      "invalid": "不正ID {{number}} 件",
+      "failed": "失敗 {{number}} 件",
+      "unprocessed": "未処理 {{number}} 件"
     }
   },
   "externalInformationUpdate": {

@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   t: (key: string) => key,
   language: "en",
-  vndbUpdateError: false,
+  updateError: false,
   pending: 0,
 }));
 beforeEach(() => {
@@ -31,7 +31,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   disposeGameData();
-  mocks.vndbUpdateError = false;
+  mocks.updateError = false;
   mocks.pending = 0;
   mocks.language = "en";
   mocks.refresh.mockClear();
@@ -69,12 +69,12 @@ vi.mock("../../src/features/settings/general/erogamescapeUpdate", () => ({
     ready: true,
     starting: false,
     pending: mocks.pending,
-    vndbUpdateError: mocks.vndbUpdateError,
+    updateError: mocks.updateError,
     update: { status: "idle", generation: 0 },
   }),
   refreshErogamescapeUpdateStatus: mocks.refresh,
   dismissOperationError: vi.fn(),
-  dismissVndbUpdateError: vi.fn(),
+  dismissUpdateError: vi.fn(),
 }));
 vi.mock("../../src/features/games/useThumbnailCache", () => ({
   useThumbnailCache: () => {},
@@ -185,8 +185,8 @@ it("polls status during a pending link even when no bulk update is running", asy
   }
 });
 
-it("keeps a VNDB update failure visible when navigating away", async () => {
-  mocks.vndbUpdateError = true;
+it("keeps an update failure visible when navigating away", async () => {
+  mocks.updateError = true;
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "set_tray_menu_text") return;
     if (command === "get_game_data_snapshot") return gameDataFixture(games);
@@ -199,14 +199,14 @@ it("keeps a VNDB update failure visible when navigating away", async () => {
   try {
     await initializeGameData();
     await act(async () => root.render(<App />));
-    expect(container.textContent).toContain("erogamescape.vndbUpdateError");
+    expect(container.textContent).toContain("erogamescape.updateStatus.failed");
     const openGames = Array.from(container.querySelectorAll("button")).find(
       (button) => button.textContent === "open games",
     )!;
     await act(async () => {
       openGames.click();
     });
-    expect(container.textContent).toContain("erogamescape.vndbUpdateError");
+    expect(container.textContent).toContain("erogamescape.updateStatus.failed");
   } finally {
     await act(async () => root.unmount());
     container.remove();

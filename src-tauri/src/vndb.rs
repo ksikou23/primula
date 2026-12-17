@@ -11,6 +11,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
+use crate::bulk_update::Counts;
+
 const API_URL: &str = "https://api.vndb.org/kana/vn";
 const RELEASE_API_URL: &str = "https://api.vndb.org/kana/release";
 const FIELDS: &str = "title,alttitle,aliases,titles{lang,title,latin},released,platforms,image.url,developers{id,name,original}";
@@ -121,21 +123,6 @@ impl Vn {
         self.released
             .as_deref()
             .filter(|date| date.starts_with(|c: char| c.is_ascii_digit()))
-    }
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Counts {
-    pub(crate) found: usize,
-    pub(crate) missing: usize,
-    pub(crate) invalid: usize,
-    pub(crate) failed: usize,
-    pub(crate) unprocessed: usize,
-}
-
-impl Counts {
-    fn completed(self) -> usize {
-        self.found + self.missing + self.invalid + self.failed + self.unprocessed
     }
 }
 
@@ -486,7 +473,7 @@ fn synchronize(
                 Ok(games) => {
                     if let Err(error) = save_games(connection, &games) {
                         counts.failed += group.len();
-                        counts.unprocessed += total - counts.completed();
+                        counts.unprocessed = total - counts.completed();
                         progress(counts, total)?;
                         return Err(error);
                     }
@@ -505,7 +492,7 @@ fn synchronize(
                 Err(FetchError::Other(error)) => {
                     eprintln!("Failed to retrieve VNDB information: {error}");
                     counts.failed += group.len();
-                    counts.unprocessed += total - counts.completed();
+                    counts.unprocessed = total - counts.completed();
                     progress(counts, total)?;
                     return Ok(counts);
                 }

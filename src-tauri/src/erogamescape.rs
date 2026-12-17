@@ -10,6 +10,8 @@ use scraper::{ElementRef, Html, Selector};
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 
+use crate::bulk_update::Counts;
+
 pub(crate) mod catalog;
 pub(crate) mod thumbnail;
 
@@ -937,7 +939,7 @@ fn link_game(app: &tauri::AppHandle, game_id: &str, id: i64) -> Result<LinkVndbR
 fn finish_link(
     commit: impl FnOnce() -> Result<(), String>,
     vndb_id: Option<String>,
-    fetch: impl FnOnce(String) -> Result<crate::vndb::Counts, String>,
+    fetch: impl FnOnce(String) -> Result<Counts, String>,
 ) -> Result<LinkVndbResult, String> {
     commit()?;
     let Some(vndb_id) = vndb_id else {
@@ -991,16 +993,19 @@ fn update_all(app: &tauri::AppHandle) -> Result<(), String> {
         |connection, games, brands| {
             commit_games_with_thumbnails(app, connection, games, brands, None)
         },
-        |stage, completed, total| state.coordinator.progress(stage, completed, total),
+        |stage, counts, total| state.coordinator.progress(stage, counts, total),
     );
     if let Err(error) = &erogamescape {
         eprintln!("Failed to update ErogameScape information: {error}");
-        state.coordinator.erogamescape_failed()?;
     }
-    state.coordinator.progress("vndb", 0, 0)?;
     let ids = crate::vndb::all_ids(&connection)?;
+    let waiting = Counts {
+        unprocessed: ids.len(),
+        ..Counts::default()
+    };
+    state.coordinator.progress("vndb", waiting, ids.len())?;
     let counts = crate::vndb::update(app, ids, |counts, total| {
-        state.coordinator.vndb_progress(counts, total)
+        state.coordinator.progress("vndb", counts, total)
     })?;
     if counts.failed == 0 && counts.unprocessed == 0 {
         crate::vndb::find_missing_ids(app, &connection, None)?;
@@ -1015,13 +1020,11 @@ fn update_batches(
     connection: &mut Connection,
     mut fetch: impl FnMut(&str, &[&str], &[i64]) -> Result<Vec<Vec<String>>, String>,
     mut commit_games: impl FnMut(&mut Connection, &[RemoteGame], &[Brand]) -> Result<(), String>,
-    mut progress: impl FnMut(&'static str, usize, usize) -> Result<(), String>,
+    mut progress: impl FnMut(&'static str, Counts, usize) -> Result<(), String>,
 ) -> Result<(), String> {
     let game_ids = read_ids(connection, "erogamescape_games", "erogamescape_game_id")?;
     let brand_ids = read_ids(connection, "erogamescape_brands", "erogamescape_brand_id")?;
-    let mut completed = 0;
-    progress("games", completed, game_ids.len())?;
-    for ids in game_ids.chunks(BATCH_SIZE) {
+    let games = update_stage("games", &game_ids, &mut progress, |ids| {
         let games = parse_games(fetch("gamelist", &GAME_COLUMNS, ids)?)?;
         let missing = missing_brand_ids(connection, &games)?;
         let brands = if missing.is_empty() {
@@ -1034,22 +1037,51 @@ fn update_batches(
             brands
         };
         commit_games(connection, &games, &brands)?;
-        completed += games.len();
-        progress("games", completed, game_ids.len())?;
+        Ok(games.len())
+    });
+    if let Err(error) = games {
+        let skipped = Counts {
+            unprocessed: brand_ids.len(),
+            ..Counts::default()
+        };
+        progress("brands", skipped, brand_ids.len())?;
+        return Err(error);
     }
-    completed = 0;
-    progress("brands", completed, brand_ids.len())?;
-    for ids in brand_ids.chunks(BATCH_SIZE) {
+    update_stage("brands", &brand_ids, &mut progress, |ids| {
         let brands = parse_brands(fetch("brandlist", &BRAND_COLUMNS, ids)?)?;
-        {
-            let transaction = connection.transaction().map_err(|e| e.to_string())?;
-            for brand in &brands {
-                save_brand(&transaction, brand)?;
-            }
-            transaction.commit().map_err(|e| e.to_string())?;
+        let transaction = connection.transaction().map_err(|e| e.to_string())?;
+        for brand in &brands {
+            save_brand(&transaction, brand)?;
         }
-        completed += brands.len();
-        progress("brands", completed, brand_ids.len())?;
+        transaction.commit().map_err(|e| e.to_string())?;
+        Ok(brands.len())
+    })
+}
+
+/// Updates the entries in batches and stops at the first failure. `update` returns how many of
+/// the batch ErogameScape has.
+fn update_stage(
+    stage: &'static str,
+    ids: &[i64],
+    progress: &mut impl FnMut(&'static str, Counts, usize) -> Result<(), String>,
+    mut update: impl FnMut(&[i64]) -> Result<usize, String>,
+) -> Result<(), String> {
+    let mut counts = Counts::default();
+    progress(stage, counts, ids.len())?;
+    for batch in ids.chunks(BATCH_SIZE) {
+        match update(batch) {
+            Ok(found) => {
+                counts.found += found;
+                counts.missing += batch.len().saturating_sub(found);
+            }
+            Err(error) => {
+                counts.failed += batch.len();
+                counts.unprocessed = ids.len() - counts.completed();
+                progress(stage, counts, ids.len())?;
+                return Err(error);
+            }
+        }
+        progress(stage, counts, ids.len())?;
     }
     Ok(())
 }
@@ -1731,6 +1763,11 @@ mod tests {
                         [id],
                     ).unwrap();
             }
+            tx.execute(
+                "INSERT INTO erogamescape_brands (erogamescape_brand_id) VALUES (10)",
+                [],
+            )
+            .unwrap();
             tx.commit().unwrap();
         }
         let mut calls = Vec::new();
@@ -1752,14 +1789,35 @@ mod tests {
             |connection, games, brands| {
                 commit_game_changes(connection, games, brands, None, |_| Ok(())).map(|_| ())
             },
-            |stage, completed, total| {
-                progress.push((stage, completed, total));
+            |stage, counts, total| {
+                progress.push((stage, counts, total));
                 Ok(())
             },
         );
         assert_eq!(result, Err("failed".into()));
         assert_eq!(calls, [("gamelist".into(), 1000), ("gamelist".into(), 1)]);
-        assert_eq!(progress, [("games", 0, 1001), ("games", 1, 1001)]);
+        let after_first = Counts {
+            found: 1,
+            missing: 999,
+            ..Counts::default()
+        };
+        let after_failure = Counts {
+            failed: 1,
+            ..after_first
+        };
+        let skipped_brands = Counts {
+            unprocessed: 1,
+            ..Counts::default()
+        };
+        assert_eq!(
+            progress,
+            [
+                ("games", Counts::default(), 1001),
+                ("games", after_first, 1001),
+                ("games", after_failure, 1001),
+                ("brands", skipped_brands, 1),
+            ]
+        );
         for (id, expected) in [
             (1, ("updated", "PS5", true)),
             (2, ("old", "PC", false)),

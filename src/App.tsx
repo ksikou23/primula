@@ -19,8 +19,8 @@ import { useThumbnailCache } from "./features/games/useThumbnailCache";
 import { ErogamescapeUpdateDialog } from "./features/settings/general/ErogamescapeUpdateDialog";
 import {
   dismissOperationError,
+  dismissUpdateError,
   dismissVndbLinkNotice,
-  dismissVndbUpdateError,
   refreshErogamescapeUpdateStatus,
   useErogamescapeUpdate,
 } from "./features/settings/general/erogamescapeUpdate";
@@ -161,10 +161,10 @@ function App() {
                 </Button>
               </div>
             )}
-            {update.vndbUpdateError && (
+            {update.updateError && (
               <div role="alert" className="flex items-center justify-between gap-4 pt-4 text-sm text-destructive">
-                <span>{t("erogamescape.vndbUpdateError")}</span>
-                <Button type="button" variant="outline" size="sm" onClick={dismissVndbUpdateError}>
+                <span>{t("erogamescape.updateStatus.failed")}</span>
+                <Button type="button" variant="outline" size="sm" onClick={dismissUpdateError}>
                   {t("common.close")}
                 </Button>
               </div>

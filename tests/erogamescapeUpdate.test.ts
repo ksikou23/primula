@@ -237,27 +237,21 @@ test("VNDB link warnings remain separate from operation errors", async () => {
   assert.equal(service.getErogamescapeUpdateSnapshot().vndbLinkNotice, null);
 });
 
-test("VNDB update failure is globally visible and stays dismissed until another failure", async () => {
-  let status = idle;
-  const service = await setup("vndb-update-warning", async () => status);
-  status = { ...idle, generation: 1, status: "failed", stage: "vndb" };
-  await service.refreshErogamescapeUpdateStatus();
-  assert.equal(service.getErogamescapeUpdateSnapshot().vndbUpdateError, true);
-  service.dismissVndbUpdateError();
-  await service.refreshErogamescapeUpdateStatus();
-  assert.equal(service.getErogamescapeUpdateSnapshot().vndbUpdateError, false);
-  status = { ...status, generation: 2 };
-  await service.refreshErogamescapeUpdateStatus();
-  assert.equal(service.getErogamescapeUpdateSnapshot().vndbUpdateError, true);
-});
-
-test("an ErogameScape update failure is not reported as one of VNDB", async () => {
-  let status: typeof idle & { erogamescapeFailed?: boolean } = idle;
-  const service = await setup("erogamescape-update-failure", async () => status);
-  status = { ...idle, generation: 1, status: "failed", stage: "vndb", erogamescapeFailed: true };
-  await service.refreshErogamescapeUpdateStatus();
-  assert.equal(service.getErogamescapeUpdateSnapshot().vndbUpdateError, false);
-});
+for (const stage of ["games", "vndb"]) {
+  test(`an update failure at ${stage} is globally visible and stays dismissed until another failure`, async () => {
+    let status = idle;
+    const service = await setup(`update-warning-${stage}`, async () => status);
+    status = { ...idle, generation: 1, status: "failed", stage };
+    await service.refreshErogamescapeUpdateStatus();
+    assert.equal(service.getErogamescapeUpdateSnapshot().updateError, true);
+    service.dismissUpdateError();
+    await service.refreshErogamescapeUpdateStatus();
+    assert.equal(service.getErogamescapeUpdateSnapshot().updateError, false);
+    status = { ...status, generation: 2 };
+    await service.refreshErogamescapeUpdateStatus();
+    assert.equal(service.getErogamescapeUpdateSnapshot().updateError, true);
+  });
+}
 
 test("a stale wait status cannot leak into a later operation", async () => {
   const first = deferred<void>();

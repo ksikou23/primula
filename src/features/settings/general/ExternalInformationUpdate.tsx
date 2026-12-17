@@ -1,10 +1,16 @@
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { startErogamescapeUpdate, useErogamescapeUpdate } from "./erogamescapeUpdate";
+import { startErogamescapeUpdate, UPDATE_TARGETS, useErogamescapeUpdate } from "./erogamescapeUpdate";
+
+const OUTCOMES = ["found", "missing", "invalid", "failed", "unprocessed"] as const;
 
 export function ExternalInformationUpdate() {
   const { t } = useTranslation();
   const { update, ready, starting, pending, startError } = useErogamescapeUpdate();
+  const results = UPDATE_TARGETS.flatMap((target) => {
+    const counts = update.results[target];
+    return counts ? [{ target, counts }] : [];
+  });
 
   return (
     <section className="space-y-4 rounded-xl border border-foreground/30 bg-card p-6 text-card-foreground shadow-sm">
@@ -29,25 +35,20 @@ export function ExternalInformationUpdate() {
           role={update.status === "failed" ? "alert" : "status"}
           className={update.status === "failed" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}
         >
-          {t(
-            update.status === "failed" && update.erogamescapeFailed
-              ? "erogamescape.erogamescapeUpdateError"
-              : update.status === "failed" && update.stage === "vndb"
-                ? "erogamescape.vndbUpdateError"
-                : `erogamescape.updateStatus.${update.status}`,
-          )}
+          {t(`erogamescape.updateStatus.${update.status}`)}
         </p>
       )}
-      {update.stage === "vndb" && update.vndbCountsReady && (
-        <p className="text-sm text-muted-foreground">
-          {t("erogamescape.vndbResult", {
-            found: update.vndbFound,
-            missing: update.vndbMissing,
-            invalid: update.vndbInvalid,
-            failed: update.vndbFailed,
-            unprocessed: update.vndbUnprocessed,
-          })}
-        </p>
+      {results.length > 0 && (
+        <ul className="space-y-1 text-sm text-muted-foreground">
+          {results.map(({ target, counts }) => (
+            <li key={target} className="flex flex-wrap gap-x-3">
+              <span>{t(`erogamescape.updateTarget.${target}`)}</span>
+              {OUTCOMES.filter((outcome) => outcome === "found" || counts[outcome] > 0).map((outcome) => (
+                <span key={outcome}>{t(`erogamescape.updateResult.${outcome}`, { number: counts[outcome] })}</span>
+              ))}
+            </li>
+          ))}
+        </ul>
       )}
       {startError && (
         <p role="alert" className="text-sm text-destructive">

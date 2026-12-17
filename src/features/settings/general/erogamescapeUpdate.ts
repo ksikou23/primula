@@ -2,20 +2,25 @@ import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 import { invalidateThumbnailCache, prefetchThumbnails } from "../../games/thumbnailRequests.ts";
 
+/** What an update covers, in the order it runs. */
+export const UPDATE_TARGETS = ["games", "brands", "vndb"] as const;
+
 type UpdateStatus = {
   status: "idle" | "running" | "success" | "failed";
-  stage: "preparing" | "games" | "brands" | "vndb";
+  stage: "preparing" | (typeof UPDATE_TARGETS)[number];
   completed: number;
   total: number;
   generation: number;
-  erogamescapeFailed: boolean;
   vndbWaiting: boolean;
-  vndbCountsReady: boolean;
-  vndbFound: number;
-  vndbMissing: number;
-  vndbInvalid: number;
-  vndbFailed: number;
-  vndbUnprocessed: number;
+  results: Partial<Record<(typeof UPDATE_TARGETS)[number], UpdateCounts>>;
+};
+
+type UpdateCounts = {
+  found: number;
+  missing: number;
+  invalid: number;
+  failed: number;
+  unprocessed: number;
 };
 
 type Snapshot = {
@@ -27,7 +32,7 @@ type Snapshot = {
   startError: boolean;
   operationError: boolean;
   vndbLinkNotice: "not_found" | "invalid_id" | "failed" | null;
-  vndbUpdateError: boolean;
+  updateError: boolean;
   pending: number;
 };
 
@@ -38,14 +43,8 @@ let snapshot: Snapshot = {
     completed: 0,
     total: 0,
     generation: 0,
-    erogamescapeFailed: false,
     vndbWaiting: false,
-    vndbCountsReady: false,
-    vndbFound: 0,
-    vndbMissing: 0,
-    vndbInvalid: 0,
-    vndbFailed: 0,
-    vndbUnprocessed: 0,
+    results: {},
   },
   ready: false,
   starting: false,
@@ -54,7 +53,7 @@ let snapshot: Snapshot = {
   startError: false,
   operationError: false,
   vndbLinkNotice: null,
-  vndbUpdateError: false,
+  updateError: false,
   pending: 0,
 };
 const listeners = new Set<() => void>();
@@ -64,7 +63,7 @@ let startingGeneration = 0;
 let startTimer: ReturnType<typeof setTimeout> | undefined;
 let recoveryToken: number | null = null;
 let invalidatedGeneration = 0;
-let noticedVndbFailureGeneration = 0;
+let noticedFailureGeneration = 0;
 let operationRevision = 0;
 
 function set(patch: Partial<Snapshot>) {
@@ -141,12 +140,9 @@ export function refreshErogamescapeUpdateStatus(): Promise<UpdateStatus | null> 
         invalidatedGeneration = update.generation;
       }
       const starting = snapshot.starting && update.generation <= startingGeneration;
-      const newVndbFailure =
-        update.status === "failed" &&
-        update.stage === "vndb" &&
-        !update.erogamescapeFailed &&
-        update.generation > noticedVndbFailureGeneration;
-      if (newVndbFailure) noticedVndbFailureGeneration = update.generation;
+      const newFailure =
+        update.status === "failed" && update.stage !== "preparing" && update.generation > noticedFailureGeneration;
+      if (newFailure) noticedFailureGeneration = update.generation;
       if (!starting && startTimer !== undefined) {
         clearTimeout(startTimer);
         startTimer = undefined;
@@ -155,7 +151,7 @@ export function refreshErogamescapeUpdateStatus(): Promise<UpdateStatus | null> 
         update,
         ready: true,
         statusError: false,
-        vndbUpdateError: snapshot.vndbUpdateError || newVndbFailure,
+        updateError: snapshot.updateError || newFailure,
         starting,
         startTimeout: starting && snapshot.startTimeout,
       });
@@ -242,6 +238,6 @@ export function dismissVndbLinkNotice() {
   set({ vndbLinkNotice: null });
 }
 
-export function dismissVndbUpdateError() {
-  set({ vndbUpdateError: false });
+export function dismissUpdateError() {
+  set({ updateError: false });
 }
