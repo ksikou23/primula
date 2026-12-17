@@ -1,8 +1,8 @@
 [package]
 name = "primula"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "A game library for Windows, made with visual novels in mind"
+authors = ["ksikou23"]
 license = "GPL-3.0-or-later"
 edition = "2024"
 default-run = "primula"
