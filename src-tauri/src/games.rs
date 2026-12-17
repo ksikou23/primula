@@ -599,6 +599,14 @@ pub(crate) struct BackgroundMuteGame {
     pub(crate) delay_seconds: u8,
 }
 
+/// A date with records and the playtime on it.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlaytimeDay {
+    date: String,
+    playtime_seconds: u64,
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DailyActivity {
@@ -3695,14 +3703,14 @@ pub(crate) async fn list_playtime_games(
 }
 
 #[tauri::command]
-pub(crate) async fn get_playtime_history_dates(
+pub(crate) async fn get_playtime_days(
     app: tauri::AppHandle,
     game_id: Option<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<PlaytimeDay>, String> {
     #[cfg(target_os = "windows")]
     {
-        playtime_storage::history_dates(&app, game_id.as_deref()).map_err(|error| {
-            eprintln!("Failed to retrieve playtime history dates: {error}");
+        playtime_storage::playtime_days(&app, game_id.as_deref()).map_err(|error| {
+            eprintln!("Failed to retrieve playtime by day: {error}");
             error.to_string()
         })
     }

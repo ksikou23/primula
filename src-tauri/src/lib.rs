@@ -352,7 +352,7 @@ pub fn run() {
             games::list_playtime_games,
             games::list_game_background_mute_overrides,
             games::get_playtime_history,
-            games::get_playtime_history_dates,
+            games::get_playtime_days,
             games::get_idle_periods,
             games::set_idle_period_kept,
             games::acknowledge_idle_periods,

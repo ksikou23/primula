@@ -901,7 +901,10 @@
     "autoUpdateError": "Could not connect to automatic updates. Retrying the connection.",
     "gameNotFound": "The game was not found. Reopen the game list.",
     "unsupportedPlatform": "Play records are only available on Windows.",
-    "dailyTotal": "Daily total: {{time}}"
+    "dailyTotal": "Daily total: {{time}}",
+    "recentDays": "Last {{count}} days",
+    "dayRange": "{{from}} – {{to}}",
+    "periodTotal": "Total {{time}}"
   },
   "sandboxieNotices": {
     "unavailable": "Sandboxie integration is temporarily paused because its required files could not be verified. Check the Sandboxie installation folder in settings.",

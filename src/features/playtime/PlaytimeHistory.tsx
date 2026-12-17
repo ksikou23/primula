@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { DayTimeline } from "./DayTimeline";
 import { IdlePeriodList } from "./IdlePeriods";
+import { PlaytimeBars } from "./PlaytimeBars";
 import { PlaytimeHistoryDateSelector } from "./PlaytimeHistoryDateSelector";
-import { availableHistoryDates, localToday } from "./activity";
+import { availableHistoryDates, daysAround, formatDay, localToday, parseLocalDate } from "./activity";
 import { formatPlaytime, type PlaytimeSettings } from "./playtime";
 import { historyNeedsUpdate, type PlaytimeSaved } from "./usePlaytimeSaved";
 import { useGameTitlesChanged } from "../games/useGameTitlesChanged";
@@ -22,15 +23,20 @@ export type History = {
   activities: DailyActivity[];
 };
 
+/** A date with records and the playtime on it. */
+export type PlaytimeDay = { date: string; playtimeSeconds: number };
+
+const CHART_DAYS = 30;
+
 type State =
   | { status: "loading" }
   | { status: "error"; error: unknown }
   | { status: "loaded"; history: History; settings: PlaytimeSettings };
 
-type DatesState =
+type DaysState =
   | { status: "loading" }
   | { status: "error"; error: unknown }
-  | { status: "loaded"; dates: string[]; today: string; gameId: string | undefined; revision: number };
+  | { status: "loaded"; days: PlaytimeDay[]; today: string; gameId: string | undefined; revision: number };
 
 export function PlaytimeHistory({
   gameId,
@@ -45,12 +51,12 @@ export function PlaytimeHistory({
   initialSettings?: PlaytimeSettings;
   initialSavedRevision?: number;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const titleChanges = useGameTitlesChanged();
   const [date, setDate] = useState<string | null>(() => initialHistory?.date ?? null);
   const [today, setToday] = useState(localToday);
-  const [datesState, setDatesState] = useState<DatesState>({ status: "loading" });
-  const [datesRetry, setDatesRetry] = useState(0);
+  const [daysState, setDaysState] = useState<DaysState>({ status: "loading" });
+  const [daysRetry, setDaysRetry] = useState(0);
   const [request, setRequest] = useState<{ date: string | null; version: number; dateChange: boolean }>({
     date: null,
     version: 0,
@@ -103,12 +109,12 @@ export function PlaytimeHistory({
   useEffect(() => {
     if (!saved.initialized) return;
     let cancelled = false;
-    invoke<string[]>("get_playtime_history_dates", { gameId: gameId ?? null })
-      .then((dates) => {
+    invoke<PlaytimeDay[]>("get_playtime_days", { gameId: gameId ?? null })
+      .then((days) => {
         if (!cancelled) {
-          setDatesState({
+          setDaysState({
             status: "loaded",
-            dates: availableHistoryDates(dates, today),
+            days,
             today,
             gameId,
             revision: saved.revision,
@@ -117,20 +123,20 @@ export function PlaytimeHistory({
       })
       .catch((error: unknown) => {
         if (!cancelled) {
-          console.error("Failed to load playtime history dates:", error);
-          setDatesState({ status: "error", error });
+          console.error("Failed to load playtime by day:", error);
+          setDaysState({ status: "error", error });
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [gameId, today, saved.initialized, saved.revision, datesRetry]);
+  }, [gameId, today, saved.initialized, saved.revision, daysRetry]);
 
   useEffect(() => {
-    if (datesState.status !== "error" || datesState.error === "unsupported_platform") return;
-    const timer = window.setTimeout(() => setDatesRetry((value) => value + 1), 10_000);
+    if (daysState.status !== "error" || daysState.error === "unsupported_platform") return;
+    const timer = window.setTimeout(() => setDaysRetry((value) => value + 1), 10_000);
     return () => window.clearTimeout(timer);
-  }, [datesState]);
+  }, [daysState]);
 
   useEffect(() => {
     if (!saved.initialized || !titleChanges.initialized) return;
@@ -188,27 +194,35 @@ export function PlaytimeHistory({
     if (
       rolloverFrom.current === null ||
       date === null ||
-      datesState.status !== "loaded" ||
-      datesState.today !== today ||
-      datesState.gameId !== gameId ||
-      datesState.revision !== saved.revision
+      daysState.status !== "loaded" ||
+      daysState.today !== today ||
+      daysState.gameId !== gameId ||
+      daysState.revision !== saved.revision
     )
       return;
-    if (date === rolloverFrom.current && !datesState.dates.includes(date)) {
+    if (date === rolloverFrom.current && !daysState.days.some((day) => day.date === date)) {
       setDate(today);
       setRequest((current) => ({ date: today, version: current.version + 1, dateChange: false }));
     }
     rolloverFrom.current = null;
-  }, [date, datesState, gameId, saved.revision, today]);
+  }, [date, daysState, gameId, saved.revision, today]);
 
   const selectedDate = date ?? (state.status === "loaded" ? state.history.date : today);
   const current = state.status === "loaded" && state.history.date === selectedDate ? state : null;
-  const dates =
-    datesState.status === "loaded" && datesState.today === today && datesState.gameId === gameId
-      ? datesState.dates
-      : [];
+  const days =
+    daysState.status === "loaded" && daysState.today === today && daysState.gameId === gameId ? daysState.days : null;
+  const dates = useMemo(
+    () =>
+      days
+        ? availableHistoryDates(
+            days.map((day) => day.date),
+            today,
+          )
+        : [],
+    [days, today],
+  );
+  const settings = initialSettings ?? (state.status === "loaded" ? state.settings : null);
   const activities = current && current.history.activities.length > 0 ? current.history.activities : null;
-  const settings = initialSettings ?? current?.settings;
   const delayLoading = request.dateChange && !current && state.status !== "error";
   const showDelayedLoading = useDelayedNotice(delayLoading, request.version, 1000);
 
@@ -222,10 +236,21 @@ export function PlaytimeHistory({
 
   return (
     <div className="space-y-6">
-      {datesState.status === "error" && datesState.error !== "unsupported_platform" && (
+      {daysState.status === "error" && daysState.error !== "unsupported_platform" && (
         <p role="alert" className="text-sm text-destructive">
           {t("history.datesLoadError")}
         </p>
+      )}
+      {settings && (
+        <PlaytimeChart
+          days={days ?? []}
+          dates={dates}
+          today={today}
+          selectedDate={selectedDate}
+          settings={settings}
+          locale={i18n.resolvedLanguage ?? i18n.language}
+          onSelect={selectDate}
+        />
       )}
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <div className="flex items-center gap-2">
@@ -269,5 +294,53 @@ export function PlaytimeHistory({
       ) : null}
       <IdlePeriodList date={selectedDate} gameId={gameId} revision={saved.revision} />
     </div>
+  );
+}
+
+function PlaytimeChart({
+  days,
+  dates,
+  today,
+  selectedDate,
+  settings,
+  locale,
+  onSelect,
+}: {
+  days: PlaytimeDay[];
+  dates: string[];
+  today: string;
+  selectedDate: string;
+  settings: PlaytimeSettings;
+  locale: string;
+  onSelect: (date: string) => void;
+}) {
+  const { t } = useTranslation();
+  const bars = useMemo(() => {
+    const seconds = new Map(days.map((day) => [day.date, day.playtimeSeconds]));
+    const short = new Intl.DateTimeFormat(locale, { month: "numeric", day: "numeric" });
+    return daysAround(selectedDate, today, CHART_DAYS).map((date, index) => ({
+      date,
+      seconds: seconds.get(date) ?? 0,
+      name: formatDay(date, locale),
+      label: (CHART_DAYS - 1 - index) % 7 === 0 ? short.format(parseLocalDate(date)) : null,
+      selectable: dates.includes(date),
+    }));
+  }, [dates, days, locale, selectedDate, today]);
+  const last = bars[bars.length - 1];
+  const title =
+    last.date === today
+      ? t("history.recentDays", { count: CHART_DAYS })
+      : t("history.dayRange", { from: bars[0].name, to: last.name });
+  const total = bars.reduce((sum, bar) => sum + bar.seconds, 0);
+  return (
+    <section className="space-y-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+        <h2 className="text-lg font-semibold">{title}</h2>
+        <p className="text-sm text-muted-foreground tabular-nums">
+          {t("history.periodTotal", { time: formatPlaytime(total, settings, t) })}
+        </p>
+      </div>
+      <PlaytimeBars label={title} bars={bars} selectedDate={selectedDate} settings={settings} onSelect={onSelect} />
+    </section>
   );
 }

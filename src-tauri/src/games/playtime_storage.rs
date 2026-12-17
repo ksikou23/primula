@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use super::GameResult as StorageResult;
 use super::storage::{database_path, open_existing_database, read_games};
 use super::{
-    ACTIVITY_BITMAP_BYTES, DailyActivity, HistoryGame, LastPlayedUpdate, PlaytimeGame,
+    ACTIVITY_BITMAP_BYTES, DailyActivity, HistoryGame, LastPlayedUpdate, PlaytimeDay, PlaytimeGame,
     PlaytimeHistory, PlaytimeMode, PlaytimeUpdate,
 };
 
@@ -35,33 +35,43 @@ fn read_game_total(connection: &Connection, game_id: &str) -> StorageResult<Opti
     Ok(seconds.map(u64::try_from).transpose()?)
 }
 
-fn read_history_dates(
+/// The dates with records and the playtime of each, of one game or of all games together.
+fn read_playtime_days(
     connection: &Connection,
     game_id: Option<&str>,
     today: chrono::NaiveDate,
-) -> StorageResult<Vec<String>> {
+) -> StorageResult<Vec<PlaytimeDay>> {
     let mut statement = connection.prepare(
-        "SELECT DISTINCT local_date FROM daily_playtimes
+        "SELECT local_date, SUM(playtime_seconds) FROM daily_playtimes
          WHERE local_date <= ?1 AND (?2 IS NULL OR game_id = ?2)
+         GROUP BY local_date
          ORDER BY local_date",
     )?;
-    let dates = statement.query_map(
+    let rows = statement.query_map(
         params![today.format("%Y-%m-%d").to_string(), game_id],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get::<_, i64>(1)?)),
     )?;
-    Ok(dates.collect::<Result<Vec<_>, _>>()?)
+    let mut days = Vec::new();
+    for row in rows {
+        let (date, seconds) = row?;
+        days.push(PlaytimeDay {
+            date,
+            playtime_seconds: u64::try_from(seconds)?,
+        });
+    }
+    Ok(days)
 }
 
-pub(super) fn history_dates(
+pub(super) fn playtime_days(
     app: &tauri::AppHandle,
     game_id: Option<&str>,
-) -> StorageResult<Vec<String>> {
+) -> StorageResult<Vec<PlaytimeDay>> {
     let path = database_path(app)?;
     if !path.try_exists()? {
         return Ok(Vec::new());
     }
     let (connection, _) = open_existing_database(&path)?;
-    read_history_dates(&connection, game_id, chrono::Local::now().date_naive())
+    read_playtime_days(&connection, game_id, chrono::Local::now().date_naive())
 }
 
 fn read_history(
@@ -419,28 +429,28 @@ mod tests {
     }
 
     #[test]
-    fn history_dates_are_distinct_scoped_and_exclude_future_records() {
+    fn playtime_days_add_up_games_and_exclude_future_records() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER);
              INSERT INTO daily_playtimes VALUES
-               ('a', '2026-01-01', 0), ('b', '2026-01-01', 10),
+               ('a', '2026-01-01', 5), ('b', '2026-01-01', 10),
                ('b', '2026-01-02', 20), ('a', '2026-01-04', 30);",
         ).unwrap();
         let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 3).unwrap();
-        assert_eq!(
-            read_history_dates(&db, None, today).unwrap(),
-            ["2026-01-01", "2026-01-02"]
-        );
-        assert_eq!(
-            read_history_dates(&db, Some("a"), today).unwrap(),
-            ["2026-01-01"]
-        );
-        assert!(
-            read_history_dates(&db, Some("missing"), today)
+        let days = |game_id| {
+            read_playtime_days(&db, game_id, today)
                 .unwrap()
-                .is_empty()
+                .into_iter()
+                .map(|day| (day.date, day.playtime_seconds))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            days(None),
+            [("2026-01-01".to_owned(), 15), ("2026-01-02".to_owned(), 20)]
         );
+        assert_eq!(days(Some("a")), [("2026-01-01".to_owned(), 5)]);
+        assert!(days(Some("missing")).is_empty());
     }
 
     #[test]

@@ -6,7 +6,7 @@ import { PlaytimeHistory } from "../../src/features/playtime/PlaytimeHistory";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }) }));
 vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => null }));
 vi.mock("../../src/features/games/useGameTitlesChanged", () => ({
   useGameTitlesChanged: () => ({ initialized: true, revision: 0 }),
@@ -17,7 +17,7 @@ vi.mock("../../src/features/playtime/PlaytimeHistoryDateSelector", () => ({
 
 it("hides the game title in game history but keeps it in the daily review", async () => {
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "get_playtime_history_dates") return [];
+    if (command === "get_playtime_days") return [];
     if (command === "get_playtime_settings") return { displayDays: false, displayFormat: "colon" };
     if (command === "get_playtime_history")
       return {

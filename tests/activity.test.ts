@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  addDays,
+  daysAround,
   activityBlocks,
   activityRanges,
   adjacentHistoryDates,
@@ -54,4 +56,12 @@ test("joins short breaks in the recorded ranges", () => {
     { start: 600, end: 640 },
     { start: 646, end: 650 },
   ]);
+});
+
+test("finds the block of days that holds a date", () => {
+  assert.equal(addDays("2026-03-01", -1), "2026-02-28");
+  const recent = daysAround("2026-01-30", "2026-01-30", 30);
+  assert.deepEqual([recent.length, recent[0], recent[29]], [30, "2026-01-01", "2026-01-30"]);
+  assert.equal(daysAround("2026-01-01", "2026-01-30", 30)[29], "2026-01-30");
+  assert.equal(daysAround("2025-12-31", "2026-01-30", 30)[29], "2025-12-31");
 });

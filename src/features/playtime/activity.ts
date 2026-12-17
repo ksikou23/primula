@@ -57,6 +57,29 @@ export function parseLocalDate(date: string): Date {
   return result;
 }
 
+/** The date the given number of days after another. */
+export function addDays(date: string, days: number): string {
+  const result = parseLocalDate(date);
+  result.setDate(result.getDate() + days);
+  return localDateString(result);
+}
+
+/** The consecutive days up to today that hold the date, counted back from today in steps of `count`. */
+export function daysAround(date: string, today: string, count: number): string[] {
+  let last = today;
+  while (date <= addDays(last, -count)) last = addDays(last, -count);
+  return Array.from({ length: count }, (_, index) => addDays(last, index - count + 1));
+}
+
+export function formatDay(date: string, locale: string): string {
+  return new Intl.DateTimeFormat(locale, {
+    year: date.slice(0, 4) === localToday().slice(0, 4) ? undefined : "numeric",
+    month: "numeric",
+    day: "numeric",
+    weekday: "short",
+  }).format(parseLocalDate(date));
+}
+
 export function availableHistoryDates(dates: string[], today: string): string[] {
   return [...new Set([...dates.filter((date) => date <= today), today])].sort();
 }

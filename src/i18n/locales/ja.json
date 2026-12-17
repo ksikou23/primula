@@ -906,7 +906,10 @@
     "autoUpdateError": "自動更新に接続できません。再接続を試みます。",
     "gameNotFound": "ゲームが見つかりません。ゲーム一覧を開き直してください。",
     "unsupportedPlatform": "プレイ記録はWindowsでのみ利用できます。",
-    "dailyTotal": "この日の合計: {{time}}"
+    "dailyTotal": "この日の合計: {{time}}",
+    "recentDays": "この{{count}}日間",
+    "dayRange": "{{from}}〜{{to}}",
+    "periodTotal": "合計 {{time}}"
   },
   "sandboxieNotices": {
     "unavailable": "Sandboxie に必要なファイルを確認できないため、連携機能を一時的に停止しています。Sandboxie のインストールフォルダーの指定が正しいか設定を確認してください。",

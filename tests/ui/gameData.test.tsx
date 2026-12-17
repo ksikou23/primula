@@ -15,7 +15,7 @@ import { gameDataFixture } from "./gameDataFixture";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }) }));
 vi.mock("@/settings", () => ({
   useSettingsSnapshot: () => ({
     playtime: { displayDays: false, displayFormat: "colon" },
@@ -92,7 +92,11 @@ it("updates the displayed previous day when a save arrives between rendering and
   });
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "get_game_data_snapshot") return structuredClone(data);
-    if (command === "get_playtime_history_dates") return ["2026-11-24", "2026-11-25"];
+    if (command === "get_playtime_days")
+      return [
+        { date: "2026-11-24", playtimeSeconds: 20 },
+        { date: "2026-11-25", playtimeSeconds: 5 },
+      ];
     if (command === "get_playtime_history")
       return {
         date: "2026-11-24",

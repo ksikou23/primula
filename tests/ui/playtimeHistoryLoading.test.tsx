@@ -6,7 +6,7 @@ import { PlaytimeHistory } from "../../src/features/playtime/PlaytimeHistory";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }) }));
 vi.mock("../../src/features/playtime/IdlePeriods", () => ({ IdlePeriodList: () => null }));
 vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => null }));
 vi.mock("../../src/features/games/useGameTitlesChanged", () => ({
@@ -24,15 +24,17 @@ vi.mock("../../src/features/playtime/PlaytimeHistoryDateSelector", () => ({
   ),
 }));
 
+const day = (date: string) => ({ date, playtimeSeconds: 60 });
+
 it("immediately displays the shared day, loads only date candidates, and preserves the displayed day", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 1, 1, 12));
-  let resolveDates!: (dates: string[]) => void;
-  const dates = new Promise<string[]>((resolve) => {
+  let resolveDates!: (days: { date: string; playtimeSeconds: number }[]) => void;
+  const dates = new Promise<{ date: string; playtimeSeconds: number }[]>((resolve) => {
     resolveDates = resolve;
   });
   mocks.invoke.mockImplementation((command: string) => {
-    if (command === "get_playtime_history_dates") return dates;
+    if (command === "get_playtime_days") return dates;
     throw new Error(`Unexpected command: ${command}`);
   });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -64,7 +66,7 @@ it("immediately displays the shared day, loads only date candidates, and preserv
     );
     expect(container.textContent).toContain("Previous activity");
     expect(container.textContent).not.toContain("history.loading");
-    await act(async () => resolveDates(["2026-01-31", "2026-01-30"]));
+    await act(async () => resolveDates([day("2026-01-30"), day("2026-01-31")]));
     expect(container.textContent).toContain("Previous activity");
     const updated = {
       ...history,
@@ -96,7 +98,7 @@ it("immediately displays the shared day, loads only date candidates, and preserv
     );
     expect(container.textContent).toContain("Updated activity");
     expect(container.textContent).not.toContain("New day activity");
-    expect(mocks.invoke.mock.calls.every(([command]) => command === "get_playtime_history_dates")).toBe(true);
+    expect(mocks.invoke.mock.calls.every(([command]) => command === "get_playtime_days")).toBe(true);
     await act(async () =>
       root.render(<PlaytimeHistory key="reopened" saved={saved} initialHistory={latest} initialSettings={settings} />),
     );
@@ -116,7 +118,7 @@ it.each([true, false])(
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 1, 1, 23, 59, 59));
     mocks.invoke.mockImplementation(async (command: string, args?: { date: string }) => {
-      if (command === "get_playtime_history_dates") return recorded ? ["2026-02-01"] : [];
+      if (command === "get_playtime_days") return recorded ? [day("2026-02-01")] : [];
       if (command === "get_playtime_history") return { date: args!.date, activities: [] };
       throw new Error(`Unexpected command: ${command}`);
     });
@@ -179,7 +181,8 @@ it("delays the loading notice on date changes and resets it for each request", a
   vi.spyOn(console, "error").mockImplementation(() => {});
   const pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   mocks.invoke.mockImplementation((command: string, args?: { date: string | null }) => {
-    if (command === "get_playtime_history_dates") return Promise.resolve(["2026-01-29", "2026-01-30", "2026-01-31"]);
+    if (command === "get_playtime_days")
+      return Promise.resolve([day("2026-01-29"), day("2026-01-30"), day("2026-01-31")]);
     if (command === "get_playtime_settings") return Promise.resolve({ displayDays: false, displayFormat: "colon" });
     if (command === "get_playtime_history")
       return new Promise((resolve, reject) => {
@@ -276,7 +279,7 @@ it("delays the loading notice on date changes in game details", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 1, 1, 12));
   mocks.invoke.mockImplementation((command: string, args?: { date: string | null }) => {
-    if (command === "get_playtime_history_dates") return Promise.resolve(["2026-01-31"]);
+    if (command === "get_playtime_days") return Promise.resolve([day("2026-01-31")]);
     if (command === "get_playtime_settings") return Promise.resolve({ displayDays: false, displayFormat: "colon" });
     if (command === "get_playtime_history")
       return args?.date ? new Promise(() => {}) : Promise.resolve({ date: "2026-02-01", activities: [] });
