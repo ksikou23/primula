@@ -48,15 +48,15 @@ export function Sidebar({ activeFeature, onFeatureSelect }: SidebarProps) {
 
   return (
     <ShadcnSidebar collapsible="icon">
-      <SidebarHeader className="p-3">
-        <div className="flex h-9 items-center gap-2 overflow-hidden group-data-[collapsible=icon]:justify-center">
+      <SidebarHeader className="px-4 py-3">
+        <div className="flex h-12 items-center gap-2 overflow-hidden group-data-[collapsible=icon]:justify-center">
           <img src="/icon.svg" alt="" className="size-8 shrink-0" />
           <span className="truncate font-semibold group-data-[collapsible=icon]:hidden">Primula</span>
         </div>
       </SidebarHeader>
 
       <SidebarContent>
-        <SidebarGroup className="mt-4 p-2">{renderMenu(false)}</SidebarGroup>
+        <SidebarGroup className="mt-2 p-2">{renderMenu(false)}</SidebarGroup>
       </SidebarContent>
 
       <SidebarFooter className="p-2">
