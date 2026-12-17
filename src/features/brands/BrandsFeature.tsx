@@ -600,27 +600,35 @@ export function BrandsFeature({
             <Dialog.Description className="text-sm text-muted-foreground">
               {t("brands.localDescription")}
             </Dialog.Description>
-            <label className="space-y-1 text-sm">
-              <span>{t("brands.name")}</span>
-              <Input value={name} disabled={saving} onChange={(event) => setName(event.target.value)} />
-            </label>
-            <label className="space-y-1 text-sm">
-              <span>{t("brands.furigana")}</span>
-              <Input value={furigana} disabled={saving} onChange={(event) => setFurigana(event.target.value)} />
-            </label>
-            {saveError && (
-              <p role="alert" className="text-sm text-destructive">
-                {t(saveError)}
-              </p>
-            )}
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" disabled={saving} onClick={() => setEditing(null)}>
-                {t("common.cancel")}
-              </Button>
-              <Button type="button" disabled={saving} onClick={() => void save()}>
-                {t("brands.save")}
-              </Button>
-            </div>
+            <form
+              className="flex flex-col gap-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void save();
+              }}
+            >
+              <label className="space-y-1 text-sm">
+                <span>{t("brands.name")}</span>
+                <Input value={name} disabled={saving} onChange={(event) => setName(event.target.value)} />
+              </label>
+              <label className="space-y-1 text-sm">
+                <span>{t("brands.furigana")}</span>
+                <Input value={furigana} disabled={saving} onChange={(event) => setFurigana(event.target.value)} />
+              </label>
+              {saveError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {t(saveError)}
+                </p>
+              )}
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" disabled={saving} onClick={() => setEditing(null)}>
+                  {t("common.cancel")}
+                </Button>
+                <Button type="submit" disabled={saving}>
+                  {t("brands.save")}
+                </Button>
+              </div>
+            </form>
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>

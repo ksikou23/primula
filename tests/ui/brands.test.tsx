@@ -599,7 +599,8 @@ it("reports duplicate local names and permits retrying creation", async () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => {
-      save.click();
+      // Pressing Enter in a field submits its form.
+      input.form!.requestSubmit();
     });
     expect(mocks.invoke).toHaveBeenCalledWith("save_local_brand", { id: null, name: "Another Brand", furigana: "" });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
