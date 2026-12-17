@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
-import { ActivityChart } from "./ActivityChart";
+import { DayTimeline } from "./DayTimeline";
 import { IdlePeriodList } from "./IdlePeriods";
 import { PlaytimeHistoryDateSelector } from "./PlaytimeHistoryDateSelector";
 import { availableHistoryDates, localToday } from "./activity";
-import type { PlaytimeSettings } from "./playtime";
+import { formatPlaytime, type PlaytimeSettings } from "./playtime";
 import { historyNeedsUpdate, type PlaytimeSaved } from "./usePlaytimeSaved";
 import { useGameTitlesChanged } from "../games/useGameTitlesChanged";
 
@@ -38,14 +38,12 @@ export function PlaytimeHistory({
   initialHistory,
   initialSettings,
   initialSavedRevision,
-  preserveCenterOnResize = false,
 }: {
   gameId?: string;
   saved: PlaytimeSaved;
   initialHistory?: History;
   initialSettings?: PlaytimeSettings;
   initialSavedRevision?: number;
-  preserveCenterOnResize?: boolean;
 }) {
   const { t } = useTranslation();
   const titleChanges = useGameTitlesChanged();
@@ -209,6 +207,8 @@ export function PlaytimeHistory({
     datesState.status === "loaded" && datesState.today === today && datesState.gameId === gameId
       ? datesState.dates
       : [];
+  const activities = current && current.history.activities.length > 0 ? current.history.activities : null;
+  const settings = initialSettings ?? current?.settings;
   const delayLoading = request.dateChange && !current && state.status !== "error";
   const showDelayedLoading = useDelayedNotice(delayLoading, request.version, 1000);
 
@@ -227,39 +227,46 @@ export function PlaytimeHistory({
           {t("history.datesLoadError")}
         </p>
       )}
-      <ActivityChart
-        date={selectedDate}
-        activities={current && current.history.activities.length > 0 ? current.history.activities : null}
-        settings={current && current.history.activities.length > 0 ? (initialSettings ?? current.settings) : null}
-        preserveCenterOnResize={preserveCenterOnResize}
-        showGameTitles={gameId === undefined}
-        toolbarContent={
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+        <div className="flex items-center gap-2">
           <PlaytimeHistoryDateSelector
             selectedDate={selectedDate}
             dates={dates}
             today={today}
             onSelectDate={selectDate}
           />
-        }
-      >
-        {state.status === "error" ? (
-          <p role="alert" className="text-sm text-destructive">
-            {t(
-              state.error === "not_found"
-                ? "history.gameNotFound"
-                : state.error === "unsupported_platform"
-                  ? "history.unsupportedPlatform"
-                  : "history.loadError",
-            )}
+        </div>
+        {activities && settings && (
+          <p className="text-lg font-semibold tabular-nums">
+            {t("history.dailyTotal", {
+              time: formatPlaytime(
+                activities.reduce((sum, activity) => sum + activity.playtimeSeconds, 0),
+                settings,
+                t,
+              ),
+            })}
           </p>
-        ) : !current && (!delayLoading || showDelayedLoading) ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            {t("history.loading")}
-          </p>
-        ) : current ? (
-          <p className="text-sm text-muted-foreground">{t("history.empty")}</p>
-        ) : null}
-      </ActivityChart>
+        )}
+      </div>
+      {activities && settings ? (
+        <DayTimeline activities={activities} settings={settings} showGames={gameId === undefined} />
+      ) : state.status === "error" ? (
+        <p role="alert" className="text-sm text-destructive">
+          {t(
+            state.error === "not_found"
+              ? "history.gameNotFound"
+              : state.error === "unsupported_platform"
+                ? "history.unsupportedPlatform"
+                : "history.loadError",
+          )}
+        </p>
+      ) : !current && (!delayLoading || showDelayedLoading) ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t("history.loading")}
+        </p>
+      ) : current ? (
+        <p className="text-sm text-muted-foreground">{t("history.empty")}</p>
+      ) : null}
       <IdlePeriodList date={selectedDate} gameId={gameId} revision={saved.revision} />
     </div>
   );

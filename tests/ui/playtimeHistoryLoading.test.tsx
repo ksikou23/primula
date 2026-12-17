@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("../../src/features/playtime/IdlePeriods", () => ({ IdlePeriodList: () => null }));
+vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => null }));
 vi.mock("../../src/features/games/useGameTitlesChanged", () => ({
   useGameTitlesChanged: () => ({ initialized: true, revision: 0 }),
 }));
@@ -215,14 +216,6 @@ it("delays the loading notice on date changes and resets it for each request", a
     expect(container.textContent).toContain("history.loading");
     await act(async () => finish("2026-02-01", "initial"));
 
-    const chart = container.querySelector<HTMLElement>('[aria-label="history.chart"]')!;
-    const axis = chart.querySelector<HTMLElement>(".relative")!;
-    Object.defineProperty(chart, "clientWidth", { configurable: true, value: 600 });
-    vi.spyOn(axis, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 24));
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[aria-label="history.zoomIn"]')!.click();
-    });
-    expect(container.textContent).toContain("2×");
     const dateButton = Array.from(container.querySelectorAll("button")).find(
       (button) => button.textContent === "2026-01-31",
     )!;
@@ -249,7 +242,6 @@ it("delays the loading notice on date changes and resets it for each request", a
     expect(container.contains(dateButton)).toBe(true);
     expect(dateButton.parentElement).toBe(dateParent);
     expect(document.activeElement).toBe(dateButton);
-    expect(container.textContent).toContain("1×");
     expect(container.textContent).toContain("Activity 2026-01-31");
 
     await act(async () => select("2026-01-30"));

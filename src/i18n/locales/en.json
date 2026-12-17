@@ -337,7 +337,11 @@
   "remoteAdmin": {
     "title": "Remote",
     "overview": "From a browser on a smartphone or another device, launch your PC's games and play them with video and audio. Devices connect using Tailscale.",
-    "tabs": { "setup": "Getting started", "peers": "Other PCs", "settings": "Settings" },
+    "tabs": {
+      "setup": "Getting started",
+      "peers": "Other PCs",
+      "settings": "Settings"
+    },
     "steps": {
       "software": "Install the required software",
       "address": "Save the Tailscale HTTPS address",
@@ -897,13 +901,7 @@
     "autoUpdateError": "Could not connect to automatic updates. Retrying the connection.",
     "gameNotFound": "The game was not found. Reopen the game list.",
     "unsupportedPlatform": "Play records are only available on Windows.",
-    "dailyTotal": "Daily total: {{time}}",
-    "chart": "Playtime distribution. Scroll horizontally when zoomed in.",
-    "chartFor": "Playtime distribution for {{title}}",
-    "recordedRanges": "Recorded ranges",
-    "recordedRange": "Recorded {{start}}–{{end}}",
-    "zoomIn": "Zoom in",
-    "zoomOut": "Zoom out"
+    "dailyTotal": "Daily total: {{time}}"
   },
   "sandboxieNotices": {
     "unavailable": "Sandboxie integration is temporarily paused because its required files could not be verified. Check the Sandboxie installation folder in settings.",
@@ -1283,7 +1281,11 @@
     "connected": "Connected",
     "connecting": "Checking",
     "disconnected": "Cannot connect",
-    "tabs": { "devices": "Devices", "peers": "PCs", "admin": "Management" },
+    "tabs": {
+      "devices": "Devices",
+      "peers": "PCs",
+      "admin": "Management"
+    },
     "addDevice": "Register a device",
     "pairingSteps": "Open this address on the device you want to use, and enter the PIN.",
     "addPasskey": "Register a passkey",

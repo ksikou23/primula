@@ -23,7 +23,6 @@ export function DailyReviewFeature() {
       )}
       <PlaytimeHistory
         saved={saved}
-        preserveCenterOnResize
         initialHistory={history}
         initialSettings={playtime}
         initialSavedRevision={data?.playtimeRevision}

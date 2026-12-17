@@ -337,7 +337,11 @@
   "remoteAdmin": {
     "title": "リモート",
     "overview": "スマートフォンなどの端末のブラウザーから、PCのゲームを起動し、映像と音声を見ながら操作できます。端末との接続にはTailscaleを使います。",
-    "tabs": { "setup": "はじめかた", "peers": "ほかのPC", "settings": "設定" },
+    "tabs": {
+      "setup": "はじめかた",
+      "peers": "ほかのPC",
+      "settings": "設定"
+    },
     "steps": {
       "software": "必要なソフトを入れる",
       "address": "TailscaleのHTTPSアドレスを保存する",
@@ -902,13 +906,7 @@
     "autoUpdateError": "自動更新に接続できません。再接続を試みます。",
     "gameNotFound": "ゲームが見つかりません。ゲーム一覧を開き直してください。",
     "unsupportedPlatform": "プレイ記録はWindowsでのみ利用できます。",
-    "dailyTotal": "この日の合計: {{time}}",
-    "chart": "プレイ時間帯。拡大中は横にスクロールできます。",
-    "chartFor": "{{title}}のプレイ時間帯",
-    "recordedRanges": "記録された時間帯",
-    "recordedRange": "{{start}}〜{{end}}に記録",
-    "zoomIn": "拡大",
-    "zoomOut": "縮小"
+    "dailyTotal": "この日の合計: {{time}}"
   },
   "sandboxieNotices": {
     "unavailable": "Sandboxie に必要なファイルを確認できないため、連携機能を一時的に停止しています。Sandboxie のインストールフォルダーの指定が正しいか設定を確認してください。",
@@ -1288,7 +1286,11 @@
     "connected": "接続済み",
     "connecting": "確認中",
     "disconnected": "接続できません",
-    "tabs": { "devices": "端末", "peers": "PC", "admin": "管理" },
+    "tabs": {
+      "devices": "端末",
+      "peers": "PC",
+      "admin": "管理"
+    },
     "addDevice": "端末を登録",
     "pairingSteps": "リモート操作する端末で次のアドレスを開き、PINを入力してください。",
     "addPasskey": "パスキーを登録",

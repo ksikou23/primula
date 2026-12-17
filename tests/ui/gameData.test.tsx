@@ -21,12 +21,13 @@ vi.mock("@/settings", () => ({
     playtime: { displayDays: false, displayFormat: "colon" },
   }),
 }));
-vi.mock("../../src/features/playtime/ActivityChart", () => ({
-  ActivityChart: ({ date, activities }: { date: string; activities: { playtimeSeconds: number }[] | null }) => (
-    <div>
-      {date}:{activities?.[0]?.playtimeSeconds}
-    </div>
+vi.mock("../../src/features/playtime/DayTimeline", () => ({
+  DayTimeline: ({ activities }: { activities: { playtimeSeconds: number }[] }) => (
+    <div>seconds:{activities[0].playtimeSeconds}</div>
   ),
+}));
+vi.mock("../../src/features/playtime/PlaytimeHistoryDateSelector", () => ({
+  PlaytimeHistoryDateSelector: ({ selectedDate }: { selectedDate: string }) => <div>{selectedDate}</div>,
 }));
 const games = ["a", "b", "empty"].map((gameId) => ({
   gameId,
@@ -112,12 +113,14 @@ it("updates the displayed previous day when a save arrives between rendering and
   }
   try {
     await act(async () => root.render(<SaveDuringMount />));
-    expect(container.textContent).toContain("2026-11-24:20");
+    expect(container.textContent).toContain("2026-11-24");
+    expect(container.textContent).toContain("seconds:20");
     expect(mocks.invoke).toHaveBeenCalledWith("get_playtime_history", { gameId: null, date: "2026-11-24" });
     expect(mocks.listen.mock.calls.filter(([name]) => name === "playtime-saved")).toHaveLength(1);
     mocks.invoke.mockClear();
     await act(async () => root.render(<DailyReviewFeature key="reopened" />));
-    expect(container.textContent).toContain("2026-11-25:5");
+    expect(container.textContent).toContain("2026-11-25");
+    expect(container.textContent).toContain("seconds:5");
     expect(mocks.invoke.mock.calls.some(([command]) => command === "get_playtime_history")).toBe(false);
   } finally {
     await act(async () => root.unmount());

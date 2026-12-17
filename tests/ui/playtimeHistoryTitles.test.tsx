@@ -7,6 +7,7 @@ import { PlaytimeHistory } from "../../src/features/playtime/PlaytimeHistory";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => null }));
 vi.mock("../../src/features/games/useGameTitlesChanged", () => ({
   useGameTitlesChanged: () => ({ initialized: true, revision: 0 }),
 }));
@@ -22,7 +23,12 @@ it("hides the game title in game history but keeps it in the daily review", asyn
       return {
         date: "2026-01-01",
         activities: [
-          { gameId: "game-1", title: "Game title", playtimeSeconds: 3600, activityMinutes: Array(180).fill(0) },
+          {
+            gameId: "game-1",
+            title: "Game title",
+            playtimeSeconds: 3600,
+            activityMinutes: [0b11100000, 0b1, ...Array(178).fill(0)],
+          },
         ],
       };
     throw new Error(`Unexpected command: ${command}`);
@@ -42,7 +48,7 @@ it("hides the game title in game history but keeps it in the daily review", asyn
     await act(async () => root.render(<PlaytimeHistory gameId="game-1" saved={saved} />));
     expect(container.textContent).not.toContain("Game title");
     expect(container.textContent).toContain("history.dailyTotal");
-    expect(container.querySelector("svg[role=img]")).not.toBeNull();
+    expect(container.textContent).toContain("00:05–00:09");
     await act(async () => root.render(<PlaytimeHistory saved={saved} />));
     expect(container.textContent).toContain("Game title");
   } finally {
