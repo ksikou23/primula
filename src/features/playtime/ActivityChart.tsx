@@ -165,6 +165,7 @@ export function ActivityChart({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
+        {toolbarContent && <div className="mr-6 flex items-center gap-2">{toolbarContent}</div>}
         <div className={`flex items-center gap-2 ${hasChart ? "" : "invisible"}`}>
           <Button
             type="button"
@@ -190,7 +191,6 @@ export function ActivityChart({
             <ZoomIn aria-hidden="true" />
           </Button>
         </div>
-        {toolbarContent && <div className="ml-6 flex items-center gap-2">{toolbarContent}</div>}
       </div>
       {hasChart ? (
         <div
