@@ -706,7 +706,10 @@ export function RemoteGames({
     () => [...new Set([...(games ?? []).flatMap((game) => game.pc?.name ?? []), ...failedPcs])],
     [games, failedPcs],
   );
-  const pcFilter = pcs.length > 1 && selectedPc !== null && pcs.includes(selectedPc) ? selectedPc : null;
+  // A hub names the PC of every game, its own included, only when it lists other PCs, so the first page already tells
+  // that the choice of PC belongs here, before the other PCs' games arrive.
+  const multiplePcs = pcs.length > 0;
+  const pcFilter = multiplePcs && selectedPc !== null && pcs.includes(selectedPc) ? selectedPc : null;
   const visibleGames = useMemo(() => {
     const found =
       displayedGames && searching
@@ -714,6 +717,8 @@ export function RemoteGames({
         : displayedGames;
     return pcFilter === null ? found : (found?.filter((game) => game.pc?.name === pcFilter) ?? null);
   }, [displayedGames, locale, pcFilter, query, searchCandidates, searching]);
+  // The search and the sort sit beside the refresh button only while there is a list to narrow down.
+  const listShown = !!displayedGames && !!visibleGames && displayedGames.length > 0;
 
   function updatePreferences(next: SortPreferences) {
     setPreferences(next);
@@ -977,86 +982,37 @@ export function RemoteGames({
       {!listHidden && (
         <div className="remote-games-header">
           <h2 className="remote-games-heading">{t("remote.games")}</h2>
-          <button
-            type="button"
-            className="remote-icon-button"
-            disabled={busy}
-            onClick={() => void refresh()}
-            aria-label={t("remote.refreshGames")}
-            title={t("remote.refreshGames")}
-          >
-            <RefreshCw aria-hidden="true" />
-          </button>
-        </div>
-      )}
-      {error && <p role="alert">{error}</p>}
-      {listError && <p role="alert">{listError}</p>}
-      {failedPcs.length > 0 && (
-        <p role="status">{t("remote.pcsUnavailable", { names: failedPcs.join(t("remote.pcNameSeparator")) })}</p>
-      )}
-      {loadingMore && <p role="status">{t("remote.gamesLoading")}</p>}
-      {notice && <p role="status">{notice}</p>}
-      {progress && (
-        <div className="remote-games-progress">
-          <p role="status">{progress}</p>
-          {reminder && (
-            <div className="remote-sandboxie-reminder">
-              {reminder.image ? (
-                <img className="remote-sandboxie-reminder-image" src={reminder.image} alt={reminder.message} />
-              ) : (
-                <p className="remote-sandboxie-reminder-message">{reminder.message}</p>
-              )}
-              {reminder.continuable ? (
-                <button type="button" disabled={reminder.continuing} onClick={() => reminderContinue.current?.()}>
-                  {t("remote.sandboxieReminderContinue")}
+          {listShown && (
+            <div className="remote-search">
+              <Search aria-hidden="true" className="remote-search-icon" />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                aria-label={t("remote.searchGames")}
+                placeholder={t("remote.searchGames")}
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                enterKeyHint="search"
+              />
+              {query && (
+                <button
+                  type="button"
+                  className="remote-search-clear"
+                  onClick={() => setQuery("")}
+                  aria-label={t("search.clear")}
+                  title={t("search.clear")}
+                >
+                  <X aria-hidden="true" />
                 </button>
-              ) : (
-                <p>{t("remote.sandboxieReminderClosePc")}</p>
               )}
             </div>
           )}
-          <button type="button" onClick={() => workflow.current?.abort()}>
-            {t("remote.cancelLaunch")}
-          </button>
-        </div>
-      )}
-      {listHidden ? (
-        !progress && <p>{t("remote.openFromPrimula")}</p>
-      ) : !displayedGames || !visibleGames ? (
-        !listError && <p>{t("remote.gamesLoading")}</p>
-      ) : displayedGames.length === 0 ? (
-        <p>{t("remote.gamesEmpty")}</p>
-      ) : (
-        <>
-          <div className="remote-search">
-            <Search aria-hidden="true" className="remote-search-icon" />
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              aria-label={t("remote.searchGames")}
-              placeholder={t("remote.searchGames")}
-              autoComplete="off"
-              autoCapitalize="off"
-              autoCorrect="off"
-              spellCheck={false}
-              enterKeyHint="search"
-            />
-            {query && (
-              <button
-                type="button"
-                className="remote-search-clear"
-                onClick={() => setQuery("")}
-                aria-label={t("search.clear")}
-                title={t("search.clear")}
-              >
-                <X aria-hidden="true" />
-              </button>
-            )}
-          </div>
-          {(pcs.length > 1 || !searching) && (
+          {listShown && (multiplePcs || !searching) && (
             <div className="remote-games-toolbar">
-              {pcs.length > 1 && (
+              {multiplePcs && (
                 <label className="remote-sort remote-pc-filter">
                   <span>{t("remote.pcFilter")}</span>
                   <select value={pcFilter ?? ""} onChange={(event) => setSelectedPc(event.target.value || null)}>
@@ -1093,12 +1049,67 @@ export function RemoteGames({
                     aria-label={t(ascending ? "games.sort.switchToDescending" : "games.sort.switchToAscending")}
                   >
                     {ascending ? <ArrowUp aria-hidden="true" /> : <ArrowDown aria-hidden="true" />}
-                    {t(ascending ? "games.sort.ascending" : "games.sort.descending")}
+                    <span className="remote-sort-direction-label">
+                      {t(ascending ? "games.sort.ascending" : "games.sort.descending")}
+                    </span>
                   </button>
                 </>
               )}
             </div>
           )}
+          <button
+            type="button"
+            className="remote-icon-button remote-games-refresh"
+            disabled={busy}
+            onClick={() => void refresh()}
+            aria-label={t("remote.refreshGames")}
+            title={t("remote.refreshGames")}
+          >
+            <RefreshCw aria-hidden="true" />
+          </button>
+        </div>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {listError && <p role="alert">{listError}</p>}
+      {failedPcs.length > 0 && (
+        <p role="status" className="remote-games-note">
+          {t("remote.pcsUnavailable", { names: failedPcs.join(t("remote.pcNameSeparator")) })}
+        </p>
+      )}
+      {loadingMore && <p role="status">{t("remote.gamesLoading")}</p>}
+      {notice && <p role="status">{notice}</p>}
+      {progress && (
+        <div className="remote-games-progress">
+          <p role="status">{progress}</p>
+          {reminder && (
+            <div className="remote-sandboxie-reminder">
+              {reminder.image ? (
+                <img className="remote-sandboxie-reminder-image" src={reminder.image} alt={reminder.message} />
+              ) : (
+                <p className="remote-sandboxie-reminder-message">{reminder.message}</p>
+              )}
+              {reminder.continuable ? (
+                <button type="button" disabled={reminder.continuing} onClick={() => reminderContinue.current?.()}>
+                  {t("remote.sandboxieReminderContinue")}
+                </button>
+              ) : (
+                <p>{t("remote.sandboxieReminderClosePc")}</p>
+              )}
+            </div>
+          )}
+          <button type="button" onClick={() => workflow.current?.abort()}>
+            {t("remote.cancelLaunch")}
+          </button>
+        </div>
+      )}
+      {listHidden ? (
+        !progress && <p>{t("remote.openFromPrimula")}</p>
+      ) : !displayedGames || !visibleGames ? (
+        !listError && <p>{t("remote.gamesLoading")}</p>
+      ) : displayedGames.length === 0 ? (
+        <p>{t("remote.gamesEmpty")}</p>
+      ) : (
+        <>
           {visibleGames.length === 0 && <p role="status">{t("remote.searchNoResults")}</p>}
           <ul className="remote-game-grid">
             {visibleGames.map((game) => {
