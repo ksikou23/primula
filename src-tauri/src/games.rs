@@ -4513,16 +4513,50 @@ pub(crate) fn restore_archived_games(
     box_folder: &std::path::Path,
     box_name: &str,
     records: &[crate::box_snapshots::GameRecord],
-) -> Result<(), String> {
-    archive_storage::restore(&mut open_game_database(app)?, box_folder, box_name, records)
-        .map_err(|error| {
-            eprintln!("Failed to register the games of a retrieved box: {error}");
-            "games_not_restored".to_owned()
-        })?;
+) -> Result<Vec<archive_storage::PendingLink>, String> {
+    let pending =
+        archive_storage::restore(&mut open_game_database(app)?, box_folder, box_name, records)
+            .map_err(|error| {
+                eprintln!("Failed to register the games of a retrieved box: {error}");
+                "games_not_restored".to_owned()
+            })?;
     crate::audio::games_changed(app);
     crate::running_games::request_refresh(app);
     notify_game_data_changed(app);
-    Ok(())
+    Ok(pending)
+}
+
+/// Links games registered from another PC to the ErogameScape and VNDB entries this PC did not
+/// have, fetching them as linking by hand does. Returns the games that could not be linked.
+#[cfg(target_os = "windows")]
+pub(crate) fn link_restored_games(
+    app: &tauri::AppHandle,
+    links: Vec<archive_storage::PendingLink>,
+) -> Vec<String> {
+    let mut failed = Vec::new();
+    for link in links {
+        let erogamescape = link
+            .erogamescape_game_id
+            .map(|id| crate::erogamescape::link_registered_game(app, &link.game_id, id));
+        let vndb = link
+            .vndb_id
+            .as_deref()
+            .map(|id| crate::vndb::link_registered_game(app, &link.game_id, id));
+        for error in [erogamescape, vndb]
+            .into_iter()
+            .flatten()
+            .filter_map(Result::err)
+        {
+            eprintln!("Failed to link a retrieved game {}: {error}", link.game_id);
+            if failed.last() != Some(&link.game_id) {
+                failed.push(link.game_id.clone());
+            }
+        }
+    }
+    if !failed.is_empty() {
+        notify_game_data_changed(app);
+    }
+    failed
 }
 
 #[cfg(target_os = "windows")]

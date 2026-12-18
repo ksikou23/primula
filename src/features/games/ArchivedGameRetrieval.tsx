@@ -3,7 +3,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { reloadGameData } from "@/gameData";
-import { BoxSnapshotProgress, boxSnapshotErrorKey, type ArchivedSnapshot } from "./boxSnapshotProgress";
+import {
+  BoxSnapshotProgress,
+  boxSnapshotErrorKey,
+  type ArchivedSnapshot,
+  type RetrievedSnapshot,
+} from "./boxSnapshotProgress";
 
 /** Brings back the box of a game that was moved to the archive, from its latest snapshot there. */
 export function ArchivedGameRetrieval({ gameId }: { gameId: string }) {
@@ -23,7 +28,8 @@ export function ArchivedGameRetrieval({ gameId }: { gameId: string }) {
         return;
       }
       setRunning(latest.boxName);
-      await invoke("retrieve_archived_snapshot", { snapshotId: latest.id });
+      // A game left unlinked shows that in its details, which replace this once it is retrieved.
+      await invoke<RetrievedSnapshot>("retrieve_archived_snapshot", { snapshotId: latest.id });
       await reloadGameData();
     } catch (reason) {
       console.error("Failed to retrieve an archived game:", reason);

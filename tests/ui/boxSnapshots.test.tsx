@@ -252,7 +252,7 @@ it("retrieves an archived game from the newest snapshot that has it", async () =
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "list_archived_snapshots")
       return [{ ...archived, id: "other", games: [{ gameId: "game-2", title: "Game B" }] }, archived];
-    if (command === "retrieve_archived_snapshot") return;
+    if (command === "retrieve_archived_snapshot") return { unlinkedGameIds: [] };
     throw new Error(`Unexpected command: ${command}`);
   });
   const cleanup = await render(<ArchivedGameRetrieval gameId="game-1" />);
@@ -293,7 +293,7 @@ it("lists the archive and retrieves or deletes its snapshots after confirmation"
   let snapshots = [archived];
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "list_archived_snapshots") return snapshots;
-    if (command === "retrieve_archived_snapshot") return;
+    if (command === "retrieve_archived_snapshot") return { unlinkedGameIds: [] };
     if (command === "delete_archived_snapshot") {
       snapshots = [];
       return;
@@ -316,6 +316,22 @@ it("lists the archive and retrieves or deletes its snapshots after confirmation"
     await click(confirmButton("games.boxSnapshots.delete"));
     expect(mocks.invoke).toHaveBeenCalledWith("delete_archived_snapshot", { snapshotId: "archived-1" });
     expect(document.body.textContent).toContain("games.boxSnapshots.archiveEmpty");
+  } finally {
+    await cleanup();
+  }
+});
+
+it("tells when retrieved games could not be linked", async () => {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "list_archived_snapshots") return [archived];
+    if (command === "retrieve_archived_snapshot") return { unlinkedGameIds: ["game-1"] };
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const cleanup = await render(<SandboxieArchives />);
+  try {
+    await click(button("games.boxSnapshots.retrieve"));
+    await click(confirmButton("games.boxSnapshots.retrieve"));
+    expect(document.body.textContent).toContain("games.boxSnapshots.retrievedUnlinked");
   } finally {
     await cleanup();
   }

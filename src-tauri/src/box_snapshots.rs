@@ -298,14 +298,21 @@ pub(crate) async fn list_archived_snapshots(
     .await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Retrieved {
+    /// Games that are registered but could not be linked to their ErogameScape or VNDB entries.
+    unlinked_game_ids: Vec<String>,
+}
+
 /// Brings a box back from the archive folder: the snapshot is copied here, the box is added to
-/// Sandboxie with its settings, its files are restored, and its games are registered. A box that
-/// Sandboxie already has is left alone.
+/// Sandboxie with its settings, its files are restored, and its games are registered and linked
+/// again. A box that Sandboxie already has is left alone.
 #[tauri::command]
 pub(crate) async fn retrieve_archived_snapshot(
     app: tauri::AppHandle,
     snapshot_id: String,
-) -> Result<(), String> {
+) -> Result<Retrieved, String> {
     blocking(move || {
         let archive = open_archive(&app)?;
         let manifest = archive.read(&snapshot_id).map_err(|error| {
@@ -339,22 +346,26 @@ pub(crate) async fn retrieve_archived_snapshot(
                     .restore(&manifest, &folder, &mut progress(&app, &box_name))
                     .map_err(|error| file_error("retrieve", &box_name, &error))?;
                 crate::games::restore_archived_games(&app, &folder, &box_name, &manifest.games)
-                    .map(|()| folder)
             });
-        if let Err(error) = restored {
-            // A box with part of its files would look retrieved.
-            let removed = crate::sandboxie::box_path(install_dir.to_str(), &box_name)
-                .map_err(|error| error.to_string())
-                .and_then(|folder| {
-                    crate::sandboxie::boxes::delete_contents(&install_dir, &box_name, &folder)
-                })
-                .and_then(|()| crate::sandboxie::boxes::unregister(&install_dir, &box_name));
-            if let Err(removal) = removed {
-                eprintln!("Failed to remove a partly retrieved box: {removal}");
+        let pending = match restored {
+            Ok(pending) => pending,
+            Err(error) => {
+                // A box with part of its files would look retrieved.
+                let removed = crate::sandboxie::box_path(install_dir.to_str(), &box_name)
+                    .map_err(|error| error.to_string())
+                    .and_then(|folder| {
+                        crate::sandboxie::boxes::delete_contents(&install_dir, &box_name, &folder)
+                    })
+                    .and_then(|()| crate::sandboxie::boxes::unregister(&install_dir, &box_name));
+                if let Err(removal) = removed {
+                    eprintln!("Failed to remove a partly retrieved box: {removal}");
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
-        Ok(())
+        };
+        Ok(Retrieved {
+            unlinked_game_ids: crate::games::link_restored_games(&app, pending),
+        })
     })
     .await
 }

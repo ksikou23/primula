@@ -1178,6 +1178,7 @@
       "archivedGame": "このゲームのボックスはアーカイブに移されています。取り寄せると、ボックスを Sandboxie に登録し直し、遊べる状態に戻します。",
       "retrieve": "取り寄せる",
       "retrieved": "ボックスを取り寄せました。",
+      "retrievedUnlinked": "ボックスを取り寄せましたが、一部のゲームをErogameScape・VNDBと紐づけられませんでした。ゲームの詳細画面から紐づけてください。",
       "retrieveError": "ボックスを取り寄せられませんでした。",
       "retrieveConfirmTitle": "「{{label}}」を取り寄せますか？",
       "retrieveConfirmDescription": "アーカイブからこのスナップショットをコピーし、ボックス「{{box}}」を Sandboxie に登録して、その中にゲームを戻します。ゲームはこの PC の一覧に登録されます。",

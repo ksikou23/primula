@@ -1173,6 +1173,7 @@
       "archivedGame": "This game's box has been moved to the archive. Retrieving it adds the box to Sandboxie again and makes the game playable.",
       "retrieve": "Retrieve",
       "retrieved": "Retrieved the box.",
+      "retrievedUnlinked": "Retrieved the box, but some games could not be linked to their ErogameScape or VNDB entries. Link them from the game's details.",
       "retrieveError": "Could not retrieve the box.",
       "retrieveConfirmTitle": "Retrieve \"{{label}}\"?",
       "retrieveConfirmDescription": "This snapshot is copied from the archive, the box \"{{box}}\" is added to Sandboxie, and the games are put back in it. The games are registered on this PC.",

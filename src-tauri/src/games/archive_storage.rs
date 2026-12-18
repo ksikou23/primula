@@ -94,15 +94,26 @@ pub(super) fn is_archived(connection: &Connection, game_id: &str) -> GameResult<
     )?)
 }
 
+/// A link of a game registered from another PC to an entry this PC does not have yet, which has
+/// to be fetched before the game is linked to it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PendingLink {
+    pub(crate) game_id: String,
+    pub(crate) erogamescape_game_id: Option<i64>,
+    pub(crate) vndb_id: Option<String>,
+}
+
 /// Registers the games of a box restored in `box_folder`: a game that is already registered, as
 /// one archived on this PC, points to its executable there again; another is added, linked to
-/// the ErogameScape and VNDB entries this PC knows. Either is launched in the box.
+/// the ErogameScape and VNDB entries this PC knows. Either is launched in the box. Returns the
+/// links to entries this PC does not know.
 pub(super) fn restore(
     connection: &mut Connection,
     box_folder: &Path,
     box_name: &str,
     records: &[GameRecord],
-) -> GameResult<()> {
+) -> GameResult<Vec<PendingLink>> {
+    let mut pending = Vec::new();
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for record in records {
         let path = record
@@ -134,17 +145,25 @@ pub(super) fn restore(
                     record.registered_window_title
                 ],
             )?;
-            transaction.execute(
+            let erogamescape_linked = transaction.execute(
                 "INSERT INTO game_erogamescape_links (game_id, erogamescape_game_id)
                  SELECT ?1, erogamescape_game_id FROM erogamescape_games
                  WHERE erogamescape_game_id = ?2",
                 params![record.game_id, record.erogamescape_game_id],
-            )?;
-            transaction.execute(
+            )? > 0;
+            let vndb_linked = transaction.execute(
                 "INSERT INTO game_vndb_links (game_id, vndb_id)
                  SELECT ?1, id FROM vndb_vn WHERE id = ?2",
                 params![record.game_id, record.vndb_id],
-            )?;
+            )? > 0;
+            let link = PendingLink {
+                game_id: record.game_id.clone(),
+                erogamescape_game_id: record.erogamescape_game_id.filter(|_| !erogamescape_linked),
+                vndb_id: record.vndb_id.clone().filter(|_| !vndb_linked),
+            };
+            if link.erogamescape_game_id.is_some() || link.vndb_id.is_some() {
+                pending.push(link);
+            }
         }
         insert_sandboxie(
             &transaction,
@@ -160,7 +179,7 @@ pub(super) fn restore(
         )?;
     }
     transaction.commit()?;
-    Ok(())
+    Ok(pending)
 }
 
 /// The path of `path` below `folder`, separated by `/`, comparing names as Windows does. Both
@@ -264,13 +283,22 @@ mod tests {
         assert!(is_archived(&connection, "here").unwrap());
 
         let other = record("other", "drive/C/Games/Title/game.exe");
-        restore(
+        let pending = restore(
             &mut connection,
             Path::new(r"C:\Sandbox\Someone\BoxB"),
             "BoxB",
             &[records[0].clone(), other],
         )
         .unwrap();
+        // The VNDB entry is unknown here, so it is left to be fetched.
+        assert_eq!(
+            pending,
+            [PendingLink {
+                game_id: "other".to_owned(),
+                erogamescape_game_id: None,
+                vndb_id: Some("v1".to_owned()),
+            }]
+        );
         assert!(!is_archived(&connection, "here").unwrap());
         let games: Vec<(String, String, Option<String>, String, String)> = connection
             .prepare(
@@ -322,7 +350,6 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .unwrap();
-        // The VNDB entry is unknown here, so only the ErogameScape link is made.
         assert_eq!(
             other,
             (

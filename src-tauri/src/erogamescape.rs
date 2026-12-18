@@ -966,6 +966,18 @@ fn finish_link(
     }
 }
 
+/// Links a game as linking it by hand does, for a game registered from another PC, whose
+/// ErogameScape entry this PC may not have yet.
+pub(crate) fn link_registered_game(
+    app: &tauri::AppHandle,
+    game_id: &str,
+    id: i64,
+) -> Result<(), String> {
+    let state = app.state::<ErogamescapeState>();
+    let _operation = state.coordinator.begin_operation()?;
+    link_game(app, game_id, id).map(|_| ())
+}
+
 #[tauri::command]
 pub(crate) async fn link_erogamescape(
     app: tauri::AppHandle,

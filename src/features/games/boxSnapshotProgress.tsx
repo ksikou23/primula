@@ -7,6 +7,9 @@ type Progress = { boxName: string; done: number; total: number };
 export type BoxSnapshot = { id: string; label: string; createdAt: string; size: number };
 export type ArchivedSnapshot = BoxSnapshot & { boxName: string; games: { gameId: string; title: string }[] };
 
+/** What retrieving a snapshot from the archive left undone: the games it could not link. */
+export type RetrievedSnapshot = { unlinkedGameIds: string[] };
+
 const KNOWN_ERRORS = [
   "not_sandboxed",
   "box_snapshot_busy",

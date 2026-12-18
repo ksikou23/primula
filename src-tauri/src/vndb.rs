@@ -835,6 +835,24 @@ pub(crate) async fn link_vndb(
     })
 }
 
+/// Links a game as linking it by hand does, for a game registered from another PC, whose VNDB
+/// entry this PC may not have yet.
+pub(crate) fn link_registered_game(
+    app: &tauri::AppHandle,
+    game_id: &str,
+    id: &str,
+) -> Result<(), String> {
+    let state = app.state::<crate::erogamescape::ErogamescapeState>();
+    let _operation = state.coordinator.begin_operation()?;
+    let counts = update(app, vec![id.to_owned()], |_, _| Ok(()))?;
+    if counts.found != 1 {
+        return Err(format!("The game was not retrieved: {counts:?}"));
+    }
+    crate::erogamescape::change_link(app, game_id.to_owned(), |connection, game_id| {
+        link_game(connection, game_id, id)
+    })
+}
+
 fn link_game(connection: &Connection, game_id: &str, id: &str) -> Result<(), String> {
     connection
         .execute(

@@ -9,6 +9,7 @@ import {
   boxSnapshotErrorKey,
   formatSize,
   type ArchivedSnapshot,
+  type RetrievedSnapshot,
 } from "@/features/games/boxSnapshotProgress";
 
 type Confirm = { action: "retrieve" | "deleteArchived"; snapshot: ArchivedSnapshot };
@@ -48,9 +49,11 @@ export function SandboxieArchives() {
     setDone(null);
     try {
       if (current.action === "retrieve") {
-        await invoke("retrieve_archived_snapshot", { snapshotId: current.snapshot.id });
+        const { unlinkedGameIds } = await invoke<RetrievedSnapshot>("retrieve_archived_snapshot", {
+          snapshotId: current.snapshot.id,
+        });
         await reloadGameData();
-        setDone("games.boxSnapshots.retrieved");
+        setDone(unlinkedGameIds.length > 0 ? "games.boxSnapshots.retrievedUnlinked" : "games.boxSnapshots.retrieved");
       } else {
         await invoke("delete_archived_snapshot", { snapshotId: current.snapshot.id });
         setDone("games.boxSnapshots.deleted");
