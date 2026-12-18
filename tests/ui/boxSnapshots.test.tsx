@@ -397,7 +397,8 @@ it("lists the games of the archive and opens the versions of the chosen one", as
     expect(cards).toEqual([
       "cover game-1Game Aarchive.onThisPc",
       "cover game-2Game Barchive.archived",
-      "Game Carchive.archived",
+      // A game not registered here shows the thumbnail its PC put in the snapshot folder.
+      "cover game-3Game Carchive.archived",
     ]);
     await click(document.querySelectorAll<HTMLButtonElement>("li button")[0]);
     expect(selected).toEqual(["game-1"]);

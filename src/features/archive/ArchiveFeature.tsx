@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, ImageOff } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useGameData } from "@/gameData";
@@ -10,7 +10,7 @@ import { boxSnapshotErrorKey } from "../games/boxSnapshotProgress";
 
 type BoxGame = { gameId: string; boxName: string; title: string | null };
 type BoxArchive = { games: BoxGame[]; archivedGames: BoxGame[]; archiveError: string | null };
-type Card = BoxGame & { registered: boolean; archived: boolean };
+type Card = BoxGame & { archived: boolean };
 
 /**
  * The games launched in Sandboxie boxes of their own and those in the archive: choosing one shows
@@ -49,11 +49,10 @@ export function ArchiveFeature({
           return {
             ...game,
             title: registered?.title ?? null,
-            registered: true,
             archived: registered?.archived === true,
           };
         }),
-        ...archive.archivedGames.map((game) => ({ ...game, registered: false, archived: true })),
+        ...archive.archivedGames.map((game) => ({ ...game, archived: true })),
       ].sort((a, b) => (a.title ?? "").localeCompare(b.title ?? ""))
     : [];
   const selected = archiveGame === null ? undefined : cards.find((card) => card.gameId === archiveGame);
@@ -124,12 +123,7 @@ export function ArchiveFeature({
   );
 }
 
+/** A game not registered here shows what the PC that has it put in the snapshot folder. */
 function Cover({ card }: { card: Card }) {
-  return card.registered ? (
-    <GameThumbnail gameId={card.gameId} revision="0" deferUntilVisible />
-  ) : (
-    <div className="flex aspect-2/3 items-center justify-center rounded-md bg-muted">
-      <ImageOff aria-hidden="true" className="size-8 text-muted-foreground" />
-    </div>
-  );
+  return <GameThumbnail gameId={card.gameId} revision="0" deferUntilVisible />;
 }
