@@ -135,6 +135,39 @@ it.each([401, 503])("keeps page reload available when session checking returns %
   }
 });
 
+it.each([false, true])(
+  "asks for the passkey again when the app starts but not when the page loads again (loaded again: %s)",
+  async (loadedAgain) => {
+    if (loadedAgain) sessionStorage.setItem("primula-remote-started", "1");
+    const paths: string[] = [];
+    const fetchMock = vi.fn(async (path: string) => {
+      paths.push(path);
+      if (path === "/api/unlock/lock") return { ok: true, status: 200, json: async () => ({}) };
+      if (path === "/api/unlock/options") return { ok: false, status: 503, json: async () => ({}) };
+      const response = successResponse(false);
+      return {
+        ...response,
+        json: async () => ({ ...(await response.json()), device: { unlock: "passkey", background_lock_seconds: 60 } }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<RemoteApp />));
+      expect(paths.includes("/api/unlock/lock")).toBe(!loadedAgain);
+      expect(container.textContent?.includes("remote.lockTitle")).toBe(!loadedAgain);
+      expect(sessionStorage.getItem("primula-remote-started")).toBe("1");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  },
+);
+
 it("shows the list before another PC tells about its stream, then asks about it at once", async () => {
   let answer = (_response: object) => {};
   const bodies: unknown[] = [];

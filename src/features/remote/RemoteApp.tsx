@@ -110,6 +110,28 @@ function storeStreamOnly() {
   }
 }
 
+/**
+ * Marks that the app has started, so that loading the page again is told apart from starting the app. Closing a home
+ * screen app does not end the browser's session, which keeps the unlock cookie, but it does clear session storage.
+ */
+const STARTED_KEY = "primula-remote-started";
+
+function storedStarted(): boolean {
+  try {
+    return window.sessionStorage.getItem(STARTED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function storeStarted() {
+  try {
+    window.sessionStorage.setItem(STARTED_KEY, "1");
+  } catch (reason) {
+    console.warn("Failed to mark the remote as started:", reason);
+  }
+}
+
 export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) {
   const { t } = useTranslation();
   const [registration, setRegistration] = useState<Registration>("checking");
@@ -654,6 +676,18 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
           setLockable(status.lockable);
           setBackgroundLockMs(status.backgroundLockMs);
           setPasskeyRegistration(status.passkeyRegistration);
+          // Starting the app asks for the passkey again even while the PC still keeps the device unlocked; loading the
+          // page again does not.
+          if (!storedStarted() && status.lockable && !status.locked) {
+            await post("/api/unlock/lock", {}, signal).catch((reason: unknown) => {
+              if (!signal?.aborted) console.error("Failed to lock the remote at start:", reason);
+            });
+            if (signal?.aborted) return null;
+            storeStarted();
+            showLock(true);
+            return null;
+          }
+          storeStarted();
           if (status.locked) {
             showLock(autoUnlock);
             return null;
