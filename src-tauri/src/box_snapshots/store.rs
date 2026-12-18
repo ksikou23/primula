@@ -528,6 +528,19 @@ impl Store {
         self.write_atomically(&self.manifest_path(id)?, &serde_json::to_vec(&manifest)?)
     }
 
+    /// Replaces what a snapshot tells of its box besides its files.
+    pub(crate) fn update_details(
+        &self,
+        id: &str,
+        box_settings: &[BoxSetting],
+        games: &[GameRecord],
+    ) -> io::Result<()> {
+        let mut manifest = self.read(id)?;
+        manifest.box_settings = box_settings.to_vec();
+        manifest.games = games.to_vec();
+        self.write_atomically(&self.manifest_path(id)?, &serde_json::to_vec(&manifest)?)
+    }
+
     /// The snapshot a box was last saved as or restored from, which its next snapshot follows.
     pub(crate) fn head(&self, box_name: &str) -> io::Result<Option<String>> {
         Ok(self.heads()?.remove(&box_name.to_ascii_lowercase()))

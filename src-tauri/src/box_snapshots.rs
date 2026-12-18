@@ -199,7 +199,8 @@ pub(crate) async fn archive_box(
         let archive = open_archive(&app)?;
         let local = open_store(&app)?;
         let sandbox = prepare_box(&app, &box_name)?;
-        capture(&app, &local, &sandbox, &box_name, label, false)?;
+        let manifest = capture(&app, &local, &sandbox, &box_name, label, false)?;
+        keep_if_changed(&local, &manifest)?;
         let snapshots = list(&local, &box_name)?;
         for manifest in &snapshots {
             local
@@ -648,6 +649,28 @@ fn capture(
     Ok(manifest)
 }
 
+/// Keeps a snapshot just taken only if the box's files differ from the snapshot it follows.
+/// Otherwise it is deleted, and the one it follows, which the box is at again, takes its games
+/// and box settings, which may have changed, such as the playtime. Returns whether it was kept.
+fn keep_if_changed(store: &Store, manifest: &Manifest) -> Result<bool, String> {
+    let Some(parent) = manifest.parent.as_ref().and_then(|id| store.read(id).ok()) else {
+        return Ok(true);
+    };
+    if parent.files != manifest.files || parent.directories != manifest.directories {
+        return Ok(true);
+    }
+    store
+        .update_details(&parent.id, &manifest.box_settings, &manifest.games)
+        .and_then(|()| store.delete(&manifest.id))
+        .map_err(io_error)?;
+    Ok(false)
+}
+
+fn io_error(error: std::io::Error) -> String {
+    eprintln!("Failed to change the box snapshots: {error}");
+    "box_snapshot_error".to_owned()
+}
+
 /// The snapshot the box was last saved as or restored from. A box whose snapshots were taken
 /// before that was kept is taken to be at its latest one.
 fn head<'a>(
@@ -987,6 +1010,63 @@ mod tests {
         assert_eq!(std::fs::read_to_string(file).unwrap().trim(), "kept");
         drop((local, archive));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_snapshot_of_an_unchanged_box_only_refreshes_the_one_it_follows() {
+        let root =
+            std::env::temp_dir().join(format!("primula-keep-changed-{}", uuid::Uuid::new_v4()));
+        let source = root.join("box");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("save.dat"), "1").unwrap();
+        let store = Store::open(&root.join("store")).unwrap();
+        let game = |title: &str| GameRecord {
+            game_id: "game".to_owned(),
+            user_title: Some(title.to_owned()),
+            registered_window_title: "Title".to_owned(),
+            executable: "drive/C/Games/Title/game.exe".to_owned(),
+            virtual_executable_path: r"C:\Games\Title\game.exe".to_owned(),
+            erogamescape_game_id: None,
+            vndb_id: None,
+            history: GameHistory::default(),
+        };
+        let take = |parent: Option<&str>, title: &str| {
+            let manifest = store
+                .capture(
+                    &source,
+                    store::Details {
+                        label: title.to_owned(),
+                        box_name: "BoxA".to_owned(),
+                        parent: parent.map(str::to_owned),
+                        games: vec![game(title)],
+                        ..store::Details::default()
+                    },
+                    None,
+                    &mut |_, _| {},
+                )
+                .unwrap();
+            store.set_head("BoxA", Some(&manifest.id)).unwrap();
+            manifest
+        };
+        let first = take(None, "First");
+        let same = take(Some(&first.id), "Same");
+        let kept = keep_if_changed(&store, &same);
+        std::fs::write(source.join("save.dat"), "2").unwrap();
+        let changed = take(Some(&first.id), "Changed");
+        let kept_changed = keep_if_changed(&store, &changed);
+        let listed: Vec<String> = list(&store, "BoxA")
+            .unwrap()
+            .into_iter()
+            .map(|manifest| manifest.label)
+            .collect();
+        let refreshed = store.read(&first.id).unwrap();
+        drop(store);
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(kept, Ok(false));
+        assert_eq!(kept_changed, Ok(true));
+        assert_eq!(listed, ["First", "Changed"]);
+        assert_eq!(refreshed.games, [game("Same")]);
     }
 
     #[test]

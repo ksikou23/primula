@@ -1169,7 +1169,7 @@
       "archiveDescription": "Moves the box to {{folder}} and deletes it from this PC. The games stay in the list and can be retrieved later.",
       "archiveLabel": "When archived",
       "archiveConfirmTitle": "Move the box \"{{box}}\" to the archive?",
-      "archiveConfirmDescription": "Programs running in the box are closed and its current state is saved as a snapshot. All snapshots of the box are copied to the archive, and then the box and its snapshots on this PC are deleted, and the box is removed from Sandboxie.",
+      "archiveConfirmDescription": "Programs running in the box are closed and its current state is saved as a version if it changed since the last one. All snapshots of the box are copied to the archive, and then the box and its snapshots on this PC are deleted, and the box is removed from Sandboxie.",
       "archived": "Moved the box to the archive. You can retrieve it here or from the game's details.",
       "archiveError": "Could not move the box to the archive.",
       "archivedGame": "This game's box has been moved to the archive. Retrieving it adds the box to Sandboxie again and makes the game playable.",

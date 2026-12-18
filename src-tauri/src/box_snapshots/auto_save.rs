@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
 use super::{
-    BoxSnapshots, Manifest, capture, list, open_store, prepare_box, sandboxie_install_dir,
+    BoxSnapshots, Manifest, capture, io_error, keep_if_changed, list, open_store, prepare_box,
+    sandboxie_install_dir,
 };
 
 /// How long after a game ends its box is saved, for the game's other programs to end too.
@@ -204,14 +205,7 @@ fn save(app: &tauri::AppHandle, box_name: &str) -> Result<bool, String> {
     };
     let sandbox = prepare_box(app, box_name)?;
     let manifest = capture(app, &store, &sandbox, box_name, LABEL.to_owned(), true)?;
-    let parent = manifest
-        .parent
-        .as_ref()
-        .and_then(|id| snapshots.iter().find(|snapshot| &snapshot.id == id));
-    if parent.is_some_and(|parent| unchanged(parent, &manifest)) {
-        // Nothing to keep: the box is as its current version, which stays current.
-        store.delete(&manifest.id).map_err(io_error)?;
-    } else {
+    if keep_if_changed(&store, &manifest)? {
         prune(&store, box_name)?;
     }
     if first.remove(&key) {
@@ -221,10 +215,6 @@ fn save(app: &tauri::AppHandle, box_name: &str) -> Result<bool, String> {
         eprintln!("Failed to report a saved box: {error}");
     }
     Ok(true)
-}
-
-fn unchanged(parent: &Manifest, manifest: &Manifest) -> bool {
-    parent.files == manifest.files && parent.directories == manifest.directories
 }
 
 /// Deletes the oldest versions saved by themselves beyond those a box keeps, except the one the
@@ -240,11 +230,6 @@ fn prune(store: &super::Store, box_name: &str) -> Result<(), String> {
         store.delete(&manifest.id).map_err(io_error)?;
     }
     Ok(())
-}
-
-fn io_error(error: std::io::Error) -> String {
-    eprintln!("Failed to change the box snapshots: {error}");
-    "box_snapshot_error".to_owned()
 }
 
 fn first_versions_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
