@@ -4,11 +4,19 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { GameSandboxieSettings } from "../../src/features/games/GameSandboxieSettings";
 import { SandboxieSettings } from "../../src/features/settings/launch/SandboxieSettings";
-import { dismissSettingsNotice, getSettingsNotices, initializeSettings } from "../../src/settings";
+import {
+  dismissSettingsNotice,
+  getSettingsNotices,
+  initializeSettings,
+  refreshSandboxieSettings,
+} from "../../src/settings";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
+}));
 
 afterEach(() => {
   mocks.invoke.mockReset();
@@ -501,6 +509,92 @@ it("prevents stale edits from changing a launcher enabled elsewhere", async () =
     expect(path.disabled).toBe(true);
     await act(async () => button("common.close").click());
     expect(onClose).toHaveBeenCalledOnce();
+  } finally {
+    await cleanup();
+  }
+});
+
+it("moves the snapshots to a new folder, or only uses it, and asks before clearing it", async () => {
+  const { root, cleanup } = await setup(true, false);
+  let folder: string | null = "C:\\Snapshots";
+  const base = mocks.invoke.getMockImplementation()!;
+  mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === "get_sandboxie_settings")
+      return { enabled: true, installDir: null, defaultBox: "DefaultBox", keepVolume: true, archiveFolder: folder };
+    if (command === "move_snapshot_folder") {
+      folder = args!.folder as string;
+      return { oldKept: true };
+    }
+    if (command === "set_sandboxie_settings") {
+      folder = (args!.settings as { archiveFolder: string | null }).archiveFolder;
+      return;
+    }
+    return base(command, args);
+  });
+  await refreshSandboxieSettings();
+  const folderInput = () => input("settings.launch.sandboxie.archiveFolder");
+  async function change(value: string) {
+    await edit(folderInput(), value);
+    await act(async () => folderInput().blur());
+  }
+  try {
+    await act(async () => root.render(<SandboxieSettings />));
+    expect(folderInput().value).toBe("C:\\Snapshots");
+
+    await change("\\\\NAS\\Primula");
+    expect(document.body.textContent).toContain("settings.launch.sandboxie.folderChangeTitle");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("set_sandboxie_settings", expect.anything());
+    await act(async () => button("settings.launch.sandboxie.moveSnapshots").click());
+    expect(mocks.invoke).toHaveBeenCalledWith("move_snapshot_folder", { folder: "\\\\NAS\\Primula" });
+    expect(document.body.textContent).toContain("settings.launch.sandboxie.movedKept");
+    expect(folderInput().value).toBe("\\\\NAS\\Primula");
+
+    await change("C:\\Other");
+    await act(async () => button("settings.launch.sandboxie.keepSnapshots").click());
+    expect(folder).toBe("C:\\Other");
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "move_snapshot_folder")).toHaveLength(1);
+
+    await change("");
+    expect(document.body.textContent).toContain("settings.launch.sandboxie.folderClearTitle");
+    await act(async () => button("common.cancel").click());
+    expect(folderInput().value).toBe("C:\\Other");
+    expect(folder).toBe("C:\\Other");
+    await change(" ");
+    await act(async () => button("settings.launch.sandboxie.clearFolder").click());
+    expect(folder).toBeNull();
+    expect(folderInput().value).toBe("");
+  } finally {
+    await cleanup();
+  }
+});
+
+it("keeps the snapshot folder when moving to a new one fails", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const { root, cleanup } = await setup(true, false);
+  const base = mocks.invoke.getMockImplementation()!;
+  mocks.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === "get_sandboxie_settings")
+      return {
+        enabled: true,
+        installDir: null,
+        defaultBox: "DefaultBox",
+        keepVolume: true,
+        archiveFolder: "C:\\Snapshots",
+      };
+    if (command === "move_snapshot_folder") throw "archive_unavailable";
+    return base(command, args);
+  });
+  await refreshSandboxieSettings();
+  try {
+    await act(async () => root.render(<SandboxieSettings />));
+    const folderInput = input("settings.launch.sandboxie.archiveFolder");
+    await edit(folderInput, "\\\\NAS\\Primula");
+    await act(async () => folderInput.blur());
+    await act(async () => button("settings.launch.sandboxie.moveSnapshots").click());
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      "settings.launch.sandboxie.moveError games.boxSnapshots.errors.archive_unavailable",
+    );
+    expect(folderInput.value).toBe("C:\\Snapshots");
   } finally {
     await cleanup();
   }

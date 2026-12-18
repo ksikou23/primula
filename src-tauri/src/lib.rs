@@ -15,6 +15,8 @@ mod game_catalogs;
 mod games;
 #[cfg(target_os = "windows")]
 mod input_activity;
+#[cfg(target_os = "windows")]
+mod pc;
 mod playtime;
 #[cfg(target_os = "windows")]
 mod playtime_sharing;
@@ -251,10 +253,14 @@ pub fn run() {
             app.manage(games::detection::DetectionNotificationText::default());
             app.manage(games::RemoteSearchTerms::default());
             #[cfg(target_os = "windows")]
-            box_snapshots::clear_leftovers(app.handle());
             app.manage(box_snapshots::BoxSnapshots::default());
             #[cfg(target_os = "windows")]
             app.manage(box_snapshots::AutoSave::start(app.handle()));
+            #[cfg(target_os = "windows")]
+            {
+                let app = app.handle().clone();
+                std::thread::spawn(move || box_snapshots::move_local_snapshots(&app));
+            }
             #[cfg(target_os = "windows")]
             app.manage(playtime_sharing::PlaytimeSharing::start(app.handle()));
             #[cfg(target_os = "windows")]
@@ -352,11 +358,11 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             box_snapshots::notify_box_operation,
             #[cfg(target_os = "windows")]
+            box_snapshots::move_snapshot_folder,
+            #[cfg(target_os = "windows")]
             box_snapshots::rename_box_snapshot,
             #[cfg(target_os = "windows")]
             box_snapshots::retrieve_archived_snapshot,
-            #[cfg(target_os = "windows")]
-            box_snapshots::delete_archived_snapshot,
             #[cfg(target_os = "windows")]
             games::sandboxie_monitor::get_sandboxie_notices,
             #[cfg(target_os = "windows")]

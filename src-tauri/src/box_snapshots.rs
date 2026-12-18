@@ -1,6 +1,7 @@
 //! Snapshots of Sandboxie boxes, to bring a box back to an earlier state such as just after a
 //! game was installed. A snapshot belongs to a box, so restoring one affects every game launched
-//! in that box.
+//! in that box. Snapshots are kept in the folder the player chooses, on this PC or one shared
+//! with other PCs, which may then retrieve the boxes. None are taken until it is chosen.
 
 mod auto_save;
 mod store;
@@ -18,6 +19,8 @@ pub(crate) use auto_save::{AutoSave, expect_first_version, running_games_changed
 pub(crate) use store::{BrandRecord, GameHistory, GameRecord};
 use store::{Manifest, Store};
 
+/// The folder in the app data folder that kept the snapshots before they were kept in the folder
+/// the player chooses, and that keeps what auto-saving needs.
 const STORE_FOLDER: &str = "box-snapshots";
 const MAX_LABEL_LENGTH: usize = 100;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
@@ -40,6 +43,11 @@ impl BoxSnapshots {
             .ok()
             .and_then(|operation| operation.clone())
             .is_some_and(|busy| busy.eq_ignore_ascii_case(box_name))
+    }
+
+    /// Holds every operation while snapshots move to another folder. Games may still start.
+    fn begin_moving(&self) -> Result<Operation<'_>, String> {
+        self.begin("")
     }
 
     fn begin(&self, box_name: &str) -> Result<Operation<'_>, String> {
@@ -128,20 +136,12 @@ pub(crate) async fn restore_box_snapshot(
         let state = app.state::<BoxSnapshots>();
         let _operation = state.begin(&box_name)?;
         let store = open_store(&app)?;
-        // A snapshot only in the archive, as one taken on another PC, is copied here first.
-        if store.read(&snapshot_id).is_err() {
-            let archive = open_archive(&app)?;
-            read(&archive, &box_name, &snapshot_id)?;
-            archive
-                .copy_to(&store, &snapshot_id, &mut progress(&app, &box_name))
-                .map_err(|error| file_error("retrieve", &box_name, &error))?;
-        }
         let manifest = read(&store, &box_name, &snapshot_id)?;
         let sandbox = prepare_box(&app, &box_name)?;
         store
             .restore(&manifest, &sandbox.folder, &mut progress(&app, &box_name))
             .map_err(|error| file_error("restore", &box_name, &error))?;
-        set_head(&store, &box_name, Some(&manifest.id))?;
+        set_head(&app, &store, &box_name, Some(&manifest.id))?;
         crate::running_games::request_refresh(&app);
         Ok(())
     })
@@ -151,15 +151,16 @@ pub(crate) async fn restore_box_snapshot(
 #[tauri::command]
 pub(crate) async fn delete_box_snapshot(
     app: tauri::AppHandle,
-    game_id: String,
     snapshot_id: String,
 ) -> Result<(), String> {
     blocking(move || {
-        let box_name = crate::games::sandboxie_box(&app, &game_id)?;
-        let state = app.state::<BoxSnapshots>();
-        let _operation = state.begin(&box_name)?;
         let store = open_store(&app)?;
-        read(&store, &box_name, &snapshot_id)?;
+        let manifest = store.read(&snapshot_id).map_err(|error| {
+            eprintln!("Failed to read a box snapshot: {error}");
+            "snapshot_not_found".to_owned()
+        })?;
+        let state = app.state::<BoxSnapshots>();
+        let _operation = state.begin(&manifest.box_name)?;
         store.delete(&snapshot_id).map_err(|error| {
             eprintln!("Failed to delete a box snapshot: {error}");
             "box_snapshot_error".to_owned()
@@ -168,9 +169,9 @@ pub(crate) async fn delete_box_snapshot(
     .await
 }
 
-/// Moves a game's box to the archive: a snapshot of it is taken, every snapshot of the box is
-/// copied to the archive folder, and only then are the box and its snapshots here deleted. The
-/// games of the box stay in the list, marked as archived.
+/// Takes a game's box off this PC, keeping it in the snapshot folder: a snapshot of it is taken
+/// unless it is as the last one, and then the box is deleted. The games of the box stay in the
+/// list, marked as archived, to be retrieved here or on another PC.
 #[tauri::command]
 pub(crate) async fn archive_box(
     app: tauri::AppHandle,
@@ -197,17 +198,10 @@ pub(crate) async fn archive_box(
         let game_ids = crate::games::games_in_sandboxie_box(&app, &box_name)?;
         let state = app.state::<BoxSnapshots>();
         let _operation = state.begin(&box_name)?;
-        let archive = open_archive(&app)?;
-        let local = open_store(&app)?;
+        let store = open_store(&app)?;
         let sandbox = prepare_box(&app, &box_name)?;
-        let manifest = capture(&app, &local, &sandbox, &box_name, label, false)?;
-        keep_if_changed(&local, &manifest)?;
-        let snapshots = list(&local, &box_name)?;
-        for snapshot in &snapshots {
-            local
-                .copy_to(&archive, &snapshot.id, &mut progress(&app, &box_name))
-                .map_err(|error| file_error("archive", &box_name, &error))?;
-        }
+        let manifest = capture(&app, &store, &sandbox, &box_name, label, false)?;
+        keep_if_changed(&store, &manifest)?;
         // While the executables are there, for their icons.
         if let Err(error) = crate::erogamescape::thumbnail::archived::share(&app, &game_ids, false)
         {
@@ -220,13 +214,8 @@ pub(crate) async fn archive_box(
                 "box_not_removed".to_owned()
             })?;
         crate::games::mark_games_archived(&app, &game_ids)?;
-        for manifest in snapshots {
-            if let Err(error) = local.delete(&manifest.id) {
-                eprintln!("Failed to delete an archived snapshot here: {error}");
-            }
-        }
-        // The box is gone, so the next one of this name starts a tree of its own.
-        set_head(&local, &box_name, None)?;
+        // The box is gone, so the next one of this name here starts a tree of its own.
+        set_head(&app, &store, &box_name, None)?;
         Ok(())
     })
     .await
@@ -253,9 +242,10 @@ pub(crate) struct ArchivedGame {
 pub(crate) struct BoxArchive {
     /// Games launched in boxes of their own here, with their box.
     games: Vec<BoxGame>,
-    /// Games in the archive that are not launched in a box here, from their latest snapshot.
+    /// Games in the snapshot folder that are not launched in a box here, from their latest
+    /// snapshot.
     archived_games: Vec<BoxGame>,
-    /// Why the archive folder could not be read, if it is set.
+    /// Why the snapshot folder could not be read, as when it is not set.
     archive_error: Option<String>,
 }
 
@@ -280,7 +270,10 @@ pub(crate) async fn list_box_archive(app: tauri::AppHandle) -> Result<BoxArchive
                 title: None,
             })
             .collect();
-        let (archived, archive_error) = archived_manifests(&app);
+        let (archived, archive_error) = match open_store(&app).and_then(|store| all(&store)) {
+            Ok(archived) => (archived, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
         let mut archived_games: Vec<BoxGame> = Vec::new();
         for manifest in archived.iter().rev() {
             for game in &manifest.games {
@@ -314,25 +307,13 @@ pub(crate) struct BoxVersions {
     game_ids: Vec<String>,
     /// Whether Sandboxie has the box here, which a snapshot can then be restored to.
     present: bool,
-    /// The snapshot the box was last saved as or restored from.
+    /// The snapshot the box here was last saved as or restored from.
     current: Option<String>,
-    /// The snapshots here and in the archive, newest first.
-    snapshots: Vec<BoxVersion>,
-    archive_error: Option<String>,
+    /// The snapshots of the box, newest first.
+    snapshots: Vec<BoxSnapshot>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct BoxVersion {
-    #[serde(flatten)]
-    snapshot: BoxSnapshot,
-    /// Whether the snapshot is on this PC.
-    local: bool,
-    /// Whether the snapshot is in the archive folder.
-    archived: bool,
-}
-
-/// The snapshots of a box here and in the archive, as one tree.
+/// The snapshots of a box, as one tree.
 #[tauri::command]
 pub(crate) async fn list_box_versions(
     app: tauri::AppHandle,
@@ -347,63 +328,20 @@ pub(crate) async fn list_box_versions(
             .map_err(sandboxie_error)?
             .is_some();
         let store = open_store(&app)?;
-        let local = list(&store, &box_name)?;
-        let current = head(&store, &box_name, &local)?.map(|manifest| manifest.id.clone());
-        let (archived, archive_error) = archived_manifests(&app);
-        let mut snapshots: Vec<BoxVersion> = local
-            .iter()
-            .map(|manifest| BoxVersion {
-                snapshot: BoxSnapshot::from(manifest),
-                local: true,
-                archived: false,
-            })
-            .collect();
-        for manifest in archived
-            .iter()
-            .filter(|manifest| manifest.box_name.eq_ignore_ascii_case(&box_name))
-        {
-            match snapshots
-                .iter_mut()
-                .find(|version| version.snapshot.id == manifest.id)
-            {
-                Some(version) => version.archived = true,
-                None => snapshots.push(BoxVersion {
-                    snapshot: BoxSnapshot::from(manifest),
-                    local: false,
-                    archived: true,
-                }),
-            }
-        }
-        snapshots.sort_by(|a, b| {
-            (&b.snapshot.created_at, &b.snapshot.id).cmp(&(&a.snapshot.created_at, &a.snapshot.id))
-        });
+        let manifests = list(&store, &box_name)?;
+        let current =
+            head(&app, &store, &box_name, &manifests)?.map(|manifest| manifest.id.clone());
+        let mut snapshots: Vec<BoxSnapshot> = manifests.iter().map(BoxSnapshot::from).collect();
+        snapshots.sort_by(|a, b| (&b.created_at, &b.id).cmp(&(&a.created_at, &a.id)));
         Ok(BoxVersions {
             box_name,
             game_ids,
             present,
             current: present.then_some(current).flatten(),
             snapshots,
-            archive_error,
         })
     })
     .await
-}
-
-/// The snapshots in the archive folder, oldest first, or why they could not be read. No archive
-/// folder means no snapshots.
-fn archived_manifests(app: &tauri::AppHandle) -> (Vec<Manifest>, Option<String>) {
-    let archive = match open_archive(app) {
-        Ok(archive) => archive,
-        Err(error) if error == "archive_folder_not_set" => return (Vec::new(), None),
-        Err(error) => return (Vec::new(), Some(error)),
-    };
-    match archive.list() {
-        Ok(manifests) => (manifests, None),
-        Err(error) => {
-            eprintln!("Failed to list archived snapshots: {error}");
-            (Vec::new(), Some("archive_unavailable".to_owned()))
-        }
-    }
 }
 
 fn title(game: &GameRecord) -> String {
@@ -412,16 +350,13 @@ fn title(game: &GameRecord) -> String {
         .unwrap_or_else(|| game.registered_window_title.clone())
 }
 
-/// The snapshots in the archive folder, newest first.
+/// All snapshots, newest first.
 #[tauri::command]
 pub(crate) async fn list_archived_snapshots(
     app: tauri::AppHandle,
 ) -> Result<Vec<ArchivedSnapshot>, String> {
     blocking(move || {
-        let manifests = open_archive(&app)?.list().map_err(|error| {
-            eprintln!("Failed to list archived snapshots: {error}");
-            "archive_unavailable".to_owned()
-        })?;
+        let manifests = all(&open_store(&app)?)?;
         Ok(manifests
             .iter()
             .rev()
@@ -449,37 +384,30 @@ pub(crate) struct Retrieved {
     unlinked_game_ids: Vec<String>,
 }
 
-/// Brings a box back from the archive folder: the snapshot is copied here, the box is added to
-/// Sandboxie with its settings, its files are restored, and its games are registered and linked
-/// again. A box that Sandboxie already has is left alone.
+/// Brings a box back from the snapshot folder: the box is added to Sandboxie with its settings,
+/// its files are restored, and its games are registered and linked again. A box that Sandboxie
+/// already has is left alone.
 #[tauri::command]
 pub(crate) async fn retrieve_archived_snapshot(
     app: tauri::AppHandle,
     snapshot_id: String,
 ) -> Result<Retrieved, String> {
     blocking(move || {
-        let archive = open_archive(&app)?;
-        let manifest = archive.read(&snapshot_id).map_err(|error| {
+        let store = open_store(&app)?;
+        let manifest = store.read(&snapshot_id).map_err(|error| {
             eprintln!("Failed to read an archived snapshot: {error}");
             "snapshot_not_found".to_owned()
         })?;
         let box_name = manifest.box_name.clone();
         let state = app.state::<BoxSnapshots>();
         let _operation = state.begin(&box_name)?;
-        let archived = archive.list().map_err(|error| {
-            eprintln!("Failed to list archived snapshots: {error}");
-            "archive_unavailable".to_owned()
-        })?;
+        let archived = all(&store)?;
         let install_dir = sandboxie_install_dir(&app)?;
         let existing =
             crate::sandboxie::boxes::settings(&install_dir, &box_name).map_err(sandboxie_error)?;
         if existing.is_some() {
             return Err("box_exists".to_owned());
         }
-        let local = open_store(&app)?;
-        archive
-            .copy_to(&local, &snapshot_id, &mut progress(&app, &box_name))
-            .map_err(|error| file_error("retrieve", &box_name, &error))?;
         let settings: Vec<(String, String)> = manifest
             .box_settings
             .iter()
@@ -490,14 +418,14 @@ pub(crate) async fn retrieve_archived_snapshot(
         let restored = crate::sandboxie::box_path(install_dir.to_str(), &box_name)
             .map_err(|error| sandboxie_error(error.to_string()))
             .and_then(|folder| {
-                local
+                store
                     .restore(&manifest, &folder, &mut progress(&app, &box_name))
                     .map_err(|error| file_error("retrieve", &box_name, &error))?;
                 let games = latest_records(&manifest, &archived);
                 crate::games::restore_archived_games(&app, &folder, &box_name, &games)
             });
         let pending = match restored.and_then(|pending| {
-            set_head(&local, &box_name, Some(&snapshot_id))?;
+            set_head(&app, &store, &box_name, Some(&snapshot_id))?;
             Ok(pending)
         }) {
             Ok(pending) => pending,
@@ -522,7 +450,7 @@ pub(crate) async fn retrieve_archived_snapshot(
     .await
 }
 
-/// Names a snapshot again, both here and in the archive.
+/// Names a snapshot again.
 #[tauri::command]
 pub(crate) async fn rename_box_snapshot(
     app: tauri::AppHandle,
@@ -534,49 +462,12 @@ pub(crate) async fn rename_box_snapshot(
         return Err("invalid_label".to_owned());
     }
     blocking(move || {
-        let local = open_store(&app)?;
-        let archive = match open_archive(&app) {
-            Ok(archive) => Some(archive),
-            Err(error) if error == "archive_folder_not_set" => None,
-            Err(error) => return Err(error),
-        };
-        let stores: Vec<&Store> = std::iter::once(&local)
-            .chain(archive.as_ref())
-            .filter(|store| store.read(&snapshot_id).is_ok())
-            .collect();
-        let manifest = stores
-            .first()
-            .ok_or("snapshot_not_found")?
-            .read(&snapshot_id)
-            .map_err(|_| "snapshot_not_found")?;
+        let store = open_store(&app)?;
+        let manifest = store.read(&snapshot_id).map_err(|_| "snapshot_not_found")?;
         let state = app.state::<BoxSnapshots>();
         let _operation = state.begin(&manifest.box_name)?;
-        for store in stores {
-            store.rename(&snapshot_id, &label).map_err(|error| {
-                eprintln!("Failed to rename a box snapshot: {error}");
-                "box_snapshot_error".to_owned()
-            })?;
-        }
-        Ok(())
-    })
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn delete_archived_snapshot(
-    app: tauri::AppHandle,
-    snapshot_id: String,
-) -> Result<(), String> {
-    blocking(move || {
-        let archive = open_archive(&app)?;
-        let manifest = archive.read(&snapshot_id).map_err(|error| {
-            eprintln!("Failed to read an archived snapshot: {error}");
-            "snapshot_not_found".to_owned()
-        })?;
-        let state = app.state::<BoxSnapshots>();
-        let _operation = state.begin(&manifest.box_name)?;
-        archive.delete(&snapshot_id).map_err(|error| {
-            eprintln!("Failed to delete an archived snapshot: {error}");
+        store.rename(&snapshot_id, &label).map_err(|error| {
+            eprintln!("Failed to rename a box snapshot: {error}");
             "box_snapshot_error".to_owned()
         })
     })
@@ -603,17 +494,7 @@ async fn blocking<T: Send + 'static>(
         })?
 }
 
-/// Clears what snapshot operations left when the app ended during one. Called as the app starts,
-/// before any operation.
-pub(crate) fn clear_leftovers(app: &tauri::AppHandle) {
-    if let Ok(path) = store_path(app)
-        && let Err(error) = Store::clear_leftovers(&path)
-    {
-        eprintln!("Failed to clear what box snapshot operations left: {error}");
-    }
-}
-
-fn store_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+fn local_folder(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(app
         .path()
         .app_data_dir()
@@ -624,14 +505,8 @@ fn store_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .join(STORE_FOLDER))
 }
 
+/// The store in the folder the player chose for snapshots, which other PCs may use too.
 fn open_store(app: &tauri::AppHandle) -> Result<Store, String> {
-    Store::open(&store_path(app)?).map_err(|error| {
-        eprintln!("Failed to open the box snapshot store: {error}");
-        "box_snapshot_error".to_owned()
-    })
-}
-
-fn open_archive(app: &tauri::AppHandle) -> Result<Store, String> {
     let folder = app
         .state::<crate::settings::SettingsState>()
         .get()?
@@ -639,7 +514,199 @@ fn open_archive(app: &tauri::AppHandle) -> Result<Store, String> {
         .archive_folder
         .ok_or("archive_folder_not_set")?;
     Store::open_shared(Path::new(&folder)).map_err(|error| {
-        eprintln!("Failed to open the archive folder: {error}");
+        eprintln!("Failed to open the snapshot folder: {error}");
+        "archive_unavailable".to_owned()
+    })
+}
+
+/// Moves the snapshots kept in the app data folder, before they were kept in the folder the
+/// player chooses, there. They stay until that folder is chosen.
+pub(crate) fn move_local_snapshots(app: &tauri::AppHandle) {
+    let result = (|| {
+        let root = local_folder(app)?;
+        if !Store::exists(&root) {
+            return Ok(());
+        }
+        let store = match open_store(app) {
+            Err(error) if error == "archive_folder_not_set" => return Ok(()),
+            result => result?,
+        };
+        let state = app.state::<BoxSnapshots>();
+        let _operation = state.begin_moving()?;
+        let local = Store::open(&root).map_err(io_error)?;
+        copy_store(
+            &local,
+            &store,
+            &crate::pc::pc_id(app)?,
+            &mut progress(app, ""),
+        )?;
+        drop(local);
+        Store::remove(&root).map_err(io_error)?;
+        versions_changed(app, &store);
+        Ok::<_, String>(())
+    })();
+    if let Err(error) = result {
+        eprintln!("Failed to move the box snapshots to the snapshot folder: {error}");
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MovedFolder {
+    /// Whether the old folder keeps what was moved, as other PCs use it too.
+    old_kept: bool,
+}
+
+/// Moves the snapshots, and what PCs share with them, from the snapshot folder to `folder`, and
+/// makes it the snapshot folder once all is there. The old folder is emptied unless other PCs
+/// use it, which still look there until they are set to the new one.
+#[tauri::command]
+pub(crate) async fn move_snapshot_folder(
+    app: tauri::AppHandle,
+    folder: String,
+) -> Result<MovedFolder, String> {
+    blocking(move || {
+        let settings = app.state::<crate::settings::SettingsState>();
+        let current = settings.get()?.sandboxie;
+        let folder = folder.trim().to_owned();
+        crate::settings::SandboxieSettings {
+            archive_folder: Some(folder.clone()),
+            ..current.clone()
+        }
+        .validate()?;
+        let old = current.archive_folder.ok_or("archive_folder_not_set")?;
+        if old.eq_ignore_ascii_case(&folder) {
+            return Ok(MovedFolder { old_kept: false });
+        }
+        let state = app.state::<BoxSnapshots>();
+        let _operation = state.begin_moving()?;
+        let unavailable = |error: std::io::Error| {
+            eprintln!("Failed to open a snapshot folder: {error}");
+            "archive_unavailable".to_owned()
+        };
+        let from = Store::open_shared(Path::new(&old)).map_err(unavailable)?;
+        let to = Store::open_shared(Path::new(&folder)).map_err(unavailable)?;
+        let pc_id = crate::pc::pc_id(&app)?;
+        copy_store(&from, &to, &pc_id, &mut progress(&app, ""))?;
+        for shared in [
+            crate::playtime_sharing::FOLDER,
+            crate::erogamescape::thumbnail::archived::FOLDER,
+        ] {
+            copy_missing_files(
+                &Path::new(&old).join(shared),
+                &Path::new(&folder).join(shared),
+            )
+            .map_err(|error| file_error("move the shared files of", &old, &error))?;
+        }
+        let old_kept = used_by_other_pcs(&from, Path::new(&old), &pc_id)?;
+        settings.update(|settings| {
+            settings.sandboxie.archive_folder = Some(folder.clone());
+            Ok(())
+        })?;
+        if !old_kept {
+            drop(from);
+            let removed = Store::remove(Path::new(&old)).and_then(|()| {
+                for shared in [
+                    crate::playtime_sharing::FOLDER,
+                    crate::erogamescape::thumbnail::archived::FOLDER,
+                ] {
+                    match std::fs::remove_dir_all(Path::new(&old).join(shared)) {
+                        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                            return Err(error);
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(())
+            });
+            // Everything is in the new folder already.
+            if let Err(error) = removed {
+                eprintln!("Failed to empty the old snapshot folder: {error}");
+            }
+        }
+        versions_changed(&app, &to);
+        Ok(MovedFolder { old_kept })
+    })
+    .await
+}
+
+/// Copies the snapshots of one store to another, with which snapshot each box is at on each PC
+/// unless the other store tells that already. The boxes of a store only this PC used are taken
+/// to be this PC's.
+fn copy_store(
+    from: &Store,
+    to: &Store,
+    pc_id: &str,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), String> {
+    for manifest in all(from)? {
+        from.copy_to(to, &manifest.id, progress)
+            .map_err(|error| file_error("move the snapshots of", &manifest.box_name, &error))?;
+    }
+    let mut heads = vec![(pc_id.to_owned(), from.legacy_heads().map_err(io_error)?)];
+    for pc_id in from.pcs_with_heads().map_err(io_error)? {
+        let pc_heads = from.heads(&pc_id).map_err(io_error)?;
+        heads.push((pc_id, pc_heads));
+    }
+    for (pc_id, pc_heads) in heads {
+        for (box_name, id) in pc_heads {
+            if to.head(&pc_id, &box_name).map_err(io_error)?.is_none() {
+                to.set_head(&pc_id, &box_name, Some(&id))
+                    .map_err(io_error)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Copies the files of `from` that `to` lacks.
+fn copy_missing_files(from: &Path, to: &Path) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(from) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    std::fs::create_dir_all(to)?;
+    for entry in entries {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_file() && !target.exists() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether PCs other than this one keep files in a snapshot folder.
+fn used_by_other_pcs(store: &Store, folder: &Path, pc_id: &str) -> Result<bool, String> {
+    let mut pcs = store.pcs_with_heads().map_err(io_error)?;
+    if let Ok(entries) = std::fs::read_dir(folder.join(crate::playtime_sharing::FOLDER)) {
+        pcs.extend(entries.filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            Some(name.strip_suffix(".json")?.to_owned())
+        }));
+    }
+    Ok(pcs.iter().any(|id| !id.eq_ignore_ascii_case(pc_id)))
+}
+
+/// Tells the pages of the boxes in a store that their versions may have changed.
+fn versions_changed(app: &tauri::AppHandle, store: &Store) {
+    let boxes: std::collections::BTreeSet<String> = all(store)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|manifest| manifest.box_name)
+        .collect();
+    for box_name in boxes {
+        if let Err(error) = app.emit(auto_save::VERSIONS_CHANGED_EVENT, box_name) {
+            eprintln!("Failed to report moved box snapshots: {error}");
+        }
+    }
+}
+
+/// Every snapshot, oldest first.
+fn all(store: &Store) -> Result<Vec<Manifest>, String> {
+    store.list().map_err(|error| {
+        eprintln!("Failed to list box snapshots: {error}");
         "archive_unavailable".to_owned()
     })
 }
@@ -661,7 +728,7 @@ fn capture(
         .collect();
     let games = crate::games::archive_records(app, box_name, &sandbox.folder)?;
     let snapshots = list(store, box_name)?;
-    let parent = head(store, box_name, &snapshots)?;
+    let parent = head(app, store, box_name, &snapshots)?;
     let manifest = store
         .capture(
             &sandbox.folder,
@@ -678,7 +745,7 @@ fn capture(
             &mut progress(app, box_name),
         )
         .map_err(|error| file_error("take a snapshot of", box_name, &error))?;
-    set_head(store, box_name, Some(&manifest.id))?;
+    set_head(app, store, box_name, Some(&manifest.id))?;
     Ok(manifest)
 }
 
@@ -733,38 +800,39 @@ fn io_error(error: std::io::Error) -> String {
     "box_snapshot_error".to_owned()
 }
 
-/// The snapshot the box was last saved as or restored from. A box whose snapshots were taken
-/// before that was kept is taken to be at its latest one.
+/// The snapshot the box here was last saved as or restored from.
 fn head<'a>(
+    app: &tauri::AppHandle,
     store: &Store,
     box_name: &str,
     snapshots: &'a [Manifest],
 ) -> Result<Option<&'a Manifest>, String> {
-    let id = store.head(box_name).map_err(|error| {
-        eprintln!("Failed to read the current box snapshot: {error}");
-        "box_snapshot_error".to_owned()
-    })?;
-    Ok(match id {
-        Some(id) => snapshots.iter().find(|manifest| manifest.id == id),
-        None => snapshots.last(),
-    })
+    let id = store
+        .head(&crate::pc::pc_id(app)?, box_name)
+        .map_err(|error| {
+            eprintln!("Failed to read the current box snapshot: {error}");
+            "box_snapshot_error".to_owned()
+        })?;
+    Ok(id.and_then(|id| snapshots.iter().find(|manifest| manifest.id == id)))
 }
 
-fn set_head(store: &Store, box_name: &str, id: Option<&str>) -> Result<(), String> {
-    store.set_head(box_name, id).map_err(|error| {
-        eprintln!("Failed to keep the current box snapshot: {error}");
-        "box_snapshot_error".to_owned()
-    })
+fn set_head(
+    app: &tauri::AppHandle,
+    store: &Store,
+    box_name: &str,
+    id: Option<&str>,
+) -> Result<(), String> {
+    store
+        .set_head(&crate::pc::pc_id(app)?, box_name, id)
+        .map_err(|error| {
+            eprintln!("Failed to keep the current box snapshot: {error}");
+            "box_snapshot_error".to_owned()
+        })
 }
 
 /// The snapshots of a box, oldest first.
 fn list(store: &Store, box_name: &str) -> Result<Vec<Manifest>, String> {
-    Ok(store
-        .list()
-        .map_err(|error| {
-            eprintln!("Failed to list box snapshots: {error}");
-            "box_snapshot_error".to_owned()
-        })?
+    Ok(all(store)?
         .into_iter()
         .filter(|manifest| manifest.box_name.eq_ignore_ascii_case(box_name))
         .collect())
@@ -1075,6 +1143,78 @@ mod tests {
     }
 
     #[test]
+    fn moves_snapshots_and_where_each_pc_is_to_another_folder() {
+        const PC_A: &str = "00000000-0000-4000-8000-00000000000a";
+        const PC_B: &str = "00000000-0000-4000-8000-00000000000b";
+        let root = std::env::temp_dir().join(format!("primula-move-{}", uuid::Uuid::new_v4()));
+        let source = root.join("box");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("save.dat"), "1").unwrap();
+        let from = Store::open_shared(&root.join("old")).unwrap();
+        let take = |store: &Store, box_name: &str| {
+            store
+                .capture(
+                    &source,
+                    store::Details {
+                        label: box_name.to_owned(),
+                        box_name: box_name.to_owned(),
+                        ..store::Details::default()
+                    },
+                    None,
+                    &mut |_, _| {},
+                )
+                .unwrap()
+                .id
+        };
+        let a = take(&from, "BoxA");
+        let b = take(&from, "BoxB");
+        from.set_head(PC_A, "BoxA", Some(&a)).unwrap();
+        from.set_head(PC_A, "BoxB", Some(&b)).unwrap();
+        // The new folder is used already, where this PC's BoxB is elsewhere.
+        let to = Store::open_shared(&root.join("new")).unwrap();
+        let other = take(&to, "BoxB");
+        to.set_head(PC_A, "BoxB", Some(&other)).unwrap();
+        assert!(!used_by_other_pcs(&from, &root.join("old"), PC_A).unwrap());
+
+        copy_store(&from, &to, PC_A, &mut |_, _| {}).unwrap();
+        let mut ids: Vec<String> = to.list().unwrap().into_iter().map(|m| m.id).collect();
+        ids.sort();
+        let mut expected = vec![a.clone(), b.clone(), other.clone()];
+        expected.sort();
+        let head_a = to.head(PC_A, "BoxA").unwrap();
+        let head_b = to.head(PC_A, "BoxB").unwrap();
+
+        // A folder another PC uses is not emptied.
+        from.set_head(PC_B, "BoxA", Some(&a)).unwrap();
+        let shared = used_by_other_pcs(&from, &root.join("old"), PC_A).unwrap();
+        std::fs::create_dir_all(root.join("old").join("thumbnails")).unwrap();
+        std::fs::write(root.join("old").join("thumbnails").join("game.json"), "{}").unwrap();
+        copy_missing_files(
+            &root.join("old").join("thumbnails"),
+            &root.join("new").join("thumbnails"),
+        )
+        .unwrap();
+        let copied = root
+            .join("new")
+            .join("thumbnails")
+            .join("game.json")
+            .is_file();
+        copy_missing_files(
+            &root.join("old").join("missing"),
+            &root.join("new").join("missing"),
+        )
+        .unwrap();
+        drop((from, to));
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(ids, expected);
+        assert_eq!(head_a, Some(a));
+        assert_eq!(head_b, Some(other));
+        assert!(shared);
+        assert!(copied);
+    }
+
+    #[test]
     fn a_snapshot_of_an_unchanged_box_only_refreshes_the_one_it_follows() {
         let root =
             std::env::temp_dir().join(format!("primula-keep-changed-{}", uuid::Uuid::new_v4()));
@@ -1107,7 +1247,13 @@ mod tests {
                     &mut |_, _| {},
                 )
                 .unwrap();
-            store.set_head("BoxA", Some(&manifest.id)).unwrap();
+            store
+                .set_head(
+                    "00000000-0000-4000-8000-00000000000a",
+                    "BoxA",
+                    Some(&manifest.id),
+                )
+                .unwrap();
             manifest
         };
         let first = take(None, "First");

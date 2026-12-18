@@ -1,14 +1,20 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Switch } from "@base-ui/react/switch";
+import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { BoxSnapshotProgress, boxSnapshotErrorKey } from "@/features/games/boxSnapshotProgress";
 import {
   refreshSandboxieSettings,
   setSandboxieSettings,
   useSettingsSnapshot,
   type SandboxieSettings as Settings,
 } from "@/settings";
+
+/** A change of the snapshot folder that waits for the player to choose what becomes of the old one. */
+type FolderChange = { from: string; to: string | null };
 
 export function SandboxieSettings() {
   const { t } = useTranslation();
@@ -21,6 +27,10 @@ export function SandboxieSettings() {
   const [archiveFolder, setArchiveFolder] = useState(sandboxie?.archiveFolder ?? "");
   const [error, setError] = useState(false);
   const [saveError, setSaveError] = useState(false);
+  const [folderChange, setFolderChange] = useState<FolderChange | null>(null);
+  const [moving, setMoving] = useState(false);
+  const [moved, setMoved] = useState<string | null>(null);
+  const [moveError, setMoveError] = useState<string | null>(null);
   const enabledId = useId();
   const installId = useId();
   const boxId = useId();
@@ -103,9 +113,46 @@ export function SandboxieSettings() {
 
   function saveArchiveFolder(value: string) {
     const trimmed = value.trim();
-    void saveChange({ archiveFolder: trimmed || null }).then((ok) => {
-      if (ok) setArchiveFolder((current) => (current === value ? trimmed : current));
+    const from = saved.current?.archiveFolder ?? null;
+    // The snapshots of the old folder may be moved, and an empty one turns snapshots off.
+    if (from !== null && (trimmed || null) !== from) {
+      setFolderChange({ from, to: trimmed || null });
+      return;
+    }
+    setFolder(trimmed || null);
+  }
+
+  function setFolder(folder: string | null) {
+    setMoved(null);
+    setMoveError(null);
+    void saveChange({ archiveFolder: folder }).then((ok) => {
+      setArchiveFolder(ok ? (folder ?? "") : (saved.current?.archiveFolder ?? ""));
     });
+  }
+
+  function cancelFolderChange() {
+    setFolderChange(null);
+    setArchiveFolder(saved.current?.archiveFolder ?? "");
+  }
+
+  async function moveFolder(folder: string) {
+    setFolderChange(null);
+    setMoving(true);
+    setMoved(null);
+    setMoveError(null);
+    try {
+      const { oldKept } = await invoke<{ oldKept: boolean }>("move_snapshot_folder", { folder });
+      if (saved.current) saved.current = { ...saved.current, archiveFolder: folder };
+      setArchiveFolder(folder);
+      setMoved(oldKept ? "settings.launch.sandboxie.movedKept" : "settings.launch.sandboxie.moved");
+      await refreshSandboxieSettings();
+    } catch (reason) {
+      console.error("Failed to move the snapshot folder:", reason);
+      setMoveError(boxSnapshotErrorKey(reason, "settings.launch.sandboxie.moveError"));
+      setArchiveFolder(saved.current?.archiveFolder ?? "");
+    } finally {
+      setMoving(false);
+    }
   }
 
   function saveDefaultBox(value: string) {
@@ -216,7 +263,7 @@ export function SandboxieSettings() {
         <Input
           id={archiveId}
           value={archiveFolder}
-          disabled={!sandboxie}
+          disabled={!sandboxie || moving}
           placeholder={"\\\\NAS\\Primula"}
           onChange={(event) => setArchiveFolder(event.currentTarget.value)}
           onBlur={(event) => saveArchiveFolder(event.currentTarget.value)}
@@ -228,6 +275,14 @@ export function SandboxieSettings() {
           }}
         />
         <p className="text-sm text-muted-foreground">{t("settings.launch.sandboxie.archiveFolderDescription")}</p>
+        {moving && <BoxSnapshotProgress boxName={null} message={t("settings.launch.sandboxie.moving")} />}
+        {moved && <p className="text-sm text-muted-foreground">{t(moved)}</p>}
+        {moveError && (
+          <p role="alert" className="text-sm text-destructive">
+            {t("settings.launch.sandboxie.moveError")}
+            {moveError !== "settings.launch.sandboxie.moveError" && ` ${t(moveError)}`}
+          </p>
+        )}
       </div>
       {error && (
         <p role="alert" className="text-sm text-destructive">
@@ -239,6 +294,70 @@ export function SandboxieSettings() {
           {t("settings.launch.sandboxie.saveError")}
         </p>
       )}
+      <AlertDialog.Root
+        open={folderChange !== null}
+        onOpenChange={(open) => {
+          if (!open) cancelFolderChange();
+        }}
+      >
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
+          <AlertDialog.Popup className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
+            {folderChange && (
+              <>
+                <AlertDialog.Title className="text-lg font-semibold">
+                  {t(
+                    folderChange.to === null
+                      ? "settings.launch.sandboxie.folderClearTitle"
+                      : "settings.launch.sandboxie.folderChangeTitle",
+                  )}
+                </AlertDialog.Title>
+                <AlertDialog.Description className="text-sm text-muted-foreground">
+                  {t(
+                    folderChange.to === null
+                      ? "settings.launch.sandboxie.folderClearDescription"
+                      : "settings.launch.sandboxie.folderChangeDescription",
+                    { from: folderChange.from, to: folderChange.to },
+                  )}
+                </AlertDialog.Description>
+                <div className="flex justify-end gap-2">
+                  <AlertDialog.Close render={<Button type="button" variant="outline" />}>
+                    {t("common.cancel")}
+                  </AlertDialog.Close>
+                  {folderChange.to === null ? (
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      onClick={() => {
+                        setFolderChange(null);
+                        setFolder(null);
+                      }}
+                    >
+                      {t("settings.launch.sandboxie.clearFolder")}
+                    </Button>
+                  ) : (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          setFolderChange(null);
+                          setFolder(folderChange.to);
+                        }}
+                      >
+                        {t("settings.launch.sandboxie.keepSnapshots")}
+                      </Button>
+                      <Button type="button" onClick={() => void moveFolder(folderChange.to!)}>
+                        {t("settings.launch.sandboxie.moveSnapshots")}
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </>
+            )}
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
     </section>
   );
 }

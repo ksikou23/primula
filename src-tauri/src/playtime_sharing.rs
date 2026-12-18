@@ -13,8 +13,7 @@ use tauri::Manager;
 
 use crate::games::peer_playtime_storage::SharedGame;
 
-const FOLDER: &str = "playtime";
-const PC_FILE: &str = "pc.json";
+pub(crate) const FOLDER: &str = "playtime";
 const FORMAT: u32 = 1;
 /// How often the files are written and read when nothing asks for it sooner.
 const INTERVAL: Duration = Duration::from_secs(60);
@@ -90,7 +89,7 @@ fn share(app: &tauri::AppHandle, shared: &mut Shared) -> Result<(), String> {
     };
     let folder = Path::new(&folder).join(FOLDER);
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    let pc_id = pc_id(app)?;
+    let pc_id = crate::pc::pc_id(app)?;
 
     let own = folder.join(format!("{pc_id}.json"));
     let content = serde_json::to_vec(&PlaytimeFile {
@@ -165,33 +164,6 @@ fn read_file(path: &Path, pc_id: &str) -> Result<PlaytimeFile, String> {
 }
 
 /// The ID of this PC, made the first time it is needed.
-fn pc_id(app: &tauri::AppHandle) -> Result<String, String> {
-    #[derive(Serialize, Deserialize)]
-    struct Pc {
-        id: String,
-    }
-    let path = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| error.to_string())?
-        .join(PC_FILE);
-    match std::fs::read(&path) {
-        Ok(bytes) => {
-            let pc: Pc = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-            uuid::Uuid::parse_str(&pc.id).map_err(|error| error.to_string())?;
-            Ok(pc.id)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let id = uuid::Uuid::new_v4().to_string();
-            let content =
-                serde_json::to_vec(&Pc { id: id.clone() }).map_err(|error| error.to_string())?;
-            write_atomically(&path, &content)?;
-            Ok(id)
-        }
-        Err(error) => Err(error.to_string()),
-    }
-}
-
 fn write_atomically(path: &Path, content: &[u8]) -> Result<(), String> {
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(&temporary, content)

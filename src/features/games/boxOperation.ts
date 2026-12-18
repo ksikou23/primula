@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
-export type BoxAction = "create" | "restore" | "delete" | "deleteArchived" | "archive" | "retrieve" | "rename";
+export type BoxAction = "create" | "restore" | "delete" | "archive" | "retrieve" | "rename";
 
 /** An operation on a Sandboxie box, kept here so that it goes on when its page is left. */
 export type BoxOperation = {
@@ -65,7 +65,7 @@ export function useBoxOperation(boxName: string | null) {
 
 /** The translation key of what an operation on a box is doing. */
 export function runningMessage(action: BoxAction) {
-  return `games.boxSnapshots.running.${action === "deleteArchived" ? "delete" : action}`;
+  return `games.boxSnapshots.running.${action}`;
 }
 
 export function dismissBoxOperation() {

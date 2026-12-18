@@ -23,7 +23,7 @@ const RETRY_LIMIT: Duration = Duration::from_secs(10 * 60);
 const KEPT_AUTOMATIC: usize = 10;
 /// The boxes whose first version is to be saved, by lowercase name.
 const FIRST_VERSIONS_FILE: &str = "first-versions.json";
-const VERSIONS_CHANGED_EVENT: &str = "box-versions-changed";
+pub(super) const VERSIONS_CHANGED_EVENT: &str = "box-versions-changed";
 const LABEL: &str = "Auto-save";
 
 /// Hands the running games to the thread that saves boxes.
@@ -58,8 +58,11 @@ pub(crate) fn expect_first_version(app: &tauri::AppHandle, game_id: &str) {
         else {
             return Ok(());
         };
-        if !list(&open_store(app)?, &box_name)?.is_empty() {
-            return Ok(());
+        // A box already saved is saved anyway. The snapshot folder may be out of reach now.
+        match open_store(app).and_then(|store| list(&store, &box_name)) {
+            Ok(snapshots) if !snapshots.is_empty() => return Ok(()),
+            Err(error) if error == "archive_folder_not_set" => return Ok(()),
+            _ => {}
         }
         let mut boxes = first_versions(app)?;
         if boxes.insert(box_name.to_ascii_lowercase()) {
@@ -161,7 +164,9 @@ fn run(app: &tauri::AppHandle, receiver: &mpsc::Receiver<Vec<String>>) {
                 Ok(true) => schedule.done(&key),
                 Ok(false) => {
                     if !schedule.retry(&key, Instant::now()) {
-                        eprintln!("Gave up saving the box {box_name} that stays in use");
+                        eprintln!(
+                            "Gave up saving the box {box_name} that stays in use or unreachable"
+                        );
                     }
                 }
                 Err(error) => {
@@ -186,9 +191,13 @@ fn boxes_of(
 }
 
 /// Saves a box whose games have ended, if it is to be saved. Returns false for a box that is
-/// still in use, to be tried again later.
+/// still in use, or while the snapshot folder is out of reach, to be tried again later.
 fn save(app: &tauri::AppHandle, box_name: &str) -> Result<bool, String> {
-    let store = open_store(app)?;
+    let store = match open_store(app) {
+        Err(error) if error == "archive_folder_not_set" => return Ok(true),
+        Err(error) if error == "archive_unavailable" => return Ok(false),
+        result => result?,
+    };
     let snapshots = list(&store, box_name)?;
     let key = box_name.to_ascii_lowercase();
     let mut first = first_versions(app)?;
@@ -217,13 +226,13 @@ fn save(app: &tauri::AppHandle, box_name: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Deletes the oldest versions saved by themselves beyond those a box keeps, except the one the
-/// box is at.
+/// Deletes the oldest versions saved by themselves beyond those a box keeps, except those the box
+/// is at on any PC.
 fn prune(store: &super::Store, box_name: &str) -> Result<(), String> {
-    let head = store.head(box_name).map_err(io_error)?;
+    let heads = store.heads_of_box(box_name).map_err(io_error)?;
     let automatic: Vec<Manifest> = list(store, box_name)?
         .into_iter()
-        .filter(|manifest| manifest.automatic && Some(&manifest.id) != head.as_ref())
+        .filter(|manifest| manifest.automatic && !heads.contains(&manifest.id))
         .collect();
     let excess = (automatic.len() + 1).saturating_sub(KEPT_AUTOMATIC);
     for manifest in automatic.iter().take(excess) {
@@ -339,8 +348,14 @@ mod tests {
                 .unwrap();
             ids.push(manifest.id);
         }
-        // The box was brought back to the oldest one.
-        store.set_head("BoxA", Some(&ids[0])).unwrap();
+        // The box was brought back to the oldest one on a PC.
+        store
+            .set_head(
+                "00000000-0000-4000-8000-00000000000a",
+                "BoxA",
+                Some(&ids[0]),
+            )
+            .unwrap();
         prune(&store, "BoxA").unwrap();
         let kept: Vec<String> = list(&store, "BoxA")
             .unwrap()

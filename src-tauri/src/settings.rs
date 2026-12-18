@@ -248,7 +248,8 @@ pub(crate) struct SandboxieSettings {
     pub(crate) default_box: String,
     /// Remembers the volume of sandboxed games, which Windows forgets between launches.
     pub(crate) keep_volume: bool,
-    /// Where boxes are moved to and retrieved from, such as a shared folder on a NAS.
+    /// Where snapshots of boxes are kept, on this PC or in a shared folder such as on a NAS, from
+    /// which other PCs may retrieve the boxes. Snapshots are not taken until it is set.
     pub(crate) archive_folder: Option<String>,
 }
 
@@ -265,7 +266,7 @@ impl Default for SandboxieSettings {
 }
 
 impl SandboxieSettings {
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if !valid_sandboxie_box_name(&self.default_box) {
             return Err("invalid_default_box".to_owned());
         }
@@ -797,6 +798,8 @@ pub(crate) fn set_sandboxie_settings(
         app.state::<crate::games::sandboxie_monitor::SandboxieNotices>()
             .settings_changed();
         crate::running_games::request_refresh(&app);
+        // Snapshots kept in the app data folder go to the snapshot folder once it is chosen.
+        std::thread::spawn(move || crate::box_snapshots::move_local_snapshots(&app));
     }
     #[cfg(not(target_os = "windows"))]
     let _ = app;

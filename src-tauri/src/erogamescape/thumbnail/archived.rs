@@ -11,7 +11,7 @@ use tauri::Manager;
 use super::{ImageInfo, cache_directory, cache_path, executable_thumbnail, read_cache};
 use crate::settings::{SettingsState, ThumbnailSource};
 
-const FOLDER: &str = "thumbnails";
+pub(crate) const FOLDER: &str = "thumbnails";
 const FORMAT: u32 = 1;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const ICON_PREFIX: &str = "data:image/png;base64,";

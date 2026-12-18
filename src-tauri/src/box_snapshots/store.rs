@@ -28,8 +28,10 @@ const STORE_FILE: &str = "store.json";
 const BLOBS: &str = "blobs";
 const SNAPSHOTS: &str = "snapshots";
 const TEMPORARY: &str = "tmp";
-/// Which snapshot each box was last saved as or restored from.
-const HEADS_FILE: &str = "heads.json";
+/// Which snapshot each box was last saved as or restored from on each PC, in a file per PC.
+const HEADS: &str = "heads";
+/// Which snapshot each box was at, in a store that only one PC used.
+const LEGACY_HEADS_FILE: &str = "heads.json";
 /// The suffix of a file being restored next to the file it replaces.
 const RESTORING: &str = ".primula-restoring";
 const BUFFER: usize = 1 << 20;
@@ -194,6 +196,15 @@ impl Drop for Store {
     }
 }
 
+fn read_heads(path: &Path) -> io::Result<BTreeMap<String, String>> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Removes the files and folders in `temporaries` that `left` tells were left behind.
 fn clear_temporaries(temporaries: &Path, left: impl Fn(&fs::Metadata) -> bool) -> io::Result<()> {
     for entry in fs::read_dir(temporaries)? {
@@ -215,8 +226,7 @@ fn clear_temporaries(temporaries: &Path, left: impl Fn(&fs::Metadata) -> bool) -
 
 impl Store {
     /// Opens a store that only this app uses, creating it if needed. What an operation that did
-    /// not finish left is cleared by `clear_leftovers`, as another operation here may be writing
-    /// next to this one.
+    /// not finish left stays, as another operation here may be writing next to this one.
     pub(crate) fn open(root: &Path) -> io::Result<Self> {
         Self::open_with_grace_period(root, Duration::ZERO)
     }
@@ -266,13 +276,27 @@ impl Store {
         Ok(store)
     }
 
-    /// Clears what operations on the store at `root` that only this app uses left when they did
-    /// not finish. Call it before the app opens the store, when none can be writing.
-    pub(crate) fn clear_leftovers(root: &Path) -> io::Result<()> {
-        match clear_temporaries(&root.join(TEMPORARY), |_| true) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            result => result,
+    /// Whether there is a store at `root`.
+    pub(crate) fn exists(root: &Path) -> bool {
+        root.join(STORE_FILE).is_file()
+    }
+
+    /// Removes the store at `root` once its snapshots are elsewhere, leaving other files in its
+    /// folder.
+    pub(crate) fn remove(root: &Path) -> io::Result<()> {
+        for folder in [BLOBS, SNAPSHOTS, TEMPORARY, HEADS] {
+            match fs::remove_dir_all(root.join(folder)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
         }
+        for file in [LEGACY_HEADS_FILE, STORE_FILE] {
+            match fs::remove_file(root.join(file)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// All snapshots, oldest first. A manifest that cannot be read fails the whole list, so that
@@ -506,8 +530,10 @@ impl Store {
                 )?;
             }
         }
-        if self.head(&deleted.box_name)?.as_deref() == Some(id) {
-            self.set_head(&deleted.box_name, deleted.parent.as_deref())?;
+        for pc_id in self.pcs_with_heads()? {
+            if self.head(&pc_id, &deleted.box_name)?.as_deref() == Some(id) {
+                self.set_head(&pc_id, &deleted.box_name, deleted.parent.as_deref())?;
+            }
         }
         fs::remove_file(self.manifest_path(id)?)?;
         self.collect_garbage()
@@ -534,28 +560,70 @@ impl Store {
         self.write_atomically(&self.manifest_path(id)?, &serde_json::to_vec(&manifest)?)
     }
 
-    /// The snapshot a box was last saved as or restored from, which its next snapshot follows.
-    pub(crate) fn head(&self, box_name: &str) -> io::Result<Option<String>> {
-        Ok(self.heads()?.remove(&box_name.to_ascii_lowercase()))
+    /// The snapshot a box was last saved as or restored from on a PC, which its next snapshot
+    /// there follows.
+    pub(crate) fn head(&self, pc_id: &str, box_name: &str) -> io::Result<Option<String>> {
+        Ok(self.heads(pc_id)?.remove(&box_name.to_ascii_lowercase()))
     }
 
-    pub(crate) fn set_head(&self, box_name: &str, id: Option<&str>) -> io::Result<()> {
-        let mut heads = self.heads()?;
+    /// Sets the snapshot a box is at on a PC. Each PC sets only its own, but for a snapshot that
+    /// is deleted.
+    pub(crate) fn set_head(&self, pc_id: &str, box_name: &str, id: Option<&str>) -> io::Result<()> {
+        let mut heads = self.heads(pc_id)?;
         let key = box_name.to_ascii_lowercase();
         match id {
             Some(id) => heads.insert(key, id.to_owned()),
             None => heads.remove(&key),
         };
-        self.write_atomically(&self.root.join(HEADS_FILE), &serde_json::to_vec(&heads)?)
+        fs::create_dir_all(self.root.join(HEADS))?;
+        self.write_atomically(&self.heads_path(pc_id)?, &serde_json::to_vec(&heads)?)
     }
 
-    fn heads(&self) -> io::Result<BTreeMap<String, String>> {
-        match fs::read(self.root.join(HEADS_FILE)) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-            Err(error) => Err(error),
+    /// The snapshots a box is at on any PC, which are kept while the box is there.
+    pub(crate) fn heads_of_box(&self, box_name: &str) -> io::Result<Vec<String>> {
+        let key = box_name.to_ascii_lowercase();
+        let mut heads = Vec::new();
+        for pc_id in self.pcs_with_heads()? {
+            heads.extend(self.heads(&pc_id)?.remove(&key));
         }
+        Ok(heads)
+    }
+
+    /// Which snapshot each box was at in a store that only one PC used, by lowercase box name.
+    pub(crate) fn legacy_heads(&self) -> io::Result<BTreeMap<String, String>> {
+        read_heads(&self.root.join(LEGACY_HEADS_FILE))
+    }
+
+    /// Which snapshot each box is at on a PC, by lowercase box name.
+    pub(crate) fn heads(&self, pc_id: &str) -> io::Result<BTreeMap<String, String>> {
+        read_heads(&self.heads_path(pc_id)?)
+    }
+
+    fn heads_path(&self, pc_id: &str) -> io::Result<PathBuf> {
+        let id = uuid::Uuid::parse_str(pc_id)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid PC ID"))?;
+        Ok(self.root.join(HEADS).join(format!("{id}.json")))
+    }
+
+    /// The PCs that keep which snapshot their boxes are at here.
+    pub(crate) fn pcs_with_heads(&self) -> io::Result<Vec<String>> {
+        let entries = match fs::read_dir(self.root.join(HEADS)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut pcs = Vec::new();
+        for entry in entries {
+            let name = entry?.file_name();
+            if let Some(id) = name
+                .to_str()
+                .and_then(|name| name.strip_suffix(".json"))
+                .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+            {
+                pcs.push(id.to_owned());
+            }
+        }
+        Ok(pcs)
     }
 
     fn collect_garbage(&self) -> io::Result<()> {
@@ -906,6 +974,9 @@ fn remove_file(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    const PC_A: &str = "00000000-0000-4000-8000-00000000000a";
+    const PC_B: &str = "00000000-0000-4000-8000-00000000000b";
+
     struct TemporaryFolder(PathBuf);
 
     impl TemporaryFolder {
@@ -1217,20 +1288,29 @@ mod tests {
         let middle = take("Middle", Some(&root));
         let first = take("First", Some(&middle));
         let second = take("Second", Some(&middle));
-        assert_eq!(store.head("BoxA").unwrap(), None);
-        store.set_head("BoxA", Some(&middle)).unwrap();
-        assert_eq!(store.head("boxa").unwrap(), Some(middle.clone()));
+        assert_eq!(store.head(PC_A, "BoxA").unwrap(), None);
+        store.set_head(PC_A, "BoxA", Some(&middle)).unwrap();
+        // Another PC's box is at another snapshot.
+        store.set_head(PC_B, "BoxA", Some(&first)).unwrap();
+        assert_eq!(store.head(PC_A, "boxa").unwrap(), Some(middle.clone()));
+        let mut heads = store.heads_of_box("boxa").unwrap();
+        heads.sort();
+        let mut expected = vec![middle.clone(), first.clone()];
+        expected.sort();
+        assert_eq!(heads, expected);
 
         store.delete(&middle).unwrap();
         assert_eq!(store.read(&first).unwrap().parent, Some(root.clone()));
         assert_eq!(store.read(&second).unwrap().parent, Some(root.clone()));
-        assert_eq!(store.head("BoxA").unwrap(), Some(root.clone()));
+        assert_eq!(store.head(PC_A, "BoxA").unwrap(), Some(root.clone()));
+        assert_eq!(store.head(PC_B, "BoxA").unwrap(), Some(first.clone()));
         store.delete(&root).unwrap();
         assert_eq!(store.read(&first).unwrap().parent, None);
-        assert_eq!(store.head("BoxA").unwrap(), None);
-        store.set_head("BoxA", Some(&second)).unwrap();
-        store.set_head("BoxA", None).unwrap();
-        assert_eq!(store.head("BoxA").unwrap(), None);
+        assert_eq!(store.head(PC_A, "BoxA").unwrap(), None);
+        store.set_head(PC_A, "BoxA", Some(&second)).unwrap();
+        store.set_head(PC_A, "BoxA", None).unwrap();
+        assert_eq!(store.head(PC_A, "BoxA").unwrap(), None);
+        assert!(store.set_head("../pc", "BoxA", None).is_err());
     }
 
     #[test]
@@ -1335,16 +1415,23 @@ mod tests {
         age(&temporaries);
         drop(Store::open_shared(&store_path).unwrap());
         assert_eq!(fs::read_dir(&temporaries).unwrap().count(), 0);
-        // A store only this app uses keeps what another operation here is writing, and clears
-        // what an earlier run left when asked to as the app starts.
+        // A store only this app uses keeps what another operation here is writing.
         let other = Store::open(&store_path).unwrap();
         fs::write(other.temporary.join("partial"), "partial").unwrap();
         drop(Store::open(&store_path).unwrap());
         assert!(other.temporary.join("partial").is_file());
         std::mem::forget(other);
-        Store::clear_leftovers(&store_path).unwrap();
-        assert_eq!(fs::read_dir(&temporaries).unwrap().count(), 0);
-        Store::clear_leftovers(&folder.0.join("missing")).unwrap();
+        // Removing the store leaves the other files in its folder.
+        fs::write(store_path.join("other.json"), "{}").unwrap();
+        Store::remove(&store_path).unwrap();
+        assert_eq!(
+            fs::read_dir(&store_path)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<Vec<_>>(),
+            ["other.json"]
+        );
+        Store::remove(&folder.0.join("missing")).unwrap();
         fs::write(store_path.join(STORE_FILE), r#"{"format":2}"#).unwrap();
         assert!(Store::open(&store_path).is_err());
     }

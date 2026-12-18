@@ -110,7 +110,7 @@ async function type(value: string) {
   });
 }
 
-const local = { ...snapshot, local: true, archived: false };
+const local = snapshot;
 
 function versions(snapshots: object[] = [local], changes: object = {}) {
   return {
@@ -119,7 +119,6 @@ function versions(snapshots: object[] = [local], changes: object = {}) {
     present: true,
     current: null,
     snapshots,
-    archiveError: null,
     ...changes,
   };
 }
@@ -133,18 +132,16 @@ function alert() {
 }
 
 it("lists the box's versions and names the other games that use the box", async () => {
-  mocks.invoke.mockResolvedValue(versions([{ ...local, archived: true }], { gameIds: ["game-1", "game-2"] }));
+  mocks.invoke.mockResolvedValue(versions([local], { gameIds: ["game-1", "game-2"] }));
   const cleanup = await boxVersions();
   try {
     expect(mocks.invoke).toHaveBeenCalledWith("list_box_versions", { boxName: "BoxA" });
     const text = document.body.textContent!;
     expect(text).toContain("Installed");
     expect(text).toContain("3 GB");
-    expect(text).toContain("games.boxSnapshots.onThisPc · games.boxSnapshots.inArchive");
     expect(text).toContain('games.boxSnapshots.sharedBox {"games":"Game B"}');
-    expect(button("games.boxSnapshots.deleteArchived")).toBeDefined();
-    // Moving to the archive is offered only once an archive folder is set.
-    expect(button("games.boxSnapshots.archive")).toBeUndefined();
+    expect(button("games.boxSnapshots.delete")).toBeDefined();
+    expect(button("games.boxSnapshots.archive")).toBeDefined();
   } finally {
     await cleanup();
   }
@@ -252,18 +249,17 @@ it("saves a version with the entered name and shows its progress", async () => {
   }
 });
 
-it("restores a version, even one only in the archive, after confirmation", async () => {
-  const archivedOnly = { ...local, id: "snapshot-2", label: "Elsewhere", local: false, archived: true };
+it("restores a version, even one saved on another PC, after confirmation", async () => {
+  const elsewhere = { ...local, id: "snapshot-2", label: "Elsewhere", computer: "PC-B" };
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "list_box_versions") return versions([archivedOnly, local]);
+    if (command === "list_box_versions") return versions([elsewhere, local]);
     if (command === "restore_box_snapshot") return;
     throw new Error(`Unexpected command: ${command}`);
   });
   const cleanup = await boxVersions();
   try {
     expect(buttons("games.boxSnapshots.restore")).toHaveLength(2);
-    // Only the copy on this PC can be deleted here.
-    expect(buttons("games.boxSnapshots.delete")).toHaveLength(1);
+    expect(buttons("games.boxSnapshots.delete")).toHaveLength(2);
     await click(button("games.boxSnapshots.restore"));
     expect(mocks.invoke).not.toHaveBeenCalledWith("restore_box_snapshot", expect.anything());
     expect(document.body.textContent).toContain('games.boxSnapshots.restoreConfirmDescription {"box":"BoxA"}');
@@ -274,6 +270,18 @@ it("restores a version, even one only in the archive, after confirmation", async
     await click(confirmButton("games.boxSnapshots.restore"));
     expect(mocks.invoke).toHaveBeenCalledWith("restore_box_snapshot", { gameId: "game-1", snapshotId: "snapshot-2" });
     expect(document.body.textContent).toContain("games.boxSnapshots.restored");
+  } finally {
+    await cleanup();
+  }
+});
+
+it("asks for the snapshot folder while none is set", async () => {
+  mocks.invoke.mockRejectedValue("archive_folder_not_set");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const cleanup = await boxVersions();
+  try {
+    expect(alert()).toBe("games.boxSnapshots.errors.archive_folder_not_set");
+    expect(button("games.boxSnapshots.create")).toBeUndefined();
   } finally {
     await cleanup();
   }
@@ -300,8 +308,7 @@ it("moves the box to the archive after confirmation and then offers to retrieve 
   mocks.archiveFolder = "\\\\NAS\\Primula";
   let present = true;
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "list_box_versions")
-      return versions([{ ...local, local: !present, archived: !present }], { present });
+    if (command === "list_box_versions") return versions([local], { present });
     if (command === "archive_box") {
       present = false;
       return;
@@ -333,13 +340,13 @@ it("moves the box to the archive after confirmation and then offers to retrieve 
   }
 });
 
-it("retrieves or deletes a version in the archive of a box not on this PC", async () => {
-  let snapshots = [{ ...local, local: false, archived: true }];
+it("retrieves or deletes a version of a box not on this PC", async () => {
+  let snapshots = [local];
   let unlinked: string[] = [];
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "list_box_versions") return versions(snapshots, { present: false });
     if (command === "retrieve_archived_snapshot") return { unlinkedGameIds: unlinked };
-    if (command === "delete_archived_snapshot") {
+    if (command === "delete_box_snapshot") {
       snapshots = [];
       return;
     }
@@ -359,9 +366,10 @@ it("retrieves or deletes a version in the archive of a box not on this PC", asyn
     await click(confirmButton("games.boxSnapshots.retrieve"));
     expect(document.body.textContent).toContain("games.boxSnapshots.retrievedUnlinked");
 
-    await click(button("games.boxSnapshots.deleteArchived"));
-    await click(confirmButton("games.boxSnapshots.deleteArchived"));
-    expect(mocks.invoke).toHaveBeenCalledWith("delete_archived_snapshot", { snapshotId: "snapshot-1" });
+    expect(button("games.boxSnapshots.restore")).toBeUndefined();
+    await click(button("games.boxSnapshots.delete"));
+    await click(confirmButton("games.boxSnapshots.delete"));
+    expect(mocks.invoke).toHaveBeenCalledWith("delete_box_snapshot", { snapshotId: "snapshot-1" });
     expect(document.body.textContent).toContain("games.boxSnapshots.empty");
   } finally {
     await cleanup();
