@@ -251,6 +251,7 @@ pub fn run() {
             app.manage(games::detection::DetectionNotificationText::default());
             app.manage(games::RemoteSearchTerms::default());
             #[cfg(target_os = "windows")]
+            box_snapshots::clear_leftovers(app.handle());
             app.manage(box_snapshots::BoxSnapshots::default());
             #[cfg(target_os = "windows")]
             app.manage(box_snapshots::AutoSave::start(app.handle()));

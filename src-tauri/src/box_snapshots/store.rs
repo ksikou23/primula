@@ -194,14 +194,35 @@ impl Drop for Store {
     }
 }
 
+/// Removes the files and folders in `temporaries` that `left` tells were left behind.
+fn clear_temporaries(temporaries: &Path, left: impl Fn(&fs::Metadata) -> bool) -> io::Result<()> {
+    for entry in fs::read_dir(temporaries)? {
+        let entry = entry?;
+        if left(&entry.metadata()?) {
+            let path = entry.path();
+            let removed = if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+            if let Err(error) = removed {
+                eprintln!("Failed to remove {}: {error}", path.display());
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Store {
-    /// Opens a store that only this writer uses, creating it if needed, and clears files left by
-    /// an operation that did not finish.
+    /// Opens a store that only this app uses, creating it if needed. What an operation that did
+    /// not finish left is cleared by `clear_leftovers`, as another operation here may be writing
+    /// next to this one.
     pub(crate) fn open(root: &Path) -> io::Result<Self> {
         Self::open_with_grace_period(root, Duration::ZERO)
     }
 
-    /// Opens a store that other PCs may use at the same time.
+    /// Opens a store that other PCs may use at the same time, and clears files left long ago by an
+    /// operation that did not finish.
     pub(crate) fn open_shared(root: &Path) -> io::Result<Self> {
         Self::open_with_grace_period(root, GRACE_PERIOD)
     }
@@ -238,22 +259,20 @@ impl Store {
         fs::create_dir_all(root.join(BLOBS))?;
         fs::create_dir_all(root.join(SNAPSHOTS))?;
         fs::create_dir_all(&temporaries)?;
-        for entry in fs::read_dir(&temporaries)? {
-            let entry = entry?;
-            if entry.path() != store.temporary && store.unused_for_long(&entry.metadata()?) {
-                let path = entry.path();
-                let removed = if entry.file_type()?.is_dir() {
-                    fs::remove_dir_all(&path)
-                } else {
-                    fs::remove_file(&path)
-                };
-                if let Err(error) = removed {
-                    eprintln!("Failed to remove {}: {error}", path.display());
-                }
-            }
+        if !grace_period.is_zero() {
+            clear_temporaries(&temporaries, |metadata| store.unused_for_long(metadata))?;
         }
         fs::create_dir_all(&store.temporary)?;
         Ok(store)
+    }
+
+    /// Clears what operations on the store at `root` that only this app uses left when they did
+    /// not finish. Call it before the app opens the store, when none can be writing.
+    pub(crate) fn clear_leftovers(root: &Path) -> io::Result<()> {
+        match clear_temporaries(&root.join(TEMPORARY), |_| true) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 
     /// All snapshots, oldest first. A manifest that cannot be read fails the whole list, so that
@@ -1316,12 +1335,16 @@ mod tests {
         age(&temporaries);
         drop(Store::open_shared(&store_path).unwrap());
         assert_eq!(fs::read_dir(&temporaries).unwrap().count(), 0);
-        // A store only this writer uses has no other writers to wait for.
+        // A store only this app uses keeps what another operation here is writing, and clears
+        // what an earlier run left when asked to as the app starts.
         let other = Store::open(&store_path).unwrap();
         fs::write(other.temporary.join("partial"), "partial").unwrap();
-        std::mem::forget(other);
         drop(Store::open(&store_path).unwrap());
+        assert!(other.temporary.join("partial").is_file());
+        std::mem::forget(other);
+        Store::clear_leftovers(&store_path).unwrap();
         assert_eq!(fs::read_dir(&temporaries).unwrap().count(), 0);
+        Store::clear_leftovers(&folder.0.join("missing")).unwrap();
         fs::write(store_path.join(STORE_FILE), r#"{"format":2}"#).unwrap();
         assert!(Store::open(&store_path).is_err());
     }

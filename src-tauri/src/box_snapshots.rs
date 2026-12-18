@@ -598,16 +598,29 @@ async fn blocking<T: Send + 'static>(
         })?
 }
 
-fn open_store(app: &tauri::AppHandle) -> Result<Store, String> {
-    let path = app
+/// Clears what snapshot operations left when the app ended during one. Called as the app starts,
+/// before any operation.
+pub(crate) fn clear_leftovers(app: &tauri::AppHandle) {
+    if let Ok(path) = store_path(app)
+        && let Err(error) = Store::clear_leftovers(&path)
+    {
+        eprintln!("Failed to clear what box snapshot operations left: {error}");
+    }
+}
+
+fn store_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(app
         .path()
         .app_data_dir()
         .map_err(|error| {
             eprintln!("Failed to locate the app data folder: {error}");
             "box_snapshot_error".to_owned()
         })?
-        .join(STORE_FOLDER);
-    Store::open(&path).map_err(|error| {
+        .join(STORE_FOLDER))
+}
+
+fn open_store(app: &tauri::AppHandle) -> Result<Store, String> {
+    Store::open(&store_path(app)?).map_err(|error| {
         eprintln!("Failed to open the box snapshot store: {error}");
         "box_snapshot_error".to_owned()
     })
