@@ -1155,7 +1155,8 @@
         "restore": "スナップショットに戻しています…",
         "delete": "スナップショットを削除しています…",
         "archive": "ボックスをアーカイブへ移しています…",
-        "retrieve": "ボックスを取り寄せています…"
+        "retrieve": "ボックスを取り寄せています…",
+        "rename": "名前を変更しています…"
       },
       "progress": "{{percent}}%（{{done}} / {{total}}）",
       "created": "スナップショットを保存しました。",
@@ -1210,7 +1211,13 @@
       "deleteArchived": "アーカイブから削除",
       "automatic": "自動保存",
       "firstVersion": "初版",
-      "autoSaveDescription": "版のあるボックスは、ゲームを終了すると自動で保存します。自動保存は新しいものから 10 個まで残します。Sandboxie で起動するゲームを登録すると、最初にゲームを終了したときに初版を保存します。"
+      "autoSaveDescription": "版のあるボックスは、ゲームを終了すると自動で保存します。自動保存は新しいものから 10 個まで残します。Sandboxie で起動するゲームを登録すると、最初にゲームを終了したときに初版を保存します。",
+      "rename": "名前を変更",
+      "renameTitle": "版の名前を変更",
+      "renameSave": "変更",
+      "renameAutomatic": "名前を付けた自動保存の版は、手で保存した版と同じく、自動では削除しません。",
+      "renamed": "名前を変更しました。",
+      "renameError": "名前を変更できませんでした。"
     },
     "backgroundMute": {
       "enabledLabel": "バックグラウンド時の消音",

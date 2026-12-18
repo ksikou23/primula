@@ -520,6 +520,14 @@ impl Store {
         self.collect_garbage()
     }
 
+    /// Names a snapshot again. One saved by itself is then kept like one saved by hand.
+    pub(crate) fn rename(&self, id: &str, label: &str) -> io::Result<()> {
+        let mut manifest = self.read(id)?;
+        manifest.label = label.to_owned();
+        manifest.automatic = false;
+        self.write_atomically(&self.manifest_path(id)?, &serde_json::to_vec(&manifest)?)
+    }
+
     /// The snapshot a box was last saved as or restored from, which its next snapshot follows.
     pub(crate) fn head(&self, box_name: &str) -> io::Result<Option<String>> {
         Ok(self.heads()?.remove(&box_name.to_ascii_lowercase()))
@@ -1217,6 +1225,28 @@ mod tests {
         store.set_head("BoxA", Some(&second)).unwrap();
         store.set_head("BoxA", None).unwrap();
         assert_eq!(store.head("BoxA").unwrap(), None);
+    }
+
+    #[test]
+    fn renaming_keeps_a_snapshot_saved_by_itself_like_one_saved_by_hand() {
+        let folder = TemporaryFolder::new();
+        let store = Store::open(&folder.0.join("store")).unwrap();
+        let manifest = store
+            .capture(
+                &folder.0.join("source"),
+                Details {
+                    automatic: true,
+                    ..details("Auto-save")
+                },
+                None,
+                &mut no_progress(),
+            )
+            .unwrap();
+        store.rename(&manifest.id, "Route A").unwrap();
+        let renamed = store.read(&manifest.id).unwrap();
+        assert_eq!(renamed.label, "Route A");
+        assert!(!renamed.automatic);
+        assert_eq!(renamed.files, manifest.files);
     }
 
     #[test]

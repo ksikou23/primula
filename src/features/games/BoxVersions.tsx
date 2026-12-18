@@ -1,5 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
+import { Dialog } from "@base-ui/react/dialog";
+import { Pencil } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
@@ -25,7 +27,7 @@ type BoxVersionList = {
   archiveError: string | null;
 };
 type SnapshotAction = "restore" | "delete" | "deleteArchived" | "retrieve";
-type Action = SnapshotAction | "create" | "archive";
+type Action = SnapshotAction | "create" | "archive" | "rename";
 type Confirm = { action: SnapshotAction; snapshot: BoxVersion } | { action: "archive" };
 
 const MAX_LABEL_LENGTH = 100;
@@ -46,6 +48,9 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [renaming, setRenaming] = useState<BoxVersion | null>(null);
+  const [newLabel, setNewLabel] = useState("");
+  const renameId = useId();
   const labelId = useId();
 
   async function load() {
@@ -99,6 +104,23 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
       await invoke("create_box_snapshot", { gameId, label: trimmed });
       setLabel("");
       return "games.boxSnapshots.created";
+    });
+  }
+
+  function startRename(version: BoxVersion) {
+    setRenaming(version);
+    setNewLabel(version.automatic ? "" : version.label);
+  }
+
+  function rename() {
+    if (!renaming) return;
+    const trimmed = newLabel.trim();
+    if (!trimmed) return;
+    const snapshotId = renaming.id;
+    setRenaming(null);
+    void run("rename", async () => {
+      await invoke("rename_box_snapshot", { snapshotId, label: trimmed });
+      return "games.boxSnapshots.renamed";
     });
   }
 
@@ -229,6 +251,17 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
               actions={(version) => {
                 return (
                   <>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      disabled={running !== null}
+                      aria-label={t("games.boxSnapshots.rename")}
+                      title={t("games.boxSnapshots.rename")}
+                      onClick={() => startRename(version)}
+                    >
+                      <Pencil aria-hidden="true" />
+                    </Button>
                     {list.present && snapshotButton("restore", version, t("games.boxSnapshots.restore"))}
                     {!list.present &&
                       version.archived &&
@@ -258,6 +291,48 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
           )}
         </>
       )}
+      <Dialog.Root
+        open={renaming !== null}
+        onOpenChange={(open) => {
+          if (!open) setRenaming(null);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
+          <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
+            <Dialog.Title className="text-lg font-semibold">{t("games.boxSnapshots.renameTitle")}</Dialog.Title>
+            <form
+              className="space-y-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                rename();
+              }}
+            >
+              <div className="space-y-1">
+                <label htmlFor={renameId} className="text-sm">
+                  {t("games.boxSnapshots.label")}
+                </label>
+                <Input
+                  id={renameId}
+                  value={newLabel}
+                  maxLength={MAX_LABEL_LENGTH}
+                  autoFocus
+                  onChange={(event) => setNewLabel(event.currentTarget.value)}
+                />
+                {renaming?.automatic && (
+                  <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.renameAutomatic")}</p>
+                )}
+              </div>
+              <div className="flex justify-end gap-2">
+                <Dialog.Close render={<Button type="button" variant="outline" />}>{t("common.cancel")}</Dialog.Close>
+                <Button type="submit" disabled={!newLabel.trim()}>
+                  {t("games.boxSnapshots.renameSave")}
+                </Button>
+              </div>
+            </form>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
       <AlertDialog.Root
         open={confirm !== null}
         onOpenChange={(open) => {

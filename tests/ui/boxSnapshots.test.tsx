@@ -182,6 +182,32 @@ it("names versions saved by themselves and shows them once saved", async () => {
   }
 });
 
+it("renames a version", async () => {
+  const automatic = { ...local, automatic: true, label: "Auto-save", parent: null };
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "list_box_versions") return versions([automatic]);
+    if (command === "rename_box_snapshot") return;
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const cleanup = await boxVersions();
+  try {
+    await click(document.querySelector<HTMLButtonElement>('button[aria-label="games.boxSnapshots.rename"]')!);
+    expect(document.body.textContent).toContain("games.boxSnapshots.renameAutomatic");
+    const input = Array.from(document.querySelectorAll("input")).pop()!;
+    expect(input.value).toBe("");
+    expect(button("games.boxSnapshots.renameSave").disabled).toBe(true);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "  Route A  ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(button("games.boxSnapshots.renameSave"));
+    expect(mocks.invoke).toHaveBeenCalledWith("rename_box_snapshot", { snapshotId: "snapshot-1", label: "Route A" });
+    expect(document.body.textContent).toContain("games.boxSnapshots.renamed");
+  } finally {
+    await cleanup();
+  }
+});
+
 it("saves a version with the entered name and shows its progress", async () => {
   let finish: () => void = () => {};
   mocks.invoke.mockImplementation(async (command: string) => {

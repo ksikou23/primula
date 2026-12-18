@@ -510,6 +510,46 @@ pub(crate) async fn retrieve_archived_snapshot(
     .await
 }
 
+/// Names a snapshot again, both here and in the archive.
+#[tauri::command]
+pub(crate) async fn rename_box_snapshot(
+    app: tauri::AppHandle,
+    snapshot_id: String,
+    label: String,
+) -> Result<(), String> {
+    let label = label.trim().to_owned();
+    if label.is_empty() || label.chars().count() > MAX_LABEL_LENGTH {
+        return Err("invalid_label".to_owned());
+    }
+    blocking(move || {
+        let local = open_store(&app)?;
+        let archive = match open_archive(&app) {
+            Ok(archive) => Some(archive),
+            Err(error) if error == "archive_folder_not_set" => None,
+            Err(error) => return Err(error),
+        };
+        let stores: Vec<&Store> = std::iter::once(&local)
+            .chain(archive.as_ref())
+            .filter(|store| store.read(&snapshot_id).is_ok())
+            .collect();
+        let manifest = stores
+            .first()
+            .ok_or("snapshot_not_found")?
+            .read(&snapshot_id)
+            .map_err(|_| "snapshot_not_found")?;
+        let state = app.state::<BoxSnapshots>();
+        let _operation = state.begin(&manifest.box_name)?;
+        for store in stores {
+            store.rename(&snapshot_id, &label).map_err(|error| {
+                eprintln!("Failed to rename a box snapshot: {error}");
+                "box_snapshot_error".to_owned()
+            })?;
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 pub(crate) async fn delete_archived_snapshot(
     app: tauri::AppHandle,

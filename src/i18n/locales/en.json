@@ -1150,7 +1150,8 @@
         "restore": "Restoring the snapshot…",
         "delete": "Deleting the snapshot…",
         "archive": "Moving the box to the archive…",
-        "retrieve": "Retrieving the box…"
+        "retrieve": "Retrieving the box…",
+        "rename": "Renaming…"
       },
       "progress": "{{percent}}% ({{done}} / {{total}})",
       "created": "Saved the snapshot.",
@@ -1205,7 +1206,13 @@
       "deleteArchived": "Delete from archive",
       "automatic": "Auto-save",
       "firstVersion": "First version",
-      "autoSaveDescription": "A box with versions is saved by itself when its games are closed, keeping the 10 latest auto-saves. Registering a game launched in Sandboxie saves its first version when the game is first closed."
+      "autoSaveDescription": "A box with versions is saved by itself when its games are closed, keeping the 10 latest auto-saves. Registering a game launched in Sandboxie saves its first version when the game is first closed.",
+      "rename": "Rename",
+      "renameTitle": "Rename the version",
+      "renameSave": "Rename",
+      "renameAutomatic": "Once named, an auto-saved version is kept like one saved by hand and is not deleted by itself.",
+      "renamed": "Renamed the version.",
+      "renameError": "Could not rename the version."
     },
     "backgroundMute": {
       "enabledLabel": "Mute in the background",

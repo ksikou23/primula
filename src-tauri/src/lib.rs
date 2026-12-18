@@ -345,6 +345,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             box_snapshots::list_box_versions,
             #[cfg(target_os = "windows")]
+            box_snapshots::rename_box_snapshot,
+            #[cfg(target_os = "windows")]
             box_snapshots::retrieve_archived_snapshot,
             #[cfg(target_os = "windows")]
             box_snapshots::delete_archived_snapshot,
