@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Lock } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { formatSize, type BoxSnapshot } from "./boxSnapshotProgress";
@@ -42,6 +43,13 @@ export function SnapshotTree<T extends BoxSnapshot>({
             <div className="min-w-0 flex-1">
               <p className="flex items-center gap-2 text-sm font-medium">
                 <span className="truncate">{snapshotLabel(snapshot, t)}</span>
+                {snapshot.locked && (
+                  <Lock
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                    role="img"
+                    aria-label={t("games.boxSnapshots.lockedMark")}
+                  />
+                )}
                 {isCurrent && (
                   <span className="shrink-0 rounded bg-primary px-1.5 text-xs text-primary-foreground">
                     {t("games.boxSnapshots.current")}

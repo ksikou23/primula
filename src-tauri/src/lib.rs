@@ -370,6 +370,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             box_snapshots::rename_box_snapshot,
             #[cfg(target_os = "windows")]
+            box_snapshots::set_box_snapshot_locked,
+            #[cfg(target_os = "windows")]
             box_snapshots::retrieve_archived_snapshot,
             #[cfg(target_os = "windows")]
             games::sandboxie_monitor::get_sandboxie_notices,

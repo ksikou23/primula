@@ -266,13 +266,17 @@ fn save(app: &tauri::AppHandle, box_name: &str) -> Result<bool, String> {
 }
 
 /// Deletes the oldest versions saved by themselves beyond those a box keeps, except those the box
-/// is at on any PC and the first one, which is often the box as the game was installed in it.
+/// is at on any PC, locked ones and the first one, which is often the box as the game was
+/// installed in it.
 fn prune(store: &super::Store, box_name: &str) -> Result<(), String> {
     let heads = store.heads_of_box(box_name).map_err(io_error)?;
     let automatic: Vec<Manifest> = list(store, box_name)?
         .into_iter()
         .filter(|manifest| {
-            manifest.automatic && manifest.parent.is_some() && !heads.contains(&manifest.id)
+            manifest.automatic
+                && !manifest.locked
+                && manifest.parent.is_some()
+                && !heads.contains(&manifest.id)
         })
         .collect();
     let excess = (automatic.len() + 1).saturating_sub(KEPT_AUTOMATIC);
@@ -376,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_latest_automatic_versions_the_current_one_and_the_first_one() {
+    fn keeps_the_latest_automatic_versions_and_the_current_locked_and_first_ones() {
         let root = std::env::temp_dir().join(format!("primula-auto-save-{}", uuid::Uuid::new_v4()));
         let store = super::super::Store::open(&root).unwrap();
         let source = root.join("missing");
@@ -407,6 +411,7 @@ mod tests {
                 Some(&ids[2]),
             )
             .unwrap();
+        store.set_locked(&ids[3], true).unwrap();
         prune(&store, "BoxA").unwrap();
         let kept: Vec<String> = list(&store, "BoxA")
             .unwrap()
@@ -415,8 +420,9 @@ mod tests {
             .collect();
         drop(store);
         let _ = std::fs::remove_dir_all(&root);
-        // The first, the one saved by hand and the current one stay, with the latest others.
-        let mut expected = vec!["0".to_owned(), "1".to_owned(), "2".to_owned()];
+        // The first, the one saved by hand, the current and the locked ones stay, with the latest
+        // others.
+        let mut expected: Vec<String> = (0..4).map(|index| index.to_string()).collect();
         expected.extend((count - (KEPT_AUTOMATIC - 1)..count).map(|index| index.to_string()));
         assert_eq!(kept, expected);
     }

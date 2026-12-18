@@ -208,6 +208,35 @@ it("renames a version", async () => {
   }
 });
 
+it("locks a version so that it cannot be deleted, and unlocks it", async () => {
+  let locked = false;
+  mocks.invoke.mockImplementation(async (command: string, args?: { locked?: boolean }) => {
+    if (command === "list_box_versions") return versions([{ ...local, locked }]);
+    if (command === "set_box_snapshot_locked") {
+      locked = args!.locked!;
+      return;
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const cleanup = await boxVersions();
+  try {
+    expect(button("games.boxSnapshots.delete").disabled).toBe(false);
+    await click(document.querySelector<HTMLButtonElement>('button[aria-label="games.boxSnapshots.lock"]')!);
+    expect(mocks.invoke).toHaveBeenCalledWith("set_box_snapshot_locked", { snapshotId: "snapshot-1", locked: true });
+    expect(document.body.textContent).toContain("games.boxSnapshots.locked");
+    expect(document.querySelector('[aria-label="games.boxSnapshots.lockedMark"]')).not.toBeNull();
+    expect(button("games.boxSnapshots.delete").disabled).toBe(true);
+    expect(button("games.boxSnapshots.delete").title).toBe("games.boxSnapshots.deleteLocked");
+
+    await click(document.querySelector<HTMLButtonElement>('button[aria-label="games.boxSnapshots.unlock"]')!);
+    expect(mocks.invoke).toHaveBeenCalledWith("set_box_snapshot_locked", { snapshotId: "snapshot-1", locked: false });
+    expect(document.querySelector('[aria-label="games.boxSnapshots.lockedMark"]')).toBeNull();
+    expect(button("games.boxSnapshots.delete").disabled).toBe(false);
+  } finally {
+    await cleanup();
+  }
+});
+
 it("saves a version with the entered name and shows its progress", async () => {
   let finish: () => void = () => {};
   mocks.invoke.mockImplementation(async (command: string) => {

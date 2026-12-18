@@ -1152,7 +1152,8 @@
         "archive": "Moving the box to the archive…",
         "retrieve": "Retrieving the box…",
         "rename": "Renaming…",
-        "sync": "Bringing the box up to the newer version from another PC…"
+        "sync": "Bringing the box up to the newer version from another PC…",
+        "lock": "Changing the lock…"
       },
       "notificationTitle": "Box \"{{box}}\"",
       "progress": "{{percent}}% ({{done}} / {{total}})",
@@ -1198,12 +1199,13 @@
         "archive_unavailable": "Could not open the snapshot folder. Check the folder and the connection.",
         "games_not_restored": "The box was restored, but its games could not be registered. Check that no other game is registered at the same place.",
         "not_in_archive": "No snapshot of this game was found in the snapshot folder.",
-        "default_box": "The default box cannot be moved to the archive, as Sandboxie also uses it for other programs."
+        "default_box": "The default box cannot be moved to the archive, as Sandboxie also uses it for other programs.",
+        "snapshot_locked": "A locked snapshot cannot be deleted. Unlock it first."
       },
       "boxAbsent": "The box \"{{box}}\" is not on this PC. Retrieving a version adds the box and makes the games playable again.",
       "automatic": "Auto-save",
       "firstVersion": "First version",
-      "autoSaveDescription": "A box with versions is saved by itself when its games are closed, keeping the 10 latest auto-saves. Registering a game launched in Sandboxie saves its first version when the game is first closed.",
+      "autoSaveDescription": "Boxes that have a version are saved automatically when their games end. The latest 10 automatic versions are kept, along with the first version, versions saved by hand, locked versions and the current version on any PC.",
       "rename": "Rename",
       "renameTitle": "Rename the version",
       "renameSave": "Rename",
@@ -1221,7 +1223,14 @@
       "firstVersionTitle": "Take snapshots of the box \"{{box}}\"?",
       "firstVersionDescription": "If so, the first version is saved automatically once this game first ends, and the changes are saved each time it ends after that. Other PCs can then retrieve the box and sync its save data. You can also start later by saving a snapshot by hand from the game's details.",
       "firstVersionSave": "Take snapshots",
-      "firstVersionSkip": "Not now"
+      "firstVersionSkip": "Not now",
+      "lock": "Lock",
+      "unlock": "Unlock",
+      "lockedMark": "Locked",
+      "locked": "The snapshot was locked. It will not be deleted.",
+      "unlocked": "The snapshot was unlocked.",
+      "lockError": "The snapshot could not be locked or unlocked.",
+      "deleteLocked": "A locked snapshot cannot be deleted. Unlock it first."
     },
     "backgroundMute": {
       "enabledLabel": "Mute in the background",

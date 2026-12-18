@@ -74,6 +74,10 @@ pub(crate) struct Manifest {
     /// Whether the snapshot was taken by itself when the box's programs ended.
     #[serde(default)]
     pub(crate) automatic: bool,
+    /// Whether the snapshot is kept from deletion, by hand or with old automatic ones, until it
+    /// is unlocked.
+    #[serde(default)]
+    pub(crate) locked: bool,
     /// The lines of the box's section in Sandboxie's settings.
     #[serde(default)]
     pub(crate) box_settings: Vec<BoxSetting>,
@@ -441,6 +445,7 @@ impl Store {
             parent: details.parent,
             computer: details.computer,
             automatic: details.automatic,
+            locked: false,
             box_settings: details.box_settings,
             games: details.games,
             files,
@@ -578,6 +583,13 @@ impl Store {
         let mut manifest = self.read(id)?;
         manifest.label = label.to_owned();
         manifest.automatic = false;
+        self.write_atomically(&self.manifest_path(id)?, &serde_json::to_vec(&manifest)?)
+    }
+
+    /// Locks a snapshot against deletion or unlocks it.
+    pub(crate) fn set_locked(&self, id: &str, locked: bool) -> io::Result<()> {
+        let mut manifest = self.read(id)?;
+        manifest.locked = locked;
         self.write_atomically(&self.manifest_path(id)?, &serde_json::to_vec(&manifest)?)
     }
 
@@ -1512,6 +1524,30 @@ mod tests {
         fs::remove_dir(source.join("Other")).unwrap();
         write(&source, "Save/b.txt", "b");
         assert!(!matches(&snapshot, &source).unwrap());
+    }
+
+    #[test]
+    fn locks_and_unlocks_a_snapshot() {
+        let folder = TemporaryFolder::new();
+        let store = Store::open(&folder.0.join("store")).unwrap();
+        let snapshot = store
+            .capture(
+                &folder.0.join("source"),
+                details("First"),
+                None,
+                &mut no_progress(),
+            )
+            .unwrap();
+        assert!(!snapshot.locked);
+        store.set_locked(&snapshot.id, true).unwrap();
+        assert!(store.read(&snapshot.id).unwrap().locked);
+        store.set_locked(&snapshot.id, false).unwrap();
+        assert!(!store.read(&snapshot.id).unwrap().locked);
+        // Snapshots saved before locks were kept read as unlocked.
+        let mut value = serde_json::to_value(store.read(&snapshot.id).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("locked");
+        let older: Manifest = serde_json::from_value(value).unwrap();
+        assert!(!older.locked);
     }
 
     #[test]

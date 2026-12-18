@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
-export type BoxAction = "create" | "restore" | "delete" | "archive" | "retrieve" | "rename" | "sync";
+export type BoxAction = "create" | "restore" | "delete" | "archive" | "retrieve" | "rename" | "lock" | "sync";
 
 /** An operation on a Sandboxie box, kept here so that it goes on when its page is left. */
 export type BoxOperation = {

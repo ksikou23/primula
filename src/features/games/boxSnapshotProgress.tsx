@@ -15,6 +15,8 @@ export type BoxSnapshot = {
   computer?: string | null;
   /** Whether it was saved by itself when the games in the box ended. */
   automatic?: boolean;
+  /** Whether it is kept from deletion until unlocked. */
+  locked?: boolean;
 };
 export type ArchivedSnapshot = BoxSnapshot & { boxName: string; games: { gameId: string; title: string }[] };
 
@@ -32,6 +34,7 @@ const KNOWN_ERRORS = [
   "disk_full",
   "invalid_label",
   "snapshot_not_found",
+  "snapshot_locked",
   "archive_folder_not_set",
   "archive_unavailable",
   "games_not_restored",

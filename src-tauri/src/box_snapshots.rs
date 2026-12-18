@@ -82,6 +82,7 @@ pub(crate) struct BoxSnapshot {
     parent: Option<String>,
     computer: Option<String>,
     automatic: bool,
+    locked: bool,
 }
 
 impl From<&Manifest> for BoxSnapshot {
@@ -94,6 +95,7 @@ impl From<&Manifest> for BoxSnapshot {
             parent: manifest.parent.clone(),
             computer: manifest.computer.clone(),
             automatic: manifest.automatic,
+            locked: manifest.locked,
         }
     }
 }
@@ -161,6 +163,9 @@ pub(crate) async fn delete_box_snapshot(
             eprintln!("Failed to read a box snapshot: {error}");
             "snapshot_not_found".to_owned()
         })?;
+        if manifest.locked {
+            return Err("snapshot_locked".to_owned());
+        }
         let state = app.state::<BoxSnapshots>();
         let _operation = state.begin(&manifest.box_name)?;
         store.delete(&snapshot_id).map_err(|error| {
@@ -470,6 +475,26 @@ pub(crate) async fn rename_box_snapshot(
         let _operation = state.begin(&manifest.box_name)?;
         store.rename(&snapshot_id, &label).map_err(|error| {
             eprintln!("Failed to rename a box snapshot: {error}");
+            "box_snapshot_error".to_owned()
+        })
+    })
+    .await
+}
+
+/// Locks a snapshot against deletion or unlocks it.
+#[tauri::command]
+pub(crate) async fn set_box_snapshot_locked(
+    app: tauri::AppHandle,
+    snapshot_id: String,
+    locked: bool,
+) -> Result<(), String> {
+    blocking(move || {
+        let store = open_store(&app)?;
+        let manifest = store.read(&snapshot_id).map_err(|_| "snapshot_not_found")?;
+        let state = app.state::<BoxSnapshots>();
+        let _operation = state.begin(&manifest.box_name)?;
+        store.set_locked(&snapshot_id, locked).map_err(|error| {
+            eprintln!("Failed to lock or unlock a box snapshot: {error}");
             "box_snapshot_error".to_owned()
         })
     })
@@ -1300,6 +1325,7 @@ mod tests {
             parent: None,
             computer: None,
             automatic: false,
+            locked: false,
             box_settings: Vec::new(),
             games,
             files: Vec::new(),

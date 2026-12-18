@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog } from "@base-ui/react/dialog";
-import { Pencil } from "lucide-react";
+import { Lock, LockOpen, Pencil } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
@@ -121,6 +121,14 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
     run("rename", async () => {
       await invoke("rename_box_snapshot", { snapshotId, label: trimmed });
       return "games.boxSnapshots.renamed";
+    });
+  }
+
+  function toggleLock(version: BoxSnapshot) {
+    const locked = !version.locked;
+    run("lock", async () => {
+      await invoke("set_box_snapshot_locked", { snapshotId: version.id, locked });
+      return locked ? "games.boxSnapshots.locked" : "games.boxSnapshots.unlocked";
     });
   }
 
@@ -254,9 +262,32 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
                     >
                       <Pencil aria-hidden="true" />
                     </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      disabled={busy}
+                      aria-label={t(version.locked ? "games.boxSnapshots.unlock" : "games.boxSnapshots.lock")}
+                      title={t(version.locked ? "games.boxSnapshots.unlock" : "games.boxSnapshots.lock")}
+                      onClick={() => toggleLock(version)}
+                    >
+                      {version.locked ? <LockOpen aria-hidden="true" /> : <Lock aria-hidden="true" />}
+                    </Button>
                     {list.present && snapshotButton("restore", version, t("games.boxSnapshots.restore"))}
                     {!list.present && snapshotButton("retrieve", version, t("games.boxSnapshots.retrieve"))}
-                    {snapshotButton("delete", version, t("games.boxSnapshots.delete"))}
+                    {version.locked ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled
+                        title={t("games.boxSnapshots.deleteLocked")}
+                      >
+                        {t("games.boxSnapshots.delete")}
+                      </Button>
+                    ) : (
+                      snapshotButton("delete", version, t("games.boxSnapshots.delete"))
+                    )}
                   </>
                 );
               }}
