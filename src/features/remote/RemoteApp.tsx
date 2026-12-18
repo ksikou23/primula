@@ -1625,7 +1625,8 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
     if (!reopenStream.current || registration !== "ready" || !available || screen !== "library") return;
     reopenStream.current = false;
     setSettingsOpen(false);
-    pendingAutoDisplay.current = true;
+    // Loading the page again does not start the stream, so it keeps the display the user left, without the automatic
+    // one; the reload button is reachable only outside the expanded view and fullscreen.
     setScreen("stream");
     connect();
   }, [registration, available, screen, connect]);

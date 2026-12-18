@@ -897,11 +897,22 @@ it.each([
 );
 
 it("fills the screen with Primula's window when the page that it opened cannot go fullscreen itself", async () => {
+  vi.useFakeTimers();
   localStorage.setItem("primula.remote.settings", JSON.stringify({ autoDisplay: "fullscreen" }));
-  sessionStorage.setItem("primula-remote-stream-only", "1");
+  let available = false;
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (_path: string) => successResponse(true)),
+    vi.fn(async (path: string) => {
+      if (path === "/api/games/status")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ runningGameIds: [], uncertainGameIds: [], incomplete: false, streamGameId: null }),
+        };
+      if (path === "/api/stream/prepare") return { ok: true, status: 200, json: async () => ({ status: "inactive" }) };
+      if (path === "/api/stream/start") available = true;
+      return successResponse(available);
+    }),
   );
   vi.stubGlobal("MediaStream", FakeMediaStream);
   mocks.connect.mockReturnValue({ sendInput: vi.fn(), close: vi.fn() });
@@ -915,7 +926,10 @@ it("fills the screen with Primula's window when the page that it opened cannot g
   document.body.appendChild(container);
   const root = createRoot(container);
   try {
-    await act(async () => root.render(<RemoteApp />));
+    await act(async () => root.render(<RemoteApp launch={{ ticket: "ticket-1", name: "PC", gameId: "game-1" }} />));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
     const display = container.querySelector(".remote-display")!;
     expect(display.classList.contains("expanded")).toBe(true);
     expect(mocks.requestWindowFullscreen.mock.calls).toEqual([[true]]);
@@ -1044,6 +1058,8 @@ it("connects when opening an existing stream and reconnects after returning to t
 });
 
 it("keeps a window that Primula opened on the stream when the page is loaded again", async () => {
+  // Loading the page again does not start the stream, so the display chosen for a stream start is not applied.
+  localStorage.setItem("primula.remote.settings", JSON.stringify({ autoDisplay: "expanded" }));
   sessionStorage.setItem("primula-remote-stream-only", "1");
   vi.stubGlobal(
     "fetch",
@@ -1060,6 +1076,7 @@ it("keeps a window that Primula opened on the stream when the page is loaded aga
     expect(mocks.connect).toHaveBeenCalledOnce();
     expect(container.querySelector('[aria-label="remote.backToGames"]')).toBeNull();
     expect(container.querySelector(".remote-games-header")).toBeNull();
+    expect(container.querySelector(".remote-display")!.classList.contains("expanded")).toBe(false);
   } finally {
     await act(async () => root.unmount());
     container.remove();
