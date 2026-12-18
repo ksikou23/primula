@@ -67,6 +67,8 @@ pub(crate) struct BoxSnapshotList {
     game_ids: Vec<String>,
     /// Newest first.
     snapshots: Vec<BoxSnapshot>,
+    /// The snapshot the box was last saved as or restored from.
+    current: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -76,6 +78,8 @@ pub(crate) struct BoxSnapshot {
     label: String,
     created_at: String,
     size: u64,
+    parent: Option<String>,
+    computer: Option<String>,
 }
 
 impl From<&Manifest> for BoxSnapshot {
@@ -85,6 +89,8 @@ impl From<&Manifest> for BoxSnapshot {
             label: manifest.label.clone(),
             created_at: manifest.created_at.clone(),
             size: manifest.size(),
+            parent: manifest.parent.clone(),
+            computer: manifest.computer.clone(),
         }
     }
 }
@@ -116,15 +122,14 @@ pub(crate) async fn list_box_snapshots(
             return Err("default_box".to_owned());
         }
         let game_ids = crate::games::games_in_sandboxie_box(&app, &box_name)?;
-        let snapshots = list(&open_store(&app)?, &box_name)?
-            .iter()
-            .rev()
-            .map(BoxSnapshot::from)
-            .collect();
+        let store = open_store(&app)?;
+        let snapshots = list(&store, &box_name)?;
+        let current = head(&store, &box_name, &snapshots)?.map(|manifest| manifest.id.clone());
         Ok(BoxSnapshotList {
             box_name,
             game_ids,
-            snapshots,
+            snapshots: snapshots.iter().rev().map(BoxSnapshot::from).collect(),
+            current,
         })
     })
     .await
@@ -167,6 +172,7 @@ pub(crate) async fn restore_box_snapshot(
         store
             .restore(&manifest, &sandbox.folder, &mut progress(&app, &box_name))
             .map_err(|error| file_error("restore", &box_name, &error))?;
+        set_head(&store, &box_name, Some(&manifest.id))?;
         crate::running_games::request_refresh(&app);
         Ok(())
     })
@@ -244,6 +250,8 @@ pub(crate) async fn archive_box(
                 eprintln!("Failed to delete an archived snapshot here: {error}");
             }
         }
+        // The box is gone, so the next one of this name starts a tree of its own.
+        set_head(&local, &box_name, None)?;
         Ok(())
     })
     .await
@@ -347,7 +355,10 @@ pub(crate) async fn retrieve_archived_snapshot(
                     .map_err(|error| file_error("retrieve", &box_name, &error))?;
                 crate::games::restore_archived_games(&app, &folder, &box_name, &manifest.games)
             });
-        let pending = match restored {
+        let pending = match restored.and_then(|pending| {
+            set_head(&local, &box_name, Some(&snapshot_id))?;
+            Ok(pending)
+        }) {
             Ok(pending) => pending,
             Err(error) => {
                 // A box with part of its files would look retrieved.
@@ -445,20 +456,49 @@ fn capture(
         .map(|(name, value)| store::BoxSetting { name, value })
         .collect();
     let games = crate::games::archive_records(app, box_name, &sandbox.folder)?;
-    let previous = list(store, box_name)?.pop();
-    store
+    let snapshots = list(store, box_name)?;
+    let parent = head(store, box_name, &snapshots)?;
+    let manifest = store
         .capture(
             &sandbox.folder,
             store::Details {
                 label,
                 box_name: box_name.to_owned(),
+                parent: parent.map(|manifest| manifest.id.clone()),
+                computer: std::env::var("COMPUTERNAME").ok(),
                 box_settings,
                 games,
             },
-            previous.as_ref(),
+            parent,
             &mut progress(app, box_name),
         )
-        .map_err(|error| file_error("take a snapshot of", box_name, &error))
+        .map_err(|error| file_error("take a snapshot of", box_name, &error))?;
+    set_head(store, box_name, Some(&manifest.id))?;
+    Ok(manifest)
+}
+
+/// The snapshot the box was last saved as or restored from. A box whose snapshots were taken
+/// before that was kept is taken to be at its latest one.
+fn head<'a>(
+    store: &Store,
+    box_name: &str,
+    snapshots: &'a [Manifest],
+) -> Result<Option<&'a Manifest>, String> {
+    let id = store.head(box_name).map_err(|error| {
+        eprintln!("Failed to read the current box snapshot: {error}");
+        "box_snapshot_error".to_owned()
+    })?;
+    Ok(match id {
+        Some(id) => snapshots.iter().find(|manifest| manifest.id == id),
+        None => snapshots.last(),
+    })
+}
+
+fn set_head(store: &Store, box_name: &str, id: Option<&str>) -> Result<(), String> {
+    store.set_head(box_name, id).map_err(|error| {
+        eprintln!("Failed to keep the current box snapshot: {error}");
+        "box_snapshot_error".to_owned()
+    })
 }
 
 /// The snapshots of a box, oldest first.
@@ -741,7 +781,7 @@ mod tests {
                             value: value.clone(),
                         })
                         .collect(),
-                    games: Vec::new(),
+                    ..store::Details::default()
                 },
                 None,
                 &mut |_, _| {},

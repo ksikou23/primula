@@ -7,9 +7,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useGameData } from "@/gameData";
 import { useSettingsSnapshot } from "@/settings";
-import { BoxSnapshotProgress, boxSnapshotErrorKey, formatSize, type BoxSnapshot } from "./boxSnapshotProgress";
+import { BoxSnapshotProgress, boxSnapshotErrorKey, type BoxSnapshot } from "./boxSnapshotProgress";
+import { SnapshotTree } from "./SnapshotTree";
 
-type BoxSnapshotList = { boxName: string; gameIds: string[]; snapshots: BoxSnapshot[] };
+type BoxSnapshotList = { boxName: string; gameIds: string[]; snapshots: BoxSnapshot[]; current: string | null };
 type Action = "create" | "restore" | "delete" | "archive";
 type Confirm = { action: "restore" | "delete"; snapshot: BoxSnapshot } | { action: "archive" };
 
@@ -17,10 +18,9 @@ const MAX_LABEL_LENGTH = 100;
 
 /** Snapshots of the Sandboxie box a game is launched in, to bring the box back to an earlier state. */
 export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose: () => void }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { data } = useGameData();
   const { sandboxie } = useSettingsSnapshot();
-  const locale = i18n.resolvedLanguage ?? i18n.language;
   const [list, setList] = useState<BoxSnapshotList | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [label, setLabel] = useState("");
@@ -29,7 +29,6 @@ export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose:
   const [done, setDone] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const labelId = useId();
-  const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
 
   async function load() {
     try {
@@ -171,15 +170,11 @@ export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose:
                 {list.snapshots.length === 0 ? (
                   <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.empty")}</p>
                 ) : (
-                  <ul className="divide-y divide-border rounded-md border border-border">
-                    {list.snapshots.map((snapshot) => (
-                      <li key={snapshot.id} className="flex items-center gap-2 p-2">
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium">{snapshot.label}</p>
-                          <p className="text-xs text-muted-foreground">
-                            {dateFormat.format(new Date(snapshot.createdAt))} · {formatSize(snapshot.size, locale)}
-                          </p>
-                        </div>
+                  <SnapshotTree
+                    snapshots={list.snapshots}
+                    current={list.current}
+                    actions={(snapshot) => (
+                      <>
                         <Button
                           type="button"
                           variant="outline"
@@ -198,9 +193,9 @@ export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose:
                         >
                           {t("games.boxSnapshots.delete")}
                         </Button>
-                      </li>
-                    ))}
-                  </ul>
+                      </>
+                    )}
+                  />
                 )}
                 {sandboxie?.archiveFolder && !defaultBox && (
                   <div className="space-y-1 border-t border-border pt-3">

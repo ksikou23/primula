@@ -1,0 +1,89 @@
+import type { ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { formatSize, type BoxSnapshot } from "./boxSnapshotProgress";
+import { layoutSnapshotGraph, type GraphRow } from "./snapshotGraph";
+
+const LANE_WIDTH = 14;
+const ROW_HEIGHT = 56;
+const DOT_RADIUS = 4;
+
+/** The snapshots of a box, newest first, with lines from each to the one it was taken after. */
+export function SnapshotTree({
+  snapshots,
+  current,
+  actions,
+}: {
+  snapshots: BoxSnapshot[];
+  current: string | null;
+  actions: (snapshot: BoxSnapshot) => ReactNode;
+}) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
+  const rows = layoutSnapshotGraph(snapshots.map(({ id, parent }) => ({ id, parent: parent ?? null })));
+  const lanes = Math.max(1, ...rows.map((row) => Math.max(row.above.length, row.below.length, row.column + 1)));
+
+  return (
+    <ul className="rounded-md border border-border">
+      {snapshots.map((snapshot, index) => {
+        const isCurrent = snapshot.id === current;
+        return (
+          <li
+            key={snapshot.id}
+            data-current={isCurrent || undefined}
+            className="flex items-center gap-2 pr-2"
+            style={{ height: ROW_HEIGHT }}
+          >
+            <GraphCell row={rows[index]} id={snapshot.id} lanes={lanes} filled={isCurrent} />
+            <div className="min-w-0 flex-1">
+              <p className="flex items-center gap-2 text-sm font-medium">
+                <span className="truncate">{snapshot.label}</span>
+                {isCurrent && (
+                  <span className="shrink-0 rounded bg-primary px-1.5 text-xs text-primary-foreground">
+                    {t("games.boxSnapshots.current")}
+                  </span>
+                )}
+              </p>
+              <p className="truncate text-xs text-muted-foreground">
+                {[dateFormat.format(new Date(snapshot.createdAt)), formatSize(snapshot.size, locale), snapshot.computer]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            </div>
+            {actions(snapshot)}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function GraphCell({ row, id, lanes, filled }: { row: GraphRow; id: string; lanes: number; filled: boolean }) {
+  const x = (lane: number) => LANE_WIDTH * lane + LANE_WIDTH / 2 + 4;
+  const middle = ROW_HEIGHT / 2;
+  return (
+    <svg
+      aria-hidden
+      width={LANE_WIDTH * lanes + 8}
+      height={ROW_HEIGHT}
+      className="shrink-0 stroke-muted-foreground"
+      strokeWidth={1.5}
+      fill="none"
+    >
+      {row.above.map((lane, index) =>
+        lane === null ? null : lane === id ? (
+          <line key={`a${index}`} x1={x(index)} y1={0} x2={x(row.column)} y2={middle} />
+        ) : (
+          <line key={`a${index}`} x1={x(index)} y1={0} x2={x(index)} y2={ROW_HEIGHT} />
+        ),
+      )}
+      {row.below[row.column] != null && <line x1={x(row.column)} y1={middle} x2={x(row.column)} y2={ROW_HEIGHT} />}
+      <circle
+        cx={x(row.column)}
+        cy={middle}
+        r={DOT_RADIUS}
+        className={filled ? "fill-primary stroke-primary" : "fill-background"}
+      />
+    </svg>
+  );
+}

@@ -16,7 +16,7 @@
 //! needed.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
@@ -28,6 +28,8 @@ const STORE_FILE: &str = "store.json";
 const BLOBS: &str = "blobs";
 const SNAPSHOTS: &str = "snapshots";
 const TEMPORARY: &str = "tmp";
+/// Which snapshot each box was last saved as or restored from.
+const HEADS_FILE: &str = "heads.json";
 /// The suffix of a file being restored next to the file it replaces.
 const RESTORING: &str = ".primula-restoring";
 const BUFFER: usize = 1 << 20;
@@ -56,6 +58,14 @@ pub(crate) struct Manifest {
     /// RFC 3339.
     pub(crate) created_at: String,
     pub(crate) box_name: String,
+    /// The snapshot the box was at when this one was taken, so that snapshots form a tree that
+    /// branches where an older one was restored and changed. None for the first one of a box,
+    /// and for snapshots saved before parents were kept.
+    #[serde(default)]
+    pub(crate) parent: Option<String>,
+    /// The name of the PC the snapshot was taken on.
+    #[serde(default)]
+    pub(crate) computer: Option<String>,
     /// The lines of the box's section in Sandboxie's settings.
     #[serde(default)]
     pub(crate) box_settings: Vec<BoxSetting>,
@@ -71,6 +81,8 @@ pub(crate) struct Manifest {
 pub(crate) struct Details {
     pub(crate) label: String,
     pub(crate) box_name: String,
+    pub(crate) parent: Option<String>,
+    pub(crate) computer: Option<String>,
     pub(crate) box_settings: Vec<BoxSetting>,
     pub(crate) games: Vec<GameRecord>,
 }
@@ -381,6 +393,8 @@ impl Store {
             label: details.label,
             created_at: chrono::Utc::now().to_rfc3339(),
             box_name: details.box_name,
+            parent: details.parent,
+            computer: details.computer,
             box_settings: details.box_settings,
             games: details.games,
             files,
@@ -481,9 +495,48 @@ impl Store {
 
     /// Deletes a snapshot and the contents no other snapshot uses, unless they were written within
     /// the grace period.
+    /// The snapshots taken after it are attached to its parent, and a box at it is taken to be at
+    /// its parent.
     pub(crate) fn delete(&self, id: &str) -> io::Result<()> {
+        let deleted = self.read(id)?;
+        for mut child in self.list()? {
+            if child.parent.as_deref() == Some(id) {
+                child.parent = deleted.parent.clone();
+                self.write_atomically(
+                    &self.manifest_path(&child.id)?,
+                    &serde_json::to_vec(&child)?,
+                )?;
+            }
+        }
+        if self.head(&deleted.box_name)?.as_deref() == Some(id) {
+            self.set_head(&deleted.box_name, deleted.parent.as_deref())?;
+        }
         fs::remove_file(self.manifest_path(id)?)?;
         self.collect_garbage()
+    }
+
+    /// The snapshot a box was last saved as or restored from, which its next snapshot follows.
+    pub(crate) fn head(&self, box_name: &str) -> io::Result<Option<String>> {
+        Ok(self.heads()?.remove(&box_name.to_ascii_lowercase()))
+    }
+
+    pub(crate) fn set_head(&self, box_name: &str, id: Option<&str>) -> io::Result<()> {
+        let mut heads = self.heads()?;
+        let key = box_name.to_ascii_lowercase();
+        match id {
+            Some(id) => heads.insert(key, id.to_owned()),
+            None => heads.remove(&key),
+        };
+        self.write_atomically(&self.root.join(HEADS_FILE), &serde_json::to_vec(&heads)?)
+    }
+
+    fn heads(&self) -> io::Result<BTreeMap<String, String>> {
+        match fs::read(self.root.join(HEADS_FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(error) => Err(error),
+        }
     }
 
     fn collect_garbage(&self) -> io::Result<()> {
@@ -1120,6 +1173,45 @@ mod tests {
             .restore(&second, &target, &mut no_progress())
             .unwrap();
         assert_eq!(state(&target), state(&source));
+    }
+
+    #[test]
+    fn deleting_a_snapshot_attaches_its_children_to_its_parent() {
+        let folder = TemporaryFolder::new();
+        let store = Store::open(&folder.0.join("store")).unwrap();
+        let source = folder.0.join("source");
+        let take = |label: &str, parent: Option<&str>| {
+            store
+                .capture(
+                    &source,
+                    Details {
+                        parent: parent.map(str::to_owned),
+                        ..details(label)
+                    },
+                    None,
+                    &mut no_progress(),
+                )
+                .unwrap()
+                .id
+        };
+        let root = take("Root", None);
+        let middle = take("Middle", Some(&root));
+        let first = take("First", Some(&middle));
+        let second = take("Second", Some(&middle));
+        assert_eq!(store.head("BoxA").unwrap(), None);
+        store.set_head("BoxA", Some(&middle)).unwrap();
+        assert_eq!(store.head("boxa").unwrap(), Some(middle.clone()));
+
+        store.delete(&middle).unwrap();
+        assert_eq!(store.read(&first).unwrap().parent, Some(root.clone()));
+        assert_eq!(store.read(&second).unwrap().parent, Some(root.clone()));
+        assert_eq!(store.head("BoxA").unwrap(), Some(root.clone()));
+        store.delete(&root).unwrap();
+        assert_eq!(store.read(&first).unwrap().parent, None);
+        assert_eq!(store.head("BoxA").unwrap(), None);
+        store.set_head("BoxA", Some(&second)).unwrap();
+        store.set_head("BoxA", None).unwrap();
+        assert_eq!(store.head("BoxA").unwrap(), None);
     }
 
     #[test]

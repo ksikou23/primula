@@ -1134,7 +1134,7 @@
     },
     "boxSnapshots": {
       "title": "Box snapshots",
-      "description": "Save the state of the box \"{{box}}\" to bring it back to that state later.",
+      "description": "Save the state of the box \"{{box}}\" to bring it back to that state later. Saving after restoring an older snapshot branches off from it.",
       "sharedBox": "Other games also use this box. Restoring a snapshot also restores their data: {{games}}",
       "separator": ", ",
       "label": "Snapshot name",
@@ -1172,6 +1172,7 @@
       "archiveError": "Could not move the box to the archive.",
       "archivedGame": "This game's box has been moved to the archive. Retrieving it adds the box to Sandboxie again and makes the game playable.",
       "retrieve": "Retrieve",
+      "current": "Current",
       "retrieved": "Retrieved the box.",
       "retrievedUnlinked": "Retrieved the box, but some games could not be linked to their ErogameScape or VNDB entries. Link them from the game's details.",
       "retrieveError": "Could not retrieve the box.",

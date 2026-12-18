@@ -121,6 +121,23 @@ it("lists the box's snapshots and names the other games that use the box", async
   }
 });
 
+it("draws the snapshots as a tree and marks the one the box is at", async () => {
+  const branch = { ...snapshot, id: "snapshot-2", label: "Route B", parent: "snapshot-1", computer: "PC-B" };
+  mocks.invoke.mockResolvedValue({ ...list([branch, snapshot]), current: "snapshot-2" });
+  const cleanup = await render(<GameBoxSnapshots gameId="game-1" onClose={() => {}} />);
+  try {
+    const current = document.querySelector("li[data-current]");
+    expect(current?.textContent).toContain("Route B");
+    expect(current?.textContent).toContain("games.boxSnapshots.current");
+    expect(current?.textContent).toContain("PC-B");
+    expect(document.querySelectorAll("li[data-current]")).toHaveLength(1);
+    // The line from the newer snapshot reaches the older one.
+    expect(document.querySelectorAll("li svg line")).toHaveLength(2);
+  } finally {
+    await cleanup();
+  }
+});
+
 it("saves a snapshot with the entered name and shows its progress", async () => {
   let finish: () => void = () => {};
   mocks.invoke.mockImplementation(async (command: string) => {

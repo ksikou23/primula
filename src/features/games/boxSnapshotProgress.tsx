@@ -4,7 +4,16 @@ import { useTranslation } from "react-i18next";
 
 type Progress = { boxName: string; done: number; total: number };
 
-export type BoxSnapshot = { id: string; label: string; createdAt: string; size: number };
+export type BoxSnapshot = {
+  id: string;
+  label: string;
+  createdAt: string;
+  size: number;
+  /** The snapshot the box was at when this one was taken. */
+  parent?: string | null;
+  /** The PC it was taken on. */
+  computer?: string | null;
+};
 export type ArchivedSnapshot = BoxSnapshot & { boxName: string; games: { gameId: string; title: string }[] };
 
 /** What retrieving a snapshot from the archive left undone: the games it could not link. */
