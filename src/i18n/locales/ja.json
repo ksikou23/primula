@@ -1207,7 +1207,10 @@
       "boxAbsent": "ボックス「{{box}}」はこの PC にありません。アーカイブから取り寄せると、ボックスを登録してゲームを遊べる状態に戻します。",
       "onThisPc": "この PC",
       "inArchive": "アーカイブ",
-      "deleteArchived": "アーカイブから削除"
+      "deleteArchived": "アーカイブから削除",
+      "automatic": "自動保存",
+      "firstVersion": "初版",
+      "autoSaveDescription": "版のあるボックスは、ゲームを終了すると自動で保存します。自動保存は新しいものから 10 個まで残します。Sandboxie で起動するゲームを登録すると、最初にゲームを終了したときに初版を保存します。"
     },
     "backgroundMute": {
       "enabledLabel": "バックグラウンド時の消音",

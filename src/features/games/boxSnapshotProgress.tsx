@@ -13,6 +13,8 @@ export type BoxSnapshot = {
   parent?: string | null;
   /** The PC it was taken on. */
   computer?: string | null;
+  /** Whether it was saved by itself when the games in the box ended. */
+  automatic?: boolean;
 };
 export type ArchivedSnapshot = BoxSnapshot & { boxName: string; games: { gameId: string; title: string }[] };
 

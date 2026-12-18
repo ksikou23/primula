@@ -274,6 +274,13 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             if changed {
                 #[cfg(target_os = "windows")]
                 crate::audio::running_games_changed();
+                #[cfg(target_os = "windows")]
+                if let Ok(current) = worker_state.lock()
+                    && let RunningGamesState::Loaded { result, .. } = &*current
+                {
+                    let game_ids = result.games.iter().map(|game| game.game_id.clone());
+                    crate::box_snapshots::running_games_changed(&handle, game_ids.collect());
+                }
                 notify_changed(&handle);
                 #[cfg(target_os = "windows")]
                 if let Ok(current) = worker_state.lock() {

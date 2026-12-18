@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -62,6 +63,13 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
     setDone(null);
     setError(null);
     void load();
+    // A version saved by itself when the games in the box end.
+    const unlisten = listen<string>("box-versions-changed", (event) => {
+      if (event.payload.toLowerCase() === boxName.toLowerCase()) void load();
+    });
+    return () => {
+      void unlisten.then((stop) => stop());
+    };
   }, [boxName]);
 
   async function run(action: Action, task: () => Promise<string>) {
@@ -191,6 +199,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
                 </Button>
               </div>
               <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.createDescription")}</p>
+              <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.autoSaveDescription")}</p>
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.boxAbsent", { box: list.boxName })}</p>

@@ -66,6 +66,9 @@ pub(crate) struct Manifest {
     /// The name of the PC the snapshot was taken on.
     #[serde(default)]
     pub(crate) computer: Option<String>,
+    /// Whether the snapshot was taken by itself when the box's programs ended.
+    #[serde(default)]
+    pub(crate) automatic: bool,
     /// The lines of the box's section in Sandboxie's settings.
     #[serde(default)]
     pub(crate) box_settings: Vec<BoxSetting>,
@@ -83,6 +86,7 @@ pub(crate) struct Details {
     pub(crate) box_name: String,
     pub(crate) parent: Option<String>,
     pub(crate) computer: Option<String>,
+    pub(crate) automatic: bool,
     pub(crate) box_settings: Vec<BoxSetting>,
     pub(crate) games: Vec<GameRecord>,
 }
@@ -395,6 +399,7 @@ impl Store {
             box_name: details.box_name,
             parent: details.parent,
             computer: details.computer,
+            automatic: details.automatic,
             box_settings: details.box_settings,
             games: details.games,
             files,

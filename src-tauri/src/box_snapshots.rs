@@ -2,6 +2,7 @@
 //! game was installed. A snapshot belongs to a box, so restoring one affects every game launched
 //! in that box.
 
+mod auto_save;
 mod store;
 
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{Emitter, Manager};
 
+pub(crate) use auto_save::{AutoSave, expect_first_version, running_games_changed};
 pub(crate) use store::{BrandRecord, DailyPlaytime, GameHistory, GameRecord, IdlePeriodRecord};
 use store::{Manifest, Store};
 
@@ -68,6 +70,7 @@ pub(crate) struct BoxSnapshot {
     size: u64,
     parent: Option<String>,
     computer: Option<String>,
+    automatic: bool,
 }
 
 impl From<&Manifest> for BoxSnapshot {
@@ -79,6 +82,7 @@ impl From<&Manifest> for BoxSnapshot {
             size: manifest.size(),
             parent: manifest.parent.clone(),
             computer: manifest.computer.clone(),
+            automatic: manifest.automatic,
         }
     }
 }
@@ -106,7 +110,7 @@ pub(crate) async fn create_box_snapshot(
         let state = app.state::<BoxSnapshots>();
         let _operation = state.begin(&box_name)?;
         let sandbox = prepare_box(&app, &box_name)?;
-        let manifest = capture(&app, &open_store(&app)?, &sandbox, &box_name, label)?;
+        let manifest = capture(&app, &open_store(&app)?, &sandbox, &box_name, label, false)?;
         Ok(BoxSnapshot::from(&manifest))
     })
     .await
@@ -195,7 +199,7 @@ pub(crate) async fn archive_box(
         let archive = open_archive(&app)?;
         let local = open_store(&app)?;
         let sandbox = prepare_box(&app, &box_name)?;
-        capture(&app, &local, &sandbox, &box_name, label)?;
+        capture(&app, &local, &sandbox, &box_name, label, false)?;
         let snapshots = list(&local, &box_name)?;
         for manifest in &snapshots {
             local
@@ -573,6 +577,7 @@ fn capture(
     sandbox: &PreparedBox,
     box_name: &str,
     label: String,
+    automatic: bool,
 ) -> Result<Manifest, String> {
     let box_settings = crate::sandboxie::boxes::settings(&sandbox.install_dir, box_name)
         .map_err(sandboxie_error)?
@@ -591,6 +596,7 @@ fn capture(
                 box_name: box_name.to_owned(),
                 parent: parent.map(|manifest| manifest.id.clone()),
                 computer: std::env::var("COMPUTERNAME").ok(),
+                automatic,
                 box_settings,
                 games,
             },

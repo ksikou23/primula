@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { formatSize, type BoxSnapshot } from "./boxSnapshotProgress";
 import { layoutSnapshotGraph, type GraphRow } from "./snapshotGraph";
 
@@ -40,7 +41,7 @@ export function SnapshotTree<T extends BoxSnapshot>({
             <GraphCell row={rows[index]} id={snapshot.id} lanes={lanes} filled={isCurrent} />
             <div className="min-w-0 flex-1">
               <p className="flex items-center gap-2 text-sm font-medium">
-                <span className="truncate">{snapshot.label}</span>
+                <span className="truncate">{snapshotLabel(snapshot, t)}</span>
                 {isCurrent && (
                   <span className="shrink-0 rounded bg-primary px-1.5 text-xs text-primary-foreground">
                     {t("games.boxSnapshots.current")}
@@ -64,6 +65,12 @@ export function SnapshotTree<T extends BoxSnapshot>({
       })}
     </ul>
   );
+}
+
+/** The name of a snapshot; one saved by itself is named for how it was saved, in the app's language. */
+function snapshotLabel(snapshot: BoxSnapshot, t: TFunction) {
+  if (!snapshot.automatic) return snapshot.label;
+  return t(snapshot.parent ? "games.boxSnapshots.automatic" : "games.boxSnapshots.firstVersion");
 }
 
 function GraphCell({ row, id, lanes, filled }: { row: GraphRow; id: string; lanes: number; filled: boolean }) {

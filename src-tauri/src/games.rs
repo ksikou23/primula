@@ -4210,6 +4210,9 @@ pub(crate) async fn register_game(
             };
             let id = storage::register(&app, &exe_path, &title, sandboxie.as_ref())?;
             games_registered_or_deleted(&app);
+            if sandboxie.is_some() {
+                crate::box_snapshots::expect_first_version(&app, &id);
+            }
             Ok(id)
         })
         .await
@@ -4414,6 +4417,9 @@ pub(crate) async fn set_game_sandboxie_settings(
         Ok(launcher_storage::SetResult::Updated) => {
             crate::audio::games_changed(&app);
             crate::running_games::request_refresh(&app);
+            if enabled {
+                crate::box_snapshots::expect_first_version(&app, &game_id);
+            }
             Ok(())
         }
         Ok(launcher_storage::SetResult::NotFound) => Err("not_found".to_owned()),

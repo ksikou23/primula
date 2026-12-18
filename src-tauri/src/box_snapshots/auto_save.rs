@@ -1,0 +1,374 @@
+//! Saves a version of a box by itself once the games in it have ended, like a save synced when a
+//! game is closed. Boxes that already have a version are saved, and so is a box whose game was
+//! just set up, to keep its first version.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::{Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use tauri::{Emitter, Manager};
+
+use super::{
+    BoxSnapshots, Manifest, capture, list, open_store, prepare_box, sandboxie_install_dir,
+};
+
+/// How long after a game ends its box is saved, for the game's other programs to end too.
+const DELAY: Duration = Duration::from_secs(10);
+/// How often a box that is still in use is checked again, and for how long.
+const RETRY_INTERVAL: Duration = Duration::from_secs(30);
+const RETRY_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// The versions saved by themselves that a box keeps; older ones are deleted.
+const KEPT_AUTOMATIC: usize = 10;
+/// The boxes whose first version is to be saved, by lowercase name.
+const FIRST_VERSIONS_FILE: &str = "first-versions.json";
+const VERSIONS_CHANGED_EVENT: &str = "box-versions-changed";
+const LABEL: &str = "Auto-save";
+
+/// Hands the running games to the thread that saves boxes.
+pub(crate) struct AutoSave(Mutex<mpsc::Sender<Vec<String>>>);
+
+impl AutoSave {
+    pub(crate) fn start(app: &tauri::AppHandle) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let app = app.clone();
+        std::thread::spawn(move || run(&app, &receiver));
+        Self(Mutex::new(sender))
+    }
+}
+
+/// Tells which games run now, so that boxes whose games have ended are saved.
+pub(crate) fn running_games_changed(app: &tauri::AppHandle, game_ids: Vec<String>) {
+    if let Some(state) = app.try_state::<AutoSave>()
+        && let Ok(sender) = state.0.lock()
+    {
+        let _ = sender.send(game_ids);
+    }
+}
+
+/// Keeps the first version of a game's box once the game has first ended, for a box of its own
+/// that has no version yet.
+pub(crate) fn expect_first_version(app: &tauri::AppHandle, game_id: &str) {
+    let result = (|| {
+        let Some(box_name) = crate::games::games_in_own_sandboxie_boxes(app)?
+            .into_iter()
+            .find(|(id, _)| id == game_id)
+            .map(|(_, box_name)| box_name)
+        else {
+            return Ok(());
+        };
+        if !list(&open_store(app)?, &box_name)?.is_empty() {
+            return Ok(());
+        }
+        let mut boxes = first_versions(app)?;
+        if boxes.insert(box_name.to_ascii_lowercase()) {
+            save_first_versions(app, &boxes)?;
+        }
+        Ok::<_, String>(())
+    })();
+    if let Err(error) = result {
+        eprintln!("Failed to plan the first version of a box: {error}");
+    }
+}
+
+/// A box to save, from when it may be saved until when it is given up.
+struct Pending {
+    box_name: String,
+    due: Instant,
+    until: Instant,
+}
+
+/// Which boxes are in use and which are to be saved, keyed by lowercase box name.
+#[derive(Default)]
+struct Schedule {
+    running: HashMap<String, String>,
+    pending: HashMap<String, Pending>,
+}
+
+impl Schedule {
+    /// Takes the boxes games run in now: a box no game runs in any longer is to be saved after a
+    /// while, and a box a game runs in again is not.
+    fn running_now(&mut self, boxes: HashMap<String, String>, now: Instant) {
+        for (key, box_name) in self.running.drain() {
+            if !boxes.contains_key(&key) {
+                self.pending.insert(
+                    key,
+                    Pending {
+                        box_name,
+                        due: now + DELAY,
+                        until: now + RETRY_LIMIT,
+                    },
+                );
+            }
+        }
+        for key in boxes.keys() {
+            self.pending.remove(key);
+        }
+        self.running = boxes;
+    }
+
+    fn wait(&self, now: Instant) -> Duration {
+        self.pending
+            .values()
+            .map(|pending| pending.due.saturating_duration_since(now))
+            .min()
+            .unwrap_or(Duration::from_secs(60 * 60))
+    }
+
+    /// The boxes to save now, by key and name.
+    fn due(&self, now: Instant) -> Vec<(String, String)> {
+        self.pending
+            .iter()
+            .filter(|(_, pending)| pending.due <= now)
+            .map(|(key, pending)| (key.clone(), pending.box_name.clone()))
+            .collect()
+    }
+
+    fn done(&mut self, key: &str) {
+        self.pending.remove(key);
+    }
+
+    /// Tries a box that is still in use again later, until it is given up. Returns whether it
+    /// will be tried again.
+    fn retry(&mut self, key: &str, now: Instant) -> bool {
+        let Some(pending) = self.pending.get_mut(key) else {
+            return false;
+        };
+        if now + RETRY_INTERVAL < pending.until {
+            pending.due = now + RETRY_INTERVAL;
+            true
+        } else {
+            self.pending.remove(key);
+            false
+        }
+    }
+}
+
+fn run(app: &tauri::AppHandle, receiver: &mpsc::Receiver<Vec<String>>) {
+    let mut schedule = Schedule::default();
+    loop {
+        match receiver.recv_timeout(schedule.wait(Instant::now())) {
+            Ok(game_ids) => match boxes_of(app, &game_ids) {
+                Ok(boxes) => schedule.running_now(boxes, Instant::now()),
+                Err(error) => eprintln!("Failed to find the boxes of running games: {error}"),
+            },
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        for (key, box_name) in schedule.due(Instant::now()) {
+            match save(app, &box_name) {
+                Ok(true) => schedule.done(&key),
+                Ok(false) => {
+                    if !schedule.retry(&key, Instant::now()) {
+                        eprintln!("Gave up saving the box {box_name} that stays in use");
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Failed to save the box {box_name} by itself: {error}");
+                    schedule.done(&key);
+                }
+            }
+        }
+    }
+}
+
+/// The boxes of their own that the games run in, by lowercase name.
+fn boxes_of(
+    app: &tauri::AppHandle,
+    game_ids: &[String],
+) -> Result<HashMap<String, String>, String> {
+    Ok(crate::games::games_in_own_sandboxie_boxes(app)?
+        .into_iter()
+        .filter(|(game_id, _)| game_ids.contains(game_id))
+        .map(|(_, box_name)| (box_name.to_ascii_lowercase(), box_name))
+        .collect())
+}
+
+/// Saves a box whose games have ended, if it is to be saved. Returns false for a box that is
+/// still in use, to be tried again later.
+fn save(app: &tauri::AppHandle, box_name: &str) -> Result<bool, String> {
+    let store = open_store(app)?;
+    let snapshots = list(&store, box_name)?;
+    let key = box_name.to_ascii_lowercase();
+    let mut first = first_versions(app)?;
+    if snapshots.is_empty() && !first.contains(&key) {
+        return Ok(true);
+    }
+    let start = sandboxie_install_dir(app)?.join("Start.exe");
+    if super::box_process_count(&start, box_name)? > 0 {
+        return Ok(false);
+    }
+    let state = app.state::<BoxSnapshots>();
+    let Ok(_operation) = state.begin(box_name) else {
+        return Ok(false);
+    };
+    let sandbox = prepare_box(app, box_name)?;
+    let manifest = capture(app, &store, &sandbox, box_name, LABEL.to_owned(), true)?;
+    let parent = manifest
+        .parent
+        .as_ref()
+        .and_then(|id| snapshots.iter().find(|snapshot| &snapshot.id == id));
+    if parent.is_some_and(|parent| unchanged(parent, &manifest)) {
+        // Nothing to keep: the box is as its current version, which stays current.
+        store.delete(&manifest.id).map_err(io_error)?;
+    } else {
+        prune(&store, box_name)?;
+    }
+    if first.remove(&key) {
+        save_first_versions(app, &first)?;
+    }
+    if let Err(error) = app.emit(VERSIONS_CHANGED_EVENT, box_name) {
+        eprintln!("Failed to report a saved box: {error}");
+    }
+    Ok(true)
+}
+
+fn unchanged(parent: &Manifest, manifest: &Manifest) -> bool {
+    parent.files == manifest.files && parent.directories == manifest.directories
+}
+
+/// Deletes the oldest versions saved by themselves beyond those a box keeps, except the one the
+/// box is at.
+fn prune(store: &super::Store, box_name: &str) -> Result<(), String> {
+    let head = store.head(box_name).map_err(io_error)?;
+    let automatic: Vec<Manifest> = list(store, box_name)?
+        .into_iter()
+        .filter(|manifest| manifest.automatic && Some(&manifest.id) != head.as_ref())
+        .collect();
+    let excess = (automatic.len() + 1).saturating_sub(KEPT_AUTOMATIC);
+    for manifest in automatic.iter().take(excess) {
+        store.delete(&manifest.id).map_err(io_error)?;
+    }
+    Ok(())
+}
+
+fn io_error(error: std::io::Error) -> String {
+    eprintln!("Failed to change the box snapshots: {error}");
+    "box_snapshot_error".to_owned()
+}
+
+fn first_versions_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?
+        .join(super::STORE_FOLDER)
+        .join(FIRST_VERSIONS_FILE))
+}
+
+fn first_versions(app: &tauri::AppHandle) -> Result<BTreeSet<String>, String> {
+    match std::fs::read(first_versions_path(app)?) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn save_first_versions(app: &tauri::AppHandle, boxes: &BTreeSet<String>) -> Result<(), String> {
+    let path = first_versions_path(app)?;
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(
+        &temporary,
+        serde_json::to_vec(boxes).map_err(|error| error.to_string())?,
+    )
+    .and_then(|()| std::fs::rename(&temporary, &path))
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn boxes(names: &[&str]) -> HashMap<String, String> {
+        names
+            .iter()
+            .map(|name| (name.to_ascii_lowercase(), (*name).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn saves_a_box_a_while_after_its_games_end_unless_one_starts_again() {
+        let start = Instant::now();
+        let mut schedule = Schedule::default();
+        schedule.running_now(boxes(&["BoxA", "BoxB"]), start);
+        assert!(schedule.due(start + DELAY).is_empty());
+
+        schedule.running_now(boxes(&["BoxB"]), start);
+        assert_eq!(schedule.wait(start), DELAY);
+        assert!(schedule.due(start).is_empty());
+        assert_eq!(
+            schedule.due(start + DELAY),
+            [("boxa".to_owned(), "BoxA".to_owned())]
+        );
+
+        // A game started again in the box puts the save off until it ends again.
+        schedule.running_now(boxes(&["BoxA", "BoxB"]), start + Duration::from_secs(5));
+        assert!(schedule.due(start + DELAY).is_empty());
+        let later = start + Duration::from_secs(60);
+        schedule.running_now(boxes(&[]), later);
+        let mut due = schedule.due(later + DELAY);
+        due.sort();
+        assert_eq!(due.len(), 2);
+        schedule.done("boxa");
+        assert_eq!(schedule.due(later + DELAY).len(), 1);
+    }
+
+    #[test]
+    fn tries_a_box_in_use_again_until_it_is_given_up() {
+        let start = Instant::now();
+        let mut schedule = Schedule::default();
+        schedule.running_now(boxes(&["BoxA"]), start);
+        schedule.running_now(boxes(&[]), start);
+        let mut now = start + DELAY;
+        let mut tries = 0;
+        while schedule.retry("boxa", now) {
+            assert!(schedule.due(now).is_empty());
+            now += RETRY_INTERVAL;
+            assert_eq!(schedule.due(now).len(), 1);
+            tries += 1;
+        }
+        assert!(tries > 0 && now <= start + RETRY_LIMIT + RETRY_INTERVAL);
+        assert!(schedule.due(now + RETRY_LIMIT).is_empty());
+        assert_eq!(schedule.wait(now), Duration::from_secs(60 * 60));
+    }
+
+    #[test]
+    fn keeps_the_latest_automatic_versions_and_the_current_one() {
+        let root = std::env::temp_dir().join(format!("primula-auto-save-{}", uuid::Uuid::new_v4()));
+        let store = super::super::Store::open(&root).unwrap();
+        let source = root.join("missing");
+        let mut ids = Vec::new();
+        for index in 0..KEPT_AUTOMATIC + 3 {
+            let manifest = store
+                .capture(
+                    &source,
+                    super::super::store::Details {
+                        label: format!("{index}"),
+                        box_name: "BoxA".to_owned(),
+                        automatic: index != 1,
+                        ..Default::default()
+                    },
+                    None,
+                    &mut |_, _| {},
+                )
+                .unwrap();
+            ids.push(manifest.id);
+        }
+        // The box was brought back to the oldest one.
+        store.set_head("BoxA", Some(&ids[0])).unwrap();
+        prune(&store, "BoxA").unwrap();
+        let kept: Vec<String> = list(&store, "BoxA")
+            .unwrap()
+            .into_iter()
+            .map(|manifest| manifest.label)
+            .collect();
+        drop(store);
+        let _ = std::fs::remove_dir_all(&root);
+        let mut expected = vec!["0".to_owned(), "1".to_owned()];
+        expected.extend(
+            (KEPT_AUTOMATIC + 3 - (KEPT_AUTOMATIC - 1)..KEPT_AUTOMATIC + 3)
+                .map(|index| index.to_string()),
+        );
+        assert_eq!(kept, expected);
+    }
+}

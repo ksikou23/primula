@@ -514,6 +514,7 @@ pub(crate) async fn confirm_provisional_game(
     let _operation = state.coordinator.begin_operation()?;
     let id = storage::confirm(&app, &game_id, &title, allow_unverified)?;
     games_registered_or_deleted(&app);
+    crate::box_snapshots::expect_first_version(&app, &id);
     Ok(id)
 }
 

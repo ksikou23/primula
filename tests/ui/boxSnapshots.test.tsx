@@ -8,16 +8,16 @@ import { BoxVersions } from "../../src/features/games/BoxVersions";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
-  progress: null as ((event: { payload: unknown }) => void) | null,
+  listeners: new Map<string, (event: { payload: unknown }) => void>(),
   archiveFolder: null as string | null,
   reloadGameData: vi.fn(async () => {}),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: async (_event: string, handler: (event: { payload: unknown }) => void) => {
-    mocks.progress = handler;
+  listen: async (event: string, handler: (event: { payload: unknown }) => void) => {
+    mocks.listeners.set(event, handler);
     return () => {
-      mocks.progress = null;
+      mocks.listeners.delete(event);
     };
   },
 }));
@@ -164,6 +164,24 @@ it("draws the versions as a tree and marks the one the box is at", async () => {
   }
 });
 
+it("names versions saved by themselves and shows them once saved", async () => {
+  const first = { ...local, id: "first", automatic: true, label: "Auto-save" };
+  const later = { ...local, id: "later", parent: "first", automatic: true, label: "Auto-save" };
+  mocks.invoke.mockResolvedValueOnce(versions([first]));
+  const cleanup = await boxVersions();
+  try {
+    expect(document.body.textContent).toContain("games.boxSnapshots.firstVersion");
+    expect(document.body.textContent).not.toContain("games.boxSnapshots.automatic");
+    mocks.invoke.mockResolvedValueOnce(versions([later, first]));
+    await act(async () => mocks.listeners.get("box-versions-changed")?.({ payload: "BoxB" }));
+    expect(document.body.textContent).not.toContain("games.boxSnapshots.automatic");
+    await act(async () => mocks.listeners.get("box-versions-changed")?.({ payload: "boxa" }));
+    expect(document.body.textContent).toContain("games.boxSnapshots.automatic");
+  } finally {
+    await cleanup();
+  }
+});
+
 it("saves a version with the entered name and shows its progress", async () => {
   let finish: () => void = () => {};
   mocks.invoke.mockImplementation(async (command: string) => {
@@ -185,7 +203,11 @@ it("saves a version with the entered name and shows its progress", async () => {
     await click(button("games.boxSnapshots.create"));
     expect(mocks.invoke).toHaveBeenCalledWith("create_box_snapshot", { gameId: "game-1", label: "Installed" });
     expect(button("games.boxSnapshots.create").disabled).toBe(true);
-    await act(async () => mocks.progress?.({ payload: { boxName: "BoxA", done: 512 * 1024 ** 2, total: 1024 ** 3 } }));
+    await act(async () =>
+      mocks.listeners.get("box-snapshot-progress")?.({
+        payload: { boxName: "BoxA", done: 512 * 1024 ** 2, total: 1024 ** 3 },
+      }),
+    );
     expect(document.querySelector('[role="status"]')?.textContent).toContain('"percent":50');
 
     mocks.invoke.mockImplementation(async (command: string) => {

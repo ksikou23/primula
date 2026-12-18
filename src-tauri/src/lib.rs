@@ -251,6 +251,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             app.manage(box_snapshots::BoxSnapshots::default());
             #[cfg(target_os = "windows")]
+            app.manage(box_snapshots::AutoSave::start(app.handle()));
+            #[cfg(target_os = "windows")]
             app.manage(games::sandboxie_monitor::SandboxieNotices::new(
                 app.handle().clone(),
             ));

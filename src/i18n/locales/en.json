@@ -1202,7 +1202,10 @@
       "boxAbsent": "The box \"{{box}}\" is not on this PC. Retrieving it from the archive adds the box and makes the games playable again.",
       "onThisPc": "This PC",
       "inArchive": "Archive",
-      "deleteArchived": "Delete from archive"
+      "deleteArchived": "Delete from archive",
+      "automatic": "Auto-save",
+      "firstVersion": "First version",
+      "autoSaveDescription": "A box with versions is saved by itself when its games are closed, keeping the 10 latest auto-saves. Registering a game launched in Sandboxie saves its first version when the game is first closed."
     },
     "backgroundMute": {
       "enabledLabel": "Mute in the background",
