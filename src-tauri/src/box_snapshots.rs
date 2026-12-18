@@ -208,6 +208,11 @@ pub(crate) async fn archive_box(
                 .copy_to(&archive, &snapshot.id, &mut progress(&app, &box_name))
                 .map_err(|error| file_error("archive", &box_name, &error))?;
         }
+        // While the executables are there, for their icons.
+        if let Err(error) = crate::erogamescape::thumbnail::archived::share(&app, &game_ids, false)
+        {
+            eprintln!("Failed to put the thumbnails of an archived box in the archive: {error}");
+        }
         crate::sandboxie::boxes::delete_contents(&sandbox.install_dir, &box_name, &sandbox.folder)
             .and_then(|()| crate::sandboxie::boxes::unregister(&sandbox.install_dir, &box_name))
             .map_err(|error| {

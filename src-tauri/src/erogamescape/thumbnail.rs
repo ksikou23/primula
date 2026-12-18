@@ -15,6 +15,8 @@ use tauri::Manager;
 
 use crate::settings::{SettingsState, ThumbnailSource};
 
+pub(crate) mod archived;
+
 const CACHE_SECONDS: u64 = 180 * 24 * 60 * 60;
 const RETRY_SECONDS: u64 = 10 * 60;
 /// How long to wait before trying a source that failed again, when another one had an image. Some
@@ -576,7 +578,8 @@ where
 
 #[derive(Clone)]
 struct GameImageInfo {
-    executable_path: String,
+    /// None for a game not registered here.
+    executable_path: Option<String>,
     remote: ImageInfo,
 }
 
@@ -584,7 +587,32 @@ fn image_info(app: &tauri::AppHandle, game_id: &str) -> Result<GameImageInfo, St
     let path = crate::games::storage::database_path(app).map_err(|error| error.to_string())?;
     let connection = crate::games::storage::open_existing_database_read_only(&path)
         .map_err(|error| error.to_string())?;
-    query_image_info(&connection, game_id)
+    match query_image_info(&connection, game_id) {
+        // A game whose box is in the archive, not retrieved here yet.
+        Err(error) if error == "not_found" => match archived::read(app, game_id)? {
+            Some(thumbnail) => Ok(GameImageInfo {
+                executable_path: None,
+                remote: thumbnail.remote,
+            }),
+            None => Err(error),
+        },
+        result => result,
+    }
+}
+
+/// The icon of a game's executable, or, where the executable is not, as for a game whose box is
+/// in the archive, the icon a PC that has it put there.
+fn executable_or_archived_icon(
+    app: &tauri::AppHandle,
+    game_id: &str,
+    executable_path: Option<&str>,
+) -> Result<Option<String>, String> {
+    if let Some(path) = executable_path
+        && let Some(icon) = executable_thumbnail(path)?
+    {
+        return Ok(Some(icon));
+    }
+    Ok(archived::read(app, game_id)?.and_then(|thumbnail| thumbnail.executable_icon))
 }
 
 fn query_image_info(
@@ -602,7 +630,7 @@ fn query_image_info(
              WHERE g.game_id = ?1",
             [game_id],
             |row| Ok(GameImageInfo {
-                executable_path: row.get(0)?,
+                executable_path: Some(row.get(0)?),
                 remote: ImageInfo {
                     fanza_genre: row.get(1)?,
                     fanza_subgenre: row.get(2)?,
@@ -898,8 +926,10 @@ async fn thumbnail(app: &tauri::AppHandle, game_id: &str) -> Result<ThumbnailRes
                 let rank = Arc::clone(&rank);
                 async move {
                     if source == ThumbnailSource::Exe {
+                        let app = app.clone();
+                        let id = game_id.to_owned();
                         tauri::async_runtime::spawn_blocking(move || {
-                            executable_thumbnail(&game.executable_path)
+                            executable_or_archived_icon(&app, &id, game.executable_path.as_deref())
                         })
                         .await
                         .map_err(|error| error.to_string())?
@@ -1498,7 +1528,10 @@ mod tests {
         )
         .unwrap();
         let unlinked = query_image_info(&db, "unlinked").unwrap();
-        assert_eq!(unlinked.executable_path, "C:\\unlinked.exe");
+        assert_eq!(
+            unlinked.executable_path.as_deref(),
+            Some("C:\\unlinked.exe")
+        );
         assert_eq!(unlinked.remote.vndb_cover_url, None);
         let first = query_image_info(&db, "first").unwrap();
         let second = query_image_info(&db, "second").unwrap();

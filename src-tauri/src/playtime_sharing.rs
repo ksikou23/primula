@@ -1,6 +1,7 @@
 //! Shares the playtime of games between PCs through the archive folder, so that a game retrieved
 //! on several PCs shows the playtime of all of them. Each PC writes only its own file there and
-//! reads the others', so PCs never write the same file.
+//! reads the others', so PCs never write the same file. It also puts there what the other PCs
+//! need to show the thumbnails of these games before retrieving them.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -56,6 +57,9 @@ pub(crate) fn request(app: &tauri::AppHandle) {
 struct Shared {
     written: Option<(PathBuf, Vec<u8>)>,
     read: HashMap<String, (SystemTime, u64)>,
+    /// Whether the thumbnails were written since the app started. Afterwards only those of games
+    /// the archive has none for are.
+    thumbnails: bool,
 }
 
 fn run(app: &tauri::AppHandle, receiver: &mpsc::Receiver<()>) {
@@ -104,6 +108,12 @@ fn share(app: &tauri::AppHandle, shared: &mut Shared) -> Result<(), String> {
         write_atomically(&own, &content)?;
         shared.written = Some((own, content));
     }
+    let game_ids: Vec<String> = crate::games::games_in_own_sandboxie_boxes(app)?
+        .into_iter()
+        .map(|(game_id, _)| game_id)
+        .collect();
+    crate::erogamescape::thumbnail::archived::share(app, &game_ids, shared.thumbnails)?;
+    shared.thumbnails = true;
 
     let mut pcs = Vec::new();
     let mut changed = false;
