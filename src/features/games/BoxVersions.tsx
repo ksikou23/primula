@@ -1,0 +1,291 @@
+import { useEffect, useId, useState } from "react";
+import { AlertDialog } from "@base-ui/react/alert-dialog";
+import { invoke } from "@tauri-apps/api/core";
+import { useTranslation } from "react-i18next";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { reloadGameData, useGameData } from "@/gameData";
+import { useSettingsSnapshot } from "@/settings";
+import {
+  BoxSnapshotProgress,
+  boxSnapshotErrorKey,
+  type BoxSnapshot,
+  type RetrievedSnapshot,
+} from "./boxSnapshotProgress";
+import { SnapshotTree } from "./SnapshotTree";
+
+export type BoxVersion = BoxSnapshot & { local: boolean; archived: boolean };
+type BoxVersionList = {
+  boxName: string;
+  gameIds: string[];
+  present: boolean;
+  current: string | null;
+  snapshots: BoxVersion[];
+  archiveError: string | null;
+};
+type SnapshotAction = "restore" | "delete" | "deleteArchived" | "retrieve";
+type Action = SnapshotAction | "create" | "archive";
+type Confirm = { action: SnapshotAction; snapshot: BoxVersion } | { action: "archive" };
+
+const MAX_LABEL_LENGTH = 100;
+
+/**
+ * The versions of a Sandboxie box, on this PC and in the archive, to save the box, bring it back
+ * to one of them, or move it to the archive and back. `gameId` is a game launched in the box, for
+ * the operations that go through a game.
+ */
+export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: string }) {
+  const { t } = useTranslation();
+  const { data } = useGameData();
+  const { sandboxie } = useSettingsSnapshot();
+  const [list, setList] = useState<BoxVersionList | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [label, setLabel] = useState("");
+  const [running, setRunning] = useState<Action | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const labelId = useId();
+
+  async function load() {
+    try {
+      setList(await invoke<BoxVersionList>("list_box_versions", { boxName }));
+      setLoadError(null);
+    } catch (reason) {
+      console.error("Failed to load box versions:", reason);
+      setLoadError(boxSnapshotErrorKey(reason, "games.boxSnapshots.loadError"));
+    }
+  }
+
+  useEffect(() => {
+    setList(null);
+    setDone(null);
+    setError(null);
+    void load();
+  }, [boxName]);
+
+  async function run(action: Action, task: () => Promise<string>) {
+    if (running) return;
+    setRunning(action);
+    setError(null);
+    setDone(null);
+    try {
+      setDone(await task());
+    } catch (reason) {
+      console.error(`Failed to ${action} a box version:`, reason);
+      const fallback = action === "deleteArchived" ? "delete" : action;
+      setError(boxSnapshotErrorKey(reason, `games.boxSnapshots.${fallback}Error`));
+    } finally {
+      setRunning(null);
+      await load();
+    }
+  }
+
+  function create() {
+    const trimmed = label.trim();
+    if (!trimmed) {
+      setError("games.boxSnapshots.errors.invalid_label");
+      return;
+    }
+    void run("create", async () => {
+      await invoke("create_box_snapshot", { gameId, label: trimmed });
+      setLabel("");
+      return "games.boxSnapshots.created";
+    });
+  }
+
+  function confirmAction() {
+    if (!confirm) return;
+    setConfirm(null);
+    if (confirm.action === "archive") {
+      void run("archive", async () => {
+        await invoke("archive_box", { gameId, label: t("games.boxSnapshots.archiveLabel") });
+        await reloadGameData();
+        return "games.boxSnapshots.archived";
+      });
+      return;
+    }
+    const { action, snapshot } = confirm;
+    void run(action, async () => {
+      switch (action) {
+        case "restore":
+          await invoke("restore_box_snapshot", { gameId, snapshotId: snapshot.id });
+          return "games.boxSnapshots.restored";
+        case "delete":
+          await invoke("delete_box_snapshot", { gameId, snapshotId: snapshot.id });
+          return "games.boxSnapshots.deleted";
+        case "deleteArchived":
+          await invoke("delete_archived_snapshot", { snapshotId: snapshot.id });
+          return "games.boxSnapshots.deleted";
+        case "retrieve": {
+          const { unlinkedGameIds } = await invoke<RetrievedSnapshot>("retrieve_archived_snapshot", {
+            snapshotId: snapshot.id,
+          });
+          await reloadGameData();
+          return unlinkedGameIds.length > 0 ? "games.boxSnapshots.retrievedUnlinked" : "games.boxSnapshots.retrieved";
+        }
+      }
+    });
+  }
+
+  const otherGames = (list?.gameIds ?? [])
+    .filter((id) => id !== gameId)
+    .map((id) => data?.gamesById.get(id)?.title ?? id);
+
+  function snapshotButton(action: SnapshotAction, snapshot: BoxVersion, text: string) {
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={running !== null}
+        onClick={() => setConfirm({ action, snapshot })}
+      >
+        {text}
+      </Button>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {loadError && (
+        <p role="alert" className="text-sm text-destructive">
+          {t(loadError)}
+        </p>
+      )}
+      {list && (
+        <>
+          <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.description", { box: list.boxName })}</p>
+          {otherGames.length > 0 && (
+            <p className="text-sm text-muted-foreground">
+              {t("games.boxSnapshots.sharedBox", { games: otherGames.join(t("games.boxSnapshots.separator")) })}
+            </p>
+          )}
+          {list.archiveError && (
+            <p role="alert" className="text-sm text-destructive">
+              {t(boxSnapshotErrorKey(list.archiveError, "games.boxSnapshots.archiveLoadError"))}
+            </p>
+          )}
+          {list.present ? (
+            <div className="space-y-1">
+              <label htmlFor={labelId} className="text-sm">
+                {t("games.boxSnapshots.label")}
+              </label>
+              <div className="flex gap-2">
+                <Input
+                  id={labelId}
+                  value={label}
+                  maxLength={MAX_LABEL_LENGTH}
+                  placeholder={t("games.boxSnapshots.labelPlaceholder")}
+                  disabled={running !== null}
+                  onChange={(event) => setLabel(event.currentTarget.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      create();
+                    }
+                  }}
+                />
+                <Button type="button" disabled={running !== null} onClick={create}>
+                  {t("games.boxSnapshots.create")}
+                </Button>
+              </div>
+              <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.createDescription")}</p>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.boxAbsent", { box: list.boxName })}</p>
+          )}
+          {running && (
+            <BoxSnapshotProgress
+              boxName={list.boxName}
+              message={t(`games.boxSnapshots.running.${running === "deleteArchived" ? "delete" : running}`)}
+            />
+          )}
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {t(error)}
+            </p>
+          )}
+          {done && !error && <p className="text-sm text-muted-foreground">{t(done)}</p>}
+          {list.snapshots.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.empty")}</p>
+          ) : (
+            <SnapshotTree
+              snapshots={list.snapshots}
+              current={list.current}
+              tags={(version) => [
+                version.local ? t("games.boxSnapshots.onThisPc") : null,
+                version.archived ? t("games.boxSnapshots.inArchive") : null,
+              ]}
+              actions={(version) => {
+                return (
+                  <>
+                    {list.present && snapshotButton("restore", version, t("games.boxSnapshots.restore"))}
+                    {!list.present &&
+                      version.archived &&
+                      snapshotButton("retrieve", version, t("games.boxSnapshots.retrieve"))}
+                    {version.local && snapshotButton("delete", version, t("games.boxSnapshots.delete"))}
+                    {version.archived &&
+                      snapshotButton("deleteArchived", version, t("games.boxSnapshots.deleteArchived"))}
+                  </>
+                );
+              }}
+            />
+          )}
+          {list.present && sandboxie?.archiveFolder && (
+            <div className="space-y-1 border-t border-border pt-3">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={running !== null}
+                onClick={() => setConfirm({ action: "archive" })}
+              >
+                {t("games.boxSnapshots.archive")}
+              </Button>
+              <p className="text-sm text-muted-foreground">
+                {t("games.boxSnapshots.archiveDescription", { folder: sandboxie.archiveFolder })}
+              </p>
+            </div>
+          )}
+        </>
+      )}
+      <AlertDialog.Root
+        open={confirm !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirm(null);
+        }}
+      >
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
+          <AlertDialog.Popup className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
+            {confirm && (
+              <>
+                <AlertDialog.Title className="text-lg font-semibold">
+                  {t(
+                    `games.boxSnapshots.${confirm.action}ConfirmTitle`,
+                    confirm.action === "archive" ? { box: boxName } : { label: confirm.snapshot.label },
+                  )}
+                </AlertDialog.Title>
+                <AlertDialog.Description className="text-sm text-muted-foreground">
+                  {t(`games.boxSnapshots.${confirm.action}ConfirmDescription`, { box: boxName })}
+                </AlertDialog.Description>
+                <div className="flex justify-end gap-2">
+                  <AlertDialog.Close render={<Button type="button" variant="outline" />}>
+                    {t("common.cancel")}
+                  </AlertDialog.Close>
+                  <Button
+                    type="button"
+                    variant={confirm.action === "retrieve" ? "default" : "destructive"}
+                    onClick={confirmAction}
+                  >
+                    {t(`games.boxSnapshots.${confirm.action}`)}
+                  </Button>
+                </div>
+              </>
+            )}
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
+    </div>
+  );
+}

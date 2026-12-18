@@ -4467,6 +4467,25 @@ pub(crate) fn games_in_sandboxie_box(
         .collect())
 }
 
+/// The games launched in a box other than the default one, with the name of their box.
+#[cfg(target_os = "windows")]
+pub(crate) fn games_in_own_sandboxie_boxes(
+    app: &tauri::AppHandle,
+) -> Result<Vec<(String, String)>, String> {
+    let default = default_sandboxie_box(app)?;
+    let games = launcher_storage::sandboxie_games(app).map_err(|error| {
+        eprintln!("Failed to read Sandboxie games: {error}");
+        "database_error".to_owned()
+    })?;
+    Ok(games
+        .into_iter()
+        .filter_map(|(game_id, name)| Some((game_id, name?)))
+        .filter(|(_, name)| {
+            !name.eq_ignore_ascii_case(&default) && !name.eq_ignore_ascii_case("DefaultBox")
+        })
+        .collect())
+}
+
 #[cfg(target_os = "windows")]
 fn open_game_database(app: &tauri::AppHandle) -> Result<rusqlite::Connection, String> {
     storage::database_path(app)

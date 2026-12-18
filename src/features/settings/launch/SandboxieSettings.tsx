@@ -3,7 +3,6 @@ import { Switch } from "@base-ui/react/switch";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { SandboxieArchives } from "./SandboxieArchives";
 import {
   refreshSandboxieSettings,
   setSandboxieSettings,
@@ -230,7 +229,6 @@ export function SandboxieSettings() {
         />
         <p className="text-sm text-muted-foreground">{t("settings.launch.sandboxie.archiveFolderDescription")}</p>
       </div>
-      {sandboxie?.archiveFolder && <SandboxieArchives />}
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {t("settings.launch.sandboxie.invalidBox")}

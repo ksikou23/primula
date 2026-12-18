@@ -73,12 +73,15 @@ export function GameDetailFeature({
   backLabel,
   onBack,
   onOpenBrand,
+  onOpenSnapshots,
 }: {
   gameId: string;
   initialGame?: InitialGameDetails;
   backLabel: string;
   onBack: () => void;
   onOpenBrand: (key: string) => void;
+  /** Opens the versions of the game's Sandboxie box. */
+  onOpenSnapshots: () => void;
 }) {
   const { t } = useTranslation();
   const saved = usePlaytimeSaved();
@@ -168,6 +171,7 @@ export function GameDetailFeature({
               onDeleted={() => setDeleted(true)}
               onLinkChanged={() => void reloadGameData()}
               onBrandChange={() => setBrandDialogOpen(true)}
+              onOpenSnapshots={onOpenSnapshots}
             />
           </div>
         )}

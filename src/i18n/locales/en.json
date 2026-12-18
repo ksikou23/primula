@@ -600,7 +600,8 @@
     "settings": "Settings",
     "toggleSidebar": "Toggle sidebar",
     "sidebar": "Sidebar",
-    "sidebarDescription": "Displays the mobile sidebar."
+    "sidebarDescription": "Displays the mobile sidebar.",
+    "archive": "Archive"
   },
   "search": {
     "label": "Search games and brands",
@@ -1168,7 +1169,7 @@
       "archiveLabel": "When archived",
       "archiveConfirmTitle": "Move the box \"{{box}}\" to the archive?",
       "archiveConfirmDescription": "Programs running in the box are closed and its current state is saved as a snapshot. All snapshots of the box are copied to the archive, and then the box and its snapshots on this PC are deleted, and the box is removed from Sandboxie.",
-      "archived": "Moved the box to the archive. You can retrieve it from the game's details.",
+      "archived": "Moved the box to the archive. You can retrieve it here or from the game's details.",
       "archiveError": "Could not move the box to the archive.",
       "archivedGame": "This game's box has been moved to the archive. Retrieving it adds the box to Sandboxie again and makes the game playable.",
       "retrieve": "Retrieve",
@@ -1180,10 +1181,7 @@
       "retrieveConfirmDescription": "This snapshot is copied from the archive, the box \"{{box}}\" is added to Sandboxie, and the games are put back in it. The games are registered on this PC.",
       "deleteArchivedConfirmTitle": "Delete \"{{label}}\" from the archive?",
       "deleteArchivedConfirmDescription": "This snapshot is deleted from the archive. Files no other snapshot uses are removed by the next deletion a day or more later.",
-      "archiveList": "Archive",
-      "archiveEmpty": "There are no snapshots in the archive.",
       "archiveLoadError": "Could not load the archive.",
-      "reload": "Reload",
       "errors": {
         "not_sandboxed": "This game is not set to launch in Sandboxie.",
         "box_snapshot_busy": "Another snapshot is being processed. Try again once it has finished.",
@@ -1200,7 +1198,11 @@
         "games_not_restored": "The box was restored, but its games could not be registered. Check that no other game is registered at the same place.",
         "not_in_archive": "No snapshot of this game was found in the archive.",
         "default_box": "The default box cannot be moved to the archive, as Sandboxie also uses it for other programs."
-      }
+      },
+      "boxAbsent": "The box \"{{box}}\" is not on this PC. Retrieving it from the archive adds the box and makes the games playable again.",
+      "onThisPc": "This PC",
+      "inArchive": "Archive",
+      "deleteArchived": "Delete from archive"
     },
     "backgroundMute": {
       "enabledLabel": "Mute in the background",
@@ -1400,5 +1402,15 @@
       "relay_pairing_failed": "The admin PIN is incorrect or has expired.",
       "relay_not_managed": "This PC does not manage a hub."
     }
+  },
+  "archive": {
+    "title": "Archive",
+    "description": "Games launched in Sandboxie boxes of their own, and games in the archive. Choose a game to save versions of its box or bring the box back to an earlier one.",
+    "back": "Back to the games",
+    "empty": "No games are launched in Sandboxie boxes of their own.",
+    "notInOwnBox": "This game is not launched in a Sandboxie box of its own, so versions of it cannot be saved. Choose a box other than the default one in the game's settings.",
+    "archived": "Archived",
+    "onThisPc": "On this PC",
+    "loadError": "Could not load the games."
   }
 }

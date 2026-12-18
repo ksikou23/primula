@@ -8,14 +8,17 @@ const ROW_HEIGHT = 56;
 const DOT_RADIUS = 4;
 
 /** The snapshots of a box, newest first, with lines from each to the one it was taken after. */
-export function SnapshotTree({
+export function SnapshotTree<T extends BoxSnapshot>({
   snapshots,
   current,
+  tags,
   actions,
 }: {
-  snapshots: BoxSnapshot[];
+  snapshots: T[];
   current: string | null;
-  actions: (snapshot: BoxSnapshot) => ReactNode;
+  /** Words added to what is told of a snapshot, such as where it is kept. */
+  tags?: (snapshot: T) => (string | null)[];
+  actions: (snapshot: T) => ReactNode;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
@@ -45,7 +48,12 @@ export function SnapshotTree({
                 )}
               </p>
               <p className="truncate text-xs text-muted-foreground">
-                {[dateFormat.format(new Date(snapshot.createdAt)), formatSize(snapshot.size, locale), snapshot.computer]
+                {[
+                  dateFormat.format(new Date(snapshot.createdAt)),
+                  formatSize(snapshot.size, locale),
+                  snapshot.computer,
+                  ...(tags?.(snapshot) ?? []),
+                ]
                   .filter(Boolean)
                   .join(" · ")}
               </p>

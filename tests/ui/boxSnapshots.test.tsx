@@ -3,8 +3,8 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { ArchivedGameRetrieval } from "../../src/features/games/ArchivedGameRetrieval";
-import { GameBoxSnapshots } from "../../src/features/games/GameBoxSnapshots";
-import { SandboxieArchives } from "../../src/features/settings/launch/SandboxieArchives";
+import { ArchiveFeature } from "../../src/features/archive/ArchiveFeature";
+import { BoxVersions } from "../../src/features/games/BoxVersions";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -28,8 +28,18 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 vi.mock("../../src/gameData", () => ({
-  useGameData: () => ({ data: { gamesById: new Map([["game-2", { gameId: "game-2", title: "Game B" }]]) } }),
+  useGameData: () => ({
+    data: {
+      gamesById: new Map([
+        ["game-1", { gameId: "game-1", title: "Game A" }],
+        ["game-2", { gameId: "game-2", title: "Game B", archived: true }],
+      ]),
+    },
+  }),
   reloadGameData: mocks.reloadGameData,
+}));
+vi.mock("../../src/features/games/GameThumbnail", () => ({
+  GameThumbnail: ({ gameId }: { gameId: string }) => <div>cover {gameId}</div>,
 }));
 vi.mock("../../src/settings", () => ({
   useSettingsSnapshot: () => ({
@@ -97,23 +107,39 @@ async function type(value: string) {
   });
 }
 
-function list(snapshots = [snapshot], gameIds = ["game-1"]) {
-  return { boxName: "BoxA", gameIds, snapshots };
+const local = { ...snapshot, local: true, archived: false };
+
+function versions(snapshots: object[] = [local], changes: object = {}) {
+  return {
+    boxName: "BoxA",
+    gameIds: ["game-1"],
+    present: true,
+    current: null,
+    snapshots,
+    archiveError: null,
+    ...changes,
+  };
+}
+
+function boxVersions() {
+  return render(<BoxVersions gameId="game-1" boxName="BoxA" />);
 }
 
 function alert() {
   return document.querySelector('[role="alert"]')?.textContent;
 }
 
-it("lists the box's snapshots and names the other games that use the box", async () => {
-  mocks.invoke.mockResolvedValue(list([snapshot], ["game-1", "game-2"]));
-  const cleanup = await render(<GameBoxSnapshots gameId="game-1" onClose={() => {}} />);
+it("lists the box's versions and names the other games that use the box", async () => {
+  mocks.invoke.mockResolvedValue(versions([{ ...local, archived: true }], { gameIds: ["game-1", "game-2"] }));
+  const cleanup = await boxVersions();
   try {
-    expect(mocks.invoke).toHaveBeenCalledWith("list_box_snapshots", { gameId: "game-1" });
+    expect(mocks.invoke).toHaveBeenCalledWith("list_box_versions", { boxName: "BoxA" });
     const text = document.body.textContent!;
     expect(text).toContain("Installed");
     expect(text).toContain("3 GB");
+    expect(text).toContain("games.boxSnapshots.onThisPc · games.boxSnapshots.inArchive");
     expect(text).toContain('games.boxSnapshots.sharedBox {"games":"Game B"}');
+    expect(button("games.boxSnapshots.deleteArchived")).toBeDefined();
     // Moving to the archive is offered only once an archive folder is set.
     expect(button("games.boxSnapshots.archive")).toBeUndefined();
   } finally {
@@ -121,34 +147,34 @@ it("lists the box's snapshots and names the other games that use the box", async
   }
 });
 
-it("draws the snapshots as a tree and marks the one the box is at", async () => {
-  const branch = { ...snapshot, id: "snapshot-2", label: "Route B", parent: "snapshot-1", computer: "PC-B" };
-  mocks.invoke.mockResolvedValue({ ...list([branch, snapshot]), current: "snapshot-2" });
-  const cleanup = await render(<GameBoxSnapshots gameId="game-1" onClose={() => {}} />);
+it("draws the versions as a tree and marks the one the box is at", async () => {
+  const branch = { ...local, id: "snapshot-2", label: "Route B", parent: "snapshot-1", computer: "PC-B" };
+  mocks.invoke.mockResolvedValue(versions([branch, local], { current: "snapshot-2" }));
+  const cleanup = await boxVersions();
   try {
     const current = document.querySelector("li[data-current]");
     expect(current?.textContent).toContain("Route B");
     expect(current?.textContent).toContain("games.boxSnapshots.current");
     expect(current?.textContent).toContain("PC-B");
     expect(document.querySelectorAll("li[data-current]")).toHaveLength(1);
-    // The line from the newer snapshot reaches the older one.
+    // The line from the newer version reaches the older one.
     expect(document.querySelectorAll("li svg line")).toHaveLength(2);
   } finally {
     await cleanup();
   }
 });
 
-it("saves a snapshot with the entered name and shows its progress", async () => {
+it("saves a version with the entered name and shows its progress", async () => {
   let finish: () => void = () => {};
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "list_box_snapshots") return list([]);
+    if (command === "list_box_versions") return versions([]);
     if (command === "create_box_snapshot") {
       await new Promise<void>((resolve) => (finish = resolve));
       return snapshot;
     }
     throw new Error(`Unexpected command: ${command}`);
   });
-  const cleanup = await render(<GameBoxSnapshots gameId="game-1" onClose={() => {}} />);
+  const cleanup = await boxVersions();
   try {
     expect(document.body.textContent).toContain("games.boxSnapshots.empty");
     await click(button("games.boxSnapshots.create"));
@@ -163,7 +189,7 @@ it("saves a snapshot with the entered name and shows its progress", async () => 
     expect(document.querySelector('[role="status"]')?.textContent).toContain('"percent":50');
 
     mocks.invoke.mockImplementation(async (command: string) => {
-      if (command === "list_box_snapshots") return list();
+      if (command === "list_box_versions") return versions();
       throw new Error(`Unexpected command: ${command}`);
     });
     await act(async () => finish());
@@ -175,14 +201,18 @@ it("saves a snapshot with the entered name and shows its progress", async () => 
   }
 });
 
-it("restores a snapshot only after confirmation", async () => {
+it("restores a version, even one only in the archive, after confirmation", async () => {
+  const archivedOnly = { ...local, id: "snapshot-2", label: "Elsewhere", local: false, archived: true };
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "list_box_snapshots") return list();
+    if (command === "list_box_versions") return versions([archivedOnly, local]);
     if (command === "restore_box_snapshot") return;
     throw new Error(`Unexpected command: ${command}`);
   });
-  const cleanup = await render(<GameBoxSnapshots gameId="game-1" onClose={() => {}} />);
+  const cleanup = await boxVersions();
   try {
+    expect(buttons("games.boxSnapshots.restore")).toHaveLength(2);
+    // Only the copy on this PC can be deleted here.
+    expect(buttons("games.boxSnapshots.delete")).toHaveLength(1);
     await click(button("games.boxSnapshots.restore"));
     expect(mocks.invoke).not.toHaveBeenCalledWith("restore_box_snapshot", expect.anything());
     expect(document.body.textContent).toContain('games.boxSnapshots.restoreConfirmDescription {"box":"BoxA"}');
@@ -191,7 +221,7 @@ it("restores a snapshot only after confirmation", async () => {
 
     await click(button("games.boxSnapshots.restore"));
     await click(confirmButton("games.boxSnapshots.restore"));
-    expect(mocks.invoke).toHaveBeenCalledWith("restore_box_snapshot", { gameId: "game-1", snapshotId: "snapshot-1" });
+    expect(mocks.invoke).toHaveBeenCalledWith("restore_box_snapshot", { gameId: "game-1", snapshotId: "snapshot-2" });
     expect(document.body.textContent).toContain("games.boxSnapshots.restored");
   } finally {
     await cleanup();
@@ -200,12 +230,12 @@ it("restores a snapshot only after confirmation", async () => {
 
 it("explains known failures", async () => {
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "list_box_snapshots") return list();
+    if (command === "list_box_versions") return versions();
     if (command === "delete_box_snapshot") throw "box_snapshot_busy";
     throw new Error(`Unexpected command: ${command}`);
   });
   vi.spyOn(console, "error").mockImplementation(() => {});
-  const cleanup = await render(<GameBoxSnapshots gameId="game-1" onClose={() => {}} />);
+  const cleanup = await boxVersions();
   try {
     await click(button("games.boxSnapshots.delete"));
     await click(confirmButton("games.boxSnapshots.delete"));
@@ -215,30 +245,24 @@ it("explains known failures", async () => {
   }
 });
 
-it("tells when the game is not launched in Sandboxie", async () => {
-  mocks.invoke.mockRejectedValue("not_sandboxed");
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  const cleanup = await render(<GameBoxSnapshots gameId="game-1" onClose={() => {}} />);
-  try {
-    expect(alert()).toBe("games.boxSnapshots.errors.not_sandboxed");
-    expect(button("games.boxSnapshots.create")).toBeUndefined();
-  } finally {
-    await cleanup();
-  }
-});
-
-it("moves the box to the archive after confirmation", async () => {
+it("moves the box to the archive after confirmation and then offers to retrieve it", async () => {
   mocks.archiveFolder = "\\\\NAS\\Primula";
+  let present = true;
   mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "list_box_snapshots") return list();
-    if (command === "archive_box") return;
+    if (command === "list_box_versions")
+      return versions([{ ...local, local: !present, archived: !present }], { present });
+    if (command === "archive_box") {
+      present = false;
+      return;
+    }
     throw new Error(`Unexpected command: ${command}`);
   });
-  const cleanup = await render(<GameBoxSnapshots gameId="game-1" onClose={() => {}} />);
+  const cleanup = await boxVersions();
   try {
     expect(document.body.textContent).toContain(
       `games.boxSnapshots.archiveDescription ${JSON.stringify({ folder: "\\\\NAS\\Primula" })}`,
     );
+    expect(button("games.boxSnapshots.retrieve")).toBeUndefined();
     await click(button("games.boxSnapshots.archive"));
     expect(mocks.invoke).not.toHaveBeenCalledWith("archive_box", expect.anything());
     await click(confirmButton("games.boxSnapshots.archive"));
@@ -246,20 +270,99 @@ it("moves the box to the archive after confirmation", async () => {
       gameId: "game-1",
       label: "games.boxSnapshots.archiveLabel",
     });
+    expect(mocks.reloadGameData).toHaveBeenCalled();
     expect(document.body.textContent).toContain("games.boxSnapshots.archived");
+    expect(document.body.textContent).toContain('games.boxSnapshots.boxAbsent {"box":"BoxA"}');
     expect(button("games.boxSnapshots.restore")).toBeUndefined();
+    expect(button("games.boxSnapshots.create")).toBeUndefined();
+    expect(button("games.boxSnapshots.archive")).toBeUndefined();
+    expect(button("games.boxSnapshots.retrieve")).toBeDefined();
   } finally {
     await cleanup();
   }
 });
 
-it("does not offer to move the default box to the archive", async () => {
-  mocks.archiveFolder = "\\\\NAS\\Primula";
-  mocks.invoke.mockResolvedValue({ ...list(), boxName: "defaultbox" });
-  const cleanup = await render(<GameBoxSnapshots gameId="game-1" onClose={() => {}} />);
+it("retrieves or deletes a version in the archive of a box not on this PC", async () => {
+  let snapshots = [{ ...local, local: false, archived: true }];
+  let unlinked: string[] = [];
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "list_box_versions") return versions(snapshots, { present: false });
+    if (command === "retrieve_archived_snapshot") return { unlinkedGameIds: unlinked };
+    if (command === "delete_archived_snapshot") {
+      snapshots = [];
+      return;
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const cleanup = await boxVersions();
   try {
+    await click(button("games.boxSnapshots.retrieve"));
+    expect(document.body.textContent).toContain('games.boxSnapshots.retrieveConfirmDescription {"box":"BoxA"}');
+    await click(confirmButton("games.boxSnapshots.retrieve"));
+    expect(mocks.invoke).toHaveBeenCalledWith("retrieve_archived_snapshot", { snapshotId: "snapshot-1" });
+    expect(mocks.reloadGameData).toHaveBeenCalled();
+    expect(document.body.textContent).toContain("games.boxSnapshots.retrieved");
+
+    unlinked = ["game-1"];
+    await click(button("games.boxSnapshots.retrieve"));
+    await click(confirmButton("games.boxSnapshots.retrieve"));
+    expect(document.body.textContent).toContain("games.boxSnapshots.retrievedUnlinked");
+
+    await click(button("games.boxSnapshots.deleteArchived"));
+    await click(confirmButton("games.boxSnapshots.deleteArchived"));
+    expect(mocks.invoke).toHaveBeenCalledWith("delete_archived_snapshot", { snapshotId: "snapshot-1" });
+    expect(document.body.textContent).toContain("games.boxSnapshots.empty");
+  } finally {
+    await cleanup();
+  }
+});
+
+it("lists the games of the archive and opens the versions of the chosen one", async () => {
+  const selected: (string | null)[] = [];
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "list_box_archive")
+      return {
+        games: [
+          { gameId: "game-2", boxName: "BoxB", title: null },
+          { gameId: "game-1", boxName: "BoxA", title: null },
+        ],
+        archivedGames: [{ gameId: "game-3", boxName: "BoxC", title: "Game C" }],
+        archiveError: null,
+      };
+    if (command === "list_box_versions") return versions();
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const cleanup = await render(<ArchiveFeature archiveGame={null} onSelectArchiveGame={(id) => selected.push(id)} />);
+  try {
+    const cards = Array.from(document.querySelectorAll("li"), (item) => item.textContent);
+    expect(cards).toEqual([
+      "cover game-1Game Aarchive.onThisPc",
+      "cover game-2Game Barchive.archived",
+      "Game Carchive.archived",
+    ]);
+    await click(document.querySelectorAll<HTMLButtonElement>("li button")[0]);
+    expect(selected).toEqual(["game-1"]);
+  } finally {
+    await cleanup();
+  }
+
+  const opened = await render(<ArchiveFeature archiveGame="game-1" onSelectArchiveGame={(id) => selected.push(id)} />);
+  try {
+    expect(mocks.invoke).toHaveBeenCalledWith("list_box_versions", { boxName: "BoxA" });
     expect(document.body.textContent).toContain("Installed");
-    expect(button("games.boxSnapshots.archive")).toBeUndefined();
+    await click(button("archive.back"));
+    expect(selected).toEqual(["game-1", null]);
+  } finally {
+    await opened();
+  }
+});
+
+it("tells when the chosen game has no box of its own", async () => {
+  mocks.invoke.mockResolvedValue({ games: [], archivedGames: [], archiveError: "archive_unavailable" });
+  const cleanup = await render(<ArchiveFeature archiveGame="game-1" onSelectArchiveGame={() => {}} />);
+  try {
+    expect(document.body.textContent).toContain("archive.notInOwnBox");
+    expect(alert()).toBe("games.boxSnapshots.errors.archive_unavailable");
   } finally {
     await cleanup();
   }
@@ -301,54 +404,6 @@ it("tells when an archived game cannot be retrieved", async () => {
     });
     await click(button("games.boxSnapshots.retrieve"));
     expect(alert()).toBe("games.boxSnapshots.errors.box_exists");
-  } finally {
-    await cleanup();
-  }
-});
-
-it("lists the archive and retrieves or deletes its snapshots after confirmation", async () => {
-  let snapshots = [archived];
-  mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "list_archived_snapshots") return snapshots;
-    if (command === "retrieve_archived_snapshot") return { unlinkedGameIds: [] };
-    if (command === "delete_archived_snapshot") {
-      snapshots = [];
-      return;
-    }
-    throw new Error(`Unexpected command: ${command}`);
-  });
-  const cleanup = await render(<SandboxieArchives />);
-  try {
-    expect(document.body.textContent).toContain("Game A");
-    expect(document.body.textContent).toContain("When archived · BoxA");
-
-    await click(button("games.boxSnapshots.retrieve"));
-    await click(confirmButton("games.boxSnapshots.retrieve"));
-    expect(mocks.invoke).toHaveBeenCalledWith("retrieve_archived_snapshot", { snapshotId: "archived-1" });
-    expect(mocks.reloadGameData).toHaveBeenCalled();
-    expect(document.body.textContent).toContain("games.boxSnapshots.retrieved");
-
-    await click(button("games.boxSnapshots.delete"));
-    expect(document.body.textContent).toContain('games.boxSnapshots.deleteArchivedConfirmDescription {"box":"BoxA"}');
-    await click(confirmButton("games.boxSnapshots.delete"));
-    expect(mocks.invoke).toHaveBeenCalledWith("delete_archived_snapshot", { snapshotId: "archived-1" });
-    expect(document.body.textContent).toContain("games.boxSnapshots.archiveEmpty");
-  } finally {
-    await cleanup();
-  }
-});
-
-it("tells when retrieved games could not be linked", async () => {
-  mocks.invoke.mockImplementation(async (command: string) => {
-    if (command === "list_archived_snapshots") return [archived];
-    if (command === "retrieve_archived_snapshot") return { unlinkedGameIds: ["game-1"] };
-    throw new Error(`Unexpected command: ${command}`);
-  });
-  const cleanup = await render(<SandboxieArchives />);
-  try {
-    await click(button("games.boxSnapshots.retrieve"));
-    await click(confirmButton("games.boxSnapshots.retrieve"));
-    expect(document.body.textContent).toContain("games.boxSnapshots.retrievedUnlinked");
   } finally {
     await cleanup();
   }

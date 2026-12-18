@@ -61,18 +61,6 @@ impl Drop for Operation<'_> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct BoxSnapshotList {
-    box_name: String,
-    /// The games launched in the box, which a restore affects.
-    game_ids: Vec<String>,
-    /// Newest first.
-    snapshots: Vec<BoxSnapshot>,
-    /// The snapshot the box was last saved as or restored from.
-    current: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct BoxSnapshot {
     id: String,
     label: String,
@@ -101,38 +89,6 @@ struct ProgressEvent<'a> {
     box_name: &'a str,
     done: u64,
     total: u64,
-}
-
-#[tauri::command]
-pub(crate) async fn list_box_snapshots(
-    app: tauri::AppHandle,
-    game_id: String,
-) -> Result<BoxSnapshotList, String> {
-    blocking(move || {
-        let box_name = crate::games::sandboxie_box(&app, &game_id)?;
-        // Sandboxie uses the default box for programs started without a box, so it is kept.
-        let default_box = app
-            .state::<crate::settings::SettingsState>()
-            .get()?
-            .sandboxie
-            .default_box;
-        if box_name.eq_ignore_ascii_case(&default_box)
-            || box_name.eq_ignore_ascii_case("DefaultBox")
-        {
-            return Err("default_box".to_owned());
-        }
-        let game_ids = crate::games::games_in_sandboxie_box(&app, &box_name)?;
-        let store = open_store(&app)?;
-        let snapshots = list(&store, &box_name)?;
-        let current = head(&store, &box_name, &snapshots)?.map(|manifest| manifest.id.clone());
-        Ok(BoxSnapshotList {
-            box_name,
-            game_ids,
-            snapshots: snapshots.iter().rev().map(BoxSnapshot::from).collect(),
-            current,
-        })
-    })
-    .await
 }
 
 #[tauri::command]
@@ -167,6 +123,14 @@ pub(crate) async fn restore_box_snapshot(
         let state = app.state::<BoxSnapshots>();
         let _operation = state.begin(&box_name)?;
         let store = open_store(&app)?;
+        // A snapshot only in the archive, as one taken on another PC, is copied here first.
+        if store.read(&snapshot_id).is_err() {
+            let archive = open_archive(&app)?;
+            read(&archive, &box_name, &snapshot_id)?;
+            archive
+                .copy_to(&store, &snapshot_id, &mut progress(&app, &box_name))
+                .map_err(|error| file_error("retrieve", &box_name, &error))?;
+        }
         let manifest = read(&store, &box_name, &snapshot_id)?;
         let sandbox = prepare_box(&app, &box_name)?;
         store
@@ -273,6 +237,170 @@ pub(crate) struct ArchivedGame {
     title: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BoxArchive {
+    /// Games launched in boxes of their own here, with their box.
+    games: Vec<BoxGame>,
+    /// Games in the archive that are not launched in a box here, from their latest snapshot.
+    archived_games: Vec<BoxGame>,
+    /// Why the archive folder could not be read, if it is set.
+    archive_error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BoxGame {
+    game_id: String,
+    box_name: String,
+    /// The title in the snapshot, for a game not registered here.
+    title: Option<String>,
+}
+
+/// The games whose boxes can be saved, and those in the archive, for choosing one.
+#[tauri::command]
+pub(crate) async fn list_box_archive(app: tauri::AppHandle) -> Result<BoxArchive, String> {
+    blocking(move || {
+        let games: Vec<BoxGame> = crate::games::games_in_own_sandboxie_boxes(&app)?
+            .into_iter()
+            .map(|(game_id, box_name)| BoxGame {
+                game_id,
+                box_name,
+                title: None,
+            })
+            .collect();
+        let (archived, archive_error) = archived_manifests(&app);
+        let mut archived_games: Vec<BoxGame> = Vec::new();
+        for manifest in archived.iter().rev() {
+            for game in &manifest.games {
+                let known = games
+                    .iter()
+                    .chain(&archived_games)
+                    .any(|known| known.game_id == game.game_id);
+                if !known {
+                    archived_games.push(BoxGame {
+                        game_id: game.game_id.clone(),
+                        box_name: manifest.box_name.clone(),
+                        title: Some(title(game)),
+                    });
+                }
+            }
+        }
+        Ok(BoxArchive {
+            games,
+            archived_games,
+            archive_error,
+        })
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BoxVersions {
+    box_name: String,
+    /// The games launched in the box here.
+    game_ids: Vec<String>,
+    /// Whether Sandboxie has the box here, which a snapshot can then be restored to.
+    present: bool,
+    /// The snapshot the box was last saved as or restored from.
+    current: Option<String>,
+    /// The snapshots here and in the archive, newest first.
+    snapshots: Vec<BoxVersion>,
+    archive_error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BoxVersion {
+    #[serde(flatten)]
+    snapshot: BoxSnapshot,
+    /// Whether the snapshot is on this PC.
+    local: bool,
+    /// Whether the snapshot is in the archive folder.
+    archived: bool,
+}
+
+/// The snapshots of a box here and in the archive, as one tree.
+#[tauri::command]
+pub(crate) async fn list_box_versions(
+    app: tauri::AppHandle,
+    box_name: String,
+) -> Result<BoxVersions, String> {
+    blocking(move || {
+        if !crate::settings::valid_sandboxie_box_name(&box_name) {
+            return Err("box_not_found".to_owned());
+        }
+        let game_ids = crate::games::games_in_sandboxie_box(&app, &box_name)?;
+        let present = crate::sandboxie::boxes::settings(&sandboxie_install_dir(&app)?, &box_name)
+            .map_err(sandboxie_error)?
+            .is_some();
+        let store = open_store(&app)?;
+        let local = list(&store, &box_name)?;
+        let current = head(&store, &box_name, &local)?.map(|manifest| manifest.id.clone());
+        let (archived, archive_error) = archived_manifests(&app);
+        let mut snapshots: Vec<BoxVersion> = local
+            .iter()
+            .map(|manifest| BoxVersion {
+                snapshot: BoxSnapshot::from(manifest),
+                local: true,
+                archived: false,
+            })
+            .collect();
+        for manifest in archived
+            .iter()
+            .filter(|manifest| manifest.box_name.eq_ignore_ascii_case(&box_name))
+        {
+            match snapshots
+                .iter_mut()
+                .find(|version| version.snapshot.id == manifest.id)
+            {
+                Some(version) => version.archived = true,
+                None => snapshots.push(BoxVersion {
+                    snapshot: BoxSnapshot::from(manifest),
+                    local: false,
+                    archived: true,
+                }),
+            }
+        }
+        snapshots.sort_by(|a, b| {
+            (&b.snapshot.created_at, &b.snapshot.id).cmp(&(&a.snapshot.created_at, &a.snapshot.id))
+        });
+        Ok(BoxVersions {
+            box_name,
+            game_ids,
+            present,
+            current: present.then_some(current).flatten(),
+            snapshots,
+            archive_error,
+        })
+    })
+    .await
+}
+
+/// The snapshots in the archive folder, oldest first, or why they could not be read. No archive
+/// folder means no snapshots.
+fn archived_manifests(app: &tauri::AppHandle) -> (Vec<Manifest>, Option<String>) {
+    let archive = match open_archive(app) {
+        Ok(archive) => archive,
+        Err(error) if error == "archive_folder_not_set" => return (Vec::new(), None),
+        Err(error) => return (Vec::new(), Some(error)),
+    };
+    match archive.list() {
+        Ok(manifests) => (manifests, None),
+        Err(error) => {
+            eprintln!("Failed to list archived snapshots: {error}");
+            (Vec::new(), Some("archive_unavailable".to_owned()))
+        }
+    }
+}
+
+fn title(game: &GameRecord) -> String {
+    game.user_title
+        .clone()
+        .unwrap_or_else(|| game.registered_window_title.clone())
+}
+
 /// The snapshots in the archive folder, newest first.
 #[tauri::command]
 pub(crate) async fn list_archived_snapshots(
@@ -294,10 +422,7 @@ pub(crate) async fn list_archived_snapshots(
                     .iter()
                     .map(|game| ArchivedGame {
                         game_id: game.game_id.clone(),
-                        title: game
-                            .user_title
-                            .clone()
-                            .unwrap_or_else(|| game.registered_window_title.clone()),
+                        title: title(game),
                     })
                     .collect(),
             })

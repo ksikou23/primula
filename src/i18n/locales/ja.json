@@ -599,7 +599,8 @@
     "settings": "設定",
     "toggleSidebar": "サイドバーを切り替え",
     "sidebar": "サイドバー",
-    "sidebarDescription": "モバイル用サイドバーを表示します。"
+    "sidebarDescription": "モバイル用サイドバーを表示します。",
+    "archive": "アーカイブ"
   },
   "search": {
     "label": "ゲーム・ブランドを検索",
@@ -1173,7 +1174,7 @@
       "archiveLabel": "アーカイブ時点",
       "archiveConfirmTitle": "ボックス「{{box}}」をアーカイブへ移しますか？",
       "archiveConfirmDescription": "ボックス内で動いているプログラムを終了し、今の状態をスナップショットに保存します。このボックスのスナップショットをすべてアーカイブにコピーしてから、ボックスとこの PC のスナップショットを削除し、Sandboxie からもボックスを削除します。",
-      "archived": "ボックスをアーカイブへ移しました。ゲームの詳細画面から取り寄せられます。",
+      "archived": "ボックスをアーカイブへ移しました。この画面かゲームの詳細画面から取り寄せられます。",
       "archiveError": "ボックスをアーカイブへ移せませんでした。",
       "archivedGame": "このゲームのボックスはアーカイブに移されています。取り寄せると、ボックスを Sandboxie に登録し直し、遊べる状態に戻します。",
       "retrieve": "取り寄せる",
@@ -1185,10 +1186,7 @@
       "retrieveConfirmDescription": "アーカイブからこのスナップショットをコピーし、ボックス「{{box}}」を Sandboxie に登録して、その中にゲームを戻します。ゲームはこの PC の一覧に登録されます。",
       "deleteArchivedConfirmTitle": "アーカイブの「{{label}}」を削除しますか？",
       "deleteArchivedConfirmDescription": "アーカイブからこのスナップショットを削除します。ほかのスナップショットが使っていないファイルは、1 日以上たってから次に何かを削除したときに消えます。",
-      "archiveList": "アーカイブ",
-      "archiveEmpty": "アーカイブにスナップショットはありません。",
       "archiveLoadError": "アーカイブを読み込めませんでした。",
-      "reload": "再読み込み",
       "errors": {
         "not_sandboxed": "このゲームは Sandboxie で起動する設定になっていません。",
         "box_snapshot_busy": "別のスナップショットの処理中です。終わってからやり直してください。",
@@ -1205,7 +1203,11 @@
         "games_not_restored": "ボックスは戻せましたが、ゲームを登録できませんでした。同じ場所に別のゲームが登録されていないか確認してください。",
         "not_in_archive": "このゲームのスナップショットがアーカイブに見つかりません。",
         "default_box": "既定のボックスは Sandboxie がほかの用途にも使うため、アーカイブへ移せません。"
-      }
+      },
+      "boxAbsent": "ボックス「{{box}}」はこの PC にありません。アーカイブから取り寄せると、ボックスを登録してゲームを遊べる状態に戻します。",
+      "onThisPc": "この PC",
+      "inArchive": "アーカイブ",
+      "deleteArchived": "アーカイブから削除"
     },
     "backgroundMute": {
       "enabledLabel": "バックグラウンド時の消音",
@@ -1405,5 +1407,15 @@
       "relay_pairing_failed": "管理用PINが正しくないか、有効期限が切れています。",
       "relay_not_managed": "管理しているハブがありません。"
     }
+  },
+  "archive": {
+    "title": "アーカイブ",
+    "description": "Sandboxie の専用のボックスで起動するゲームと、アーカイブにあるゲームです。ゲームを選ぶと、ボックスの版を保存したり、前の版に戻したりできます。",
+    "back": "ゲームの一覧へ戻る",
+    "empty": "Sandboxie の専用のボックスで起動するゲームはありません。",
+    "notInOwnBox": "このゲームは Sandboxie の専用のボックスで起動していないため、版を保存できません。ゲームの設定で、既定以外のボックスを選んでください。",
+    "archived": "アーカイブ中",
+    "onThisPc": "この PC",
+    "loadError": "ゲームを読み込めませんでした。"
   }
 }

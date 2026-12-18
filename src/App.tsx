@@ -69,6 +69,7 @@ function App() {
   const [refreshVersions, setRefreshVersions] = useState({ games: 0, review: 0 });
   const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
   const [reviewDate, setReviewDate] = useState<string | null>(null);
+  const [archiveGame, setArchiveGame] = useState<string | null>(null);
   const { t } = useTranslation();
   const update = useErogamescapeUpdate();
   const gameData = useGameData();
@@ -94,6 +95,7 @@ function App() {
       setSelectedBrand(null);
     }
     if (feature === "review") setReviewDate(null);
+    if (feature === "archive") setArchiveGame(null);
     if (screen.feature === feature && (feature === "games" || feature === "review")) {
       if (feature === "review") window.scrollTo({ top: 0, left: 0, behavior: "instant" });
       setRefreshVersions((current) => ({ ...current, [feature]: current[feature] + 1 }));
@@ -204,6 +206,11 @@ function App() {
                 setSelectedBrand(key);
                 setScreen({ type: "feature", feature: "brands" });
               }}
+              onOpenSnapshots={() => {
+                pendingScrollY.current = 0;
+                setArchiveGame(screen.gameId);
+                setScreen({ type: "feature", feature: "archive" });
+              }}
             />
           ) : screen.type === "peerGameDetail" ? (
             <PeerGameDetailFeature
@@ -222,6 +229,11 @@ function App() {
               const props = {
                 selectedBrand,
                 reviewDate,
+                archiveGame,
+                onSelectArchiveGame: (gameId: string | null) => {
+                  pendingScrollY.current = 0;
+                  setArchiveGame(gameId);
+                },
                 onReviewDateChange: setReviewDate,
                 onSelectBrand: (key: string | null) => {
                   if (selectedBrand === null && key !== null) brandListScrollY.current = window.scrollY;

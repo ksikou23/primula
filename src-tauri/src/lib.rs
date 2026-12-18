@@ -329,8 +329,6 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             games::show_game_in_sandboxie,
             #[cfg(target_os = "windows")]
-            box_snapshots::list_box_snapshots,
-            #[cfg(target_os = "windows")]
             box_snapshots::create_box_snapshot,
             #[cfg(target_os = "windows")]
             box_snapshots::restore_box_snapshot,
@@ -340,6 +338,10 @@ pub fn run() {
             box_snapshots::archive_box,
             #[cfg(target_os = "windows")]
             box_snapshots::list_archived_snapshots,
+            #[cfg(target_os = "windows")]
+            box_snapshots::list_box_archive,
+            #[cfg(target_os = "windows")]
+            box_snapshots::list_box_versions,
             #[cfg(target_os = "windows")]
             box_snapshots::retrieve_archived_snapshot,
             #[cfg(target_os = "windows")]
