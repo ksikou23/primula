@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ArchivedGameRetrieval } from "../../src/features/games/ArchivedGameRetrieval";
 import { ArchiveFeature } from "../../src/features/archive/ArchiveFeature";
 import { BoxVersions } from "../../src/features/games/BoxVersions";
+import { BoxOperationNotice } from "../../src/features/games/BoxOperationNotice";
+import { dismissBoxOperation } from "../../src/features/games/boxOperation";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -63,6 +65,7 @@ const archived = {
 };
 
 afterEach(() => {
+  dismissBoxOperation();
   mocks.invoke.mockReset();
   mocks.reloadGameData.mockClear();
   mocks.archiveFolder = null;
@@ -454,5 +457,79 @@ it("tells when an archived game cannot be retrieved", async () => {
     expect(alert()).toBe("games.boxSnapshots.errors.box_exists");
   } finally {
     await cleanup();
+  }
+});
+
+it("goes on saving after the page is left and tells how it went elsewhere", async () => {
+  let finish = () => {};
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "list_box_versions") return versions();
+    if (command === "create_box_snapshot") return new Promise<void>((resolve) => (finish = resolve));
+    if (command === "notify_box_operation") return;
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const closeNotice = await render(<BoxOperationNotice />);
+  try {
+    const closePage = await boxVersions();
+    await type("Cleared");
+    await click(button("games.boxSnapshots.create"));
+    // The page of the box shows it, so the notice does not.
+    expect(document.body.textContent?.match(/games\.boxSnapshots\.running\.create/g)).toHaveLength(1);
+    await closePage();
+    expect(document.body.textContent).toContain("games.boxSnapshots.running.create");
+    expect(document.body.textContent).toContain('games.boxSnapshots.notificationTitle {"box":"BoxA"}');
+
+    await act(async () => finish());
+    expect(document.body.textContent).toContain("games.boxSnapshots.created");
+    expect(mocks.invoke).toHaveBeenCalledWith("notify_box_operation", {
+      title: 'games.boxSnapshots.notificationTitle {"box":"BoxA"}',
+      body: "games.boxSnapshots.created",
+    });
+    await click(button("common.close"));
+    expect(document.body.textContent).toBe("");
+  } finally {
+    await closeNotice();
+  }
+});
+
+it("shows an operation still going when its page is opened again, and the versions once it ends", async () => {
+  let finish = () => {};
+  const saved = { ...local, id: "snapshot-2", label: "Cleared", parent: "snapshot-1" };
+  let list = [local];
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "list_box_versions") return versions(list);
+    if (command === "create_box_snapshot")
+      return new Promise<void>((resolve) => {
+        finish = () => {
+          list = [saved, local];
+          resolve();
+        };
+      });
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const closeNotice = await render(<BoxOperationNotice />);
+  try {
+    const closePage = await boxVersions();
+    await type("Cleared");
+    await click(button("games.boxSnapshots.create"));
+    await closePage();
+    const reopen = await boxVersions();
+    try {
+      expect(document.body.textContent?.match(/games\.boxSnapshots\.running\.create/g)).toHaveLength(1);
+      expect(button("games.boxSnapshots.create").disabled).toBe(true);
+      await act(async () => finish());
+      expect(document.body.textContent).toContain("games.boxSnapshots.created");
+      expect(document.body.textContent).toContain("Cleared");
+      expect(button("games.boxSnapshots.create").disabled).toBe(false);
+      // Seen on its page, so it is neither shown elsewhere nor sent to Windows.
+      expect(mocks.invoke).not.toHaveBeenCalledWith("notify_box_operation", expect.anything());
+    } finally {
+      await reopen();
+    }
+    expect(document.body.textContent).toBe("");
+  } finally {
+    await closeNotice();
   }
 });

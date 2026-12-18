@@ -15,6 +15,7 @@ import {
   type BoxSnapshot,
   type RetrievedSnapshot,
 } from "./boxSnapshotProgress";
+import { runBoxOperation, runningMessage, useBoxOperation, type BoxAction } from "./boxOperation";
 import { SnapshotTree } from "./SnapshotTree";
 
 export type BoxVersion = BoxSnapshot & { local: boolean; archived: boolean };
@@ -27,7 +28,6 @@ type BoxVersionList = {
   archiveError: string | null;
 };
 type SnapshotAction = "restore" | "delete" | "deleteArchived" | "retrieve";
-type Action = SnapshotAction | "create" | "archive" | "rename";
 type Confirm = { action: SnapshotAction; snapshot: BoxVersion } | { action: "archive" };
 
 const MAX_LABEL_LENGTH = 100;
@@ -44,9 +44,11 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
   const [list, setList] = useState<BoxVersionList | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [label, setLabel] = useState("");
-  const [running, setRunning] = useState<Action | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
+  const [labelError, setLabelError] = useState<string | null>(null);
+  const operation = useBoxOperation(boxName);
+  // Sandboxie boxes are worked on one at a time, so another box's operation holds this one too.
+  const busy = operation?.status === "running";
+  const ownOperation = operation?.boxName.toLowerCase() === boxName.toLowerCase() ? operation : null;
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [renaming, setRenaming] = useState<BoxVersion | null>(null);
   const [newLabel, setNewLabel] = useState("");
@@ -65,8 +67,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
 
   useEffect(() => {
     setList(null);
-    setDone(null);
-    setError(null);
+    setLabelError(null);
     void load();
     // A version saved by itself when the games in the box end.
     const unlisten = listen<string>("box-versions-changed", (event) => {
@@ -77,30 +78,32 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
     };
   }, [boxName]);
 
-  async function run(action: Action, task: () => Promise<string>) {
-    if (running) return;
-    setRunning(action);
-    setError(null);
-    setDone(null);
-    try {
-      setDone(await task());
-    } catch (reason) {
-      console.error(`Failed to ${action} a box version:`, reason);
-      const fallback = action === "deleteArchived" ? "delete" : action;
-      setError(boxSnapshotErrorKey(reason, `games.boxSnapshots.${fallback}Error`));
-    } finally {
-      setRunning(null);
-      await load();
-    }
+  // Also when it ends after this page was left and opened again.
+  const ended = ownOperation !== null && ownOperation.status !== "running";
+  useEffect(() => {
+    if (ended) void load();
+  }, [ended, ownOperation?.id]);
+
+  function run(action: BoxAction, task: () => Promise<string>) {
+    if (busy) return;
+    setLabelError(null);
+    const fallback = action === "deleteArchived" ? "delete" : action;
+    void runBoxOperation(
+      boxName,
+      action,
+      task,
+      (reason) => boxSnapshotErrorKey(reason, `games.boxSnapshots.${fallback}Error`),
+      (message) => ({ title: t("games.boxSnapshots.notificationTitle", { box: boxName }), body: t(message) }),
+    );
   }
 
   function create() {
     const trimmed = label.trim();
     if (!trimmed) {
-      setError("games.boxSnapshots.errors.invalid_label");
+      setLabelError("games.boxSnapshots.errors.invalid_label");
       return;
     }
-    void run("create", async () => {
+    run("create", async () => {
       await invoke("create_box_snapshot", { gameId, label: trimmed });
       setLabel("");
       return "games.boxSnapshots.created";
@@ -118,7 +121,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
     if (!trimmed) return;
     const snapshotId = renaming.id;
     setRenaming(null);
-    void run("rename", async () => {
+    run("rename", async () => {
       await invoke("rename_box_snapshot", { snapshotId, label: trimmed });
       return "games.boxSnapshots.renamed";
     });
@@ -128,7 +131,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
     if (!confirm) return;
     setConfirm(null);
     if (confirm.action === "archive") {
-      void run("archive", async () => {
+      run("archive", async () => {
         await invoke("archive_box", { gameId, label: t("games.boxSnapshots.archiveLabel") });
         await reloadGameData();
         return "games.boxSnapshots.archived";
@@ -136,7 +139,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
       return;
     }
     const { action, snapshot } = confirm;
-    void run(action, async () => {
+    run(action, async () => {
       switch (action) {
         case "restore":
           await invoke("restore_box_snapshot", { gameId, snapshotId: snapshot.id });
@@ -168,7 +171,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
         type="button"
         variant="outline"
         size="sm"
-        disabled={running !== null}
+        disabled={busy}
         onClick={() => setConfirm({ action, snapshot })}
       >
         {text}
@@ -207,7 +210,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
                   value={label}
                   maxLength={MAX_LABEL_LENGTH}
                   placeholder={t("games.boxSnapshots.labelPlaceholder")}
-                  disabled={running !== null}
+                  disabled={busy}
                   onChange={(event) => setLabel(event.currentTarget.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
@@ -216,7 +219,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
                     }
                   }}
                 />
-                <Button type="button" disabled={running !== null} onClick={create}>
+                <Button type="button" disabled={busy} onClick={create}>
                   {t("games.boxSnapshots.create")}
                 </Button>
               </div>
@@ -226,18 +229,22 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
           ) : (
             <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.boxAbsent", { box: list.boxName })}</p>
           )}
-          {running && (
-            <BoxSnapshotProgress
-              boxName={list.boxName}
-              message={t(`games.boxSnapshots.running.${running === "deleteArchived" ? "delete" : running}`)}
-            />
+          {ownOperation?.status === "running" && (
+            <BoxSnapshotProgress boxName={list.boxName} message={t(runningMessage(ownOperation.action))} />
           )}
-          {error && (
+          {labelError && (
             <p role="alert" className="text-sm text-destructive">
-              {t(error)}
+              {t(labelError)}
             </p>
           )}
-          {done && !error && <p className="text-sm text-muted-foreground">{t(done)}</p>}
+          {!labelError && ownOperation?.status === "failed" && ownOperation.message && (
+            <p role="alert" className="text-sm text-destructive">
+              {t(ownOperation.message)}
+            </p>
+          )}
+          {!labelError && ownOperation?.status === "done" && ownOperation.message && (
+            <p className="text-sm text-muted-foreground">{t(ownOperation.message)}</p>
+          )}
           {list.snapshots.length === 0 ? (
             <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.empty")}</p>
           ) : (
@@ -255,7 +262,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
                       type="button"
                       variant="ghost"
                       size="icon-sm"
-                      disabled={running !== null}
+                      disabled={busy}
                       aria-label={t("games.boxSnapshots.rename")}
                       title={t("games.boxSnapshots.rename")}
                       onClick={() => startRename(version)}
@@ -276,12 +283,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
           )}
           {list.present && sandboxie?.archiveFolder && (
             <div className="space-y-1 border-t border-border pt-3">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={running !== null}
-                onClick={() => setConfirm({ action: "archive" })}
-              >
+              <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirm({ action: "archive" })}>
                 {t("games.boxSnapshots.archive")}
               </Button>
               <p className="text-sm text-muted-foreground">

@@ -1153,6 +1153,7 @@
         "retrieve": "Retrieving the box…",
         "rename": "Renaming…"
       },
+      "notificationTitle": "Box \"{{box}}\"",
       "progress": "{{percent}}% ({{done}} / {{total}})",
       "created": "Saved the snapshot.",
       "restored": "Restored the snapshot.",

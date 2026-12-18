@@ -1158,6 +1158,7 @@
         "retrieve": "ボックスを取り寄せています…",
         "rename": "名前を変更しています…"
       },
+      "notificationTitle": "ボックス「{{box}}」",
       "progress": "{{percent}}%（{{done}} / {{total}}）",
       "created": "スナップショットを保存しました。",
       "restored": "スナップショットに戻しました。",

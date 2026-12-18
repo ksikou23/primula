@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 
 pub(crate) use auto_save::{AutoSave, expect_first_version, running_games_changed};
 pub(crate) use store::{BrandRecord, GameHistory, GameRecord};
@@ -575,6 +576,15 @@ pub(crate) async fn delete_archived_snapshot(
         })
     })
     .await
+}
+
+/// Tells the user how an operation on a box ended, which the frontend asks for when Primula is not
+/// in front, with the text in the user's language.
+#[tauri::command]
+pub(crate) fn notify_box_operation(app: tauri::AppHandle, title: String, body: String) {
+    if let Err(error) = app.notification().builder().title(title).body(body).show() {
+        eprintln!("Failed to show a box operation notification: {error}");
+    }
 }
 
 async fn blocking<T: Send + 'static>(
