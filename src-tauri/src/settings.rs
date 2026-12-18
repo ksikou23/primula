@@ -251,6 +251,9 @@ pub(crate) struct SandboxieSettings {
     /// Where snapshots of boxes are kept, on this PC or in a shared folder such as on a NAS, from
     /// which other PCs may retrieve the boxes. Snapshots are not taken until it is set.
     pub(crate) archive_folder: Option<String>,
+    /// Takes the first snapshot of a newly registered game's own box once the game has first
+    /// ended. Boxes that have a snapshot are saved after their games end either way.
+    pub(crate) snapshot_new_games: bool,
 }
 
 impl Default for SandboxieSettings {
@@ -261,6 +264,7 @@ impl Default for SandboxieSettings {
             default_box: "DefaultBox".to_owned(),
             keep_volume: true,
             archive_folder: None,
+            snapshot_new_games: false,
         }
     }
 }
@@ -871,6 +875,7 @@ mod tests {
             default_box: "Games".to_owned(),
             keep_volume: false,
             archive_folder: Some(r"\\nas\primula".to_owned()),
+            snapshot_new_games: true,
         };
         settings.validate().unwrap();
         state
@@ -890,6 +895,8 @@ mod tests {
         );
         let missing: SandboxieSettings = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(missing.keep_volume);
+        assert!(loaded.sandboxie.snapshot_new_games);
+        assert!(!missing.snapshot_new_games);
         assert!(loaded.tray_enabled);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(directory).unwrap();

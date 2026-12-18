@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { FirstVersionDialog } from "../../src/features/games/FirstVersionDialog";
 import { ProvisionalGames } from "../../src/features/home/ProvisionalGames";
 
 const mocks = vi.hoisted(() => ({
@@ -74,6 +75,7 @@ function respond(commands: Record<string, (args: Record<string, unknown>) => unk
   mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
     if (command === "list_provisional_games") return games;
     if (commands[command]) return commands[command](args);
+    if (command === "first_version_question") return null;
     throw new Error(`Unexpected command: ${command}`);
   });
 }
@@ -86,13 +88,39 @@ it.each([true, false])("registers a game without asking for its title, with link
   expect(document.body.textContent).toContain("home.provisional.titleMatch.window");
 
   await click("home.provisional.register");
-  expect(mocks.invoke).toHaveBeenLastCalledWith("confirm_provisional_game", {
+  expect(mocks.invoke).toHaveBeenCalledWith("confirm_provisional_game", {
     gameId: "game-id",
     title: "Game",
     allowUnverified: false,
   });
   expect(document.body.querySelector("input")).toBeNull();
   expect(document.body.textContent!.includes("link registered-id")).toBe(offered);
+});
+
+it.each([true, false])("asks whether to take snapshots of a new game's box, accepted: %s", async (accepted) => {
+  mocks.linkOnRegistration = true;
+  respond({
+    confirm_provisional_game: () => "registered-id",
+    first_version_question: ({ gameId }) => (gameId === "registered-id" ? "BoxA" : null),
+    plan_first_version: () => null,
+  });
+  await act(async () =>
+    root.render(
+      <>
+        <ProvisionalGames />
+        <FirstVersionDialog />
+      </>,
+    ),
+  );
+  await click("home.provisional.register");
+  expect(document.body.textContent).toContain("games.boxSnapshots.firstVersionTitle");
+  // The link dialog waits until this is answered.
+  expect(document.body.textContent).not.toContain("link registered-id");
+
+  await click(accepted ? "games.boxSnapshots.firstVersionSave" : "games.boxSnapshots.firstVersionSkip");
+  expect(mocks.invoke.mock.calls.some(([command]) => command === "plan_first_version")).toBe(accepted);
+  if (accepted) expect(mocks.invoke).toHaveBeenCalledWith("plan_first_version", { gameId: "registered-id" });
+  expect(document.body.textContent).toContain("link registered-id");
 });
 
 it("registers a game with an unknown Sandboxie only once that is accepted", async () => {
@@ -109,7 +137,7 @@ it("registers a game with an unknown Sandboxie only once that is accepted", asyn
   expect(document.body.textContent).not.toContain("link registered-id");
 
   await click("home.sandboxieRegisterNormal");
-  expect(mocks.invoke).toHaveBeenLastCalledWith("confirm_provisional_game", {
+  expect(mocks.invoke).toHaveBeenCalledWith("confirm_provisional_game", {
     gameId: "game-id",
     title: "Game",
     allowUnverified: true,

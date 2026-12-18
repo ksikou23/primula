@@ -1217,7 +1217,11 @@
       "useNewer": "Start from the newer version",
       "useCurrent": "Start from this PC's version",
       "synced": "The box was brought up to the newer version saved on another PC.",
-      "syncError": "The box could not be brought up to the newer version saved on another PC."
+      "syncError": "The box could not be brought up to the newer version saved on another PC.",
+      "firstVersionTitle": "Take snapshots of the box \"{{box}}\"?",
+      "firstVersionDescription": "If so, the first version is saved automatically once this game first ends, and the changes are saved each time it ends after that. Other PCs can then retrieve the box and sync its save data. You can also start later by saving a snapshot by hand from the game's details.",
+      "firstVersionSave": "Take snapshots",
+      "firstVersionSkip": "Not now"
     },
     "backgroundMute": {
       "enabledLabel": "Mute in the background",
@@ -1314,7 +1318,9 @@
         "moving": "Moving the snapshots to the new folder…",
         "moved": "Moved the snapshots to the new folder.",
         "movedKept": "Moved the snapshots to the new folder. The old folder keeps its contents, as other PCs use it too.",
-        "moveError": "Could not move the snapshots to the new folder. The snapshot folder has not changed."
+        "moveError": "Could not move the snapshots to the new folder. The snapshot folder has not changed.",
+        "snapshotNewGames": "Take snapshots of every newly registered game",
+        "snapshotNewGamesDescription": "When on, registering a Sandboxie game whose own box has no version yet saves its first version automatically once the game first ends. When off, Primula asks each time a game is registered. Boxes that have a version are saved after their games end either way."
       },
       "backgroundMute": {
         "title": "Automatically mute in the background",

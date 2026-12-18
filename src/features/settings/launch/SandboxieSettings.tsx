@@ -25,6 +25,7 @@ export function SandboxieSettings() {
   const [defaultBox, setDefaultBox] = useState(sandboxie?.defaultBox ?? "");
   const [keepVolume, setKeepVolume] = useState(sandboxie?.keepVolume ?? true);
   const [archiveFolder, setArchiveFolder] = useState(sandboxie?.archiveFolder ?? "");
+  const [snapshotNewGames, setSnapshotNewGames] = useState(sandboxie?.snapshotNewGames ?? false);
   const [error, setError] = useState(false);
   const [saveError, setSaveError] = useState(false);
   const [folderChange, setFolderChange] = useState<FolderChange | null>(null);
@@ -36,6 +37,7 @@ export function SandboxieSettings() {
   const boxId = useId();
   const keepVolumeId = useId();
   const archiveId = useId();
+  const snapshotNewGamesId = useId();
   const saved = useRef<Settings | null>(sandboxie);
   const pending = useRef<Promise<boolean> | null>(null);
 
@@ -50,6 +52,7 @@ export function SandboxieSettings() {
         setDefaultBox(sandboxie.defaultBox);
         setKeepVolume(sandboxie.keepVolume);
         setArchiveFolder(sandboxie.archiveFolder ?? "");
+        setSnapshotNewGames(sandboxie.snapshotNewGames ?? false);
       }
       saved.current = sandboxie;
     }
@@ -66,7 +69,8 @@ export function SandboxieSettings() {
           next.installDir === saved.current.installDir &&
           next.defaultBox === saved.current.defaultBox &&
           next.keepVolume === saved.current.keepVolume &&
-          (next.archiveFolder ?? null) === (saved.current.archiveFolder ?? null)
+          (next.archiveFolder ?? null) === (saved.current.archiveFolder ?? null) &&
+          (next.snapshotNewGames ?? false) === (saved.current.snapshotNewGames ?? false)
         )
           return true;
         const ok = await setSandboxieSettings(next);
@@ -101,6 +105,14 @@ export function SandboxieSettings() {
     setKeepVolume(value);
     void saveChange({ keepVolume: value }).then((ok) => {
       if (!ok) setKeepVolume((current) => (current === value ? (saved.current?.keepVolume ?? true) : current));
+    });
+  }
+
+  function changeSnapshotNewGames(value: boolean) {
+    setSnapshotNewGames(value);
+    void saveChange({ snapshotNewGames: value }).then((ok) => {
+      if (!ok)
+        setSnapshotNewGames((current) => (current === value ? (saved.current?.snapshotNewGames ?? false) : current));
     });
   }
 
@@ -283,6 +295,23 @@ export function SandboxieSettings() {
             {moveError !== "settings.launch.sandboxie.moveError" && ` ${t(moveError)}`}
           </p>
         )}
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <div className="space-y-1">
+          <label htmlFor={snapshotNewGamesId} className="text-sm">
+            {t("settings.launch.sandboxie.snapshotNewGames")}
+          </label>
+          <p className="text-sm text-muted-foreground">{t("settings.launch.sandboxie.snapshotNewGamesDescription")}</p>
+        </div>
+        <Switch.Root
+          id={snapshotNewGamesId}
+          checked={snapshotNewGames}
+          disabled={!sandboxie}
+          onCheckedChange={changeSnapshotNewGames}
+          className="inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-input p-0.5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-primary disabled:opacity-50"
+        >
+          <Switch.Thumb className="size-4 rounded-full bg-white shadow-sm transition-transform data-checked:translate-x-4" />
+        </Switch.Root>
       </div>
       {error && (
         <p role="alert" className="text-sm text-destructive">

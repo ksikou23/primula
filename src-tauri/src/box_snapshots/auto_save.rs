@@ -47,31 +47,70 @@ pub(crate) fn running_games_changed(app: &tauri::AppHandle, game_ids: Vec<String
     }
 }
 
-/// Keeps the first version of a game's box once the game has first ended, for a box of its own
-/// that has no version yet.
+/// Plans the first version of a newly registered game's box, if every new game is to be saved.
 pub(crate) fn expect_first_version(app: &tauri::AppHandle, game_id: &str) {
     let result = (|| {
-        let Some(box_name) = crate::games::games_in_own_sandboxie_boxes(app)?
-            .into_iter()
-            .find(|(id, _)| id == game_id)
-            .map(|(_, box_name)| box_name)
-        else {
+        if !snapshot_new_games(app)? {
             return Ok(());
-        };
-        // A box already saved is saved anyway. The snapshot folder may be out of reach now.
-        match open_store(app).and_then(|store| list(&store, &box_name)) {
-            Ok(snapshots) if !snapshots.is_empty() => return Ok(()),
-            Err(error) if error == "archive_folder_not_set" => return Ok(()),
-            _ => {}
         }
-        let mut boxes = first_versions(app)?;
-        if boxes.insert(box_name.to_ascii_lowercase()) {
-            save_first_versions(app, &boxes)?;
-        }
-        Ok::<_, String>(())
+        plan(app, game_id)
     })();
     if let Err(error) = result {
         eprintln!("Failed to plan the first version of a box: {error}");
+    }
+}
+
+/// The box of a newly registered game to ask about saving, when new games are not all saved:
+/// a box of its own that has no version yet.
+#[tauri::command]
+pub(crate) async fn first_version_question(
+    app: tauri::AppHandle,
+    game_id: String,
+) -> Result<Option<String>, String> {
+    super::blocking(move || {
+        if snapshot_new_games(&app)? {
+            return Ok(None);
+        }
+        box_without_versions(&app, &game_id)
+    })
+    .await
+}
+
+/// Saves a game's box from when the game first ends, as the player chose.
+#[tauri::command]
+pub(crate) async fn plan_first_version(
+    app: tauri::AppHandle,
+    game_id: String,
+) -> Result<(), String> {
+    super::blocking(move || plan(&app, &game_id)).await
+}
+
+/// Keeps the first version of a game's box once the game has first ended, for a box of its own
+/// that has no version yet.
+fn plan(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
+    let Some(box_name) = box_without_versions(app, game_id)? else {
+        return Ok(());
+    };
+    let mut boxes = first_versions(app)?;
+    if boxes.insert(box_name.to_ascii_lowercase()) {
+        save_first_versions(app, &boxes)?;
+    }
+    Ok(())
+}
+
+fn box_without_versions(app: &tauri::AppHandle, game_id: &str) -> Result<Option<String>, String> {
+    let Some(box_name) = crate::games::games_in_own_sandboxie_boxes(app)?
+        .into_iter()
+        .find(|(id, _)| id == game_id)
+        .map(|(_, box_name)| box_name)
+    else {
+        return Ok(None);
+    };
+    // A box already saved is saved anyway. The snapshot folder may be out of reach now.
+    match open_store(app).and_then(|store| list(&store, &box_name)) {
+        Ok(snapshots) if !snapshots.is_empty() => Ok(None),
+        Err(error) if error == "archive_folder_not_set" => Ok(None),
+        _ => Ok(Some(box_name)),
     }
 }
 
@@ -239,6 +278,14 @@ fn prune(store: &super::Store, box_name: &str) -> Result<(), String> {
         store.delete(&manifest.id).map_err(io_error)?;
     }
     Ok(())
+}
+
+fn snapshot_new_games(app: &tauri::AppHandle) -> Result<bool, String> {
+    Ok(app
+        .state::<crate::settings::SettingsState>()
+        .get()?
+        .sandboxie
+        .snapshot_new_games)
 }
 
 fn first_versions_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {

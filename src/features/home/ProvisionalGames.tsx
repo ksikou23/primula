@@ -7,6 +7,7 @@ import { watchBackendChanges } from "@/lib/backendChanges";
 import { useSettingsSnapshot } from "@/settings";
 import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
 import { GameLinkDialog } from "../games/GameLinkDialog";
+import { askFirstVersion } from "../games/firstVersion";
 import { gameRegistrationEvents } from "../games/gameRegistrationEvents";
 import { formatPlaytime } from "../playtime/playtime";
 
@@ -99,6 +100,7 @@ export function ProvisionalGames() {
         { reportFailure: false },
       );
       gameRegistrationEvents.dispatchEvent(new Event("change"));
+      await askFirstVersion(gameId);
       if (values.erogamescapeOnRegistration) setLinkGameId(gameId);
     });
   }

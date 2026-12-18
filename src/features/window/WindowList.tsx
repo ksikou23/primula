@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { gameRegistrationEvents } from "../games/gameRegistrationEvents";
 import { GameLinkDialog } from "../games/GameLinkDialog";
+import { askFirstVersion } from "../games/firstVersion";
 import { HiddenExecutablesDialog } from "./HiddenExecutablesDialog";
 import { WindowListItem } from "./WindowListItem";
 import { useHiddenExecutables } from "./useHiddenExecutables";
@@ -105,6 +106,7 @@ export function WindowList({ onClose }: { onClose: () => void }) {
       );
       setRegistrationMessage("registered");
       gameRegistrationEvents.dispatchEvent(new Event("change"));
+      await askFirstVersion(gameId);
       if (values.erogamescapeOnRegistration) setLinkGameId(gameId);
     } catch (error) {
       if (error === "sandboxie_detection_error" && !allowUnverified) {

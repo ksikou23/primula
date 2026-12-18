@@ -164,6 +164,29 @@ it("saves the volume memory switch", async () => {
   }
 });
 
+it("saves the switch that takes snapshots of every new game, off by default", async () => {
+  const { root, cleanup } = await setup(false, false);
+  try {
+    await act(async () => root.render(<SandboxieSettings />));
+    const toggle = document.querySelectorAll<HTMLElement>('[role="switch"]')[2];
+    expect(document.body.textContent).toContain("settings.launch.sandboxie.snapshotNewGames");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await act(async () => toggle.click());
+    expect(mocks.invoke).toHaveBeenLastCalledWith("set_sandboxie_settings", {
+      settings: {
+        enabled: false,
+        installDir: null,
+        defaultBox: "DefaultBox",
+        keepVolume: true,
+        snapshotNewGames: true,
+      },
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+  } finally {
+    await cleanup();
+  }
+});
+
 it("saves global text on blur and retains concurrent switch changes", async () => {
   const { root, cleanup } = await setup(false, false);
   try {

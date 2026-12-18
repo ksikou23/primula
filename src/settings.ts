@@ -47,6 +47,8 @@ export type SandboxieSettings = {
   keepVolume: boolean;
   /** Where boxes are moved to and retrieved from, such as a shared folder on a NAS. */
   archiveFolder?: string | null;
+  /** Saves the box of every newly registered game from when it first ends, without asking. */
+  snapshotNewGames?: boolean;
 };
 
 type SaveKey =

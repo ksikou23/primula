@@ -3,7 +3,7 @@
 //! in that box. Snapshots are kept in the folder the player chooses, on this PC or one shared
 //! with other PCs, which may then retrieve the boxes. None are taken until it is chosen.
 
-mod auto_save;
+pub(crate) mod auto_save;
 mod store;
 pub(crate) mod sync;
 
