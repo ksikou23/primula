@@ -21,6 +21,8 @@ mod launcher_storage;
 #[cfg(target_os = "windows")]
 mod paths;
 #[cfg(target_os = "windows")]
+pub(crate) mod peer_playtime_storage;
+#[cfg(target_os = "windows")]
 pub(crate) use paths::ExecutableIndex;
 mod game_data;
 #[cfg(target_os = "windows")]
@@ -835,13 +837,14 @@ pub(crate) mod storage {
 
     use super::GameResult as StorageResult;
     use super::paths::{check_comparison, compare_paths, normalize_path};
+    use super::peer_playtime_storage::COMBINED_LAST_PLAYED;
     use super::{BACKGROUND_MUTE_OVERRIDE_SCHEMA, Game, GameListItem};
     #[cfg(test)]
     use super::{LastPlayedUpdate, PlaytimeUpdate};
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 17;
+    const SCHEMA_VERSION: i64 = 18;
 
     const LAUNCHER_SCHEMA: &str = "
 CREATE TABLE game_launcher_steps (
@@ -966,6 +969,7 @@ CREATE TABLE game_erogamescape_links (
         connection.create_collation("WINDOWS_PATH", move |left, right| {
             compare_paths(left, right, &flag)
         })?;
+        super::peer_playtime_storage::register_functions(&connection)?;
 
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version == SCHEMA_VERSION {
@@ -1019,7 +1023,7 @@ CREATE TABLE game_erogamescape_links (
                      ALTER TABLE erogamescape_games ADD COLUMN erogame INTEGER CHECK (erogame IN (0, 1));",
                 )?;
             }
-            8..=16 => {}
+            8..=17 => {}
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
         }
@@ -1050,6 +1054,9 @@ CREATE TABLE game_erogamescape_links (
         }
         if version < 17 {
             transaction.execute_batch(super::archive_storage::ARCHIVE_SCHEMA)?;
+        }
+        if version < 18 {
+            transaction.execute_batch(super::peer_playtime_storage::PEER_PLAYTIME_SCHEMA)?;
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         transaction.commit()?;
@@ -1078,6 +1085,7 @@ CREATE TABLE game_erogamescape_links (
     pub(crate) fn open_existing_database_read_only(path: &Path) -> StorageResult<Connection> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(Duration::from_secs(5))?;
+        super::peer_playtime_storage::register_functions(&connection)?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version != SCHEMA_VERSION {
             drop(connection);
@@ -1085,6 +1093,7 @@ CREATE TABLE game_erogamescape_links (
             drop(migrated);
             let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             connection.busy_timeout(Duration::from_secs(5))?;
+            super::peer_playtime_storage::register_functions(&connection)?;
             return Ok(connection);
         }
         Ok(connection)
@@ -1284,10 +1293,10 @@ CREATE TABLE game_erogamescape_links (
         let mut sort_data = std::collections::HashMap::new();
         {
             let mut statement = connection.prepare(&format!(
-                "SELECT g.game_id, g.last_played_at, e.furigana,
+                "SELECT g.game_id, {COMBINED_LAST_PLAYED}, e.furigana,
                         COALESCE(e.release_date, v.release_date),
-                        COALESCE((SELECT SUM(playtime_seconds) FROM daily_playtimes
-                                  WHERE daily_playtimes.game_id = g.game_id), 0),
+                        COALESCE((SELECT SUM(playtime_seconds) FROM combined_daily_playtimes c
+                                  WHERE c.game_id = g.game_id), 0),
                         v.aliases, v.title, v.alttitle, v.english_title, g.user_title,
                         v.id, {SHARES_VNDB_ENTRY}, e.game_name,
                         g.registered_window_title, g.latest_window_title,
@@ -1810,6 +1819,9 @@ CREATE TABLE game_erogamescape_links (
                  ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
                  ALTER TABLE vndb_vn DROP COLUMN length_minutes;
                  DROP TABLE game_archives;
+                 DROP VIEW combined_daily_playtimes;
+                 DROP TABLE peer_daily_playtimes;
+                 DROP TABLE peer_last_played;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -1848,6 +1860,9 @@ CREATE TABLE game_erogamescape_links (
                  ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
                  ALTER TABLE vndb_vn DROP COLUMN length_minutes;
                  DROP TABLE game_archives;
+                 DROP VIEW combined_daily_playtimes;
+                 DROP TABLE peer_daily_playtimes;
+                 DROP TABLE peer_last_played;
                  PRAGMA user_version = 11;",
             )
             .unwrap();
@@ -1885,6 +1900,9 @@ CREATE TABLE game_erogamescape_links (
                  ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
                  ALTER TABLE vndb_vn DROP COLUMN length_minutes;
                  DROP TABLE game_archives;
+                 DROP VIEW combined_daily_playtimes;
+                 DROP TABLE peer_daily_playtimes;
+                 DROP TABLE peer_last_played;
                  PRAGMA user_version = 12;",
             )
             .unwrap();
@@ -1915,6 +1933,9 @@ CREATE TABLE game_erogamescape_links (
                  ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
                  ALTER TABLE vndb_vn DROP COLUMN length_minutes;
                  DROP TABLE game_archives;
+                 DROP VIEW combined_daily_playtimes;
+                 DROP TABLE peer_daily_playtimes;
+                 DROP TABLE peer_last_played;
                  PRAGMA user_version = 13;",
             )
             .unwrap();
@@ -1928,12 +1949,38 @@ CREATE TABLE game_erogamescape_links (
         }
 
         #[test]
+        fn migrates_schema_seventeen_adding_the_playtime_of_other_pcs() {
+            let (db, _) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            db.execute_batch(
+                "DROP VIEW combined_daily_playtimes;
+                 DROP TABLE peer_daily_playtimes;
+                 DROP TABLE peer_last_played;
+                 PRAGMA user_version = 17;",
+            )
+            .unwrap();
+            let (db, _) = prepare_connection(db).unwrap();
+            let count: i64 = db
+                .query_row("SELECT COUNT(*) FROM combined_daily_playtimes", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0);
+            let version: i64 = db
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+        }
+
+        #[test]
         fn migrates_schema_sixteen_adding_archives() {
             let (db, _) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             db.execute_batch(
                 r"INSERT INTO games (game_id, executable_path, registered_window_title)
                   VALUES ('game', 'C:\Games\game.exe', 'Game');
                   DROP TABLE game_archives;
+                 DROP VIEW combined_daily_playtimes;
+                 DROP TABLE peer_daily_playtimes;
+                 DROP TABLE peer_last_played;
                   PRAGMA user_version = 16;",
             )
             .unwrap();
@@ -1954,6 +2001,9 @@ CREATE TABLE game_erogamescape_links (
                  ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
                  ALTER TABLE vndb_vn DROP COLUMN length_minutes;
                  DROP TABLE game_archives;
+                 DROP VIEW combined_daily_playtimes;
+                 DROP TABLE peer_daily_playtimes;
+                 DROP TABLE peer_last_played;
                  PRAGMA user_version = 15;",
             )
             .unwrap();
@@ -2026,6 +2076,9 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE vndb_producers;
                  ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
                  DROP TABLE game_archives;
+                 DROP VIEW combined_daily_playtimes;
+                 DROP TABLE peer_daily_playtimes;
+                 DROP TABLE peer_last_played;
                  PRAGMA user_version = 8;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -2064,6 +2117,9 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE vndb_producers;
                  ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
                  DROP TABLE game_archives;
+                 DROP VIEW combined_daily_playtimes;
+                 DROP TABLE peer_daily_playtimes;
+                 DROP TABLE peer_last_played;
                  PRAGMA user_version = 9;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -4630,6 +4686,49 @@ pub(crate) async fn list_games(app: tauri::AppHandle) -> Result<Vec<GameListItem
         let _ = app;
         Err("unsupported_platform".to_owned())
     }
+}
+
+/// The playtime of the games launched in boxes of their own, which other PCs may have
+/// retrieved, to share with them.
+#[cfg(target_os = "windows")]
+pub(crate) fn shared_playtime(
+    app: &tauri::AppHandle,
+) -> Result<Vec<peer_playtime_storage::SharedGame>, String> {
+    let game_ids: Vec<String> = games_in_own_sandboxie_boxes(app)?
+        .into_iter()
+        .map(|(game_id, _)| game_id)
+        .collect();
+    peer_playtime_storage::export(&open_game_database(app)?, &game_ids).map_err(|error| {
+        eprintln!("Failed to read the playtime to share: {error}");
+        "database_error".to_owned()
+    })
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn import_shared_playtime(
+    app: &tauri::AppHandle,
+    own_pc_id: &str,
+    pc_id: &str,
+    games: &[peer_playtime_storage::SharedGame],
+) -> Result<(), String> {
+    peer_playtime_storage::import(&mut open_game_database(app)?, own_pc_id, pc_id, games).map_err(
+        |error| {
+            eprintln!("Failed to keep the playtime of another PC: {error}");
+            "database_error".to_owned()
+        },
+    )
+}
+
+/// Forgets the playtime of PCs other than these. Returns whether any was forgotten.
+#[cfg(target_os = "windows")]
+pub(crate) fn keep_shared_playtime_of(
+    app: &tauri::AppHandle,
+    pc_ids: &[String],
+) -> Result<bool, String> {
+    peer_playtime_storage::keep_only(&mut open_game_database(app)?, pc_ids).map_err(|error| {
+        eprintln!("Failed to forget the playtime of other PCs: {error}");
+        "database_error".to_owned()
+    })
 }
 
 pub(crate) fn notify_game_data_changed(app: &tauri::AppHandle) {

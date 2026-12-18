@@ -101,10 +101,10 @@ fn read_latest_history(connection: &Connection, today: &str) -> Result<Vec<Lates
         .prepare(
             "SELECT g.game_id, d.local_date, d.playtime_seconds, d.activity_minutes
          FROM games g
-         LEFT JOIN daily_playtimes d
+         LEFT JOIN combined_daily_playtimes d
            ON d.game_id = g.game_id
           AND d.local_date = (
-            SELECT MAX(local_date) FROM daily_playtimes
+            SELECT MAX(local_date) FROM combined_daily_playtimes
             WHERE game_id = g.game_id AND local_date <= ?1
           )",
         )
@@ -176,6 +176,7 @@ mod tests {
              INSERT INTO games VALUES ('a'), ('b'), ('empty'), ('future-only');",
         )
         .unwrap();
+        super::super::peer_playtime_storage::add_to_test_database(&db);
         for (id, date, seconds) in [
             ("a", "2026-11-20", 10),
             ("a", "2026-11-25", 20),

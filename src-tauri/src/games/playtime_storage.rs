@@ -25,8 +25,8 @@ fn validate_date(date: Option<&str>, today: chrono::NaiveDate) -> StorageResult<
 fn read_game_total(connection: &Connection, game_id: &str) -> StorageResult<Option<u64>> {
     let seconds: Option<i64> = connection
         .query_row(
-            "SELECT COALESCE((SELECT SUM(playtime_seconds) FROM daily_playtimes
-             WHERE daily_playtimes.game_id = games.game_id), 0)
+            "SELECT COALESCE((SELECT SUM(playtime_seconds) FROM combined_daily_playtimes c
+             WHERE c.game_id = games.game_id), 0)
              FROM games WHERE game_id = ?1",
             [game_id],
             |row| row.get(0),
@@ -42,7 +42,7 @@ pub(super) fn read_playtime_days(
     today: chrono::NaiveDate,
 ) -> StorageResult<Vec<PlaytimeDay>> {
     let mut statement = connection.prepare(
-        "SELECT local_date, SUM(playtime_seconds) FROM daily_playtimes
+        "SELECT local_date, SUM(playtime_seconds) FROM combined_daily_playtimes
          WHERE local_date <= ?1 AND (?2 IS NULL OR game_id = ?2)
          GROUP BY local_date
          ORDER BY local_date",
@@ -102,7 +102,7 @@ pub(super) fn read_history(
         Some(date) => date,
         None => transaction
             .query_row(
-                "SELECT MAX(local_date) FROM daily_playtimes
+                "SELECT MAX(local_date) FROM combined_daily_playtimes
              WHERE local_date <= ?1 AND (?2 IS NULL OR game_id = ?2)",
                 params![today, game_id],
                 |row| row.get::<_, Option<String>>(0),
@@ -110,7 +110,7 @@ pub(super) fn read_history(
             .unwrap_or(today),
     };
     let mut statement = transaction.prepare(
-        "SELECT game_id, playtime_seconds, activity_minutes FROM daily_playtimes
+        "SELECT game_id, playtime_seconds, activity_minutes FROM combined_daily_playtimes
          WHERE local_date = ?1 AND (?2 IS NULL OR game_id = ?2)",
     )?;
     let rows = statement.query_map(params![date, game_id], |row| {
@@ -187,8 +187,8 @@ pub(super) fn game_total(app: &tauri::AppHandle, game_id: &str) -> StorageResult
 fn read_playtime_games(connection: &Connection) -> StorageResult<Vec<PlaytimeGame>> {
     let mut statement = connection.prepare(
         "SELECT games.game_id, games.executable_path, game_playtime_mode_overrides.mode,
-                COALESCE((SELECT SUM(playtime_seconds) FROM daily_playtimes
-                          WHERE daily_playtimes.game_id = games.game_id), 0)
+                COALESCE((SELECT SUM(playtime_seconds) FROM combined_daily_playtimes c
+                          WHERE c.game_id = games.game_id), 0)
          FROM games
          LEFT JOIN game_playtime_mode_overrides
            ON game_playtime_mode_overrides.game_id = games.game_id",
@@ -378,10 +378,11 @@ mod tests {
                  mode TEXT NOT NULL CHECK (mode IN ('running', 'active')),
                  FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
              );
-             CREATE TABLE daily_playtimes (game_id TEXT, playtime_seconds INTEGER);
+             CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER, activity_minutes BLOB);
              INSERT INTO games VALUES ('game', 'game.exe');",
         )
         .unwrap();
+        super::super::peer_playtime_storage::add_to_test_database(&db);
         db
     }
 
@@ -432,11 +433,12 @@ mod tests {
     fn playtime_days_add_up_games_and_exclude_future_records() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
-            "CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER);
+            "CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER, activity_minutes BLOB);
              INSERT INTO daily_playtimes VALUES
-               ('a', '2026-01-01', 5), ('b', '2026-01-01', 10),
-               ('b', '2026-01-02', 20), ('a', '2026-01-04', 30);",
+               ('a', '2026-01-01', 5, x''), ('b', '2026-01-01', 10, x''),
+               ('b', '2026-01-02', 20, x''), ('a', '2026-01-04', 30, x'');",
         ).unwrap();
+        super::super::peer_playtime_storage::add_to_test_database(&db);
         let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 3).unwrap();
         let days = |game_id| {
             read_playtime_days(&db, game_id, today)
@@ -458,10 +460,11 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE games (game_id TEXT);
-             CREATE TABLE daily_playtimes (game_id TEXT, playtime_seconds INTEGER, activity_minutes BLOB);
+             CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER, activity_minutes BLOB);
              INSERT INTO games VALUES ('a'), ('empty');
-             INSERT INTO daily_playtimes VALUES ('a', 10, x'00'), ('a', 20, x'01');",
+             INSERT INTO daily_playtimes VALUES ('a', '2026-01-01', 10, x'00'), ('a', '2026-01-02', 20, x'01');",
         ).unwrap();
+        super::super::peer_playtime_storage::add_to_test_database(&db);
         assert_eq!(read_game_total(&db, "a").unwrap(), Some(30));
         assert_eq!(read_game_total(&db, "empty").unwrap(), Some(0));
         assert_eq!(read_game_total(&db, "missing").unwrap(), None);
@@ -490,6 +493,7 @@ mod tests {
              INSERT INTO daily_playtimes VALUES ('t1', '2026-01-02', 30, zeroblob(180));
              INSERT INTO daily_playtimes VALUES ('b', '2026-01-02', 30, zeroblob(180));",
         ).unwrap();
+        super::super::peer_playtime_storage::add_to_test_database(&db);
         let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 3).unwrap();
         let history = read_history(&mut db, None, Some("2026-01-02"), today).unwrap();
         let ids: Vec<_> = history
@@ -516,6 +520,7 @@ mod tests {
              INSERT INTO daily_playtimes VALUES ('missing', '2026-01-01', 10, zeroblob(180));
              INSERT INTO daily_playtimes VALUES ('other', '2026-01-01', 20, zeroblob(180));",
         ).unwrap();
+        super::super::peer_playtime_storage::add_to_test_database(&db);
         let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
         let history = read_history(&mut db, None, None, today).unwrap();
         assert_eq!(history.activities.len(), 2);
@@ -545,6 +550,7 @@ mod tests {
              INSERT INTO daily_playtimes VALUES ('b', '2026-01-03', 30, zeroblob(180));
              INSERT INTO daily_playtimes VALUES ('a', '2026-01-04', 40, zeroblob(180));",
         ).unwrap();
+        super::super::peer_playtime_storage::add_to_test_database(&db);
         let mut bitmap = vec![0; ACTIVITY_BITMAP_BYTES];
         bitmap[0] = 1;
         bitmap[179] = 128;

@@ -14,7 +14,7 @@ use serde::Serialize;
 use tauri::{Emitter, Manager};
 
 pub(crate) use auto_save::{AutoSave, expect_first_version, running_games_changed};
-pub(crate) use store::{BrandRecord, DailyPlaytime, GameHistory, GameRecord, IdlePeriodRecord};
+pub(crate) use store::{BrandRecord, GameHistory, GameRecord};
 use store::{Manifest, Store};
 
 const STORE_FOLDER: &str = "box-snapshots";

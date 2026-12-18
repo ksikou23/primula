@@ -17,6 +17,8 @@ mod games;
 mod input_activity;
 mod playtime;
 #[cfg(target_os = "windows")]
+mod playtime_sharing;
+#[cfg(target_os = "windows")]
 mod relay_admin;
 #[cfg(target_os = "windows")]
 mod remote_audit;
@@ -252,6 +254,8 @@ pub fn run() {
             app.manage(box_snapshots::BoxSnapshots::default());
             #[cfg(target_os = "windows")]
             app.manage(box_snapshots::AutoSave::start(app.handle()));
+            #[cfg(target_os = "windows")]
+            app.manage(playtime_sharing::PlaytimeSharing::start(app.handle()));
             #[cfg(target_os = "windows")]
             app.manage(games::sandboxie_monitor::SandboxieNotices::new(
                 app.handle().clone(),

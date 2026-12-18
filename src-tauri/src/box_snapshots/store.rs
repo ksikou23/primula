@@ -115,42 +115,16 @@ pub(crate) struct GameRecord {
     pub(crate) history: GameHistory,
 }
 
-/// What the player kept of a game on the PC its box was saved on: its playtime and its settings.
-/// Binary columns are kept in Base64.
+/// What the player chose for a game on the PC its box was saved on, to register it with on a
+/// PC that does not have it. Its playtime is shared between PCs apart from snapshots.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct GameHistory {
     pub(crate) registered_at: Option<String>,
-    pub(crate) last_played_at: Option<String>,
-    pub(crate) daily_playtimes: Vec<DailyPlaytime>,
-    pub(crate) idle_periods: Vec<IdlePeriodRecord>,
     pub(crate) playtime_mode: Option<String>,
     pub(crate) background_mute_enabled: Option<bool>,
     pub(crate) background_mute_delay_seconds: Option<i64>,
     pub(crate) brand: Option<BrandRecord>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DailyPlaytime {
-    pub(crate) local_date: String,
-    pub(crate) playtime_seconds: i64,
-    pub(crate) activity_minutes: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct IdlePeriodRecord {
-    pub(crate) last_input_at: String,
-    pub(crate) started_at: String,
-    pub(crate) ended_at: String,
-    pub(crate) handling: String,
-    pub(crate) review_required: bool,
-    pub(crate) suggested_minutes: i64,
-    pub(crate) status: String,
-    pub(crate) slot_milliseconds: String,
-    pub(crate) applied_milliseconds: String,
-    pub(crate) kept_minutes: i64,
 }
 
 /// The brand the player chose for a game in place of the one its ErogameScape entry names.

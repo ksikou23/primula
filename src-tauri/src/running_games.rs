@@ -280,6 +280,7 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
                 {
                     let game_ids = result.games.iter().map(|game| game.game_id.clone());
                     crate::box_snapshots::running_games_changed(&handle, game_ids.collect());
+                    crate::playtime_sharing::request(&handle);
                 }
                 notify_changed(&handle);
                 #[cfg(target_os = "windows")]
