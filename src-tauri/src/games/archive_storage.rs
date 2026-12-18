@@ -341,13 +341,16 @@ pub(super) fn restore(
     box_name: &str,
     records: &[GameRecord],
 ) -> GameResult<Vec<PendingLink>> {
+    // Sandboxie may name the folder through a link, but the games in it run from where it
+    // leads, which is how they are recognized when they start.
+    let box_folder = std::fs::canonicalize(box_folder).unwrap_or_else(|_| box_folder.to_owned());
     let mut pending = Vec::new();
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for record in records {
         let path = record
             .executable
             .split('/')
-            .fold(box_folder.to_owned(), |path, part| path.join(part));
+            .fold(box_folder.clone(), |path, part| path.join(part));
         let path = normalize_path(path.to_str().ok_or("The box folder is not valid Unicode")?)?;
         let registered = transaction
             .query_row(
@@ -856,5 +859,46 @@ mod tests {
             })
             .unwrap();
         assert_eq!(mode, "active");
+    }
+
+    #[test]
+    fn registers_a_game_where_a_linked_box_folder_leads() {
+        let root = std::env::temp_dir().join(format!("primula-archive-{}", uuid::Uuid::new_v4()));
+        let target = root.join("target");
+        let link = root.join("link");
+        std::fs::create_dir_all(target.join("BoxA")).unwrap();
+        let created = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(created.status.success(), "{created:?}");
+
+        let mut connection = database();
+        let result = restore(
+            &mut connection,
+            &link.join("BoxA"),
+            "BoxA",
+            &[record("game", "drive/C/Games/Title/game.exe")],
+        );
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&root);
+        result.unwrap();
+        let path: String = connection
+            .query_row("SELECT executable_path FROM games", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            path,
+            normalize_path(
+                target
+                    .join(r"BoxA\drive\C\Games\Title\game.exe")
+                    .to_str()
+                    .unwrap()
+            )
+            .unwrap()
+        );
     }
 }
