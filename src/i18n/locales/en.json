@@ -1179,7 +1179,7 @@
       "retrievedUnlinked": "Retrieved the box, but some games could not be linked to their ErogameScape or VNDB entries. Link them from the game's details.",
       "retrieveError": "Could not retrieve the box.",
       "retrieveConfirmTitle": "Retrieve \"{{label}}\"?",
-      "retrieveConfirmDescription": "This snapshot is copied from the archive, the box \"{{box}}\" is added to Sandboxie, and the games are put back in it. The games are registered on this PC.",
+      "retrieveConfirmDescription": "This snapshot is copied from the archive, the box \"{{box}}\" is added to Sandboxie, and the games are put back in it. The games are registered on this PC, with the titles, links and settings of the latest version in the archive, whichever version is chosen.",
       "deleteArchivedConfirmTitle": "Delete \"{{label}}\" from the archive?",
       "deleteArchivedConfirmDescription": "This snapshot is deleted from the archive. Files no other snapshot uses are removed by the next deletion a day or more later.",
       "archiveLoadError": "Could not load the archive.",

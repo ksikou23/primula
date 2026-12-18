@@ -202,9 +202,9 @@ pub(crate) async fn archive_box(
         let manifest = capture(&app, &local, &sandbox, &box_name, label, false)?;
         keep_if_changed(&local, &manifest)?;
         let snapshots = list(&local, &box_name)?;
-        for manifest in &snapshots {
+        for snapshot in &snapshots {
             local
-                .copy_to(&archive, &manifest.id, &mut progress(&app, &box_name))
+                .copy_to(&archive, &snapshot.id, &mut progress(&app, &box_name))
                 .map_err(|error| file_error("archive", &box_name, &error))?;
         }
         crate::sandboxie::boxes::delete_contents(&sandbox.install_dir, &box_name, &sandbox.folder)
@@ -460,6 +460,10 @@ pub(crate) async fn retrieve_archived_snapshot(
         let box_name = manifest.box_name.clone();
         let state = app.state::<BoxSnapshots>();
         let _operation = state.begin(&box_name)?;
+        let archived = archive.list().map_err(|error| {
+            eprintln!("Failed to list archived snapshots: {error}");
+            "archive_unavailable".to_owned()
+        })?;
         let install_dir = sandboxie_install_dir(&app)?;
         let existing =
             crate::sandboxie::boxes::settings(&install_dir, &box_name).map_err(sandboxie_error)?;
@@ -483,7 +487,8 @@ pub(crate) async fn retrieve_archived_snapshot(
                 local
                     .restore(&manifest, &folder, &mut progress(&app, &box_name))
                     .map_err(|error| file_error("retrieve", &box_name, &error))?;
-                crate::games::restore_archived_games(&app, &folder, &box_name, &manifest.games)
+                let games = latest_records(&manifest, &archived);
+                crate::games::restore_archived_games(&app, &folder, &box_name, &games)
             });
         let pending = match restored.and_then(|pending| {
             set_head(&local, &box_name, Some(&snapshot_id))?;
@@ -664,6 +669,35 @@ fn keep_if_changed(store: &Store, manifest: &Manifest) -> Result<bool, String> {
         .and_then(|()| store.delete(&manifest.id))
         .map_err(io_error)?;
     Ok(false)
+}
+
+/// The games of a snapshot as the latest snapshot of the same box that has each tells of them,
+/// so that an older snapshot brings back the files it had but not the titles, links or settings
+/// of then. Where each game's executable is stays as in the chosen snapshot.
+fn latest_records(chosen: &Manifest, snapshots: &[Manifest]) -> Vec<GameRecord> {
+    chosen
+        .games
+        .iter()
+        .map(|game| {
+            // The snapshots are listed oldest first.
+            let latest = snapshots
+                .iter()
+                .rev()
+                .filter(|snapshot| snapshot.box_name.eq_ignore_ascii_case(&chosen.box_name))
+                .find_map(|snapshot| {
+                    snapshot
+                        .games
+                        .iter()
+                        .find(|record| record.game_id == game.game_id)
+                })
+                .unwrap_or(game);
+            GameRecord {
+                executable: game.executable.clone(),
+                virtual_executable_path: game.virtual_executable_path.clone(),
+                ..latest.clone()
+            }
+        })
+        .collect()
 }
 
 fn io_error(error: std::io::Error) -> String {
@@ -1067,6 +1101,60 @@ mod tests {
         assert_eq!(kept_changed, Ok(true));
         assert_eq!(listed, ["First", "Changed"]);
         assert_eq!(refreshed.games, [game("Same")]);
+    }
+
+    #[test]
+    fn retrieves_the_games_of_an_older_snapshot_as_the_latest_one_tells_of_them() {
+        let record = |title: &str, executable: &str| GameRecord {
+            game_id: "game".to_owned(),
+            user_title: Some(title.to_owned()),
+            registered_window_title: "Title".to_owned(),
+            executable: executable.to_owned(),
+            virtual_executable_path: format!(r"C:\{executable}"),
+            erogamescape_game_id: None,
+            vndb_id: None,
+            history: GameHistory::default(),
+        };
+        let snapshot = |box_name: &str, created_at: &str, games: Vec<GameRecord>| Manifest {
+            format: 1,
+            id: uuid::Uuid::new_v4().to_string(),
+            label: created_at.to_owned(),
+            created_at: created_at.to_owned(),
+            box_name: box_name.to_owned(),
+            parent: None,
+            computer: None,
+            automatic: false,
+            box_settings: Vec::new(),
+            games,
+            files: Vec::new(),
+            directories: Vec::new(),
+        };
+        let mut other = record("Other", "other.exe");
+        other.game_id = "other".to_owned();
+        let old = snapshot(
+            "BoxA",
+            "2026-01-01T00:00:00Z",
+            vec![record("Old", "old.exe"), other.clone()],
+        );
+        let snapshots = [
+            old.clone(),
+            snapshot(
+                "BoxA",
+                "2026-02-01T00:00:00Z",
+                vec![record("New", "new.exe")],
+            ),
+            snapshot(
+                "BoxB",
+                "2026-03-01T00:00:00Z",
+                vec![record("Elsewhere", "b.exe")],
+            ),
+        ];
+        let games = latest_records(&old, &snapshots);
+        assert_eq!(games[0].user_title.as_deref(), Some("New"));
+        assert_eq!(games[0].executable, "old.exe");
+        assert_eq!(games[0].virtual_executable_path, r"C:\old.exe");
+        // A game the later snapshots do not have is as the chosen one tells of it.
+        assert_eq!(games[1], other);
     }
 
     #[test]

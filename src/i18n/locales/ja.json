@@ -1184,7 +1184,7 @@
       "retrievedUnlinked": "ボックスを取り寄せましたが、一部のゲームをErogameScape・VNDBと紐づけられませんでした。ゲームの詳細画面から紐づけてください。",
       "retrieveError": "ボックスを取り寄せられませんでした。",
       "retrieveConfirmTitle": "「{{label}}」を取り寄せますか？",
-      "retrieveConfirmDescription": "アーカイブからこのスナップショットをコピーし、ボックス「{{box}}」を Sandboxie に登録して、その中にゲームを戻します。ゲームはこの PC の一覧に登録されます。",
+      "retrieveConfirmDescription": "アーカイブからこのスナップショットをコピーし、ボックス「{{box}}」を Sandboxie に登録して、その中にゲームを戻します。ゲームはこの PC の一覧に登録されます。タイトルや紐づけ、設定は、どの版を選んでも、アーカイブにある最新の版のものを使います。",
       "deleteArchivedConfirmTitle": "アーカイブの「{{label}}」を削除しますか？",
       "deleteArchivedConfirmDescription": "アーカイブからこのスナップショットを削除します。ほかのスナップショットが使っていないファイルは、1 日以上たってから次に何かを削除したときに消えます。",
       "archiveLoadError": "アーカイブを読み込めませんでした。",
