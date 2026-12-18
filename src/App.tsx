@@ -12,6 +12,8 @@ import { SettingsNotifications } from "./features/settings/SettingsNotifications
 import { RemoteStartupNotification } from "./features/settings/remote/RemoteStartupNotification";
 import { SandboxieNotifications } from "./features/games/SandboxieNotifications";
 import { GameDetailFeature, type InitialGameDetails } from "./features/games/GameDetailFeature";
+import { PeerGameDetailFeature } from "./features/games/PeerGameDetailFeature";
+import type { PeerGame } from "./features/games/peerGames";
 import { GameFileRegistration } from "./features/games/GameFileRegistration";
 import { SearchBar } from "./features/search/SearchBar";
 import { useGameData, reloadGameData } from "./gameData";
@@ -33,6 +35,13 @@ type Screen =
       feature: FeatureId;
       gameId: string;
       initialGame?: InitialGameDetails;
+      returnTo: Screen;
+      returnScrollY?: number;
+    }
+  | {
+      type: "peerGameDetail";
+      feature: FeatureId;
+      game: PeerGame;
       returnTo: Screen;
       returnScrollY?: number;
     };
@@ -196,6 +205,16 @@ function App() {
                 setScreen({ type: "feature", feature: "brands" });
               }}
             />
+          ) : screen.type === "peerGameDetail" ? (
+            <PeerGameDetailFeature
+              key={screen.game.gameId}
+              initialGame={screen.game}
+              backLabel={t("history.backTo", { destination: t(featureLabelKey(screen.returnTo.feature)) })}
+              onBack={() => {
+                if (screen.returnScrollY !== undefined) pendingScrollY.current = screen.returnScrollY;
+                setScreen(screen.returnTo);
+              }}
+            />
           ) : (
             featureRegistry.map((feature) => {
               const FeatureComponent = feature.component;
@@ -219,6 +238,11 @@ function App() {
                     returnTo: screen,
                     returnScrollY: scrollYToRestore(screen),
                   });
+                },
+                onOpenPeerGame: (game: PeerGame) => {
+                  const returnScrollY = scrollYToRestore(screen);
+                  pendingScrollY.current = 0;
+                  setScreen({ type: "peerGameDetail", feature: screen.feature, game, returnTo: screen, returnScrollY });
                 },
               };
               return screen.feature === feature.id ? (

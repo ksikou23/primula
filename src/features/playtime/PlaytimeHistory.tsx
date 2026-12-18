@@ -309,7 +309,7 @@ export function PlaytimeHistory({
   );
 }
 
-function PlaytimeChart({
+export function PlaytimeChart({
   days,
   dates,
   today,

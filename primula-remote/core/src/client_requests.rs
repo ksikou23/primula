@@ -61,6 +61,13 @@ pub(crate) enum ClientAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         version: Option<String>,
     },
+    /// What a game's details show: its brand and links, and the playtime of each day and of one.
+    GameDetails {
+        game_id: String,
+        /// The day whose playtime is shown in full, or the last one with any.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
+    },
     Launch {
         game_id: String,
     },

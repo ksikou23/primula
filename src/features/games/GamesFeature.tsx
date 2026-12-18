@@ -21,12 +21,17 @@ import { setVisibleThumbnailTargets } from "./useThumbnailCache";
 // Values of the PC filter that cannot be names of other PCs, which are the first labels of host names.
 const ALL_PCS = " all";
 const THIS_PC = " this";
+// The PC chosen last, so that coming back from a game's details shows the same games.
+let lastSelectedPc: string | null = null;
 
 export function GamesFeature({
   onOpenGame,
+  onOpenPeerGame,
   gameIds,
 }: {
   onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => void;
+  /** Opens a game of another PC; left out where only this PC's games are shown, as with `gameIds`. */
+  onOpenPeerGame?: (game: PeerGame) => void;
   gameIds?: ReadonlySet<string>;
 }) {
   const { t, i18n } = useTranslation();
@@ -48,13 +53,15 @@ export function GamesFeature({
   const [sortReversed, setSortReversed] = useState(values.gameSortReversed);
   const [sortLocale, setSortLocale] = useState(i18n.resolvedLanguage ?? i18n.language);
   // The PC whose games are shown, by name, or all; offered only while other PCs' games are shown.
-  const [selectedPc, setSelectedPc] = useState<string | null>(null);
+  const [selectedPc, setSelectedPc] = useState(lastSelectedPc);
   const [thumbnailRevisions, setThumbnailRevisions] = useState<Record<string, number>>({});
   const [thumbnailResync, setThumbnailResync] = useState(0);
   const gridRef = useRef<HTMLUListElement>(null);
   const onOpenGameRef = useRef(onOpenGame);
+  const onOpenPeerGameRef = useRef(onOpenPeerGame);
   useEffect(() => {
     onOpenGameRef.current = onOpenGame;
+    onOpenPeerGameRef.current = onOpenPeerGame;
   });
   // Stays the same across renders, so a game's card renders again only when the game itself changes.
   const openGame = useCallback((game: Game, running: boolean | undefined) => {
@@ -65,6 +72,7 @@ export function GamesFeature({
       initialRunning: running,
     });
   }, []);
+  const openPeerGame = useCallback((game: PeerGame) => onOpenPeerGameRef.current?.(game), []);
   const furiganaDescriptionId = useId();
   const prioritizeRunningId = useId();
 
@@ -359,7 +367,10 @@ export function GamesFeature({
                 <label htmlFor="games-pc-filter">{t("games.pcFilter.label")}</label>
                 <Select.Root
                   value={pcFilter ?? ALL_PCS}
-                  onValueChange={(value) => setSelectedPc(value === null || value === ALL_PCS ? null : value)}
+                  onValueChange={(value) => {
+                    lastSelectedPc = value === ALL_PCS ? null : value;
+                    setSelectedPc(lastSelectedPc);
+                  }}
                   items={pcOptions}
                 >
                   <Select.Trigger
@@ -401,7 +412,7 @@ export function GamesFeature({
           <ul ref={gridRef} className="game-grid">
             {displayedGames.map((game) =>
               isPeerGame(game) ? (
-                <PeerGameListItem key={game.gameId} game={game} />
+                <PeerGameListItem key={game.gameId} game={game} onOpen={openPeerGame} />
               ) : (
                 <GameListItem
                   key={game.gameId}

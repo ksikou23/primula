@@ -36,7 +36,7 @@ fn read_game_total(connection: &Connection, game_id: &str) -> StorageResult<Opti
 }
 
 /// The dates with records and the playtime of each, of one game or of all games together.
-fn read_playtime_days(
+pub(super) fn read_playtime_days(
     connection: &Connection,
     game_id: Option<&str>,
     today: chrono::NaiveDate,
@@ -74,7 +74,7 @@ pub(super) fn playtime_days(
     read_playtime_days(&connection, game_id, chrono::Local::now().date_naive())
 }
 
-fn read_history(
+pub(super) fn read_history(
     connection: &mut Connection,
     game_id: Option<&str>,
     date: Option<&str>,

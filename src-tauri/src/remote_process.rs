@@ -214,6 +214,10 @@ enum ClientAction {
         game_id: String,
         version: Option<String>,
     },
+    GameDetails {
+        game_id: String,
+        date: Option<String>,
+    },
     Launch {
         game_id: String,
     },
@@ -1546,6 +1550,10 @@ fn run_client_action(
                 return Ok(serde_json::json!({ "unchanged": true }));
             }
             Ok(serde_json::json!({ "image": image }))
+        }
+        ClientAction::GameDetails { game_id, date } => {
+            uuid::Uuid::parse_str(&game_id).map_err(|_| "not_found")?;
+            crate::games::remote_game_details(app, &game_id, date.as_deref())
         }
         ClientAction::Launch { game_id } => {
             uuid::Uuid::parse_str(&game_id).map_err(|_| "not_found")?;

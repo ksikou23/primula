@@ -43,6 +43,32 @@ pub(crate) struct BrandSnapshot {
     games: Vec<GameBrand>,
 }
 
+impl BrandSnapshot {
+    /// The game's brand, and the one for people who do not read Japanese when it is another.
+    pub(crate) fn into_game_brands(self, game_id: &str) -> (Option<Brand>, Option<Brand>) {
+        let Some(game) = self.games.into_iter().find(|game| game.game_id == game_id) else {
+            return (None, None);
+        };
+        let is = |brand: &Brand, selection: &Option<BrandSelection>| match selection {
+            Some(BrandSelection::Local { id }) => brand.kind == "local" && brand.id == *id,
+            Some(BrandSelection::Erogamescape { id }) => {
+                brand.kind == "erogamescape" && brand.id == *id
+            }
+            Some(BrandSelection::Vndb { id }) => brand.kind == "vndb" && brand.id == *id,
+            Some(BrandSelection::Auto) | None => false,
+        };
+        let (mut effective, mut romanized) = (None, None);
+        for brand in self.brands {
+            if is(&brand, &game.effective) {
+                effective = Some(brand);
+            } else if is(&brand, &game.romanized_effective) {
+                romanized = Some(brand);
+            }
+        }
+        (effective, romanized)
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) mod storage {
     use super::{Brand, BrandSelection, BrandSnapshot, GameBrand};

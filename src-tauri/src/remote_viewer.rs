@@ -164,6 +164,23 @@ pub(crate) async fn get_peer_thumbnail(
     .map_err(|error| format!("Peer thumbnail task failed: {error}"))?
 }
 
+/// The details of a game on another PC, with its playtime on the date or on the last day played.
+#[tauri::command]
+pub(crate) async fn get_peer_game_details(
+    app: tauri::AppHandle,
+    pc_id: String,
+    game_id: String,
+    date: Option<String>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Remote::new(&app, false).request(serde_json::json!({
+            "action": "peer_game_details", "peer_id": pc_id, "game_id": game_id, "date": date
+        }))
+    })
+    .await
+    .map_err(|error| format!("Peer game details task failed: {error}"))?
+}
+
 /// What the remote is asked to do: pair with the ticket under the name, and start the game.
 fn launch_query(ticket: &str, name: &str, game_id: &str) -> String {
     let mut params = reqwest::Url::parse("http://localhost/").expect("valid URL");

@@ -1309,6 +1309,23 @@ fn a_hub_passes_actions_and_signalling_on_to_the_pc_that_has_the_game() {
     };
     let game = format!("peer:{peer_id}:game-2");
 
+    // Primula on the hub shows the details of a game as the other PC gives them.
+    let details = std::thread::scope(|scope| {
+        let details = scope.spawn(|| {
+            hub.parent(json!({
+                "action": "peer_game_details", "peer_id": peer_id, "game_id": "game-2",
+                "date": "2026-01-30"
+            }))
+        });
+        answer_client_request(
+            &mut peer,
+            json!({ "action": "game_details", "game_id": "game-2", "date": "2026-01-30" }),
+            json!({ "totalPlaytimeSeconds": 60 }),
+        );
+        details.join().unwrap()
+    });
+    assert_eq!(details["data"], json!({ "totalPlaytimeSeconds": 60 }));
+
     // Preparing the stream of a game on the other PC makes it the PC the phone watches.
     let prepared = send(
         "/api/stream/prepare",

@@ -1074,6 +1074,10 @@
       "streaming": "配信中",
       "deviceName": "このPCの Primula",
       "play": "{{pc}} の{{title}}を配信で開く",
+      "playLabel": "配信で開く",
+      "openDetails": "「{{title}}」（{{pc}}）の詳細を開く",
+      "detailsOutdated": "{{pc}} の Primula が古いため、詳細を表示できません。{{pc}} の Primula を更新してください。",
+      "detailsUnreachable": "{{pc}} から応答がないため、詳細を読み込めませんでした。{{pc}} でリモートが起動しているか確認してください。",
       "openError": "配信画面を開けませんでした。このPCのリモートが起動しているか確認してください。"
     },
     "runningCheckError": "ゲームの起動状態を確認できませんでした。再試行してください。",

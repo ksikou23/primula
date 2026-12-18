@@ -548,6 +548,13 @@ struct ThumbnailRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GameDetailsRequest {
+    game_id: String,
+    date: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StartStreamRequest {
     game_id: String,
     quality: StreamQuality,
@@ -994,6 +1001,7 @@ fn audited(action: &ClientAction) -> bool {
         ClientAction::Games { .. }
         | ClientAction::GameStatus {}
         | ClientAction::Thumbnail { .. }
+        | ClientAction::GameDetails { .. }
         | ClientAction::CurrentGame {}
         | ClientAction::PrepareTerminate {}
         | ClientAction::GameVolume {}
@@ -1681,6 +1689,7 @@ async fn game_client(state: &AppState, headers: &HeaderMap) -> Result<Device, Re
 fn action_game_id(action: &ClientAction) -> Option<&str> {
     match action {
         ClientAction::Thumbnail { game_id, .. }
+        | ClientAction::GameDetails { game_id, .. }
         | ClientAction::Launch { game_id }
         | ClientAction::TerminateGame { game_id }
         | ClientAction::PrepareStream { game_id, .. }
@@ -2242,6 +2251,12 @@ pub enum ParentCommand {
         game_id: String,
         version: Option<String>,
     },
+    /// The details of a game on another PC, with its playtime on a day.
+    PeerGameDetails {
+        peer_id: String,
+        game_id: String,
+        date: Option<String>,
+    },
     RemovePeer {
         id: String,
     },
@@ -2557,6 +2572,27 @@ fn run_command(
                 token,
                 "/api/games/thumbnail",
                 body,
+            ))?)
+        }
+        ParentCommand::PeerGameDetails {
+            peer_id,
+            game_id,
+            date,
+        } => {
+            let peers = state
+                .peers
+                .lock()
+                .map_err(|_| "Peer lock poisoned")?
+                .list()?;
+            let (peer, token) = peers
+                .iter()
+                .find(|(peer, _)| peer.id == peer_id)
+                .ok_or("not_found")?;
+            Ok(runtime.block_on(state.peer_client.request(
+                peer,
+                token,
+                "/api/games/details",
+                serde_json::json!({ "gameId": game_id, "date": date }),
             ))?)
         }
         ParentCommand::RemovePeer { id } => {
@@ -2877,6 +2913,13 @@ impl AuthServer {
                     client_route(|request: ThumbnailRequest| ClientAction::Thumbnail {
                         game_id: request.game_id,
                         version: request.version,
+                    }),
+                )
+                .route(
+                    "/api/games/details",
+                    client_route(|request: GameDetailsRequest| ClientAction::GameDetails {
+                        game_id: request.game_id,
+                        date: request.date,
                     }),
                 )
                 .route(

@@ -295,6 +295,29 @@ pub(crate) fn remote_game_exists(app: &tauri::AppHandle, game_id: &str) -> Resul
         })
 }
 
+/// What another PC that shows this PC's games shows in the details of one.
+#[cfg(target_os = "windows")]
+pub(crate) fn remote_game_details(
+    app: &tauri::AppHandle,
+    game_id: &str,
+    date: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let read = || -> GameResult<serde_json::Value> {
+        let (mut connection, _) = storage::open_existing_database(&storage::database_path(app)?)?;
+        let today = chrono::Local::now().date_naive();
+        let details = game_data::read_remote_details(&mut connection, game_id, date, today)?;
+        Ok(serde_json::to_value(details)?)
+    };
+    read().map_err(|error| {
+        let error = error.to_string();
+        if error == "not_found" {
+            return error;
+        }
+        eprintln!("Failed to retrieve remote game details: {error}");
+        "database_error".to_owned()
+    })
+}
+
 #[cfg(target_os = "windows")]
 #[derive(Default)]
 pub(crate) struct RemoteTitle {
@@ -3142,6 +3165,40 @@ CREATE TABLE game_erogamescape_links (
             assert_eq!(
                 brand["romanizedEffective"],
                 serde_json::json!({"kind": "vndb", "id": "p1"})
+            );
+            let details = |db: &mut Connection, game_id: &str, date| {
+                super::super::game_data::read_remote_details(
+                    db,
+                    game_id,
+                    date,
+                    chrono::NaiveDate::from_ymd_opt(2026, 1, 31).unwrap(),
+                )
+                .map(|details| serde_json::to_value(details).unwrap())
+            };
+            assert_eq!(
+                details(&mut db, &id, None).unwrap(),
+                serde_json::json!({
+                    "linkedId": 123,
+                    "vndbId": "v17",
+                    "brand": {"kind": "erogamescape", "id": "10", "name": "Brand",
+                        "romanizedName": null, "furigana": null},
+                    "romanizedBrand": {"kind": "vndb", "id": "p1", "name": "ブランド",
+                        "romanizedName": "Romanized brand", "furigana": null},
+                    "totalPlaytimeSeconds": 50,
+                    "typicalPlaytimeMinutes": null,
+                    "days": [{"date": "2026-01-30", "playtimeSeconds": 20}],
+                    "date": "2026-01-30",
+                    "activity": {"playtimeSeconds": 20,
+                        "activityMinutes": vec![0u8; ACTIVITY_BITMAP_BYTES]},
+                })
+            );
+            let other_day = details(&mut db, &id, Some("2026-01-29")).unwrap();
+            assert_eq!(other_day["date"], "2026-01-29");
+            assert!(other_day["activity"].is_null());
+            assert!(details(&mut db, &empty, None).unwrap()["brand"].is_null());
+            assert_eq!(
+                details(&mut db, "missing", None).unwrap_err().to_string(),
+                "not_found"
             );
             let history = json["latestHistory"].as_array().unwrap();
             assert_eq!(history.len(), 2);

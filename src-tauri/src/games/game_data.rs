@@ -4,8 +4,8 @@ use serde::Serialize;
 
 #[cfg(target_os = "windows")]
 use super::ACTIVITY_BITMAP_BYTES;
-use super::GameListItem;
-use crate::brands::BrandSnapshot;
+use super::{GameListItem, PlaytimeDay};
+use crate::brands::{Brand, BrandSnapshot};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +28,71 @@ pub(crate) struct GameDataSnapshot {
     games: Vec<GameListItem>,
     brands: BrandSnapshot,
     latest_history: Vec<LatestHistory>,
+}
+
+/// The days with playtime sent to another PC, the latest ones: what it is sent has to fit in the
+/// 64 KiB of a command to the remote.
+#[cfg(target_os = "windows")]
+const REMOTE_DETAIL_DAYS: usize = 1000;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteActivity {
+    playtime_seconds: u64,
+    activity_minutes: Vec<u8>,
+}
+
+/// What a game's details show besides what the list already has, for another PC.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RemoteGameDetails {
+    linked_id: Option<i64>,
+    vndb_id: Option<String>,
+    brand: Option<Brand>,
+    /// The brand for people who do not read Japanese, when it is another.
+    romanized_brand: Option<Brand>,
+    total_playtime_seconds: u64,
+    typical_playtime_minutes: Option<u32>,
+    days: Vec<PlaytimeDay>,
+    /// The day `activity` is of.
+    date: String,
+    activity: Option<RemoteActivity>,
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn read_remote_details(
+    connection: &mut Connection,
+    game_id: &str,
+    date: Option<&str>,
+    today: chrono::NaiveDate,
+) -> super::GameResult<RemoteGameDetails> {
+    let game = super::storage::read_display_snapshot(connection)?
+        .into_iter()
+        .find(|game| game.game_id == game_id)
+        .ok_or("not_found")?;
+    let (brand, romanized_brand) =
+        crate::brands::storage::read_snapshot(connection)?.into_game_brands(game_id);
+    let mut days = super::playtime_storage::read_playtime_days(connection, Some(game_id), today)?;
+    days.drain(..days.len().saturating_sub(REMOTE_DETAIL_DAYS));
+    let history = super::playtime_storage::read_history(connection, Some(game_id), date, today)?;
+    Ok(RemoteGameDetails {
+        linked_id: game.linked_id,
+        vndb_id: game.vndb_id,
+        brand,
+        romanized_brand,
+        total_playtime_seconds: game.total_playtime_seconds,
+        typical_playtime_minutes: game.typical_playtime_minutes,
+        days,
+        date: history.date,
+        activity: history
+            .activities
+            .into_iter()
+            .next()
+            .map(|activity| RemoteActivity {
+                playtime_seconds: activity.playtime_seconds,
+                activity_minutes: activity.activity_minutes,
+            }),
+    })
 }
 
 #[cfg(target_os = "windows")]

@@ -22,7 +22,7 @@ export type GameDetails = { title: string | null; executablePath: string; linked
 export type InitialGameDetails = GameDetails & { initialBrand?: InitialGameBrand; initialRunning?: boolean };
 type GameState = { status: "loading" } | { status: "error"; error: unknown } | ({ status: "loaded" } & GameDetails);
 
-function GameDetailTitle({ title }: { title: string }) {
+export function GameDetailTitle({ title }: { title: string }) {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [open, setOpen] = useState(false);
   const [truncated, setTruncated] = useState(false);

@@ -172,6 +172,7 @@ pub(crate) fn no_games_result(action: &ClientAction) -> Result<Value, &'static s
         | ClientAction::ResetCaptureVolume {}
         | ClientAction::SetGameIsolation { .. } => Err("not_viewing"),
         ClientAction::Thumbnail { .. }
+        | ClientAction::GameDetails { .. }
         | ClientAction::Launch { .. }
         | ClientAction::TerminateGame { .. }
         | ClientAction::PrepareStream { .. }
