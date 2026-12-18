@@ -134,6 +134,12 @@ fn start_sandboxie(app: &tauri::AppHandle, game: &Game, explorer: bool) -> Resul
         return Err("sandboxie_launch_error".to_owned());
     }
     let box_name = resolve_box_name(settings.box_name.as_deref(), &global.default_box)?;
+    if app
+        .state::<crate::box_snapshots::BoxSnapshots>()
+        .is_busy(box_name)
+    {
+        return Err("box_snapshot_busy".to_owned());
+    }
     // A sandboxed program does not start while the support reminder is open.
     reject_open_reminder()?;
     let start = crate::sandboxie::start_exe(global.install_dir.as_deref()).map_err(|error| {

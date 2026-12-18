@@ -4385,6 +4385,58 @@ pub(crate) async fn set_game_sandboxie_settings(
     }
 }
 
+/// The box a game is launched in. Fails with `not_sandboxed` for a game not launched in Sandboxie.
+#[cfg(target_os = "windows")]
+pub(crate) fn sandboxie_box(app: &tauri::AppHandle, game_id: &str) -> Result<String, String> {
+    let settings = launcher_storage::get(app, game_id)
+        .map_err(|error| {
+            eprintln!("Failed to read game Sandboxie settings: {error}");
+            "database_error".to_owned()
+        })?
+        .ok_or("not_found")?;
+    if !settings.enabled {
+        return Err("not_sandboxed".to_owned());
+    }
+    let box_name = settings.box_name.unwrap_or(default_sandboxie_box(app)?);
+    if crate::settings::valid_sandboxie_box_name(&box_name) {
+        Ok(box_name.trim().to_owned())
+    } else {
+        Err("sandboxie_error".to_owned())
+    }
+}
+
+/// The games launched in a box, compared as Sandboxie compares box names.
+#[cfg(target_os = "windows")]
+pub(crate) fn games_in_sandboxie_box(
+    app: &tauri::AppHandle,
+    box_name: &str,
+) -> Result<Vec<String>, String> {
+    let default = default_sandboxie_box(app)?;
+    let games = launcher_storage::sandboxie_games(app).map_err(|error| {
+        eprintln!("Failed to read Sandboxie games: {error}");
+        "database_error".to_owned()
+    })?;
+    Ok(games
+        .into_iter()
+        .filter(|(_, name)| {
+            name.as_deref()
+                .unwrap_or(&default)
+                .eq_ignore_ascii_case(box_name)
+        })
+        .map(|(game_id, _)| game_id)
+        .collect())
+}
+
+#[cfg(target_os = "windows")]
+fn default_sandboxie_box(app: &tauri::AppHandle) -> Result<String, String> {
+    use tauri::Manager;
+    Ok(app
+        .state::<crate::settings::SettingsState>()
+        .get()?
+        .sandboxie
+        .default_box)
+}
+
 #[cfg(target_os = "windows")]
 #[tauri::command]
 pub(crate) async fn show_game_in_sandboxie(

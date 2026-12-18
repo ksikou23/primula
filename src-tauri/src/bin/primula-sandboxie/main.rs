@@ -67,6 +67,10 @@ fn handle(request: protocol::Request) -> protocol::Response {
                 .map(|process| api.inspect_process(process.pid, &process.executable_path))
                 .collect(),
         },
+        Operation::BoxPath { box_name } => match api.box_path(&box_name) {
+            Ok(file_path) => Response::BoxPath { file_path },
+            Err(error) => Response::Failed { error },
+        },
     }
 }
 

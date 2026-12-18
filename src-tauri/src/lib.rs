@@ -1,6 +1,8 @@
 #[cfg(target_os = "windows")]
 mod audio;
 mod audio_notices;
+#[cfg(target_os = "windows")]
+mod box_snapshots;
 mod brands;
 #[cfg(target_os = "windows")]
 mod bulk_update;
@@ -247,6 +249,8 @@ pub fn run() {
             app.manage(games::detection::DetectionNotificationText::default());
             app.manage(games::RemoteSearchTerms::default());
             #[cfg(target_os = "windows")]
+            app.manage(box_snapshots::BoxSnapshots::default());
+            #[cfg(target_os = "windows")]
             app.manage(games::sandboxie_monitor::SandboxieNotices::new(
                 app.handle().clone(),
             ));
@@ -324,6 +328,14 @@ pub fn run() {
             games::set_game_sandboxie_settings,
             #[cfg(target_os = "windows")]
             games::show_game_in_sandboxie,
+            #[cfg(target_os = "windows")]
+            box_snapshots::list_box_snapshots,
+            #[cfg(target_os = "windows")]
+            box_snapshots::create_box_snapshot,
+            #[cfg(target_os = "windows")]
+            box_snapshots::restore_box_snapshot,
+            #[cfg(target_os = "windows")]
+            box_snapshots::delete_box_snapshot,
             #[cfg(target_os = "windows")]
             games::sandboxie_monitor::get_sandboxie_notices,
             #[cfg(target_os = "windows")]

@@ -44,6 +44,17 @@ pub(crate) fn start_exe(install_dir: Option<&str>) -> Result<PathBuf, Error> {
     }
 }
 
+/// The folder of a box's files, whether or not it exists yet.
+pub(crate) fn box_path(install_dir: Option<&str>, box_name: &str) -> Result<PathBuf, Error> {
+    let operation = Operation::BoxPath {
+        box_name: box_name.to_owned(),
+    };
+    match call(install_dir, operation)? {
+        Response::BoxPath { file_path } => Ok(PathBuf::from(file_path)),
+        response => Err(unexpected(&response)),
+    }
+}
+
 /// Inspects processes given as (process ID, executable path). Returns one
 /// result per process in the same order; `None` means not sandboxed.
 pub(crate) fn inspect_processes(

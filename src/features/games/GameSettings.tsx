@@ -15,6 +15,7 @@ import {
 } from "./GameBackgroundMuteSettings";
 import { GamePlaytimeMode } from "./GamePlaytimeMode";
 import { GameSandboxieSettings } from "./GameSandboxieSettings";
+import { GameBoxSnapshots } from "./GameBoxSnapshots";
 import { GameLinkDialog } from "./GameLinkDialog";
 import { gameRegistrationEvents } from "./gameRegistrationEvents";
 import type { PlaytimeGame, PlaytimeMode } from "../playtime/playtime";
@@ -40,7 +41,7 @@ export function GameSettings({
   const [playtimeError, setPlaytimeError] = useState(false);
   const [muteError, setMuteError] = useState(false);
   const [globalError, setGlobalError] = useState(false);
-  const [dialog, setDialog] = useState<"playtime" | "mute" | "link" | "sandboxie" | null>(null);
+  const [dialog, setDialog] = useState<"playtime" | "mute" | "link" | "sandboxie" | "snapshots" | null>(null);
   const muteSettings = useRef<GameBackgroundMuteSettingsHandle>(null);
   const [playtimeSaveError, setPlaytimeSaveError] = useState(false);
   const [muteSaveError, setMuteSaveError] = useState(false);
@@ -201,6 +202,12 @@ export function GameSettings({
               </Menu.Item>
               <Menu.Item
                 className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted"
+                onClick={() => setDialog("snapshots")}
+              >
+                {t("games.boxSnapshots.title")}
+              </Menu.Item>
+              <Menu.Item
+                className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted"
                 onClick={() => setDialog("link")}
               >
                 {t("erogamescape.linkTitle")}
@@ -302,6 +309,7 @@ export function GameSettings({
         />
       )}
       {dialog === "sandboxie" && <GameSandboxieSettings gameId={gameId} onClose={() => setDialog(null)} />}
+      {dialog === "snapshots" && <GameBoxSnapshots gameId={gameId} onClose={() => setDialog(null)} />}
       <AlertDialog.Root
         open={confirm}
         onOpenChange={(open) => {

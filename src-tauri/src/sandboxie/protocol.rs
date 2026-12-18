@@ -18,6 +18,8 @@ pub(crate) enum Operation {
     Locate,
     /// Inspects each process in order.
     Inspect { processes: Vec<ProcessQuery> },
+    /// Returns the folder that holds a box's files.
+    BoxPath { box_name: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,5 +53,8 @@ pub(crate) enum Response {
     /// process is not sandboxed.
     Inspected {
         results: Vec<Result<Option<SandboxedProcess>, String>>,
+    },
+    BoxPath {
+        file_path: String,
     },
 }

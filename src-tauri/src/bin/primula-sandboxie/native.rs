@@ -14,6 +14,15 @@ type QueryProcess =
     unsafe extern "C" fn(Handle, u32, *mut u16, *mut u16, *mut u16, *mut u32, *mut u64) -> i32;
 type QueryPath =
     unsafe extern "C" fn(Handle, *mut u16, *mut u16, *mut u16, *mut u32, *mut u32, *mut u32) -> i32;
+type QueryBoxPath = unsafe extern "C" fn(
+    *const u16,
+    *mut u16,
+    *mut u16,
+    *mut u16,
+    *mut u32,
+    *mut u32,
+    *mut u32,
+) -> i32;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -119,6 +128,7 @@ static SBIE_API_LOCK: Mutex<()> = Mutex::new(());
 pub(crate) struct Sandboxie {
     query_process: QueryProcess,
     query_path: QueryPath,
+    query_box_path: QueryBoxPath,
     install_dir: PathBuf,
 }
 
@@ -248,7 +258,7 @@ fn child_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
 
 // The library is never freed: SbieDll does not release its TLS slot on unload,
 // and the helper process exits after a single request anyway.
-fn load_api(dll: &Path) -> Result<(QueryProcess, QueryPath), String> {
+fn load_api(dll: &Path) -> Result<(QueryProcess, QueryPath, QueryBoxPath), String> {
     let library = unsafe {
         LoadLibraryExW(
             wide(dll.as_os_str())?.as_ptr(),
@@ -262,12 +272,14 @@ fn load_api(dll: &Path) -> Result<(QueryProcess, QueryPath), String> {
     unsafe {
         let proc = GetProcAddress(library, c"SbieApi_QueryProcessEx2".as_ptr().cast());
         let path = GetProcAddress(library, c"SbieApi_QueryProcessPath".as_ptr().cast());
-        if proc.is_null() || path.is_null() {
-            Err("SbieDll.dll lacks required process query exports".to_owned())
+        let box_path = GetProcAddress(library, c"SbieApi_QueryBoxPath".as_ptr().cast());
+        if proc.is_null() || path.is_null() || box_path.is_null() {
+            Err("SbieDll.dll lacks required query exports".to_owned())
         } else {
             Ok((
                 std::mem::transmute::<*mut c_void, QueryProcess>(proc),
                 std::mem::transmute::<*mut c_void, QueryPath>(path),
+                std::mem::transmute::<*mut c_void, QueryBoxPath>(box_path),
             ))
         }
     }
@@ -299,16 +311,48 @@ impl Sandboxie {
             dir.clone()
         };
         let dll = child_file(&dll_dir, "SbieDll.dll")?;
-        let (query_process, query_path) = load_api(&dll)?;
+        let (query_process, query_path, query_box_path) = load_api(&dll)?;
         Ok(Self {
             query_process,
             query_path,
+            query_box_path,
             install_dir: dir,
         })
     }
 
     pub(crate) fn start_exe(&self) -> Result<PathBuf, String> {
         child_file(&self.install_dir, "Start.exe")
+    }
+
+    /// The folder of a box's files, as Sandboxie's settings place it, whether or not it exists.
+    pub(crate) fn box_path(&self, box_name: &str) -> Result<String, String> {
+        // Sandboxie reads the name from a buffer of 34 characters, terminated within it.
+        let mut name = [0u16; 34];
+        let encoded: Vec<u16> = box_name.encode_utf16().collect();
+        if encoded.is_empty() || encoded.len() >= name.len() || encoded.contains(&0) {
+            return Err("invalid box name".into());
+        }
+        name[..encoded.len()].copy_from_slice(&encoded);
+        let _api_lock = SBIE_API_LOCK
+            .lock()
+            .map_err(|_| "Sandboxie API lock poisoned")?;
+        let mut path = vec![0u16; 32767];
+        let mut bytes = (path.len() * 2) as u32;
+        let result = unsafe {
+            (self.query_box_path)(
+                name.as_ptr(),
+                path.as_mut_ptr(),
+                null_mut(),
+                null_mut(),
+                &mut bytes,
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if result < 0 {
+            return Err(status("SbieApi_QueryBoxPath", result));
+        }
+        normalize_path(&from_wide(&path)?)
     }
 
     pub(crate) fn inspect_process(
@@ -815,6 +859,12 @@ mod tests {
             assert!(sbie.inspect_process(id, &cmd).is_err());
         }
         assert!(sbie.inspect_process(pid, "C:\\not-the-image.exe").is_err());
+        let path = sbie.box_path("DefaultBox").unwrap();
+        assert!(
+            Path::new(&path).is_absolute() && path.ends_with("\\DefaultBox"),
+            "{path}"
+        );
+        assert!(sbie.box_path("").is_err());
     }
 
     #[test]

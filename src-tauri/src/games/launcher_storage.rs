@@ -124,6 +124,20 @@ pub(super) fn steps(app: &tauri::AppHandle, game_id: &str) -> GameResult<Vec<Str
     Ok(steps)
 }
 
+/// The games launched in Sandboxie, with the box each names, or `None` for the default box.
+pub(super) fn sandboxie_games(app: &tauri::AppHandle) -> GameResult<Vec<(String, Option<String>)>> {
+    let (connection, _) = open_existing_database(&database_path(app)?)?;
+    let mut statement = connection.prepare(
+        "SELECT s.game_id, s.box_name FROM game_sandboxie_settings s
+         JOIN game_launcher_steps l ON l.game_id = s.game_id AND l.launcher_type = 'sandboxie'
+         ORDER BY s.game_id",
+    )?;
+    let games = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(games)
+}
+
 #[derive(Debug, PartialEq)]
 pub(super) enum SetResult {
     Updated,
