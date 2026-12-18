@@ -304,6 +304,7 @@
       "sandboxie_launch_error": "Could not launch the game with Sandboxie.",
       "sandboxie_reminder": "The game could not start because Sandboxie is showing its support reminder on the PC.",
       "box_snapshot_busy": "Could not launch the game because a snapshot of its box is being processed.",
+      "game_archived": "Could not launch the game because its box has been moved to the archive.",
       "stream_already_active": "A stream is already active. Stop it to switch games.",
       "timeout": "The request timed out. The action may have completed; check its status.",
       "unknown_outcome": "Communication failed. The action may have completed; check its status.",
@@ -1049,6 +1050,7 @@
     "sandboxieReminder": "The game cannot start while Sandboxie is showing its support reminder. It will launch once the reminder is closed.",
     "sandboxieReminderTimeout": "Could not launch the game because the Sandboxie support reminder was not closed.",
     "boxSnapshotBusy": "A snapshot of this game's box is being processed. Launch the game once it has finished.",
+    "gameArchived": "This game's box has been moved to the archive. Retrieve it from the game's details before launching it.",
     "title": "Games",
     "unknownTitle": "Unknown title",
     "loading": "Loading games.",
@@ -1145,7 +1147,9 @@
       "running": {
         "create": "Saving the snapshot…",
         "restore": "Restoring the snapshot…",
-        "delete": "Deleting the snapshot…"
+        "delete": "Deleting the snapshot…",
+        "archive": "Moving the box to the archive…",
+        "retrieve": "Retrieving the box…"
       },
       "progress": "{{percent}}% ({{done}} / {{total}})",
       "created": "Saved the snapshot.",
@@ -1159,6 +1163,25 @@
       "restoreConfirmDescription": "Programs running in the box \"{{box}}\" are closed and the box is brought back to this snapshot. Files changed since then are restored and files added since then are deleted. To keep the current state too, save a snapshot first.",
       "deleteConfirmTitle": "Delete \"{{label}}\"?",
       "deleteConfirmDescription": "You will no longer be able to restore this snapshot. The contents of the box do not change.",
+      "archive": "Move to archive",
+      "archiveDescription": "Moves the box to {{folder}} and deletes it from this PC. The games stay in the list and can be retrieved later.",
+      "archiveLabel": "When archived",
+      "archiveConfirmTitle": "Move the box \"{{box}}\" to the archive?",
+      "archiveConfirmDescription": "Programs running in the box are closed and its current state is saved as a snapshot. All snapshots of the box are copied to the archive, and then the box and its snapshots on this PC are deleted, and the box is removed from Sandboxie.",
+      "archived": "Moved the box to the archive. You can retrieve it from the game's details.",
+      "archiveError": "Could not move the box to the archive.",
+      "archivedGame": "This game's box has been moved to the archive. Retrieving it adds the box to Sandboxie again and makes the game playable.",
+      "retrieve": "Retrieve",
+      "retrieved": "Retrieved the box.",
+      "retrieveError": "Could not retrieve the box.",
+      "retrieveConfirmTitle": "Retrieve \"{{label}}\"?",
+      "retrieveConfirmDescription": "This snapshot is copied from the archive, the box \"{{box}}\" is added to Sandboxie, and the games are put back in it. The games are registered on this PC.",
+      "deleteArchivedConfirmTitle": "Delete \"{{label}}\" from the archive?",
+      "deleteArchivedConfirmDescription": "This snapshot is deleted from the archive. Files no other snapshot uses are removed by the next deletion a day or more later.",
+      "archiveList": "Archive",
+      "archiveEmpty": "There are no snapshots in the archive.",
+      "archiveLoadError": "Could not load the archive.",
+      "reload": "Reload",
       "errors": {
         "not_sandboxed": "This game is not set to launch in Sandboxie.",
         "box_snapshot_busy": "Another snapshot is being processed. Try again once it has finished.",
@@ -1166,7 +1189,14 @@
         "sandboxie_error": "Could not operate Sandboxie. Check the Sandboxie settings and installation.",
         "disk_full": "There is not enough free disk space.",
         "invalid_label": "Enter a name for the snapshot.",
-        "snapshot_not_found": "The snapshot was not found."
+        "snapshot_not_found": "The snapshot was not found.",
+        "box_exists": "Sandboxie has a box with the same name. Delete or rename that box, then retrieve again.",
+        "box_not_found": "This game's box was not found in Sandboxie.",
+        "box_not_removed": "The box was copied to the archive but could not be deleted. Check it in Sandboxie.",
+        "archive_folder_not_set": "Set the archive folder in the game launch settings.",
+        "archive_unavailable": "Could not open the archive folder. Check the folder and the connection.",
+        "games_not_restored": "The box was restored, but its games could not be registered. Check that no other game is registered at the same place.",
+        "not_in_archive": "No snapshot of this game was found in the archive."
       }
     },
     "backgroundMute": {
@@ -1250,7 +1280,9 @@
         "keepVolumeDescription": "Windows does not keep the volume and mute of games run in Sandboxie for the next launch. When on, Primula remembers them and sets them again once the game starts playing sound.",
         "invalidBox": "Enter a default box name.",
         "loadError": "Could not load Sandboxie settings.",
-        "saveError": "Could not save Sandboxie settings. Check the installation folder and box name."
+        "saveError": "Could not save Sandboxie settings. Check the installation folder and box name.",
+        "archiveFolder": "Archive folder",
+        "archiveFolderDescription": "The folder that boxes are moved to. A shared folder such as one on a NAS also lets other PCs retrieve them. Leave it empty to not use the archive."
       },
       "backgroundMute": {
         "title": "Automatically mute in the background",

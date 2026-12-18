@@ -21,9 +21,11 @@ function launchErrorKey(reason: unknown) {
                 ? "games.sandboxieReminderTimeout"
                 : reason === "box_snapshot_busy"
                   ? "games.boxSnapshotBusy"
-                  : reason === "not_found"
-                    ? "games.launchNotFound"
-                    : "games.launchError";
+                  : reason === "game_archived"
+                    ? "games.gameArchived"
+                    : reason === "not_found"
+                      ? "games.launchNotFound"
+                      : "games.launchError";
 }
 
 export function useGameLaunch(gameId: string) {

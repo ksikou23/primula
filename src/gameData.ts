@@ -29,6 +29,8 @@ export type Game = {
   totalPlaytimeSeconds: number;
   /** How long the game usually takes, from ErogameScape or VNDB. */
   typicalPlaytimeMinutes?: number | null;
+  /** Whether the game's Sandboxie box has been moved to the archive. */
+  archived?: boolean;
 };
 export type LatestHistoryRecord = {
   date: string;

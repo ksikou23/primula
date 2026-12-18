@@ -45,6 +45,8 @@ export type SandboxieSettings = {
   defaultBox: string;
   /** Remembers the volume of sandboxed games, which Windows forgets between launches. */
   keepVolume: boolean;
+  /** Where boxes are moved to and retrieved from, such as a shared folder on a NAS. */
+  archiveFolder?: string | null;
 };
 
 type SaveKey =

@@ -742,6 +742,7 @@ export function RemoteGames({
       "sandboxie_launch_error",
       "sandboxie_reminder",
       "box_snapshot_busy",
+      "game_archived",
       "stream_already_active",
       "timeout",
       "unknown_outcome",

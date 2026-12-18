@@ -3,6 +3,7 @@
 //! helper, and a new helper is started for every request, so a DLL replaced
 //! by a Sandboxie update is picked up without restarting Primula.
 
+pub(crate) mod boxes;
 mod protocol;
 pub(crate) mod reminder;
 

@@ -6,11 +6,13 @@
 //! <store>/store.json          the format version
 //! <store>/blobs/ab/ab01…      file contents, named by their BLAKE3 hash
 //! <store>/snapshots/<id>.json the manifests
-//! <store>/tmp/                files being written
+//! <store>/tmp/<writer>/       files being written, in a folder for each open store
 //! ```
 //!
 //! The layout does not depend on Windows: paths in a manifest are relative and separated by `/`,
-//! and times and attributes are only data, so that a store can be kept on another machine.
+//! and times and attributes are only data, so that a store can be kept on another machine. A
+//! store in a shared folder may be used by several PCs at once: each writes in its own temporary
+//! folder, and only contents written long enough ago are taken as no longer needed.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -28,6 +30,10 @@ const TEMPORARY: &str = "tmp";
 /// The suffix of a file being restored next to the file it replaces.
 const RESTORING: &str = ".primula-restoring";
 const BUFFER: usize = 1 << 20;
+/// How long contents that no snapshot names are kept, since another PC may be copying the
+/// snapshot that names them, and how old another writer's temporary folder must be to be taken
+/// as left behind.
+const GRACE_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
 
 const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
@@ -49,8 +55,44 @@ pub(crate) struct Manifest {
     /// RFC 3339.
     pub(crate) created_at: String,
     pub(crate) box_name: String,
+    /// The lines of the box's section in Sandboxie's settings.
+    #[serde(default)]
+    pub(crate) box_settings: Vec<BoxSetting>,
+    /// The games launched in the box, to register them where the snapshot is restored.
+    #[serde(default)]
+    pub(crate) games: Vec<GameRecord>,
     pub(crate) files: Vec<FileEntry>,
     pub(crate) directories: Vec<DirectoryEntry>,
+}
+
+/// What a snapshot is of, besides its files.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Details {
+    pub(crate) label: String,
+    pub(crate) box_name: String,
+    pub(crate) box_settings: Vec<BoxSetting>,
+    pub(crate) games: Vec<GameRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BoxSetting {
+    pub(crate) name: String,
+    pub(crate) value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GameRecord {
+    pub(crate) game_id: String,
+    pub(crate) user_title: Option<String>,
+    pub(crate) registered_window_title: String,
+    /// The executable in the box's folder, relative to it and separated by `/`.
+    pub(crate) executable: String,
+    /// The executable as programs in the box see it.
+    pub(crate) virtual_executable_path: String,
+    pub(crate) erogamescape_game_id: Option<i64>,
+    pub(crate) vndb_id: Option<String>,
 }
 
 impl Manifest {
@@ -90,14 +132,24 @@ pub(crate) type Progress<'a> = &'a mut dyn FnMut(u64, u64);
 
 pub(crate) struct Store {
     root: PathBuf,
+    /// This writer's temporary folder.
+    temporary: PathBuf,
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.temporary);
+    }
 }
 
 impl Store {
-    /// Opens the store at `root`, creating it if needed, and clears files left by an operation
-    /// that did not finish. Only one operation may use a store at a time.
+    /// Opens the store at `root`, creating it if needed, and clears files that writers left long
+    /// ago when an operation did not finish.
     pub(crate) fn open(root: &Path) -> io::Result<Self> {
+        let temporaries = root.join(TEMPORARY);
         let store = Self {
             root: root.to_owned(),
+            temporary: temporaries.join(uuid::Uuid::new_v4().to_string()),
         };
         fs::create_dir_all(root)?;
         let store_file = root.join(STORE_FILE);
@@ -123,12 +175,22 @@ impl Store {
         }
         fs::create_dir_all(root.join(BLOBS))?;
         fs::create_dir_all(root.join(SNAPSHOTS))?;
-        let temporary = root.join(TEMPORARY);
-        match fs::remove_dir_all(&temporary) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
+        fs::create_dir_all(&temporaries)?;
+        for entry in fs::read_dir(&temporaries)? {
+            let entry = entry?;
+            if entry.path() != store.temporary && older_than_grace_period(&entry.metadata()?) {
+                let path = entry.path();
+                let removed = if entry.file_type()?.is_dir() {
+                    fs::remove_dir_all(&path)
+                } else {
+                    fs::remove_file(&path)
+                };
+                if let Err(error) = removed {
+                    eprintln!("Failed to remove {}: {error}", path.display());
+                }
+            }
         }
-        fs::create_dir_all(temporary)?;
+        fs::create_dir_all(&store.temporary)?;
         Ok(store)
     }
 
@@ -153,13 +215,54 @@ impl Store {
         read_manifest(&self.manifest_path(id)?)
     }
 
+    /// Copies a snapshot to another store, with only the contents that store lacks. Each content
+    /// is checked against its hash as it is copied, and the manifest is copied last.
+    pub(crate) fn copy_to(
+        &self,
+        target: &Store,
+        id: &str,
+        progress: Progress<'_>,
+    ) -> io::Result<()> {
+        let manifest = self.read(id)?;
+        validate(&manifest)?;
+        let mut missing = Vec::new();
+        let mut seen = HashSet::new();
+        for file in &manifest.files {
+            if seen.insert(&file.hash) && !target.blob_path(&file.hash)?.is_file() {
+                missing.push(file);
+            }
+        }
+        let total = missing.iter().map(|file| file.size).sum();
+        let mut done = 0;
+        progress(done, total);
+        for file in missing {
+            let temporary = target.temporary_path();
+            let mut blob = File::open(self.blob_path(&file.hash)?)?;
+            let hash = copy_hashing(&mut blob, &temporary, &mut |copied| {
+                done += copied;
+                progress(done, total);
+            })?;
+            if hash != file.hash {
+                let _ = fs::remove_file(&temporary);
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("The stored contents of {} are damaged", file.path),
+                ));
+            }
+            target.put_blob(&temporary, &hash)?;
+        }
+        target.write_atomically(
+            &target.manifest_path(&manifest.id)?,
+            &serde_json::to_vec(&manifest)?,
+        )
+    }
+
     /// Takes a snapshot of `source`, which need not exist. The hashes of files whose size and
     /// modification time are as in `previous` are taken from it instead of being read again.
     pub(crate) fn capture(
         &self,
         source: &Path,
-        label: &str,
-        box_name: &str,
+        details: Details,
         previous: Option<&Manifest>,
         progress: Progress<'_>,
     ) -> io::Result<Manifest> {
@@ -203,9 +306,11 @@ impl Store {
         let manifest = Manifest {
             format: FORMAT,
             id: uuid::Uuid::new_v4().to_string(),
-            label: label.to_owned(),
+            label: details.label,
             created_at: chrono::Utc::now().to_rfc3339(),
-            box_name: box_name.to_owned(),
+            box_name: details.box_name,
+            box_settings: details.box_settings,
+            games: details.games,
             files,
             directories: scanned
                 .directories
@@ -302,7 +407,8 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes a snapshot and the contents no other snapshot uses.
+    /// Deletes a snapshot and the contents no other snapshot uses, unless they were written within
+    /// the grace period.
     pub(crate) fn delete(&self, id: &str) -> io::Result<()> {
         fs::remove_file(self.manifest_path(id)?)?;
         self.collect_garbage()
@@ -326,6 +432,7 @@ impl Store {
                     .file_name()
                     .to_str()
                     .is_some_and(|name| used.contains(name))
+                    && older_than_grace_period(&blob.metadata()?)
                 {
                     fs::remove_file(blob.path())?;
                 }
@@ -351,23 +458,26 @@ impl Store {
     }
 
     fn temporary_path(&self) -> PathBuf {
-        self.root
-            .join(TEMPORARY)
-            .join(uuid::Uuid::new_v4().to_string())
+        self.temporary.join(uuid::Uuid::new_v4().to_string())
     }
 
     /// Copies a file into the store and returns the hash of its contents.
     fn store_blob(&self, path: &Path, progress: &mut dyn FnMut(u64)) -> io::Result<String> {
         let temporary = self.temporary_path();
         let hash = copy_hashing(&mut File::open(path)?, &temporary, progress)?;
-        let blob = self.blob_path(&hash)?;
+        self.put_blob(&temporary, &hash)?;
+        Ok(hash)
+    }
+
+    /// Moves a file whose hash has been checked into the store's contents.
+    fn put_blob(&self, temporary: &Path, hash: &str) -> io::Result<()> {
+        let blob = self.blob_path(hash)?;
         if blob.is_file() {
-            fs::remove_file(&temporary)?;
+            fs::remove_file(temporary)
         } else {
             fs::create_dir_all(blob.parent().expect("blobs are in a folder"))?;
-            fs::rename(&temporary, &blob)?;
+            fs::rename(temporary, &blob)
         }
-        Ok(hash)
     }
 
     /// Writes a file from the store next to `path`, checks its contents against the manifest,
@@ -401,13 +511,21 @@ impl Store {
 
     fn write_atomically(&self, path: &Path, content: &[u8]) -> io::Result<()> {
         let temporary = self.temporary_path();
-        fs::create_dir_all(temporary.parent().expect("temporary files are in a folder"))?;
+        fs::create_dir_all(&self.temporary)?;
         let mut file = File::create(&temporary)?;
         file.write_all(content)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temporary, path)
     }
+}
+
+fn older_than_grace_period(metadata: &fs::Metadata) -> bool {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age >= GRACE_PERIOD)
 }
 
 fn read_manifest(path: &Path) -> io::Result<Manifest> {
@@ -441,6 +559,16 @@ fn validate(manifest: &Manifest) -> io::Result<()> {
                 format!("Invalid path in snapshot: {path}"),
             ));
         }
+    }
+    if let Some(game) = manifest
+        .games
+        .iter()
+        .find(|game| !valid_relative_path(&game.executable))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Invalid executable in snapshot: {}", game.executable),
+        ));
     }
     if let Some(file) = manifest.files.iter().find(|file| !valid_hash(&file.hash)) {
         return Err(io::Error::new(
@@ -699,6 +827,32 @@ mod tests {
         |_, _| {}
     }
 
+    fn details(label: &str) -> Details {
+        Details {
+            label: label.to_owned(),
+            box_name: "BoxA".to_owned(),
+            ..Details::default()
+        }
+    }
+
+    /// Makes everything below `path` look written before the grace period.
+    fn age(path: &Path) {
+        let old = SystemTime::now() - GRACE_PERIOD - Duration::from_secs(60);
+        let scanned = scan(path).unwrap();
+        for entry in scanned.files.iter().chain(&scanned.directories) {
+            let mut options = OpenOptions::new();
+            options.access_mode(FILE_WRITE_ATTRIBUTES);
+            if entry.metadata.is_dir() {
+                options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            }
+            options
+                .open(&entry.path)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(old))
+                .unwrap();
+        }
+    }
+
     fn set_modified(path: &Path, file_time: u64) {
         set_times(
             path,
@@ -734,7 +888,7 @@ mod tests {
         let store = Store::open(&folder.0.join("store")).unwrap();
         let mut reports = Vec::new();
         let manifest = store
-            .capture(&source, "Installed", "BoxA", None, &mut |done, total| {
+            .capture(&source, details("Installed"), None, &mut |done, total| {
                 reports.push((done, total))
             })
             .unwrap();
@@ -788,7 +942,7 @@ mod tests {
         let store_path = folder.0.join("store");
         let store = Store::open(&store_path).unwrap();
         let first = store
-            .capture(&source, "First", "BoxA", None, &mut no_progress())
+            .capture(&source, details("First"), None, &mut no_progress())
             .unwrap();
         assert_eq!(blob_count(&store_path), 2);
 
@@ -796,7 +950,7 @@ mod tests {
         write(&source, "c.txt", "a");
         let mut copied = 0;
         let second = store
-            .capture(&source, "Second", "BoxA", Some(&first), &mut |done, _| {
+            .capture(&source, details("Second"), Some(&first), &mut |done, _| {
                 copied = done
             })
             .unwrap();
@@ -805,7 +959,16 @@ mod tests {
         assert_eq!(second.files[0].hash, first.files[0].hash);
         assert_eq!(second.files[2].hash, first.files[0].hash);
 
+        // Contents are kept for a while after no snapshot names them.
         store.delete(&first.id).unwrap();
+        assert_eq!(blob_count(&store_path), 3);
+        let third = store
+            .capture(&source, details("Third"), Some(&second), &mut no_progress())
+            .unwrap();
+        store.delete(&third.id).unwrap();
+        age(&store_path.join(BLOBS));
+        store.delete(&first.id).unwrap_err();
+        store.collect_garbage().unwrap();
         assert_eq!(blob_count(&store_path), 2);
         assert_eq!(store.list().unwrap(), std::slice::from_ref(&second));
         store.delete(&second.id).unwrap();
@@ -819,8 +982,7 @@ mod tests {
         let manifest = store
             .capture(
                 &folder.0.join("missing"),
-                "Empty",
-                "BoxA",
+                details("Empty"),
                 None,
                 &mut no_progress(),
             )
@@ -835,6 +997,57 @@ mod tests {
     }
 
     #[test]
+    fn copies_a_snapshot_with_only_the_contents_the_other_store_lacks() {
+        let folder = TemporaryFolder::new();
+        let source = folder.0.join("box");
+        write(&source, "a.txt", "a");
+        write(&source, "b.txt", "b");
+        let local = Store::open(&folder.0.join("local")).unwrap();
+        let archive_path = folder.0.join("archive");
+        let archive = Store::open(&archive_path).unwrap();
+        let mut first_details = details("First");
+        first_details.box_settings = vec![BoxSetting {
+            name: "Enabled".to_owned(),
+            value: "y".to_owned(),
+        }];
+        first_details.games = vec![GameRecord {
+            game_id: "game-1".to_owned(),
+            user_title: None,
+            registered_window_title: "Title".to_owned(),
+            executable: "drive/C/Games/Title/game.exe".to_owned(),
+            virtual_executable_path: r"C:\Games\Title\game.exe".to_owned(),
+            erogamescape_game_id: Some(1),
+            vndb_id: None,
+        }];
+        let first = local
+            .capture(&source, first_details, None, &mut no_progress())
+            .unwrap();
+        assert!(archive.read(&first.id).is_err());
+        let mut copied = 0;
+        local
+            .copy_to(&archive, &first.id, &mut |done, _| copied = done)
+            .unwrap();
+        assert_eq!(copied, 2);
+        assert_eq!(archive.read(&first.id).unwrap(), first);
+
+        write(&source, "b.txt", "changed");
+        let second = local
+            .capture(&source, details("Second"), Some(&first), &mut no_progress())
+            .unwrap();
+        local
+            .copy_to(&archive, &second.id, &mut |done, _| copied = done)
+            .unwrap();
+        assert_eq!(copied, 7);
+        assert_eq!(blob_count(&archive_path), 3);
+
+        let target = folder.0.join("target");
+        archive
+            .restore(&second, &target, &mut no_progress())
+            .unwrap();
+        assert_eq!(state(&target), state(&source));
+    }
+
+    #[test]
     fn damaged_contents_are_not_restored() {
         let folder = TemporaryFolder::new();
         let source = folder.0.join("box");
@@ -842,7 +1055,7 @@ mod tests {
         let store_path = folder.0.join("store");
         let store = Store::open(&store_path).unwrap();
         let manifest = store
-            .capture(&source, "First", "BoxA", None, &mut no_progress())
+            .capture(&source, details("First"), None, &mut no_progress())
             .unwrap();
         fs::write(
             store.blob_path(&manifest.files[0].hash).unwrap(),
@@ -865,8 +1078,7 @@ mod tests {
         let mut manifest = store
             .capture(
                 &folder.0.join("missing"),
-                "Empty",
-                "BoxA",
+                details("Empty"),
                 None,
                 &mut no_progress(),
             )
@@ -899,13 +1111,22 @@ mod tests {
     }
 
     #[test]
-    fn files_left_by_an_unfinished_operation_are_cleared_on_open() {
+    fn files_left_long_ago_by_an_unfinished_operation_are_cleared_on_open() {
         let folder = TemporaryFolder::new();
         let store_path = folder.0.join("store");
-        Store::open(&store_path).unwrap();
-        fs::write(store_path.join(TEMPORARY).join("partial"), "partial").unwrap();
-        Store::open(&store_path).unwrap();
-        assert_eq!(fs::read_dir(store_path.join(TEMPORARY)).unwrap().count(), 0);
+        let temporaries = store_path.join(TEMPORARY);
+        drop(Store::open(&store_path).unwrap());
+        assert_eq!(fs::read_dir(&temporaries).unwrap().count(), 0);
+        // Another writer's folder is kept while it may still be in use.
+        let other = Store::open(&store_path).unwrap();
+        fs::write(other.temporary.join("partial"), "partial").unwrap();
+        std::mem::forget(other);
+        let store = Store::open(&store_path).unwrap();
+        assert_eq!(fs::read_dir(&temporaries).unwrap().count(), 2);
+        drop(store);
+        age(&temporaries);
+        drop(Store::open(&store_path).unwrap());
+        assert_eq!(fs::read_dir(&temporaries).unwrap().count(), 0);
         fs::write(store_path.join(STORE_FILE), r#"{"format":2}"#).unwrap();
         assert!(Store::open(&store_path).is_err());
     }

@@ -1,4 +1,6 @@
 #[cfg(target_os = "windows")]
+#[cfg(target_os = "windows")]
+mod archive_storage;
 pub(super) mod audio_restore_storage;
 #[cfg(target_os = "windows")]
 mod background_mute_storage;
@@ -64,6 +66,8 @@ pub(crate) struct GameListItem {
     total_playtime_seconds: u64,
     /// How long the game usually takes: the median on ErogameScape, or else the average on VNDB.
     typical_playtime_minutes: Option<u32>,
+    /// Whether the game's Sandboxie box has been moved to the archive.
+    archived: bool,
 }
 
 // Remote responses are relayed through a 64 KiB stdio command limit.
@@ -446,6 +450,7 @@ mod remote_tests {
             last_played_at: None,
             total_playtime_seconds: 42,
             typical_playtime_minutes: None,
+            archived: false,
         }
     }
 
@@ -836,7 +841,7 @@ pub(crate) mod storage {
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 16;
+    const SCHEMA_VERSION: i64 = 17;
 
     const LAUNCHER_SCHEMA: &str = "
 CREATE TABLE game_launcher_steps (
@@ -1014,7 +1019,7 @@ CREATE TABLE game_erogamescape_links (
                      ALTER TABLE erogamescape_games ADD COLUMN erogame INTEGER CHECK (erogame IN (0, 1));",
                 )?;
             }
-            8..=15 => {}
+            8..=16 => {}
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
         }
@@ -1042,6 +1047,9 @@ CREATE TABLE game_erogamescape_links (
         if version < 16 {
             transaction.execute_batch(EROGAMESCAPE_PLAYTIME_SCHEMA)?;
             transaction.execute_batch(VNDB_LENGTH_SCHEMA)?;
+        }
+        if version < 17 {
+            transaction.execute_batch(super::archive_storage::ARCHIVE_SCHEMA)?;
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         transaction.commit()?;
@@ -1283,7 +1291,8 @@ CREATE TABLE game_erogamescape_links (
                         v.aliases, v.title, v.alttitle, v.english_title, g.user_title,
                         v.id, {SHARES_VNDB_ENTRY}, e.game_name,
                         g.registered_window_title, g.latest_window_title,
-                        e.median_playtime_hours * 60, v.length_minutes
+                        e.median_playtime_hours * 60, v.length_minutes,
+                        EXISTS(SELECT 1 FROM game_archives a WHERE a.game_id = g.game_id)
                  FROM games g
                  LEFT JOIN game_erogamescape_links l ON l.game_id = g.game_id
                  LEFT JOIN erogamescape_games e ON e.erogamescape_game_id = l.erogamescape_game_id
@@ -1350,6 +1359,7 @@ CREATE TABLE game_erogamescape_links (
                     romanized_title,
                     row.get::<_, Option<String>>(10)?,
                     typical_playtime_minutes,
+                    row.get::<_, bool>(17)?,
                 ))
             })?;
             for row in rows {
@@ -1363,6 +1373,7 @@ CREATE TABLE game_erogamescape_links (
                     romanized_title,
                     vndb_id,
                     typical_playtime_minutes,
+                    archived,
                 ) = row?;
                 sort_data.insert(
                     game_id,
@@ -1375,6 +1386,7 @@ CREATE TABLE game_erogamescape_links (
                         romanized_title,
                         vndb_id,
                         typical_playtime_minutes,
+                        archived,
                     ),
                 );
             }
@@ -1391,6 +1403,7 @@ CREATE TABLE game_erogamescape_links (
                     romanized_title,
                     vndb_id,
                     typical_playtime_minutes,
+                    archived,
                 ) = sort_data
                     .remove(&game.game_id)
                     .ok_or("Missing game sort data")?;
@@ -1408,6 +1421,7 @@ CREATE TABLE game_erogamescape_links (
                     last_played_at,
                     total_playtime_seconds,
                     typical_playtime_minutes,
+                    archived,
                 })
             })
             .collect::<StorageResult<Vec<_>>>()?;
@@ -1795,6 +1809,7 @@ CREATE TABLE game_erogamescape_links (
                  ALTER TABLE vndb_vn DROP COLUMN developer_id;
                  ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
                  ALTER TABLE vndb_vn DROP COLUMN length_minutes;
+                 DROP TABLE game_archives;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -1832,6 +1847,7 @@ CREATE TABLE game_erogamescape_links (
                  ALTER TABLE vndb_vn DROP COLUMN developer_id;
                  ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
                  ALTER TABLE vndb_vn DROP COLUMN length_minutes;
+                 DROP TABLE game_archives;
                  PRAGMA user_version = 11;",
             )
             .unwrap();
@@ -1868,6 +1884,7 @@ CREATE TABLE game_erogamescape_links (
                  ALTER TABLE vndb_vn DROP COLUMN developer_id;
                  ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
                  ALTER TABLE vndb_vn DROP COLUMN length_minutes;
+                 DROP TABLE game_archives;
                  PRAGMA user_version = 12;",
             )
             .unwrap();
@@ -1897,6 +1914,7 @@ CREATE TABLE game_erogamescape_links (
                  ALTER TABLE vndb_vn DROP COLUMN developer_id;
                  ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
                  ALTER TABLE vndb_vn DROP COLUMN length_minutes;
+                 DROP TABLE game_archives;
                  PRAGMA user_version = 13;",
             )
             .unwrap();
@@ -1910,12 +1928,32 @@ CREATE TABLE game_erogamescape_links (
         }
 
         #[test]
+        fn migrates_schema_sixteen_adding_archives() {
+            let (db, _) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            db.execute_batch(
+                r"INSERT INTO games (game_id, executable_path, registered_window_title)
+                  VALUES ('game', 'C:\Games\game.exe', 'Game');
+                  DROP TABLE game_archives;
+                  PRAGMA user_version = 16;",
+            )
+            .unwrap();
+            let (db, _) = prepare_connection(db).unwrap();
+            db.execute("INSERT INTO game_archives (game_id) VALUES ('game')", [])
+                .unwrap();
+            let version: i64 = db
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+        }
+
+        #[test]
         fn migrates_schema_fifteen_adding_typical_playtimes() {
             let (db, _) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             db.execute_batch(
                 "INSERT INTO erogamescape_games (erogamescape_game_id, game_name) VALUES (1, 'Game');
                  ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
                  ALTER TABLE vndb_vn DROP COLUMN length_minutes;
+                 DROP TABLE game_archives;
                  PRAGMA user_version = 15;",
             )
             .unwrap();
@@ -1987,6 +2025,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE detection_exclusions;
                  DROP TABLE vndb_producers;
                  ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
+                 DROP TABLE game_archives;
                  PRAGMA user_version = 8;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -2024,6 +2063,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP TABLE detection_exclusions;
                  DROP TABLE vndb_producers;
                  ALTER TABLE erogamescape_games DROP COLUMN median_playtime_hours;
+                 DROP TABLE game_archives;
                  PRAGMA user_version = 9;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -4425,6 +4465,72 @@ pub(crate) fn games_in_sandboxie_box(
         })
         .map(|(game_id, _)| game_id)
         .collect())
+}
+
+#[cfg(target_os = "windows")]
+fn open_game_database(app: &tauri::AppHandle) -> Result<rusqlite::Connection, String> {
+    storage::database_path(app)
+        .and_then(|path| storage::open_existing_database(&path))
+        .map(|(connection, _)| connection)
+        .map_err(|error| {
+            eprintln!("Failed to open the game database: {error}");
+            "database_error".to_owned()
+        })
+}
+
+/// What it takes to register the games of a box again where it is restored.
+#[cfg(target_os = "windows")]
+pub(crate) fn archive_records(
+    app: &tauri::AppHandle,
+    box_name: &str,
+    box_folder: &std::path::Path,
+) -> Result<Vec<crate::box_snapshots::GameRecord>, String> {
+    let game_ids = games_in_sandboxie_box(app, box_name)?;
+    archive_storage::records(&open_game_database(app)?, &game_ids, box_folder).map_err(|error| {
+        eprintln!("Failed to read the games of a box: {error}");
+        "database_error".to_owned()
+    })
+}
+
+/// Marks games whose box has been moved to the archive, which keeps them from launching.
+#[cfg(target_os = "windows")]
+pub(crate) fn mark_games_archived(
+    app: &tauri::AppHandle,
+    game_ids: &[String],
+) -> Result<(), String> {
+    archive_storage::mark_archived(&mut open_game_database(app)?, game_ids).map_err(|error| {
+        eprintln!("Failed to mark games archived: {error}");
+        "database_error".to_owned()
+    })?;
+    notify_game_data_changed(app);
+    Ok(())
+}
+
+/// Registers the games of a box retrieved from the archive.
+#[cfg(target_os = "windows")]
+pub(crate) fn restore_archived_games(
+    app: &tauri::AppHandle,
+    box_folder: &std::path::Path,
+    box_name: &str,
+    records: &[crate::box_snapshots::GameRecord],
+) -> Result<(), String> {
+    archive_storage::restore(&mut open_game_database(app)?, box_folder, box_name, records)
+        .map_err(|error| {
+            eprintln!("Failed to register the games of a retrieved box: {error}");
+            "games_not_restored".to_owned()
+        })?;
+    crate::audio::games_changed(app);
+    crate::running_games::request_refresh(app);
+    notify_game_data_changed(app);
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn is_archived(app: &tauri::AppHandle, game_id: &str) -> Result<bool, String> {
+    archive_storage::is_archived(&open_game_database(app)?, game_id).map_err(|error| {
+        eprintln!("Failed to check whether a game is archived: {error}");
+        "database_error".to_owned()
+    })
 }
 
 #[cfg(target_os = "windows")]

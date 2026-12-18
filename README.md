@@ -52,6 +52,7 @@ Gamepads are not supported. For games played mainly with a keyboard or controlle
 - Launch a game, or bring it to the front if it is already running.
 - Change each running game's volume from the home screen, and mute games automatically when their window goes to the background.
 - Run games in [Sandboxie](https://sandboxie-plus.com/) boxes. Primula detects games that already have data in a box.
+- Save snapshots of a box, such as just after installing, and bring the box back to them. A box can be moved to an archive folder, such as one on a NAS, and retrieved later on the same or another PC.
 
 ### Remote play
 

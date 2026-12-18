@@ -1499,7 +1499,7 @@ impl RemoteSupervisor {
                             let code = match error.as_str() {
                                 "not_found" | "launch_in_progress" | "running_check_error" |
                                 "focus_error" | "window_not_found" | "stream_start_failed" | "sandboxie_disabled" | "sandboxie_launch_error" |
-                                "sandboxie_reminder" | "sandboxie_reminder_continue_unavailable" | "box_snapshot_busy" |
+                                "sandboxie_reminder" | "sandboxie_reminder_continue_unavailable" | "box_snapshot_busy" | "game_archived" |
                                 "database_error" | "game_not_running" | "game_exit_unavailable" |
                                 "game_target_changed" | "game_window_changed" | "game_terminate_timeout" | "game_terminate_denied" |
                                 "invalid_volume" | "volume_unavailable" | "stream_unavailable" => error.as_str(),

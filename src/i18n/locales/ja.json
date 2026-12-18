@@ -304,6 +304,7 @@
       "sandboxie_launch_error": "Sandboxieでゲームを起動できませんでした。",
       "sandboxie_reminder": "PCにSandboxieのサポートリマインダーが表示されているため、ゲームを起動できませんでした。",
       "box_snapshot_busy": "このゲームのボックスでスナップショットの処理中のため、起動できませんでした。",
+      "game_archived": "このゲームのボックスはアーカイブに移されているため、起動できませんでした。",
       "stream_already_active": "配信中です。別のゲームに切り替えるには配信を停止してください。",
       "timeout": "応答がタイムアウトしました。操作が完了した可能性があるため、状態を確認してください。",
       "unknown_outcome": "通信に失敗しました。操作が完了した可能性があるため、状態を確認してください。",
@@ -1054,6 +1055,7 @@
     "sandboxieReminder": "Sandboxie のサポートリマインダーが表示されているため、ゲームを起動できません。リマインダーを閉じると起動します。",
     "sandboxieReminderTimeout": "Sandboxie のサポートリマインダーが閉じられなかったため、ゲームを起動できませんでした。",
     "boxSnapshotBusy": "このゲームのボックスでスナップショットの処理中です。終わってから起動してください。",
+    "gameArchived": "このゲームのボックスはアーカイブに移されています。ゲーム詳細の「取り寄せる」で戻してから起動してください。",
     "title": "ゲーム一覧",
     "unknownTitle": "タイトル不明",
     "loading": "ゲーム一覧を読み込み中です。",
@@ -1150,7 +1152,9 @@
       "running": {
         "create": "スナップショットを保存しています…",
         "restore": "スナップショットに戻しています…",
-        "delete": "スナップショットを削除しています…"
+        "delete": "スナップショットを削除しています…",
+        "archive": "ボックスをアーカイブへ移しています…",
+        "retrieve": "ボックスを取り寄せています…"
       },
       "progress": "{{percent}}%（{{done}} / {{total}}）",
       "created": "スナップショットを保存しました。",
@@ -1164,6 +1168,25 @@
       "restoreConfirmDescription": "ボックス「{{box}}」で動いているプログラムを終了し、ボックスの中身をこのスナップショットの状態にします。後から変わったファイルは元に戻り、後から増えたファイルは削除されます。今の状態も残したい場合は、先にスナップショットを保存してください。",
       "deleteConfirmTitle": "「{{label}}」を削除しますか？",
       "deleteConfirmDescription": "削除したスナップショットには戻せなくなります。ボックスの中身は変わりません。",
+      "archive": "アーカイブへ移す",
+      "archiveDescription": "ボックスを {{folder}} に移し、この PC からは削除します。ゲームは一覧に残り、あとで取り寄せられます。",
+      "archiveLabel": "アーカイブ時点",
+      "archiveConfirmTitle": "ボックス「{{box}}」をアーカイブへ移しますか？",
+      "archiveConfirmDescription": "ボックス内で動いているプログラムを終了し、今の状態をスナップショットに保存します。このボックスのスナップショットをすべてアーカイブにコピーしてから、ボックスとこの PC のスナップショットを削除し、Sandboxie からもボックスを削除します。",
+      "archived": "ボックスをアーカイブへ移しました。ゲームの詳細画面から取り寄せられます。",
+      "archiveError": "ボックスをアーカイブへ移せませんでした。",
+      "archivedGame": "このゲームのボックスはアーカイブに移されています。取り寄せると、ボックスを Sandboxie に登録し直し、遊べる状態に戻します。",
+      "retrieve": "取り寄せる",
+      "retrieved": "ボックスを取り寄せました。",
+      "retrieveError": "ボックスを取り寄せられませんでした。",
+      "retrieveConfirmTitle": "「{{label}}」を取り寄せますか？",
+      "retrieveConfirmDescription": "アーカイブからこのスナップショットをコピーし、ボックス「{{box}}」を Sandboxie に登録して、その中にゲームを戻します。ゲームはこの PC の一覧に登録されます。",
+      "deleteArchivedConfirmTitle": "アーカイブの「{{label}}」を削除しますか？",
+      "deleteArchivedConfirmDescription": "アーカイブからこのスナップショットを削除します。ほかのスナップショットが使っていないファイルは、1 日以上たってから次に何かを削除したときに消えます。",
+      "archiveList": "アーカイブ",
+      "archiveEmpty": "アーカイブにスナップショットはありません。",
+      "archiveLoadError": "アーカイブを読み込めませんでした。",
+      "reload": "再読み込み",
       "errors": {
         "not_sandboxed": "このゲームは Sandboxie で起動する設定になっていません。",
         "box_snapshot_busy": "別のスナップショットの処理中です。終わってからやり直してください。",
@@ -1171,7 +1194,14 @@
         "sandboxie_error": "Sandboxie を操作できませんでした。Sandboxie の設定とインストールを確認してください。",
         "disk_full": "ディスクの空き容量が足りません。",
         "invalid_label": "スナップショットの名前を入力してください。",
-        "snapshot_not_found": "スナップショットが見つかりません。"
+        "snapshot_not_found": "スナップショットが見つかりません。",
+        "box_exists": "同じ名前のボックスが Sandboxie にあります。そのボックスを削除するか名前を変えてから、もう一度取り寄せてください。",
+        "box_not_found": "このゲームのボックスが Sandboxie に見つかりません。",
+        "box_not_removed": "アーカイブへのコピーは済みましたが、ボックスを削除できませんでした。Sandboxie で確認してください。",
+        "archive_folder_not_set": "ゲーム起動設定でアーカイブの保存先を指定してください。",
+        "archive_unavailable": "アーカイブの保存先を開けません。フォルダーと接続を確認してください。",
+        "games_not_restored": "ボックスは戻せましたが、ゲームを登録できませんでした。同じ場所に別のゲームが登録されていないか確認してください。",
+        "not_in_archive": "このゲームのスナップショットがアーカイブに見つかりません。"
       }
     },
     "backgroundMute": {
@@ -1255,7 +1285,9 @@
         "keepVolumeDescription": "Sandboxie で起動したゲームは、Windows が音量とミュートを次回に持ち越しません。オンにすると Primula が記憶し、次回の起動時に音声が鳴り始めたところで設定し直します。",
         "invalidBox": "既定のボックス名を入力してください。",
         "loadError": "Sandboxie 設定を読み込めませんでした。",
-        "saveError": "Sandboxie 設定を保存できませんでした。インストールフォルダーとボックス名を確認してください。"
+        "saveError": "Sandboxie 設定を保存できませんでした。インストールフォルダーとボックス名を確認してください。",
+        "archiveFolder": "アーカイブの保存先",
+        "archiveFolderDescription": "ボックスを移しておくフォルダーです。NAS などの共有フォルダーを指定すると、別の PC から取り寄せることもできます。空欄の場合、アーカイブは使えません。"
       },
       "backgroundMute": {
         "title": "バックグラウンド時に自動で消音",

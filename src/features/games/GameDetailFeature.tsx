@@ -12,6 +12,7 @@ import { formatPlaytime, formatTypicalPlaytime } from "../playtime/playtime";
 import { usePlaytimeSaved } from "../playtime/usePlaytimeSaved";
 import type { InitialGameBrand } from "../brands/brands";
 import { GameSettings } from "./GameSettings";
+import { ArchivedGameRetrieval } from "./ArchivedGameRetrieval";
 import { GameMetadata } from "./GameMetadata";
 import { GameRunningBadge } from "./GameRunningBadge";
 import { GameThumbnail } from "./GameThumbnail";
@@ -196,22 +197,26 @@ export function GameDetailFeature({
                       onOpenBrand={onOpenBrand}
                     />
                   )}
-                  <div className="space-y-1">
-                    <Button type="button" disabled={launching} onClick={() => void launch()}>
-                      <Play aria-hidden="true" />
-                      {t("games.launchOrShowLabel")}
-                    </Button>
-                    {launchNotice && (
-                      <p role="status" className="text-sm text-muted-foreground">
-                        {t(launchNotice)}
-                      </p>
-                    )}
-                    {launchError && (
-                      <p role="alert" className="text-sm text-destructive">
-                        {t(launchError)}
-                      </p>
-                    )}
-                  </div>
+                  {current?.archived ? (
+                    <ArchivedGameRetrieval gameId={gameId} />
+                  ) : (
+                    <div className="space-y-1">
+                      <Button type="button" disabled={launching} onClick={() => void launch()}>
+                        <Play aria-hidden="true" />
+                        {t("games.launchOrShowLabel")}
+                      </Button>
+                      {launchNotice && (
+                        <p role="status" className="text-sm text-muted-foreground">
+                          {t(launchNotice)}
+                        </p>
+                      )}
+                      {launchError && (
+                        <p role="alert" className="text-sm text-destructive">
+                          {t(launchError)}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
                 {current && (
                   <div className="w-56 space-y-1 tabular-nums">

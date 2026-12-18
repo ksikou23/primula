@@ -248,6 +248,8 @@ pub(crate) struct SandboxieSettings {
     pub(crate) default_box: String,
     /// Remembers the volume of sandboxed games, which Windows forgets between launches.
     pub(crate) keep_volume: bool,
+    /// Where boxes are moved to and retrieved from, such as a shared folder on a NAS.
+    pub(crate) archive_folder: Option<String>,
 }
 
 impl Default for SandboxieSettings {
@@ -257,6 +259,7 @@ impl Default for SandboxieSettings {
             install_dir: None,
             default_box: "DefaultBox".to_owned(),
             keep_volume: true,
+            archive_folder: None,
         }
     }
 }
@@ -273,6 +276,14 @@ impl SandboxieSettings {
             if self.enabled && !Path::new(dir).is_dir() {
                 return Err("install_dir_not_found".to_owned());
             }
+        }
+        // The folder is not required to exist, as a shared folder may be offline for a while.
+        if let Some(folder) = &self.archive_folder
+            && (folder.trim().is_empty()
+                || folder.contains('\0')
+                || !Path::new(folder).is_absolute())
+        {
+            return Err("invalid_archive_folder".to_owned());
         }
         Ok(())
     }
@@ -832,6 +843,13 @@ mod tests {
                 .into_owned(),
         );
         assert!(settings.validate().is_ok());
+        settings.archive_folder = Some("archive".to_owned());
+        assert_eq!(
+            settings.validate(),
+            Err("invalid_archive_folder".to_owned())
+        );
+        settings.archive_folder = Some(r"\\nas\primula".to_owned());
+        assert!(settings.validate().is_ok());
     }
 
     #[test]
@@ -849,6 +867,7 @@ mod tests {
             install_dir: None,
             default_box: "Games".to_owned(),
             keep_volume: false,
+            archive_folder: Some(r"\\nas\primula".to_owned()),
         };
         settings.validate().unwrap();
         state
@@ -862,6 +881,10 @@ mod tests {
         assert_eq!(loaded.sandboxie.default_box, "Games");
         assert!(loaded.sandboxie.install_dir.is_none());
         assert!(!loaded.sandboxie.keep_volume);
+        assert_eq!(
+            loaded.sandboxie.archive_folder.as_deref(),
+            Some(r"\\nas\primula")
+        );
         let missing: SandboxieSettings = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(missing.keep_volume);
         assert!(loaded.tray_enabled);

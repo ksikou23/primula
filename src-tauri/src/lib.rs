@@ -337,6 +337,14 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             box_snapshots::delete_box_snapshot,
             #[cfg(target_os = "windows")]
+            box_snapshots::archive_box,
+            #[cfg(target_os = "windows")]
+            box_snapshots::list_archived_snapshots,
+            #[cfg(target_os = "windows")]
+            box_snapshots::retrieve_archived_snapshot,
+            #[cfg(target_os = "windows")]
+            box_snapshots::delete_archived_snapshot,
+            #[cfg(target_os = "windows")]
             games::sandboxie_monitor::get_sandboxie_notices,
             #[cfg(target_os = "windows")]
             games::sandboxie_monitor::dismiss_sandboxie_notice,

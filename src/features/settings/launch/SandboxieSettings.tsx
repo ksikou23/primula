@@ -3,6 +3,7 @@ import { Switch } from "@base-ui/react/switch";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { SandboxieArchives } from "./SandboxieArchives";
 import {
   refreshSandboxieSettings,
   setSandboxieSettings,
@@ -18,12 +19,14 @@ export function SandboxieSettings() {
   const [installDir, setInstallDir] = useState(sandboxie?.installDir ?? "");
   const [defaultBox, setDefaultBox] = useState(sandboxie?.defaultBox ?? "");
   const [keepVolume, setKeepVolume] = useState(sandboxie?.keepVolume ?? true);
+  const [archiveFolder, setArchiveFolder] = useState(sandboxie?.archiveFolder ?? "");
   const [error, setError] = useState(false);
   const [saveError, setSaveError] = useState(false);
   const enabledId = useId();
   const installId = useId();
   const boxId = useId();
   const keepVolumeId = useId();
+  const archiveId = useId();
   const saved = useRef<Settings | null>(sandboxie);
   const pending = useRef<Promise<boolean> | null>(null);
 
@@ -37,6 +40,7 @@ export function SandboxieSettings() {
         setInstallDir(sandboxie.installDir ?? "");
         setDefaultBox(sandboxie.defaultBox);
         setKeepVolume(sandboxie.keepVolume);
+        setArchiveFolder(sandboxie.archiveFolder ?? "");
       }
       saved.current = sandboxie;
     }
@@ -52,7 +56,8 @@ export function SandboxieSettings() {
           next.enabled === saved.current.enabled &&
           next.installDir === saved.current.installDir &&
           next.defaultBox === saved.current.defaultBox &&
-          next.keepVolume === saved.current.keepVolume
+          next.keepVolume === saved.current.keepVolume &&
+          (next.archiveFolder ?? null) === (saved.current.archiveFolder ?? null)
         )
           return true;
         const ok = await setSandboxieSettings(next);
@@ -94,6 +99,13 @@ export function SandboxieSettings() {
     const trimmed = value.trim();
     void saveChange({ installDir: trimmed || null }).then((ok) => {
       if (ok) setInstallDir((current) => (current === value ? trimmed : current));
+    });
+  }
+
+  function saveArchiveFolder(value: string) {
+    const trimmed = value.trim();
+    void saveChange({ archiveFolder: trimmed || null }).then((ok) => {
+      if (ok) setArchiveFolder((current) => (current === value ? trimmed : current));
     });
   }
 
@@ -198,6 +210,27 @@ export function SandboxieSettings() {
           <Switch.Thumb className="size-4 rounded-full bg-white shadow-sm transition-transform data-checked:translate-x-4" />
         </Switch.Root>
       </div>
+      <div className="space-y-1">
+        <label htmlFor={archiveId} className="text-sm">
+          {t("settings.launch.sandboxie.archiveFolder")}
+        </label>
+        <Input
+          id={archiveId}
+          value={archiveFolder}
+          disabled={!sandboxie}
+          placeholder={"\\\\NAS\\Primula"}
+          onChange={(event) => setArchiveFolder(event.currentTarget.value)}
+          onBlur={(event) => saveArchiveFolder(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              event.currentTarget.blur();
+            }
+          }}
+        />
+        <p className="text-sm text-muted-foreground">{t("settings.launch.sandboxie.archiveFolderDescription")}</p>
+      </div>
+      {sandboxie?.archiveFolder && <SandboxieArchives />}
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {t("settings.launch.sandboxie.invalidBox")}

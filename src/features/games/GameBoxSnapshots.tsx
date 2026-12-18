@@ -2,58 +2,29 @@ import { useEffect, useId, useState } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog } from "@base-ui/react/dialog";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useGameData } from "@/gameData";
+import { useSettingsSnapshot } from "@/settings";
+import { BoxSnapshotProgress, boxSnapshotErrorKey, formatSize, type BoxSnapshot } from "./boxSnapshotProgress";
 
-type BoxSnapshot = { id: string; label: string; createdAt: string; size: number };
 type BoxSnapshotList = { boxName: string; gameIds: string[]; snapshots: BoxSnapshot[] };
-type Progress = { boxName: string; done: number; total: number };
-type Confirm = { action: "restore" | "delete"; snapshot: BoxSnapshot };
+type Action = "create" | "restore" | "delete" | "archive";
+type Confirm = { action: "restore" | "delete"; snapshot: BoxSnapshot } | { action: "archive" };
 
 const MAX_LABEL_LENGTH = 100;
-const KNOWN_ERRORS = [
-  "not_sandboxed",
-  "box_snapshot_busy",
-  "box_in_use",
-  "sandboxie_error",
-  "disk_full",
-  "invalid_label",
-  "snapshot_not_found",
-];
-
-function errorKey(reason: unknown, fallback: string) {
-  return typeof reason === "string" && KNOWN_ERRORS.includes(reason) ? `games.boxSnapshots.errors.${reason}` : fallback;
-}
-
-function formatSize(bytes: number, locale: string) {
-  const units = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte"];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return new Intl.NumberFormat(locale, {
-    style: "unit",
-    unit: units[unit],
-    unitDisplay: "short",
-    maximumFractionDigits: unit < 2 ? 0 : 1,
-  }).format(value);
-}
 
 /** Snapshots of the Sandboxie box a game is launched in, to bring the box back to an earlier state. */
 export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose: () => void }) {
   const { t, i18n } = useTranslation();
   const { data } = useGameData();
+  const { sandboxie } = useSettingsSnapshot();
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const [list, setList] = useState<BoxSnapshotList | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [label, setLabel] = useState("");
-  const [running, setRunning] = useState<"create" | "restore" | "delete" | null>(null);
-  const [progress, setProgress] = useState<Progress | null>(null);
+  const [running, setRunning] = useState<Action | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -66,7 +37,7 @@ export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose:
       setLoadError(null);
     } catch (reason) {
       console.error("Failed to load box snapshots:", reason);
-      setLoadError(errorKey(reason, "games.boxSnapshots.loadError"));
+      setLoadError(boxSnapshotErrorKey(reason, "games.boxSnapshots.loadError"));
     }
   }
 
@@ -74,21 +45,9 @@ export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose:
     void load();
   }, [gameId]);
 
-  useEffect(() => {
-    let active = true;
-    const unlisten = listen<Progress>("box-snapshot-progress", (event) => {
-      if (active) setProgress(event.payload);
-    });
-    return () => {
-      active = false;
-      void unlisten.then((stop) => stop());
-    };
-  }, []);
-
-  async function run(action: "create" | "restore" | "delete", task: () => Promise<unknown>, success: string) {
+  async function run(action: Action, task: () => Promise<unknown>, success: string) {
     if (running) return;
     setRunning(action);
-    setProgress(null);
     setError(null);
     setDone(null);
     try {
@@ -96,10 +55,9 @@ export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose:
       setDone(success);
     } catch (reason) {
       console.error(`Failed to ${action} a box snapshot:`, reason);
-      setError(errorKey(reason, `games.boxSnapshots.${action}Error`));
+      setError(boxSnapshotErrorKey(reason, `games.boxSnapshots.${action}Error`));
     } finally {
       setRunning(null);
-      setProgress(null);
       await load();
     }
   }
@@ -122,8 +80,16 @@ export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose:
 
   function confirmAction() {
     if (!confirm) return;
-    const { action, snapshot } = confirm;
     setConfirm(null);
+    if (confirm.action === "archive") {
+      void run(
+        "archive",
+        () => invoke("archive_box", { gameId, label: t("games.boxSnapshots.archiveLabel") }),
+        "games.boxSnapshots.archived",
+      );
+      return;
+    }
+    const { action, snapshot } = confirm;
     void run(
       action,
       () => invoke(`${action}_box_snapshot`, { gameId, snapshotId: snapshot.id }),
@@ -134,10 +100,7 @@ export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose:
   const otherGames = (list?.gameIds ?? [])
     .filter((id) => id !== gameId)
     .map((id) => data?.gamesById.get(id)?.title ?? id);
-  const percent =
-    progress && list && progress.boxName === list.boxName && progress.total > 0
-      ? Math.floor((progress.done / progress.total) * 100)
-      : null;
+  const archived = done === "games.boxSnapshots.archived";
 
   return (
     <>
@@ -151,12 +114,13 @@ export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose:
           <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
           <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
             <Dialog.Title className="text-lg font-semibold">{t("games.boxSnapshots.title")}</Dialog.Title>
-            {loadError && (
+            {loadError && !archived && (
               <p role="alert" className="text-sm text-destructive">
                 {t(loadError)}
               </p>
             )}
-            {list && (
+            {archived && <p className="text-sm">{t("games.boxSnapshots.archived")}</p>}
+            {list && !archived && (
               <>
                 <p className="text-sm text-muted-foreground">
                   {t("games.boxSnapshots.description", { box: list.boxName })}
@@ -192,21 +156,7 @@ export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose:
                   <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.createDescription")}</p>
                 </div>
                 {running && (
-                  <div className="space-y-1" role="status">
-                    <p className="text-sm">
-                      {t(`games.boxSnapshots.running.${running}`)}
-                      {percent !== null &&
-                        progress &&
-                        ` ${t("games.boxSnapshots.progress", {
-                          percent,
-                          done: formatSize(progress.done, locale),
-                          total: formatSize(progress.total, locale),
-                        })}`}
-                    </p>
-                    <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                      <div className="h-full bg-primary transition-[width]" style={{ width: `${percent ?? 0}%` }} />
-                    </div>
-                  </div>
+                  <BoxSnapshotProgress boxName={list.boxName} message={t(`games.boxSnapshots.running.${running}`)} />
                 )}
                 {error && (
                   <p role="alert" className="text-sm text-destructive">
@@ -248,6 +198,21 @@ export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose:
                     ))}
                   </ul>
                 )}
+                {sandboxie?.archiveFolder && (
+                  <div className="space-y-1 border-t border-border pt-3">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={running !== null}
+                      onClick={() => setConfirm({ action: "archive" })}
+                    >
+                      {t("games.boxSnapshots.archive")}
+                    </Button>
+                    <p className="text-sm text-muted-foreground">
+                      {t("games.boxSnapshots.archiveDescription", { folder: sandboxie.archiveFolder })}
+                    </p>
+                  </div>
+                )}
               </>
             )}
             <div className="flex justify-end">
@@ -270,7 +235,10 @@ export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose:
             {confirm && (
               <>
                 <AlertDialog.Title className="text-lg font-semibold">
-                  {t(`games.boxSnapshots.${confirm.action}ConfirmTitle`, { label: confirm.snapshot.label })}
+                  {t(
+                    `games.boxSnapshots.${confirm.action}ConfirmTitle`,
+                    confirm.action === "archive" ? { box: list?.boxName ?? "" } : { label: confirm.snapshot.label },
+                  )}
                 </AlertDialog.Title>
                 <AlertDialog.Description className="text-sm text-muted-foreground">
                   {t(`games.boxSnapshots.${confirm.action}ConfirmDescription`, { box: list?.boxName ?? "" })}

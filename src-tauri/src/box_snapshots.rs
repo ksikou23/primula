@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{Emitter, Manager};
 
+pub(crate) use store::GameRecord;
 use store::{Manifest, Store};
 
 const STORE_FOLDER: &str = "box-snapshots";
@@ -132,18 +133,8 @@ pub(crate) async fn create_box_snapshot(
         let box_name = crate::games::sandboxie_box(&app, &game_id)?;
         let state = app.state::<BoxSnapshots>();
         let _operation = state.begin(&box_name)?;
-        let folder = prepare_box(&app, &box_name)?;
-        let store = open_store(&app)?;
-        let previous = list(&store, &box_name)?.pop();
-        let manifest = store
-            .capture(
-                &folder,
-                &label,
-                &box_name,
-                previous.as_ref(),
-                &mut progress(&app, &box_name),
-            )
-            .map_err(|error| file_error("take a snapshot of", &box_name, &error))?;
+        let sandbox = prepare_box(&app, &box_name)?;
+        let manifest = capture(&app, &open_store(&app)?, &sandbox, &box_name, label)?;
         Ok(BoxSnapshot::from(&manifest))
     })
     .await
@@ -161,9 +152,9 @@ pub(crate) async fn restore_box_snapshot(
         let _operation = state.begin(&box_name)?;
         let store = open_store(&app)?;
         let manifest = read(&store, &box_name, &snapshot_id)?;
-        let folder = prepare_box(&app, &box_name)?;
+        let sandbox = prepare_box(&app, &box_name)?;
         store
-            .restore(&manifest, &folder, &mut progress(&app, &box_name))
+            .restore(&manifest, &sandbox.folder, &mut progress(&app, &box_name))
             .map_err(|error| file_error("restore", &box_name, &error))?;
         crate::running_games::request_refresh(&app);
         Ok(())
@@ -185,6 +176,182 @@ pub(crate) async fn delete_box_snapshot(
         read(&store, &box_name, &snapshot_id)?;
         store.delete(&snapshot_id).map_err(|error| {
             eprintln!("Failed to delete a box snapshot: {error}");
+            "box_snapshot_error".to_owned()
+        })
+    })
+    .await
+}
+
+/// Moves a game's box to the archive: a snapshot of it is taken, every snapshot of the box is
+/// copied to the archive folder, and only then are the box and its snapshots here deleted. The
+/// games of the box stay in the list, marked as archived.
+#[tauri::command]
+pub(crate) async fn archive_box(
+    app: tauri::AppHandle,
+    game_id: String,
+    label: String,
+) -> Result<(), String> {
+    let label = label.trim().to_owned();
+    if label.is_empty() || label.chars().count() > MAX_LABEL_LENGTH {
+        return Err("invalid_label".to_owned());
+    }
+    blocking(move || {
+        let box_name = crate::games::sandboxie_box(&app, &game_id)?;
+        let game_ids = crate::games::games_in_sandboxie_box(&app, &box_name)?;
+        let state = app.state::<BoxSnapshots>();
+        let _operation = state.begin(&box_name)?;
+        let archive = open_archive(&app)?;
+        let local = open_store(&app)?;
+        let sandbox = prepare_box(&app, &box_name)?;
+        capture(&app, &local, &sandbox, &box_name, label)?;
+        let snapshots = list(&local, &box_name)?;
+        for manifest in &snapshots {
+            local
+                .copy_to(&archive, &manifest.id, &mut progress(&app, &box_name))
+                .map_err(|error| file_error("archive", &box_name, &error))?;
+        }
+        crate::sandboxie::boxes::delete_contents(&sandbox.install_dir, &box_name, &sandbox.folder)
+            .and_then(|()| crate::sandboxie::boxes::unregister(&sandbox.install_dir, &box_name))
+            .map_err(|error| {
+                eprintln!("Failed to remove an archived box: {error}");
+                "box_not_removed".to_owned()
+            })?;
+        crate::games::mark_games_archived(&app, &game_ids)?;
+        for manifest in snapshots {
+            if let Err(error) = local.delete(&manifest.id) {
+                eprintln!("Failed to delete an archived snapshot here: {error}");
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ArchivedSnapshot {
+    #[serde(flatten)]
+    snapshot: BoxSnapshot,
+    box_name: String,
+    games: Vec<ArchivedGame>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ArchivedGame {
+    game_id: String,
+    title: String,
+}
+
+/// The snapshots in the archive folder, newest first.
+#[tauri::command]
+pub(crate) async fn list_archived_snapshots(
+    app: tauri::AppHandle,
+) -> Result<Vec<ArchivedSnapshot>, String> {
+    blocking(move || {
+        let manifests = open_archive(&app)?.list().map_err(|error| {
+            eprintln!("Failed to list archived snapshots: {error}");
+            "archive_unavailable".to_owned()
+        })?;
+        Ok(manifests
+            .iter()
+            .rev()
+            .map(|manifest| ArchivedSnapshot {
+                snapshot: BoxSnapshot::from(manifest),
+                box_name: manifest.box_name.clone(),
+                games: manifest
+                    .games
+                    .iter()
+                    .map(|game| ArchivedGame {
+                        game_id: game.game_id.clone(),
+                        title: game
+                            .user_title
+                            .clone()
+                            .unwrap_or_else(|| game.registered_window_title.clone()),
+                    })
+                    .collect(),
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Brings a box back from the archive folder: the snapshot is copied here, the box is added to
+/// Sandboxie with its settings, its files are restored, and its games are registered. A box that
+/// Sandboxie already has is left alone.
+#[tauri::command]
+pub(crate) async fn retrieve_archived_snapshot(
+    app: tauri::AppHandle,
+    snapshot_id: String,
+) -> Result<(), String> {
+    blocking(move || {
+        let archive = open_archive(&app)?;
+        let manifest = archive.read(&snapshot_id).map_err(|error| {
+            eprintln!("Failed to read an archived snapshot: {error}");
+            "snapshot_not_found".to_owned()
+        })?;
+        let box_name = manifest.box_name.clone();
+        let state = app.state::<BoxSnapshots>();
+        let _operation = state.begin(&box_name)?;
+        let install_dir = sandboxie_install_dir(&app)?;
+        let existing =
+            crate::sandboxie::boxes::settings(&install_dir, &box_name).map_err(sandboxie_error)?;
+        if existing.is_some() {
+            return Err("box_exists".to_owned());
+        }
+        let local = open_store(&app)?;
+        archive
+            .copy_to(&local, &snapshot_id, &mut progress(&app, &box_name))
+            .map_err(|error| file_error("retrieve", &box_name, &error))?;
+        let settings: Vec<(String, String)> = manifest
+            .box_settings
+            .iter()
+            .map(|setting| (setting.name.clone(), setting.value.clone()))
+            .collect();
+        crate::sandboxie::boxes::register(&install_dir, &box_name, &settings)
+            .map_err(sandboxie_error)?;
+        let restored = crate::sandboxie::box_path(install_dir.to_str(), &box_name)
+            .map_err(|error| sandboxie_error(error.to_string()))
+            .and_then(|folder| {
+                local
+                    .restore(&manifest, &folder, &mut progress(&app, &box_name))
+                    .map_err(|error| file_error("retrieve", &box_name, &error))?;
+                crate::games::restore_archived_games(&app, &folder, &box_name, &manifest.games)
+                    .map(|()| folder)
+            });
+        if let Err(error) = restored {
+            // A box with part of its files would look retrieved.
+            let removed = crate::sandboxie::box_path(install_dir.to_str(), &box_name)
+                .map_err(|error| error.to_string())
+                .and_then(|folder| {
+                    crate::sandboxie::boxes::delete_contents(&install_dir, &box_name, &folder)
+                })
+                .and_then(|()| crate::sandboxie::boxes::unregister(&install_dir, &box_name));
+            if let Err(removal) = removed {
+                eprintln!("Failed to remove a partly retrieved box: {removal}");
+            }
+            return Err(error);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn delete_archived_snapshot(
+    app: tauri::AppHandle,
+    snapshot_id: String,
+) -> Result<(), String> {
+    blocking(move || {
+        let archive = open_archive(&app)?;
+        let manifest = archive.read(&snapshot_id).map_err(|error| {
+            eprintln!("Failed to read an archived snapshot: {error}");
+            "snapshot_not_found".to_owned()
+        })?;
+        let state = app.state::<BoxSnapshots>();
+        let _operation = state.begin(&manifest.box_name)?;
+        archive.delete(&snapshot_id).map_err(|error| {
+            eprintln!("Failed to delete an archived snapshot: {error}");
             "box_snapshot_error".to_owned()
         })
     })
@@ -217,6 +384,50 @@ fn open_store(app: &tauri::AppHandle) -> Result<Store, String> {
     })
 }
 
+fn open_archive(app: &tauri::AppHandle) -> Result<Store, String> {
+    let folder = app
+        .state::<crate::settings::SettingsState>()
+        .get()?
+        .sandboxie
+        .archive_folder
+        .ok_or("archive_folder_not_set")?;
+    Store::open(Path::new(&folder)).map_err(|error| {
+        eprintln!("Failed to open the archive folder: {error}");
+        "archive_unavailable".to_owned()
+    })
+}
+
+/// Takes a snapshot of a prepared box, with its settings and games.
+fn capture(
+    app: &tauri::AppHandle,
+    store: &Store,
+    sandbox: &PreparedBox,
+    box_name: &str,
+    label: String,
+) -> Result<Manifest, String> {
+    let box_settings = crate::sandboxie::boxes::settings(&sandbox.install_dir, box_name)
+        .map_err(sandboxie_error)?
+        .ok_or("box_not_found")?
+        .into_iter()
+        .map(|(name, value)| store::BoxSetting { name, value })
+        .collect();
+    let games = crate::games::archive_records(app, box_name, &sandbox.folder)?;
+    let previous = list(store, box_name)?.pop();
+    store
+        .capture(
+            &sandbox.folder,
+            store::Details {
+                label,
+                box_name: box_name.to_owned(),
+                box_settings,
+                games,
+            },
+            previous.as_ref(),
+            &mut progress(app, box_name),
+        )
+        .map_err(|error| file_error("take a snapshot of", box_name, &error))
+}
+
 /// The snapshots of a box, oldest first.
 fn list(store: &Store, box_name: &str) -> Result<Vec<Manifest>, String> {
     Ok(store
@@ -243,23 +454,42 @@ fn read(store: &Store, box_name: &str, snapshot_id: &str) -> Result<Manifest, St
     }
 }
 
-/// Ends the programs in a box, whose files are open while they run, and returns the box's folder.
-fn prepare_box(app: &tauri::AppHandle, box_name: &str) -> Result<PathBuf, String> {
-    let install_dir = app
+struct PreparedBox {
+    /// Sandboxie's installation folder.
+    install_dir: PathBuf,
+    /// The folder of the box's files.
+    folder: PathBuf,
+}
+
+fn sandboxie_error(error: impl std::fmt::Display) -> String {
+    eprintln!("Failed to operate Sandboxie: {error}");
+    "sandboxie_error".to_owned()
+}
+
+fn sandboxie_install_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let configured = app
         .state::<crate::settings::SettingsState>()
         .get()?
         .sandboxie
         .install_dir;
-    let sandboxie_error = |error: crate::sandboxie::Error| {
-        eprintln!("Failed to prepare a Sandboxie box: {error}");
-        "sandboxie_error".to_owned()
-    };
-    let start = crate::sandboxie::start_exe(install_dir.as_deref()).map_err(sandboxie_error)?;
+    let start = crate::sandboxie::start_exe(configured.as_deref()).map_err(sandboxie_error)?;
+    start
+        .parent()
+        .map(Path::to_owned)
+        .ok_or_else(|| sandboxie_error("Start.exe has no folder"))
+}
+
+/// Ends the programs in a box, whose files are open while they run.
+fn prepare_box(app: &tauri::AppHandle, box_name: &str) -> Result<PreparedBox, String> {
+    let install_dir = sandboxie_install_dir(app)?;
     let folder =
-        crate::sandboxie::box_path(install_dir.as_deref(), box_name).map_err(sandboxie_error)?;
-    stop_box(&start, box_name)?;
+        crate::sandboxie::box_path(install_dir.to_str(), box_name).map_err(sandboxie_error)?;
+    stop_box(&install_dir.join("Start.exe"), box_name)?;
     crate::running_games::request_refresh(app);
-    Ok(folder)
+    Ok(PreparedBox {
+        install_dir,
+        folder,
+    })
 }
 
 fn stop_box(start: &Path, box_name: &str) -> Result<(), String> {
@@ -399,7 +629,16 @@ mod tests {
             std::env::temp_dir().join(format!("primula-live-snapshot-{}", uuid::Uuid::new_v4()));
         let store = Store::open(&store_path).unwrap();
         let manifest = store
-            .capture(&folder, "Test", &box_name, None, &mut |_, _| {})
+            .capture(
+                &folder,
+                store::Details {
+                    label: "Test".to_owned(),
+                    box_name: box_name.clone(),
+                    ..store::Details::default()
+                },
+                None,
+                &mut |_, _| {},
+            )
             .unwrap();
         assert!(manifest.files.iter().any(|file| file.path == "RegHive"));
 
@@ -425,6 +664,85 @@ mod tests {
         assert!(!output.success());
         stop_box(&start, &box_name).unwrap();
         std::fs::remove_dir_all(store_path).unwrap();
+    }
+
+    /// Moves the box named by `PRIMULA_SNAPSHOT_TEST_BOX` to an archive in the temporary folder,
+    /// removing it from Sandboxie, and brings it back with its settings and files.
+    #[test]
+    #[ignore = "requires an installed, running Sandboxie and a box that may be changed"]
+    fn archive_and_retrieve_a_live_box() {
+        use crate::sandboxie::boxes;
+
+        let box_name = std::env::var("PRIMULA_SNAPSHOT_TEST_BOX").unwrap();
+        let start = crate::sandboxie::start_exe(None).unwrap();
+        let install_dir = start.parent().unwrap().to_owned();
+        let folder = crate::sandboxie::box_path(install_dir.to_str(), &box_name).unwrap();
+        let status = Command::new(&start)
+            .arg(format!("/box:{box_name}"))
+            .arg("/wait")
+            .args([
+                "cmd.exe",
+                "/c",
+                r"echo kept> %USERPROFILE%\primula-archive-test.txt",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        stop_box(&start, &box_name).unwrap();
+        let settings = boxes::settings(&install_dir, &box_name).unwrap().unwrap();
+
+        let root =
+            std::env::temp_dir().join(format!("primula-live-archive-{}", uuid::Uuid::new_v4()));
+        let local = Store::open(&root.join("local")).unwrap();
+        let archive = Store::open(&root.join("archive")).unwrap();
+        let manifest = local
+            .capture(
+                &folder,
+                store::Details {
+                    label: "Archived".to_owned(),
+                    box_name: box_name.clone(),
+                    box_settings: settings
+                        .iter()
+                        .map(|(name, value)| store::BoxSetting {
+                            name: name.clone(),
+                            value: value.clone(),
+                        })
+                        .collect(),
+                    games: Vec::new(),
+                },
+                None,
+                &mut |_, _| {},
+            )
+            .unwrap();
+        local
+            .copy_to(&archive, &manifest.id, &mut |_, _| {})
+            .unwrap();
+        local.delete(&manifest.id).unwrap();
+        boxes::delete_contents(&install_dir, &box_name, &folder).unwrap();
+        boxes::unregister(&install_dir, &box_name).unwrap();
+        assert!(!folder.exists());
+        assert!(boxes::settings(&install_dir, &box_name).unwrap().is_none());
+
+        let manifest = archive.read(&manifest.id).unwrap();
+        archive
+            .copy_to(&local, &manifest.id, &mut |_, _| {})
+            .unwrap();
+        let settings: Vec<_> = manifest
+            .box_settings
+            .iter()
+            .map(|setting| (setting.name.clone(), setting.value.clone()))
+            .collect();
+        boxes::register(&install_dir, &box_name, &settings).unwrap();
+        let folder = crate::sandboxie::box_path(install_dir.to_str(), &box_name).unwrap();
+        local.restore(&manifest, &folder, &mut |_, _| {}).unwrap();
+        assert_eq!(
+            boxes::settings(&install_dir, &box_name).unwrap().unwrap(),
+            settings
+        );
+        let file = folder.join(r"user\current\primula-archive-test.txt");
+        assert_eq!(std::fs::read_to_string(file).unwrap().trim(), "kept");
+        drop((local, archive));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
