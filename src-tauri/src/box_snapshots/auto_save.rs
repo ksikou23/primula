@@ -266,12 +266,14 @@ fn save(app: &tauri::AppHandle, box_name: &str) -> Result<bool, String> {
 }
 
 /// Deletes the oldest versions saved by themselves beyond those a box keeps, except those the box
-/// is at on any PC.
+/// is at on any PC and the first one, which is often the box as the game was installed in it.
 fn prune(store: &super::Store, box_name: &str) -> Result<(), String> {
     let heads = store.heads_of_box(box_name).map_err(io_error)?;
     let automatic: Vec<Manifest> = list(store, box_name)?
         .into_iter()
-        .filter(|manifest| manifest.automatic && !heads.contains(&manifest.id))
+        .filter(|manifest| {
+            manifest.automatic && manifest.parent.is_some() && !heads.contains(&manifest.id)
+        })
         .collect();
     let excess = (automatic.len() + 1).saturating_sub(KEPT_AUTOMATIC);
     for manifest in automatic.iter().take(excess) {
@@ -374,18 +376,20 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_latest_automatic_versions_and_the_current_one() {
+    fn keeps_the_latest_automatic_versions_the_current_one_and_the_first_one() {
         let root = std::env::temp_dir().join(format!("primula-auto-save-{}", uuid::Uuid::new_v4()));
         let store = super::super::Store::open(&root).unwrap();
         let source = root.join("missing");
-        let mut ids = Vec::new();
-        for index in 0..KEPT_AUTOMATIC + 3 {
+        let count = KEPT_AUTOMATIC + 4;
+        let mut ids: Vec<String> = Vec::new();
+        for index in 0..count {
             let manifest = store
                 .capture(
                     &source,
                     super::super::store::Details {
                         label: format!("{index}"),
                         box_name: "BoxA".to_owned(),
+                        parent: ids.last().cloned(),
                         automatic: index != 1,
                         ..Default::default()
                     },
@@ -395,12 +399,12 @@ mod tests {
                 .unwrap();
             ids.push(manifest.id);
         }
-        // The box was brought back to the oldest one on a PC.
+        // The box was brought back to an older one on a PC.
         store
             .set_head(
                 "00000000-0000-4000-8000-00000000000a",
                 "BoxA",
-                Some(&ids[0]),
+                Some(&ids[2]),
             )
             .unwrap();
         prune(&store, "BoxA").unwrap();
@@ -411,11 +415,9 @@ mod tests {
             .collect();
         drop(store);
         let _ = std::fs::remove_dir_all(&root);
-        let mut expected = vec!["0".to_owned(), "1".to_owned()];
-        expected.extend(
-            (KEPT_AUTOMATIC + 3 - (KEPT_AUTOMATIC - 1)..KEPT_AUTOMATIC + 3)
-                .map(|index| index.to_string()),
-        );
+        // The first, the one saved by hand and the current one stay, with the latest others.
+        let mut expected = vec!["0".to_owned(), "1".to_owned(), "2".to_owned()];
+        expected.extend((count - (KEPT_AUTOMATIC - 1)..count).map(|index| index.to_string()));
         assert_eq!(kept, expected);
     }
 }
