@@ -5,6 +5,7 @@
 
 mod auto_save;
 mod store;
+pub(crate) mod sync;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,6 +19,7 @@ use tauri_plugin_notification::NotificationExt;
 pub(crate) use auto_save::{AutoSave, expect_first_version, running_games_changed};
 pub(crate) use store::{BrandRecord, GameHistory, GameRecord};
 use store::{Manifest, Store};
+pub(crate) use sync::sync_before_launch;
 
 /// The folder in the app data folder that kept the snapshots before they were kept in the folder
 /// the player chooses, and that keeps what auto-saving needs.

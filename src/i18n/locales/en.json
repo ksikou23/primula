@@ -1151,7 +1151,8 @@
         "delete": "Deleting the snapshot…",
         "archive": "Moving the box to the archive…",
         "retrieve": "Retrieving the box…",
-        "rename": "Renaming…"
+        "rename": "Renaming…",
+        "sync": "Bringing the box up to the newer version from another PC…"
       },
       "notificationTitle": "Box \"{{box}}\"",
       "progress": "{{percent}}% ({{done}} / {{total}})",
@@ -1208,7 +1209,15 @@
       "renameSave": "Rename",
       "renameAutomatic": "Once named, an auto-saved version is kept like one saved by hand and is not deleted by itself.",
       "renamed": "Renamed the version.",
-      "renameError": "Could not rename the version."
+      "renameError": "Could not rename the version.",
+      "syncTitle": "Which version of the box \"{{box}}\" should the game start from?",
+      "syncDescription": "This PC and another one both went on from the same version. Choosing the other PC's version saves this PC's current state as a version before switching. The version not chosen stays as a branch you can return to later.",
+      "syncNewer": "Newer version from another PC",
+      "syncCurrent": "This PC's version (including later changes)",
+      "useNewer": "Start from the newer version",
+      "useCurrent": "Start from this PC's version",
+      "synced": "The box was brought up to the newer version saved on another PC.",
+      "syncError": "The box could not be brought up to the newer version saved on another PC."
     },
     "backgroundMute": {
       "enabledLabel": "Mute in the background",
@@ -1219,7 +1228,8 @@
       "delayTooltip": "When empty, the global delay is used. Enter a value to override it for this game.",
       "seconds": "seconds",
       "invalidDelay": "Enter a whole number from 0 to 60 seconds."
-    }
+    },
+    "boxVersionsDiverged": "This game's box has a version saved separately on another PC. Launch the game again to choose which version to use."
   },
   "settings": {
     "title": "Settings",

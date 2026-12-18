@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../src/components/ui/tooltip";
+import { BoxSyncDialog } from "../../src/features/games/BoxSyncDialog";
+import type { BoxSync } from "../../src/features/games/boxSync";
 import { GameCover } from "../../src/features/games/GameCover";
 import { GameDetailFeature } from "../../src/features/games/GameDetailFeature";
 import type { RunningGamesStatus } from "../../src/features/games/runningGames";
@@ -15,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: mocks.t }) }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: mocks.t, i18n: { language: "en" } }) }));
 vi.mock("../../src/features/games/GameThumbnail", () => ({
   GameThumbnail: ({ deferUntilVisible }: { deferUntilVisible?: boolean }) => (
     <div data-testid="thumbnail" data-deferred={deferUntilVisible}>
@@ -62,11 +64,10 @@ afterEach(() => {
 
 it("launches without opening details, prevents repeated clicks, and shows failure", async () => {
   let reject!: (reason: string) => void;
-  mocks.invoke.mockReturnValue(
-    new Promise((_, fail) => {
-      reject = fail;
-    }),
-  );
+  const launching = new Promise((_, fail) => {
+    reject = fail;
+  });
+  mocks.invoke.mockImplementation(async (command: string) => (command === "launch_game" ? launching : null));
   vi.spyOn(console, "error").mockImplementation(() => {});
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
@@ -82,7 +83,8 @@ it("launches without opening details, prevents repeated clicks, and shows failur
       launch.click();
       launch.click();
     });
-    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "launch_game")).toHaveLength(1);
+    expect(mocks.invoke).toHaveBeenCalledWith("check_box_sync", { gameId: "game-1" });
     expect(mocks.invoke).toHaveBeenCalledWith("launch_game", { gameId: "game-1" });
     expect(onOpen).not.toHaveBeenCalled();
     expect(launch.disabled).toBe(true);
@@ -290,6 +292,7 @@ it("waits for the Sandboxie support reminder to close and launches again", async
   let launches = 0;
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "is_sandboxie_reminder_open") return reminderOpen;
+    if (command !== "launch_game") return null;
     launches++;
     if (launches === 1) throw "sandboxie_reminder";
   });
@@ -317,4 +320,77 @@ it("waits for the Sandboxie support reminder to close and launches again", async
     vi.useRealTimers();
     mocks.invoke.mockReset();
   }
+});
+
+const version = (id: string, label: string, computer: string) => ({
+  id,
+  label,
+  createdAt: "2026-01-01T00:00:00Z",
+  size: 1,
+  computer,
+});
+
+function boxSync(fastForward: boolean): BoxSync {
+  return {
+    boxName: "BoxA",
+    current: version("current", "Here", "PC-A"),
+    newer: version("newer", "There", "PC-B"),
+    fastForward,
+  };
+}
+
+async function launchWithSync(sync: BoxSync, choose?: string) {
+  mocks.invoke.mockImplementation(async (command: string) => (command === "check_box_sync" ? sync : null));
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <>
+          <GameCover gameId="game-1" title="Game" revision="0" onOpen={() => {}} />
+          <BoxSyncDialog />
+        </>,
+      ),
+    );
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="games.launchOrShow"]')!.click();
+    });
+    if (choose) {
+      expect(document.body.textContent).toContain("There");
+      expect(document.body.textContent).toContain("PC-B");
+      expect(mocks.invoke.mock.calls.some(([command]) => command === "launch_game")).toBe(false);
+      const button = Array.from(document.body.querySelectorAll("button")).find(
+        (candidate) => candidate.textContent === choose,
+      );
+      await act(async () => {
+        button!.click();
+      });
+    }
+    return mocks.invoke.mock.calls.filter(([command]) => command !== "check_box_sync");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    mocks.invoke.mockReset();
+  }
+}
+
+it("brings the box up to a newer version that follows its own before launching", async () => {
+  expect(await launchWithSync(boxSync(true))).toEqual([
+    ["sync_box", { gameId: "game-1", snapshotId: "newer", useNewer: true }],
+    ["launch_game", { gameId: "game-1" }],
+  ]);
+});
+
+it("asks which version to launch from when the box went on separately on two PCs", async () => {
+  expect(await launchWithSync(boxSync(false), "games.boxSnapshots.useCurrent")).toEqual([
+    ["sync_box", { gameId: "game-1", snapshotId: "newer", useNewer: false }],
+    ["launch_game", { gameId: "game-1" }],
+  ]);
+  expect(await launchWithSync(boxSync(false), "games.boxSnapshots.useNewer")).toEqual([
+    ["sync_box", { gameId: "game-1", snapshotId: "newer", useNewer: true }],
+    ["launch_game", { gameId: "game-1" }],
+  ]);
+  expect(await launchWithSync(boxSync(false), "common.cancel")).toEqual([]);
 });

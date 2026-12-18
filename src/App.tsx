@@ -12,6 +12,7 @@ import { SettingsNotifications } from "./features/settings/SettingsNotifications
 import { RemoteStartupNotification } from "./features/settings/remote/RemoteStartupNotification";
 import { SandboxieNotifications } from "./features/games/SandboxieNotifications";
 import { BoxOperationNotice } from "./features/games/BoxOperationNotice";
+import { BoxSyncDialog } from "./features/games/BoxSyncDialog";
 import { GameDetailFeature, type InitialGameDetails } from "./features/games/GameDetailFeature";
 import { PeerGameDetailFeature } from "./features/games/PeerGameDetailFeature";
 import type { PeerGame } from "./features/games/peerGames";
@@ -160,6 +161,7 @@ function App() {
             <RemoteStartupNotification />
             <SandboxieNotifications />
             <BoxOperationNotice />
+            <BoxSyncDialog />
             {(Boolean(gameData.error) || gameData.notificationError) && (
               <div role="alert" className="flex items-center justify-between gap-4 pt-4 text-sm text-destructive">
                 <span>{t(gameData.notificationError ? "history.autoUpdateError" : "common.databaseLoadError")}</span>

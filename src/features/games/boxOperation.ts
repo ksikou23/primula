@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
-export type BoxAction = "create" | "restore" | "delete" | "archive" | "retrieve" | "rename";
+export type BoxAction = "create" | "restore" | "delete" | "archive" | "retrieve" | "rename" | "sync";
 
 /** An operation on a Sandboxie box, kept here so that it goes on when its page is left. */
 export type BoxOperation = {
@@ -73,9 +73,10 @@ export function dismissBoxOperation() {
 }
 
 /**
- * Runs an operation on a box unless one is running. `task` returns the translation key of how it
- * went; `errorKey` gives it for a failure. `notify` tells the user how it ended through Windows
- * when Primula is not in front, as it may have been left to run.
+ * Runs an operation on a box unless one is running, and returns how it ended, or null if it did
+ * not start. `task` returns the translation key of how it went; `errorKey` gives it for a
+ * failure. `notify` tells the user how it ended through Windows when Primula is not in front, as
+ * it may have been left to run.
  */
 export async function runBoxOperation(
   boxName: string,
@@ -83,11 +84,11 @@ export async function runBoxOperation(
   task: () => Promise<string>,
   errorKey: (reason: unknown) => string,
   notify: (message: string) => { title: string; body: string },
-) {
-  if (state.operation?.status === "running") return;
+): Promise<"done" | "failed" | null> {
+  if (state.operation?.status === "running") return null;
   const id = nextId++;
   update({ operation: { id, boxName, action, status: "running", message: null, seen: false } });
-  let status: BoxOperation["status"];
+  let status: "done" | "failed";
   let message: string;
   try {
     message = await task();
@@ -103,4 +104,5 @@ export async function runBoxOperation(
       console.error("Failed to notify the end of a box operation:", error);
     });
   }
+  return status;
 }

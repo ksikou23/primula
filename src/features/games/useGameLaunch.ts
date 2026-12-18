@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useTranslation } from "react-i18next";
+import { boxSnapshotErrorKey } from "./boxSnapshotProgress";
+import { syncBoxBeforeLaunch } from "./boxSync";
 
 const REMINDER_POLL_MS = 500;
 const REMINDER_WAIT_MS = 10 * 60 * 1000;
@@ -23,12 +26,15 @@ function launchErrorKey(reason: unknown) {
                   ? "games.boxSnapshotBusy"
                   : reason === "game_archived"
                     ? "games.gameArchived"
-                    : reason === "not_found"
-                      ? "games.launchNotFound"
-                      : "games.launchError";
+                    : reason === "box_versions_diverged"
+                      ? "games.boxVersionsDiverged"
+                      : reason === "not_found"
+                        ? "games.launchNotFound"
+                        : boxSnapshotErrorKey(reason, "games.launchError");
 }
 
 export function useGameLaunch(gameId: string) {
+  const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -59,6 +65,7 @@ export function useGameLaunch(gameId: string) {
     setError(null);
     setNotice(null);
     try {
+      if (!(await syncBoxBeforeLaunch(gameId, t))) return;
       for (;;) {
         try {
           await invoke("launch_game", { gameId });

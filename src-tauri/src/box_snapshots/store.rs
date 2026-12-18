@@ -199,7 +199,28 @@ impl Drop for Store {
     }
 }
 
-fn read_heads(path: &Path) -> io::Result<BTreeMap<String, String>> {
+/// The snapshot a box is at on a PC, and since when. A snapshot taken elsewhere before then is
+/// not newer for that PC, as when the box was brought back to an older one on purpose.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Head {
+    Since {
+        id: String,
+        since: String,
+    },
+    /// As kept before the time was.
+    Id(String),
+}
+
+impl Head {
+    fn id(&self) -> &str {
+        match self {
+            Self::Since { id, .. } | Self::Id(id) => id,
+        }
+    }
+}
+
+fn read_heads<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<BTreeMap<String, T>> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
@@ -533,9 +554,19 @@ impl Store {
                 )?;
             }
         }
+        let key = deleted.box_name.to_ascii_lowercase();
         for pc_id in self.pcs_with_heads()? {
-            if self.head(&pc_id, &deleted.box_name)?.as_deref() == Some(id) {
-                self.set_head(&pc_id, &deleted.box_name, deleted.parent.as_deref())?;
+            let mut heads = self.stored_heads(&pc_id)?;
+            if let Some(head) = heads.get_mut(&key)
+                && head.id() == id
+            {
+                match (&deleted.parent, head) {
+                    (Some(parent), Head::Since { id, .. } | Head::Id(id)) => *id = parent.clone(),
+                    (None, _) => {
+                        heads.remove(&key);
+                    }
+                }
+                self.write_heads(&pc_id, &heads)?;
             }
         }
         fs::remove_file(self.manifest_path(id)?)?;
@@ -569,17 +600,44 @@ impl Store {
         Ok(self.heads(pc_id)?.remove(&box_name.to_ascii_lowercase()))
     }
 
-    /// Sets the snapshot a box is at on a PC. Each PC sets only its own, but for a snapshot that
-    /// is deleted.
+    /// When the snapshot a box is at on a PC was set there, as RFC 3339, if that is known.
+    pub(crate) fn head_since(&self, pc_id: &str, box_name: &str) -> io::Result<Option<String>> {
+        Ok(
+            match self
+                .stored_heads(pc_id)?
+                .remove(&box_name.to_ascii_lowercase())
+            {
+                Some(Head::Since { since, .. }) => Some(since),
+                _ => None,
+            },
+        )
+    }
+
+    /// Sets the snapshot a box is at on a PC from now on. Each PC sets only its own, but for a
+    /// snapshot that is deleted.
     pub(crate) fn set_head(&self, pc_id: &str, box_name: &str, id: Option<&str>) -> io::Result<()> {
-        let mut heads = self.heads(pc_id)?;
+        let mut heads = self.stored_heads(pc_id)?;
         let key = box_name.to_ascii_lowercase();
         match id {
-            Some(id) => heads.insert(key, id.to_owned()),
+            Some(id) => heads.insert(
+                key,
+                Head::Since {
+                    id: id.to_owned(),
+                    since: chrono::Utc::now().to_rfc3339(),
+                },
+            ),
             None => heads.remove(&key),
         };
+        self.write_heads(pc_id, &heads)
+    }
+
+    fn stored_heads(&self, pc_id: &str) -> io::Result<BTreeMap<String, Head>> {
+        read_heads(&self.heads_path(pc_id)?)
+    }
+
+    fn write_heads(&self, pc_id: &str, heads: &BTreeMap<String, Head>) -> io::Result<()> {
         fs::create_dir_all(self.root.join(HEADS))?;
-        self.write_atomically(&self.heads_path(pc_id)?, &serde_json::to_vec(&heads)?)
+        self.write_atomically(&self.heads_path(pc_id)?, &serde_json::to_vec(heads)?)
     }
 
     /// The snapshots a box is at on any PC, which are kept while the box is there.
@@ -599,7 +657,11 @@ impl Store {
 
     /// Which snapshot each box is at on a PC, by lowercase box name.
     pub(crate) fn heads(&self, pc_id: &str) -> io::Result<BTreeMap<String, String>> {
-        read_heads(&self.heads_path(pc_id)?)
+        Ok(self
+            .stored_heads(pc_id)?
+            .into_iter()
+            .map(|(name, head)| (name, head.id().to_owned()))
+            .collect())
     }
 
     fn heads_path(&self, pc_id: &str) -> io::Result<PathBuf> {
@@ -816,7 +878,39 @@ fn valid_hash(hash: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// Paths in a folder are compared as Windows compares names.
+/// Whether the files and folders of `folder` are as `manifest` has them, by their size and
+/// modification time, as after the snapshot was taken or restored there. Paths are compared as
+/// Windows compares names.
+pub(crate) fn matches(manifest: &Manifest, folder: &Path) -> io::Result<bool> {
+    let scanned = scan(folder)?;
+    if scanned.files.len() != manifest.files.len()
+        || scanned.directories.len() != manifest.directories.len()
+    {
+        return Ok(false);
+    }
+    let files: HashMap<String, &FileEntry> = manifest
+        .files
+        .iter()
+        .map(|file| (key(&file.path), file))
+        .collect();
+    let same_files = scanned.files.iter().all(|file| {
+        files.get(&key(&file.relative)).is_some_and(|entry| {
+            entry.size == file.metadata.len()
+                && entry.times.modified == times(&file.metadata).modified
+        })
+    });
+    let directories: HashSet<String> = manifest
+        .directories
+        .iter()
+        .map(|directory| key(&directory.path))
+        .collect();
+    Ok(same_files
+        && scanned
+            .directories
+            .iter()
+            .all(|directory| directories.contains(&key(&directory.relative))))
+}
+
 fn key(path: &str) -> String {
     path.to_lowercase()
 }
@@ -1368,6 +1462,56 @@ mod tests {
         store.set_head(PC_A, "BoxA", None).unwrap();
         assert_eq!(store.head(PC_A, "BoxA").unwrap(), None);
         assert!(store.set_head("../pc", "BoxA", None).is_err());
+    }
+
+    #[test]
+    fn remembers_when_a_box_was_set_to_a_snapshot_and_reads_heads_without_it() {
+        let folder = TemporaryFolder::new();
+        let store = Store::open(&folder.0.join("store")).unwrap();
+        fs::create_dir_all(folder.0.join("store").join(HEADS)).unwrap();
+        fs::write(
+            store.heads_path(PC_A).unwrap(),
+            r#"{"boxa":"old","boxb":{"id":"new","since":"2026-01-01T00:00:00+00:00"}}"#,
+        )
+        .unwrap();
+        assert_eq!(store.head(PC_A, "BoxA").unwrap(), Some("old".to_owned()));
+        assert_eq!(store.head_since(PC_A, "BoxA").unwrap(), None);
+        assert_eq!(store.head(PC_A, "BoxB").unwrap(), Some("new".to_owned()));
+        assert_eq!(
+            store.head_since(PC_A, "BoxB").unwrap().as_deref(),
+            Some("2026-01-01T00:00:00+00:00")
+        );
+
+        store.set_head(PC_A, "BoxA", Some("old")).unwrap();
+        let since = store.head_since(PC_A, "BoxA").unwrap().unwrap();
+        assert!(chrono::DateTime::parse_from_rfc3339(&since).is_ok());
+        assert_eq!(store.head(PC_A, "BoxB").unwrap(), Some("new".to_owned()));
+    }
+
+    #[test]
+    fn tells_whether_a_folder_is_still_as_a_snapshot_left_it() {
+        let folder = TemporaryFolder::new();
+        let source = folder.0.join("box");
+        write(&source, "Save/a.txt", "a");
+        let store = Store::open(&folder.0.join("store")).unwrap();
+        let snapshot = store
+            .capture(&source, details("First"), None, &mut no_progress())
+            .unwrap();
+        assert!(matches(&snapshot, &source).unwrap());
+
+        fs::rename(source.join("Save"), source.join("SAVE")).unwrap();
+        assert!(matches(&snapshot, &source).unwrap());
+        set_modified(&source.join("SAVE").join("a.txt"), 0x01DC_0000_0000_0000);
+        assert!(!matches(&snapshot, &source).unwrap());
+        store
+            .restore(&snapshot, &source, &mut no_progress())
+            .unwrap();
+        assert!(matches(&snapshot, &source).unwrap());
+        fs::create_dir_all(source.join("Other")).unwrap();
+        assert!(!matches(&snapshot, &source).unwrap());
+        fs::remove_dir(source.join("Other")).unwrap();
+        write(&source, "Save/b.txt", "b");
+        assert!(!matches(&snapshot, &source).unwrap());
     }
 
     #[test]

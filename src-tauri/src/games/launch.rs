@@ -57,17 +57,20 @@ impl Drop for LaunchGuard {
 }
 
 pub(super) fn launch_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
-    launch_game_with_window_error(app, game_id, "focus_error")
+    launch_game_with_window_error(app, game_id, "focus_error", true)
 }
 
 pub(super) fn launch_remote_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
-    launch_game_with_window_error(app, game_id, "window_not_found")
+    launch_game_with_window_error(app, game_id, "window_not_found", false)
 }
 
+/// `ask_to_sync` refuses to start a game whose box has versions saved elsewhere to choose from;
+/// otherwise the box is kept as it is.
 fn launch_game_with_window_error(
     app: &tauri::AppHandle,
     game_id: &str,
     missing_window_error: &'static str,
+    ask_to_sync: bool,
 ) -> Result<(), String> {
     let _guard = LaunchGuard::begin(game_id)?;
     let game = registered_game(app, game_id)?;
@@ -92,7 +95,7 @@ fn launch_game_with_window_error(
         })?;
         match steps.as_slice() {
             [] => start_game(&game.executable_path)?,
-            [step] if step == "sandboxie" => start_sandboxie(app, &game, false)?,
+            [step] if step == "sandboxie" => start_sandboxie(app, &game, false, ask_to_sync)?,
             _ => {
                 eprintln!("Unsupported launcher sequence: {steps:?}");
                 return Err("sandboxie_launch_error".to_owned());
@@ -112,10 +115,15 @@ pub(super) fn show_game_in_sandboxie(app: &tauri::AppHandle, game_id: &str) -> R
     if steps.as_slice() != ["sandboxie"] {
         return Err("sandboxie_launch_error".to_owned());
     }
-    start_sandboxie(app, &game, true)
+    start_sandboxie(app, &game, true, false)
 }
 
-fn start_sandboxie(app: &tauri::AppHandle, game: &Game, explorer: bool) -> Result<(), String> {
+fn start_sandboxie(
+    app: &tauri::AppHandle,
+    game: &Game,
+    explorer: bool,
+    ask_to_sync: bool,
+) -> Result<(), String> {
     let global = app
         .state::<crate::settings::SettingsState>()
         .get()?
@@ -142,6 +150,10 @@ fn start_sandboxie(app: &tauri::AppHandle, game: &Game, explorer: bool) -> Resul
     }
     if super::is_archived(app, &game.game_id)? {
         return Err("game_archived".to_owned());
+    }
+    // The game starts with the save another PC made last, as it would from a synced folder.
+    if !explorer {
+        crate::box_snapshots::sync_before_launch(app, box_name, ask_to_sync)?;
     }
     // A sandboxed program does not start while the support reminder is open.
     reject_open_reminder()?;

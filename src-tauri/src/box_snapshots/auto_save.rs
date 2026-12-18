@@ -24,7 +24,7 @@ const KEPT_AUTOMATIC: usize = 10;
 /// The boxes whose first version is to be saved, by lowercase name.
 const FIRST_VERSIONS_FILE: &str = "first-versions.json";
 pub(super) const VERSIONS_CHANGED_EVENT: &str = "box-versions-changed";
-const LABEL: &str = "Auto-save";
+pub(super) const LABEL: &str = "Auto-save";
 
 /// Hands the running games to the thread that saves boxes.
 pub(crate) struct AutoSave(Mutex<mpsc::Sender<Vec<String>>>);
