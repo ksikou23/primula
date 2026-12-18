@@ -16,9 +16,12 @@ import { estimateThumbnailCount, RunningThumbnailTargets } from "./thumbnailTarg
 
 const running = new RunningThumbnailTargets();
 let listTargets = new Set<string>();
+// The home screen's recently played games stay targets on every screen, so that their covers show at once on return.
+let recentTargets = new Set<string>();
 
 function updateTargets() {
-  setThumbnailCacheTargets(listTargets, running.targets(listTargets));
+  const targets = new Set([...listTargets, ...recentTargets]);
+  setThumbnailCacheTargets(targets, running.targets(targets));
   prefetchThumbnails();
 }
 
@@ -96,6 +99,11 @@ export function useThumbnailCache(listVisible: boolean) {
   }, []);
 
   useLayoutEffect(() => {
+    recentTargets = new Set(data ? recentGames(data.games, runningSnapshot).map((game) => game.gameId) : []);
+    updateTargets();
+  }, [data, runningSnapshot]);
+
+  useLayoutEffect(() => {
     if (listVisible) return;
     const games = data
       ? sortGames(
@@ -106,7 +114,6 @@ export function useThumbnailCache(listVisible: boolean) {
           i18n.getFixedT(locale)("games.unknownTitle"),
         )
       : undefined;
-    const recent = data ? recentGames(data.games, runningSnapshot) : [];
 
     function updateEstimate() {
       if (!games) return;
@@ -120,7 +127,7 @@ export function useThumbnailCache(listVisible: boolean) {
       const width = main.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       const count = estimateThumbnailCount(width, window.innerHeight);
       if (count === null) return;
-      setVisibleThumbnailTargets([...recent, ...games.slice(0, count)].map((game) => game.gameId));
+      setVisibleThumbnailTargets(games.slice(0, count).map((game) => game.gameId));
     }
 
     updateEstimate();
@@ -128,5 +135,5 @@ export function useThumbnailCache(listVisible: boolean) {
     return () => {
       window.removeEventListener("resize", updateEstimate);
     };
-  }, [data, runningSnapshot, listVisible, values.gameSort, values.gameSortReversed, locale, i18n]);
+  }, [data, listVisible, values.gameSort, values.gameSortReversed, locale, i18n]);
 }
