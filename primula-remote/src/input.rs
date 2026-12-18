@@ -20,6 +20,7 @@ use windows_sys::Win32::{
     },
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+        Input::Ime::{IMC_SETOPENSTATUS, ImmGetDefaultIMEWnd},
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
             KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE,
@@ -29,11 +30,12 @@ use windows_sys::Win32::{
             VK_RIGHT, VK_UP, VK_XBUTTON1, VK_XBUTTON2,
         },
         WindowsAndMessaging::{
-            GA_ROOT, GW_HWNDPREV, GWL_EXSTYLE, GetAncestor, GetClientRect, GetClipCursor,
-            GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW,
-            GetWindowThreadProcessId, HWND_TOP, IsWindowVisible, SM_CXVIRTUALSCREEN,
-            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SetForegroundWindow, SetWindowPos, WS_EX_TOPMOST, WindowFromPoint,
+            GA_ROOT, GUITHREADINFO, GW_HWNDPREV, GWL_EXSTYLE, GetAncestor, GetClientRect,
+            GetClipCursor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+            GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOP, IsWindowVisible,
+            SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+            SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW,
+            SetForegroundWindow, SetWindowPos, WM_IME_CONTROL, WS_EX_TOPMOST, WindowFromPoint,
         },
     },
 };
@@ -184,6 +186,42 @@ fn mouse_input(flags: u32, dx: i32, dy: i32, data: u32) -> INPUT {
             },
         },
     }
+}
+
+/// An open IME takes some of the injected characters into its composition while others are
+/// committed directly, which scrambles their order, so the IME of the focused window is closed
+/// before typing. It is not reopened afterwards: the injected keys are handled asynchronously, and
+/// a message reopening it would be handled before the keys still waiting in the queue.
+fn close_ime() {
+    let foreground = unsafe { GetForegroundWindow() };
+    let thread = unsafe { GetWindowThreadProcessId(foreground, std::ptr::null_mut()) };
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    let focus = if unsafe { GetGUIThreadInfo(thread, &mut info) } != 0 && !info.hwndFocus.is_null()
+    {
+        info.hwndFocus
+    } else {
+        foreground
+    };
+    let ime = unsafe { ImmGetDefaultIMEWnd(focus) };
+    if ime.is_null() {
+        return;
+    }
+    // Typing still goes ahead if this fails: the order only matters while an IME is open.
+    let mut result = 0;
+    unsafe {
+        SendMessageTimeoutW(
+            ime,
+            WM_IME_CONTROL,
+            IMC_SETOPENSTATUS as usize,
+            0,
+            SMTO_ABORTIFHUNG,
+            1000,
+            &mut result,
+        )
+    };
 }
 
 fn send_mouse(flags: u32, dx: i32, dy: i32, data: u32) -> Result<(), Box<dyn Error>> {
@@ -568,6 +606,11 @@ impl MouseBackend for WindowBackend {
     }
 
     fn type_text(&self, text: &str) -> Result<(), Box<dyn Error>> {
+        // Checked first so no other window's IME is closed.
+        if !self.target_available() {
+            return Err("foreground_lost".into());
+        }
+        close_ime();
         self.send_keyboard(&text_inputs(text))
     }
 
