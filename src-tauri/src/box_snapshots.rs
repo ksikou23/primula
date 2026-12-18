@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{Emitter, Manager};
 
-pub(crate) use store::GameRecord;
+pub(crate) use store::{BrandRecord, DailyPlaytime, GameHistory, GameRecord, IdlePeriodRecord};
 use store::{Manifest, Store};
 
 const STORE_FOLDER: &str = "box-snapshots";
