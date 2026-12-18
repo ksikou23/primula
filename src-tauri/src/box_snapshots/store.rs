@@ -21,7 +21,7 @@ use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const FORMAT: u32 = 1;
 const STORE_FILE: &str = "store.json";
@@ -35,6 +35,9 @@ const LEGACY_HEADS_FILE: &str = "heads.json";
 /// The suffix of a file being restored next to the file it replaces.
 const RESTORING: &str = ".primula-restoring";
 const BUFFER: usize = 1 << 20;
+/// How long a restore waits for a file that another program has open, such as a sync tool or a
+/// virus scanner reading a file just written, before it gives up.
+const IN_USE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a shared store keeps contents that no snapshot names, since another PC may be
 /// copying the snapshot that names them, and how old another writer's temporary folder must be
 /// to be taken as left behind.
@@ -481,7 +484,7 @@ impl Store {
         for directory in existing.directories.iter().rev() {
             if !wanted_directories.contains(&key(&directory.relative)) {
                 set_attributes(&directory.path, 0)?;
-                fs::remove_dir(&directory.path)?;
+                while_in_use(|| fs::remove_dir(&directory.path))?;
             }
         }
         for directory in &manifest.directories {
@@ -728,7 +731,7 @@ impl Store {
         if path.exists() {
             set_attributes(path, 0)?;
         }
-        fs::rename(&temporary, path)
+        while_in_use(|| fs::rename(&temporary, path))
     }
 
     fn write_atomically(&self, path: &Path, content: &[u8]) -> io::Result<()> {
@@ -944,11 +947,33 @@ fn set_times(path: &Path, times: Times, directory: bool) -> io::Result<()> {
     if directory {
         options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
     }
-    options.open(path)?.set_times(
+    while_in_use(|| options.open(path))?.set_times(
         FileTimes::new()
             .set_created(system_time(times.created))
             .set_modified(system_time(times.modified)),
     )
+}
+
+/// Tries an operation on a file again while another program has the file open for a moment.
+fn while_in_use<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    let deadline = Instant::now() + IN_USE_TIMEOUT;
+    let mut wait = Duration::from_millis(50);
+    loop {
+        match operation() {
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+                ) && Instant::now() + wait < deadline =>
+            {
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(Duration::from_secs(1));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
@@ -959,15 +984,18 @@ fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
         0 => FILE_ATTRIBUTE_NORMAL,
         attributes => attributes,
     };
-    unsafe { SetFileAttributesW(&HSTRING::from(path), FILE_FLAGS_AND_ATTRIBUTES(attributes)) }
-        .map_err(io::Error::from)
+    let path = HSTRING::from(path);
+    while_in_use(|| {
+        unsafe { SetFileAttributesW(&path, FILE_FLAGS_AND_ATTRIBUTES(attributes)) }
+            .map_err(io::Error::from)
+    })
 }
 
 fn remove_file(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path)?.file_attributes() & FILE_ATTRIBUTE_READONLY != 0 {
         set_attributes(path, 0)?;
     }
-    fs::remove_file(path)
+    while_in_use(|| fs::remove_file(path))
 }
 
 #[cfg(test)]
@@ -1263,6 +1291,35 @@ mod tests {
             .restore(&second, &target, &mut no_progress())
             .unwrap();
         assert_eq!(state(&target), state(&source));
+    }
+
+    #[test]
+    fn waits_for_a_file_another_program_has_open_for_a_moment() {
+        const FILE_SHARE_READ: u32 = 1;
+        let folder = TemporaryFolder::new();
+        let path = folder.0.join("save.dat");
+        fs::write(&path, "1").unwrap();
+        // Like a sync tool reading the file without letting it be renamed meanwhile.
+        let reader = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        assert_eq!(
+            fs::rename(&path, folder.0.join("other.dat"))
+                .unwrap_err()
+                .raw_os_error(),
+            Some(32)
+        );
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(reader);
+        });
+        while_in_use(|| fs::rename(&path, folder.0.join("renamed.dat"))).unwrap();
+        release.join().unwrap();
+        assert!(folder.0.join("renamed.dat").is_file());
+        // Other failures are not waited for.
+        assert!(while_in_use(|| fs::remove_file(&path)).is_err());
     }
 
     #[test]
