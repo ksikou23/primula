@@ -178,9 +178,11 @@
 
 /* As few columns as keep two rows of games within the window's height. Besides the covers, which
    are 1.5 times as high as wide, 340px go to what is above the list, the titles and the gaps.
+   A tall window has room for bigger covers than its width suits, so at least five columns
+   unless that makes them narrower than 10rem.
    estimateThumbnailCount preloads covers by the same columns. */
 .game-grid {
-  --cover-width: clamp(8rem, (100svh - 340px) / 3, 15rem);
+  --cover-width: clamp(8rem, min((100svh - 340px) / 3, max(100cqw / 5, 10rem)), 15rem);
   display: grid;
   gap: 1rem;
   grid-template-columns: repeat(round(up, (100cqw + 1rem) / (var(--cover-width) + 1rem), 1), minmax(0, 1fr));

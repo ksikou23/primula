@@ -30,7 +30,7 @@ export class RunningThumbnailTargets {
 export function estimateThumbnailCount(width: number, height: number): number | null {
   if (![width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
   const contentWidth = Math.min(width, 1856);
-  const coverWidth = Math.max(128, Math.min((height - 340) / 3, 240));
+  const coverWidth = Math.max(128, Math.min((height - 340) / 3, Math.max(contentWidth / 5, 160), 240));
   const columns = Math.ceil((contentWidth + 16) / (coverWidth + 16));
   const imageWidth = (contentWidth - (columns - 1) * 16) / columns;
   return (Math.ceil(height / (imageWidth * 1.5)) + 1) * columns;

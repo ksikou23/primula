@@ -31,6 +31,8 @@ test("estimates more than the visible image rows and rejects unavailable dimensi
   assert.equal(estimateThumbnailCount(1592, 1040), 5 * 7);
   assert.equal(estimateThumbnailCount(2232, 1400), 6 * 8);
   assert.equal(estimateThumbnailCount(952, 600), 5 * 7);
+  assert.equal(estimateThumbnailCount(1000, 1800), 8 * 5);
+  assert.equal(estimateThumbnailCount(700, 1400), 9 * 5);
   assert.equal(estimateThumbnailCount(0, 800), null);
   assert.equal(estimateThumbnailCount(Number.NaN, 800), null);
 });
