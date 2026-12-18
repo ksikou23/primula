@@ -10,16 +10,18 @@ import { usePeerGameStream } from "./usePeerGameStream";
 export const PeerGameListItem = memo(function PeerGameListItem({
   game,
   onOpen,
+  className,
 }: {
   game: PeerGame;
   onOpen: (game: PeerGame) => void;
+  className?: string;
 }) {
   const { t } = useTranslation();
   const stream = usePeerGameStream(game.gameId);
   const title = game.title ?? t("games.unknownTitle");
 
   return (
-    <li>
+    <li className={className}>
       <div className="relative">
         <button
           type="button"

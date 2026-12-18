@@ -16,6 +16,10 @@ vi.mock("@/settings", () => ({
 }));
 vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => null }));
 vi.mock("../../src/features/home/ProvisionalGames", () => ({ ProvisionalGames: () => null }));
+vi.mock("../../src/features/games/PeerGameThumbnail", () => ({
+  PeerGameThumbnail: () => null,
+  PeerGameBadges: () => null,
+}));
 
 const game = (gameId: string, lastPlayedAt: string | null) => ({
   gameId,
@@ -30,12 +34,29 @@ const game = (gameId: string, lastPlayedAt: string | null) => ({
 });
 const played = [game("old", "2026-01-01T00:00:00Z"), game("new", "2026-01-03T00:00:00Z"), game("unplayed", null)];
 
+const peerGame = (gameId: string, lastPlayedAt: string | null) => ({
+  gameId,
+  pcId: "pc-b",
+  pcName: "PC B",
+  peerGameId: gameId,
+  title: `Title ${gameId}`,
+  romanizedTitle: `Romanized ${gameId}`,
+  furigana: null,
+  releaseDate: null,
+  lastPlayedAt,
+  totalPlaytimeSeconds: 60,
+  running: false,
+  streaming: false,
+});
+
 async function renderHome(
   games: typeof played,
   running: string[],
-  check: (container: HTMLElement, openGame: unknown) => Promise<void> | void,
+  check: (container: HTMLElement, openGame: unknown, openPeerGame: unknown) => Promise<void> | void,
+  peerGames: ReturnType<typeof peerGame>[] = [],
 ) {
   mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "get_peer_games") return { games: peerGames, failedPcs: [] };
     if (command === "get_game_data_snapshot") return gameDataFixture(games, { brands: [], games: [] });
     if (command === "get_running_games")
       return {
@@ -57,10 +78,11 @@ async function renderHome(
   document.body.appendChild(container);
   const root = createRoot(container);
   const openGame = vi.fn();
+  const openPeerGame = vi.fn();
   try {
     await Promise.all([initializeGameData(), initializeRunningGames()]);
-    await act(async () => root.render(<HomeFeature onOpenGame={openGame} />));
-    await check(container, openGame);
+    await act(async () => root.render(<HomeFeature onOpenGame={openGame} onOpenPeerGame={openPeerGame} />));
+    await check(container, openGame, openPeerGame);
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -85,6 +107,23 @@ it("lists the played games from the latest, to launch or open them", async () =>
     await act(async () => latest.querySelector<HTMLButtonElement>('[aria-label="games.openDetails"]')!.click());
     expect(openGame).toHaveBeenCalledWith("new", expect.objectContaining({ title: "Title new" }));
   });
+});
+
+it("lists other PCs' played games among this PC's, in the title for the language, to open them", async () => {
+  await renderHome(
+    played,
+    [],
+    async (container, openGame, openPeerGame) => {
+      expect(recentTitles(container)).toEqual(["PC BRomanized peer-new", "Title new", "Title old"]);
+      const latest = container.querySelector("li")!;
+      await act(async () => latest.querySelector<HTMLButtonElement>('[aria-label="games.peer.openDetails"]')!.click());
+      expect(openPeerGame).toHaveBeenCalledWith(
+        expect.objectContaining({ gameId: "peer-new", title: "Romanized peer-new" }),
+      );
+      expect(openGame).not.toHaveBeenCalled();
+    },
+    [peerGame("peer-new", "2026-01-04T00:00:00Z"), peerGame("peer-unplayed", null)],
+  );
 });
 
 it("shows a running game only as running", async () => {

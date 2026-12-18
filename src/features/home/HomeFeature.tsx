@@ -1,4 +1,5 @@
 import type { InitialGameDetails } from "../games/GameDetailFeature";
+import type { PeerGame } from "../games/peerGames";
 import { useThumbnailRevisions } from "../games/useThumbnailRevisions";
 import { AddGame } from "./AddGame";
 import { ProvisionalGames } from "./ProvisionalGames";
@@ -7,8 +8,10 @@ import { RunningGames } from "./RunningGames";
 
 export function HomeFeature({
   onOpenGame,
+  onOpenPeerGame,
 }: {
   onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => void;
+  onOpenPeerGame?: (game: PeerGame) => void;
 }) {
   const thumbnailRevision = useThumbnailRevisions();
 
@@ -17,7 +20,7 @@ export function HomeFeature({
       <AddGame />
       <RunningGames thumbnailRevision={thumbnailRevision} onOpenGame={onOpenGame} />
       <ProvisionalGames />
-      <RecentGames thumbnailRevision={thumbnailRevision} onOpenGame={onOpenGame} />
+      <RecentGames thumbnailRevision={thumbnailRevision} onOpenGame={onOpenGame} onOpenPeerGame={onOpenPeerGame} />
     </section>
   );
 }
