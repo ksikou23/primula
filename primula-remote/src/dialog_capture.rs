@@ -21,7 +21,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{
         EnumWindows, GW_OWNER, GWL_STYLE, GetClassNameW, GetClientRect, GetWindow,
         GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        WS_CAPTION, WS_CHILD,
+        PW_RENDERFULLCONTENT, WS_CAPTION, WS_CHILD,
     },
 };
 
@@ -157,7 +157,9 @@ unsafe extern "system" fn inspect(hwnd: HWND, data: LPARAM) -> i32 {
         }
         return 1;
     }
-    if !dialog_like(hwnd) {
+    // Kirikiri on Delphi's VCL owns its captionless modal windows by the application window.
+    let game_form = thread == search.thread && has_class(hwnd, &search.class);
+    if !game_form && !dialog_like(hwnd) {
         return 1;
     }
     for _ in 0..16 {
@@ -326,8 +328,18 @@ fn render(game: usize, source: Source, pid: u32, view: u64) -> Result<Frame, Str
         }
         return Err("Failed to select dialog bitmap".to_owned());
     }
+    let bgra = unsafe {
+        std::slice::from_raw_parts(bits as *const u8, width as usize * height as usize * 4)
+    };
     let printed = match source {
-        Source::Window(hwnd) => (unsafe { PrintWindow(hwnd as HWND, dc, PW_CLIENTONLY) }) != 0,
+        // Engines that draw with DirectX come out blank unless the full content is printed, and
+        // printing them plainly first can make them repaint half-drawn. Windows the system has
+        // not composed yet come out blank the other way, so plain printing comes second.
+        Source::Window(hwnd) => {
+            let print = |flags| (unsafe { PrintWindow(hwnd as HWND, dc, flags) }) != 0;
+            print(PW_CLIENTONLY | PW_RENDERFULLCONTENT)
+                && ((unsafe { GdiFlush() } != 0 && !uniform(bgra)) || print(PW_CLIENTONLY))
+        }
         // Menus are drawn by the system on top of other windows, so they are copied from the screen.
         Source::Menu(region) => {
             let screen = unsafe { GetDC(ptr::null_mut()) };
@@ -353,9 +365,7 @@ fn render(game: usize, source: Source, pid: u32, view: u64) -> Result<Frame, Str
         }
     };
     let flushed = unsafe { GdiFlush() } != 0;
-    let bgra = unsafe {
-        std::slice::from_raw_parts(bits as *const u8, width as usize * height as usize * 4)
-    };
+    let blank = uniform(bgra);
     let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
     for pixel in bgra.as_chunks::<4>().0 {
         rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
@@ -371,12 +381,7 @@ fn render(game: usize, source: Source, pid: u32, view: u64) -> Result<Frame, Str
     if !flushed {
         return Err("Failed to flush dialog rendering".to_owned());
     }
-    if rgb
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .all(|pixel| pixel == &rgb[..3])
-    {
+    if blank {
         return Err("Dialog capture contains no visible detail".to_owned());
     }
     if find(game, pid)? != Some(source) {
@@ -390,6 +395,14 @@ fn render(game: usize, source: Source, pid: u32, view: u64) -> Result<Frame, Str
         view,
         image,
     })
+}
+
+/// Whether every pixel of a BGRA image has the same color.
+fn uniform(bgra: &[u8]) -> bool {
+    bgra.as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| pixel[..3] == bgra[..3])
 }
 
 /// Shrinks an image by averaging the source pixels each target pixel covers, keeping its shape.
@@ -572,13 +585,20 @@ mod tests {
             EnableWindow(game.0, 0);
             EnableWindow(application.0, 0);
         }
-        let popup = window("STATIC", "popup", WS_POPUP, application.0);
+        let popup = window("EDIT", "popup", WS_POPUP, application.0);
         assert!(find(game.0 as usize, pid).is_err());
         drop(popup);
-        let dialog = window("STATIC", "exit", WS_POPUP | WS_CAPTION, application.0);
+        let dialog = window("EDIT", "exit", WS_POPUP | WS_CAPTION, application.0);
         assert_eq!(
             find(game.0 as usize, pid).unwrap(),
             Some(Source::Window(dialog.0 as usize))
+        );
+        drop(dialog);
+        // Kirikiri's modal windows have the game window's class and no caption.
+        let form = window("STATIC", "confirmation", WS_POPUP, application.0);
+        assert_eq!(
+            find(game.0 as usize, pid).unwrap(),
+            Some(Source::Window(form.0 as usize))
         );
     }
 

@@ -614,12 +614,8 @@ fn capture_window(window_id: usize, pid: u32) -> Result<usize, String> {
         {
             return Err("window_not_found".to_owned());
         }
-        let mut class = [0u16; 64];
-        let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
-        if length == 0 {
-            return Err("window_not_found".to_owned());
-        }
-        if String::from_utf16_lossy(&class[..length as usize]) != "#32770" {
+        let class = class_name(hwnd).ok_or("window_not_found")?;
+        if class != "#32770" {
             if unsafe { IsWindowEnabled(hwnd) } != 0
                 && let Some(form) = disabled_sibling_form(hwnd, pid)
             {
@@ -647,10 +643,18 @@ fn capture_window(window_id: usize, pid: u32) -> Result<usize, String> {
     Err("window_not_found".to_owned())
 }
 
+fn class_name(hwnd: HWND) -> Option<String> {
+    let mut class = [0u16; 256];
+    let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+    (length > 0).then(|| String::from_utf16_lossy(&class[..length as usize]))
+}
+
 struct SiblingSearch {
     owner: HWND,
     form: HWND,
     pid: u32,
+    /// The class the main form must have, when the modal form has no caption to tell it apart.
+    class: Option<String>,
     matches: Vec<HWND>,
 }
 
@@ -665,6 +669,10 @@ unsafe extern "system" fn inspect_sibling(hwnd: HWND, data: LPARAM) -> BOOL {
         && unsafe { IsIconic(hwnd) } == 0
         && unsafe { IsWindowEnabled(hwnd) } == 0
         && has_area(hwnd)
+        && search
+            .class
+            .as_ref()
+            .is_none_or(|class| class_name(hwnd).as_ref() == Some(class))
     {
         search.matches.push(hwnd);
     }
@@ -679,11 +687,17 @@ fn has_area(hwnd: HWND) -> bool {
 
 /// Delphi's VCL owns the main form and its modal forms by a zero-sized application window, so a
 /// modal form is a sibling of the main form, which is disabled while the modal form is shown.
+/// Kirikiri's modal forms have no caption, but share the main form's class.
 fn disabled_sibling_form(form: HWND, pid: u32) -> Option<HWND> {
     let style = unsafe { GetWindowLongPtrW(form, GWL_STYLE) } as u32;
-    if style & WS_CAPTION != WS_CAPTION || style & WS_CHILD != 0 {
+    if style & WS_CHILD != 0 {
         return None;
     }
+    let class = if style & WS_CAPTION == WS_CAPTION {
+        None
+    } else {
+        Some(class_name(form)?)
+    };
     let owner = unsafe { GetWindow(form, GW_OWNER) };
     let mut owner_pid = 0;
     if owner.is_null()
@@ -697,6 +711,7 @@ fn disabled_sibling_form(form: HWND, pid: u32) -> Option<HWND> {
         owner,
         form,
         pid,
+        class,
         matches: Vec::new(),
     };
     let enumerated = unsafe {
@@ -940,8 +955,8 @@ mod tests {
                 }
             }
         }
-        fn create(style: u32, size: i32, owner: HWND) -> TestWindow {
-            let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
+        fn create(class: &str, style: u32, size: i32, owner: HWND) -> TestWindow {
+            let class: Vec<u16> = class.encode_utf16().chain(Some(0)).collect();
             let hwnd = unsafe {
                 CreateWindowExW(
                     WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -964,10 +979,12 @@ mod tests {
 
         // Delphi's VCL owns the main form and its modal forms by a zero-sized application window.
         let pid = std::process::id();
-        let application = create(0, 0, std::ptr::null_mut());
-        let game = create(WS_CAPTION, 300, application.0);
-        let dialog = create(WS_CAPTION, 200, application.0);
-        let popup = create(0, 200, application.0);
+        let application = create("STATIC", 0, 0, std::ptr::null_mut());
+        let game = create("STATIC", WS_CAPTION, 300, application.0);
+        let dialog = create("STATIC", WS_CAPTION, 200, application.0);
+        let popup = create("EDIT", 0, 200, application.0);
+        // Kirikiri's modal forms have no caption, but share the main form's class.
+        let form = create("STATIC", 0, 200, application.0);
         assert_eq!(
             capture_window(dialog.0 as usize, pid).unwrap(),
             dialog.0 as usize
@@ -988,7 +1005,11 @@ mod tests {
             capture_window(popup.0 as usize, pid).unwrap(),
             popup.0 as usize
         );
-        let other = create(WS_CAPTION, 300, application.0);
+        assert_eq!(
+            capture_window(form.0 as usize, pid).unwrap(),
+            game.0 as usize
+        );
+        let other = create("STATIC", WS_CAPTION, 300, application.0);
         unsafe {
             EnableWindow(other.0, 0);
         }
