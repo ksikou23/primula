@@ -182,7 +182,7 @@ export function GameThumbnail({
               : display === "cover"
                 ? "h-full w-full scale-105 object-cover"
                 : display === "icon"
-                  ? "max-h-32 max-w-32"
+                  ? "max-h-[min(8rem,100%)] max-w-[min(8rem,100%)]"
                   : `rounded-md ${wideImage ? "h-auto w-full" : "h-full w-auto max-w-none"}`
           }`}
         />
