@@ -101,6 +101,10 @@ export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose:
     .filter((id) => id !== gameId)
     .map((id) => data?.gamesById.get(id)?.title ?? id);
   const archived = done === "games.boxSnapshots.archived";
+  // Sandboxie uses the default box for programs started without a box, so it stays here.
+  const defaultBox = [sandboxie?.defaultBox, "DefaultBox"].some(
+    (name) => name !== undefined && list?.boxName.toLowerCase() === name.toLowerCase(),
+  );
 
   return (
     <>
@@ -198,7 +202,7 @@ export function GameBoxSnapshots({ gameId, onClose }: { gameId: string; onClose:
                     ))}
                   </ul>
                 )}
-                {sandboxie?.archiveFolder && (
+                {sandboxie?.archiveFolder && !defaultBox && (
                   <div className="space-y-1 border-t border-border pt-3">
                     <Button
                       type="button"

@@ -11,8 +11,9 @@
 //!
 //! The layout does not depend on Windows: paths in a manifest are relative and separated by `/`,
 //! and times and attributes are only data, so that a store can be kept on another machine. A
-//! store in a shared folder may be used by several PCs at once: each writes in its own temporary
-//! folder, and only contents written long enough ago are taken as no longer needed.
+//! shared store, as one in a shared folder, may be used by several PCs at once: each writes in
+//! its own temporary folder, and only contents written long enough ago are taken as no longer
+//! needed.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -30,9 +31,9 @@ const TEMPORARY: &str = "tmp";
 /// The suffix of a file being restored next to the file it replaces.
 const RESTORING: &str = ".primula-restoring";
 const BUFFER: usize = 1 << 20;
-/// How long contents that no snapshot names are kept, since another PC may be copying the
-/// snapshot that names them, and how old another writer's temporary folder must be to be taken
-/// as left behind.
+/// How long a shared store keeps contents that no snapshot names, since another PC may be
+/// copying the snapshot that names them, and how old another writer's temporary folder must be
+/// to be taken as left behind.
 const GRACE_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
 
 const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
@@ -134,6 +135,7 @@ pub(crate) struct Store {
     root: PathBuf,
     /// This writer's temporary folder.
     temporary: PathBuf,
+    grace_period: Duration,
 }
 
 impl Drop for Store {
@@ -143,13 +145,23 @@ impl Drop for Store {
 }
 
 impl Store {
-    /// Opens the store at `root`, creating it if needed, and clears files that writers left long
-    /// ago when an operation did not finish.
+    /// Opens a store that only this writer uses, creating it if needed, and clears files left by
+    /// an operation that did not finish.
     pub(crate) fn open(root: &Path) -> io::Result<Self> {
+        Self::open_with_grace_period(root, Duration::ZERO)
+    }
+
+    /// Opens a store that other PCs may use at the same time.
+    pub(crate) fn open_shared(root: &Path) -> io::Result<Self> {
+        Self::open_with_grace_period(root, GRACE_PERIOD)
+    }
+
+    fn open_with_grace_period(root: &Path, grace_period: Duration) -> io::Result<Self> {
         let temporaries = root.join(TEMPORARY);
         let store = Self {
             root: root.to_owned(),
             temporary: temporaries.join(uuid::Uuid::new_v4().to_string()),
+            grace_period,
         };
         fs::create_dir_all(root)?;
         let store_file = root.join(STORE_FILE);
@@ -178,7 +190,7 @@ impl Store {
         fs::create_dir_all(&temporaries)?;
         for entry in fs::read_dir(&temporaries)? {
             let entry = entry?;
-            if entry.path() != store.temporary && older_than_grace_period(&entry.metadata()?) {
+            if entry.path() != store.temporary && store.unused_for_long(&entry.metadata()?) {
                 let path = entry.path();
                 let removed = if entry.file_type()?.is_dir() {
                     fs::remove_dir_all(&path)
@@ -432,13 +444,23 @@ impl Store {
                     .file_name()
                     .to_str()
                     .is_some_and(|name| used.contains(name))
-                    && older_than_grace_period(&blob.metadata()?)
+                    && self.unused_for_long(&blob.metadata()?)
                 {
                     fs::remove_file(blob.path())?;
                 }
             }
         }
         Ok(())
+    }
+
+    /// Whether a file was written before the grace period, when no writer may still need it.
+    fn unused_for_long(&self, metadata: &fs::Metadata) -> bool {
+        self.grace_period.is_zero()
+            || metadata
+                .modified()
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age >= self.grace_period)
     }
 
     fn manifest_path(&self, id: &str) -> io::Result<PathBuf> {
@@ -518,14 +540,6 @@ impl Store {
         drop(file);
         fs::rename(&temporary, path)
     }
-}
-
-fn older_than_grace_period(metadata: &fs::Metadata) -> bool {
-    metadata
-        .modified()
-        .ok()
-        .and_then(|modified| modified.elapsed().ok())
-        .is_some_and(|age| age >= GRACE_PERIOD)
 }
 
 fn read_manifest(path: &Path) -> io::Result<Manifest> {
@@ -940,7 +954,7 @@ mod tests {
         write(&source, "a.txt", "a");
         write(&source, "b.txt", "b");
         let store_path = folder.0.join("store");
-        let store = Store::open(&store_path).unwrap();
+        let store = Store::open_shared(&store_path).unwrap();
         let first = store
             .capture(&source, details("First"), None, &mut no_progress())
             .unwrap();
@@ -1115,16 +1129,22 @@ mod tests {
         let folder = TemporaryFolder::new();
         let store_path = folder.0.join("store");
         let temporaries = store_path.join(TEMPORARY);
-        drop(Store::open(&store_path).unwrap());
+        drop(Store::open_shared(&store_path).unwrap());
         assert_eq!(fs::read_dir(&temporaries).unwrap().count(), 0);
         // Another writer's folder is kept while it may still be in use.
-        let other = Store::open(&store_path).unwrap();
+        let other = Store::open_shared(&store_path).unwrap();
         fs::write(other.temporary.join("partial"), "partial").unwrap();
         std::mem::forget(other);
-        let store = Store::open(&store_path).unwrap();
+        let store = Store::open_shared(&store_path).unwrap();
         assert_eq!(fs::read_dir(&temporaries).unwrap().count(), 2);
         drop(store);
         age(&temporaries);
+        drop(Store::open_shared(&store_path).unwrap());
+        assert_eq!(fs::read_dir(&temporaries).unwrap().count(), 0);
+        // A store only this writer uses has no other writers to wait for.
+        let other = Store::open(&store_path).unwrap();
+        fs::write(other.temporary.join("partial"), "partial").unwrap();
+        std::mem::forget(other);
         drop(Store::open(&store_path).unwrap());
         assert_eq!(fs::read_dir(&temporaries).unwrap().count(), 0);
         fs::write(store_path.join(STORE_FILE), r#"{"format":2}"#).unwrap();

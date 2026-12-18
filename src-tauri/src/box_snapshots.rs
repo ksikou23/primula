@@ -104,6 +104,17 @@ pub(crate) async fn list_box_snapshots(
 ) -> Result<BoxSnapshotList, String> {
     blocking(move || {
         let box_name = crate::games::sandboxie_box(&app, &game_id)?;
+        // Sandboxie uses the default box for programs started without a box, so it is kept.
+        let default_box = app
+            .state::<crate::settings::SettingsState>()
+            .get()?
+            .sandboxie
+            .default_box;
+        if box_name.eq_ignore_ascii_case(&default_box)
+            || box_name.eq_ignore_ascii_case("DefaultBox")
+        {
+            return Err("default_box".to_owned());
+        }
         let game_ids = crate::games::games_in_sandboxie_box(&app, &box_name)?;
         let snapshots = list(&open_store(&app)?, &box_name)?
             .iter()
@@ -197,6 +208,17 @@ pub(crate) async fn archive_box(
     }
     blocking(move || {
         let box_name = crate::games::sandboxie_box(&app, &game_id)?;
+        // Sandboxie uses the default box for programs started without a box, so it is kept.
+        let default_box = app
+            .state::<crate::settings::SettingsState>()
+            .get()?
+            .sandboxie
+            .default_box;
+        if box_name.eq_ignore_ascii_case(&default_box)
+            || box_name.eq_ignore_ascii_case("DefaultBox")
+        {
+            return Err("default_box".to_owned());
+        }
         let game_ids = crate::games::games_in_sandboxie_box(&app, &box_name)?;
         let state = app.state::<BoxSnapshots>();
         let _operation = state.begin(&box_name)?;
@@ -391,7 +413,7 @@ fn open_archive(app: &tauri::AppHandle) -> Result<Store, String> {
         .sandboxie
         .archive_folder
         .ok_or("archive_folder_not_set")?;
-    Store::open(Path::new(&folder)).map_err(|error| {
+    Store::open_shared(Path::new(&folder)).map_err(|error| {
         eprintln!("Failed to open the archive folder: {error}");
         "archive_unavailable".to_owned()
     })
@@ -694,7 +716,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("primula-live-archive-{}", uuid::Uuid::new_v4()));
         let local = Store::open(&root.join("local")).unwrap();
-        let archive = Store::open(&root.join("archive")).unwrap();
+        let archive = Store::open_shared(&root.join("archive")).unwrap();
         let manifest = local
             .capture(
                 &folder,

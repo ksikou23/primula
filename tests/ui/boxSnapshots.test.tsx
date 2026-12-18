@@ -236,6 +236,18 @@ it("moves the box to the archive after confirmation", async () => {
   }
 });
 
+it("does not offer to move the default box to the archive", async () => {
+  mocks.archiveFolder = "\\\\NAS\\Primula";
+  mocks.invoke.mockResolvedValue({ ...list(), boxName: "defaultbox" });
+  const cleanup = await render(<GameBoxSnapshots gameId="game-1" onClose={() => {}} />);
+  try {
+    expect(document.body.textContent).toContain("Installed");
+    expect(button("games.boxSnapshots.archive")).toBeUndefined();
+  } finally {
+    await cleanup();
+  }
+});
+
 it("retrieves an archived game from the newest snapshot that has it", async () => {
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "list_archived_snapshots")

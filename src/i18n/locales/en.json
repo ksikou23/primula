@@ -1196,7 +1196,8 @@
         "archive_folder_not_set": "Set the archive folder in the game launch settings.",
         "archive_unavailable": "Could not open the archive folder. Check the folder and the connection.",
         "games_not_restored": "The box was restored, but its games could not be registered. Check that no other game is registered at the same place.",
-        "not_in_archive": "No snapshot of this game was found in the archive."
+        "not_in_archive": "No snapshot of this game was found in the archive.",
+        "default_box": "The default box cannot be moved to the archive, as Sandboxie also uses it for other programs."
       }
     },
     "backgroundMute": {
