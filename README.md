@@ -13,7 +13,8 @@ Store libraries and general game launchers center on managing and launching game
 - **Recording starts without registering**: Primula finds the game you are playing from its engine or title, registers it provisionally and records playtime from then on. There is no import step that needs install folders.
 - **Information for visual novels**: Titles, brands, release dates and images come from ErogameScape and VNDB. Games can be browsed by brand, sorted by their Japanese reading and searched by it.
 - **Time you actually played**: Playtime can be counted only while the window is active, and idle time can be left out, so time spent away or with auto mode running does not count. The daily review shows when you played on a timeline.
-- **Help while playing**: Games are muted in the background, their volume can be changed one by one, and they can be launched in Sandboxie boxes.
+- **Help while playing**: Games are muted in the background, and their volume can be changed one by one.
+- **The whole state of a game, saved**: Games played in Sandboxie boxes can be saved each time they end, save data included. You can return to an earlier state or continue on another PC.
 
 ### From game streaming
 
@@ -38,7 +39,7 @@ Gamepads are not supported. For games played mainly with a keyboard or controlle
 - Register a game from its running window, from its exe file or shortcut (drag and drop works), or let Primula find it: games it detects from their engine or title are registered provisionally and start recording playtime, and you decide on the home screen whether to keep them.
 - Link games to [ErogameScape](https://erogamescape.org/) and [VNDB](https://vndb.org/) to get titles, brands, release dates and cover images. A local copy of the ErogameScape game list is used for the search.
 - Sort the list by registration, last played, title, reading, release date or total playtime, and browse games by brand. Local brands can be added for games without a database entry.
-- Search games and brands by title or by their Japanese reading.
+- Search games and brands by title or by their Japanese reading. The search also finds games on other PCs when this PC is their hub, and games in the archive when snapshots are in use.
 - Thumbnails come from online images or the exe icon, in the order you choose.
 
 ### Playtime
@@ -52,7 +53,15 @@ Gamepads are not supported. For games played mainly with a keyboard or controlle
 - Launch a game, or bring it to the front if it is already running.
 - Change each running game's volume from the home screen, and mute games automatically when their window goes to the background.
 - Run games in [Sandboxie](https://sandboxie-plus.com/) boxes. Primula detects games that already have data in a box.
-- Save snapshots of a box, such as just after installing, and bring the box back to them. A box can be moved to an archive folder, such as one on a NAS, and retrieved later on the same or another PC.
+
+### Snapshots and archive
+
+[Sandboxie](https://sandboxie-plus.com/) is a tool that runs apps in a "box" set apart from Windows. When a game runs in a box, the files it writes go into the box too, so Primula can save the whole box, save data included. This works for games launched in a box of their own.
+
+- **Saved automatically**: A game saved once is saved as a new version each time it ends. Only changed files are stored, and no version is added if nothing changed. You can also save a version by hand and name it.
+- **Return to an earlier version**: Versions are shown as a tree, and you can switch to any of them. The state before switching is kept as a version too, so you can go back and forth. Older automatic versions in between are deleted over time, but named and locked ones are kept.
+- **Archive**: Remove the box of a game you have finished from the PC and keep only its versions in the snapshot folder. Retrieve it later to play again.
+- **Continue on another PC**: With the snapshot folder on a shared folder, such as on a NAS, other PCs can retrieve the game. A retrieved game is brought up to the newer version from another PC before it launches, and its playtime is added up across PCs. If both PCs went on separately, you choose the version to launch from.
 
 ### Remote play
 
@@ -75,6 +84,9 @@ Launch a game on the PC from a phone or tablet's browser and play it with its vi
 - For remote play:
   - Tailscale on the PC and on the remote device
   - The [GStreamer](https://gstreamer.freedesktop.org/download/) MSVC x86_64 runtime on PCs that stream games (a hub-only PC does not need it)
+- For snapshots and the archive:
+  - [Sandboxie-Plus](https://sandboxie-plus.com/downloads/) (install Plus rather than Classic)
+  - A folder to keep the versions in (a shared one, such as on a NAS, to use them from several PCs)
 
 ## Installation
 
