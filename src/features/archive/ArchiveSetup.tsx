@@ -37,7 +37,7 @@ export function ArchiveSetup({
     { name: "folder", done: folderSet },
   ];
   return (
-    <div className="max-w-2xl space-y-4 rounded-lg border border-border bg-card p-6 text-card-foreground">
+    <div className="space-y-4 rounded-lg border border-border bg-card p-6 text-card-foreground">
       <h2 className="text-lg font-semibold">{t("archive.setup.title")}</h2>
       <ul className="space-y-3">
         {steps.map(({ name, done }) => {

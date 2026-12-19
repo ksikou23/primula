@@ -107,7 +107,7 @@ export function ArchiveFeature({
   );
 
   return (
-    <section className="@container mx-auto w-full max-w-[1856px] space-y-6">
+    <section className={`@container mx-auto w-full space-y-6 ${needsSetup ? "max-w-3xl" : "max-w-[1856px]"}`}>
       <div className="space-y-1">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-2xl font-semibold tracking-tight">{t("archive.title")}</h1>
