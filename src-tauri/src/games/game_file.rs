@@ -160,7 +160,19 @@ fn existing_executable(path: &str) -> Result<String, String> {
     if !Path::new(&path).is_file() {
         return Err("file_not_found".to_owned());
     }
-    Ok(path)
+    Ok(without_links(path))
+}
+
+/// The path with links to folders followed, as Windows tells the path of a running process, which
+/// is how a running game is found. A path on the network is kept, as a drive letter for it would
+/// be lost.
+fn without_links(path: String) -> String {
+    std::fs::canonicalize(&path)
+        .ok()
+        .and_then(|real| real.to_str().map(str::to_owned))
+        .filter(|real| !real.starts_with(r"\\?\UNC\"))
+        .and_then(|real| normalize_path(&real).ok())
+        .unwrap_or(path)
 }
 
 /// Whether the executable is Sandboxie's launcher, which a Sandboxie shortcut opens with the box
@@ -504,5 +516,30 @@ mod tests {
         let dangling = directory.shortcut("dangling.lnk", &gone, "");
         std::fs::remove_file(&gone).unwrap();
         assert_eq!(resolve(&dangling).unwrap_err(), "shortcut_target_not_found");
+    }
+
+    #[test]
+    fn a_file_reached_through_a_link_is_registered_where_it_really_is() {
+        let root = std::env::temp_dir().join(format!("primula-link-{}", uuid::Uuid::new_v4()));
+        let real = root.join("real");
+        let link = root.join("link");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("game.exe"), "").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &real])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let resolve = |folder: &Path| {
+            super::resolve(folder.join("game.exe").to_str().unwrap())
+                .unwrap()
+                .executable_path
+        };
+        let (through_link, direct) = (resolve(&link), resolve(&real));
+        std::fs::remove_dir(&link).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(through_link, direct);
+        assert!(direct.ends_with(r"\real\game.exe") && !direct.starts_with(r"\\?\"));
     }
 }
