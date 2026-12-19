@@ -1,8 +1,10 @@
+use std::sync::atomic::AtomicBool;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use super::GameResult;
-use super::paths::normalize_path;
+use super::paths::{check_comparison, normalize_path};
 use super::storage::{database_path, open_existing_database};
+use super::{GameResult, provisional_storage};
 
 #[derive(Clone, Debug)]
 pub(super) struct SandboxieConfiguration {
@@ -69,7 +71,69 @@ pub(super) fn insert_sandboxie(
     Ok(())
 }
 
-fn read(connection: &Connection, game_id: &str) -> GameResult<Option<GameSandboxieSettings>> {
+#[derive(Debug, PartialEq)]
+pub(super) enum ChangeResult {
+    Changed,
+    NotFound,
+    /// Another game has the executable.
+    Duplicate,
+}
+
+pub(super) fn change_executable_in(
+    connection: &mut Connection,
+    comparison_failed: &AtomicBool,
+    game_id: &str,
+    path: &str,
+    virtual_path: &str,
+) -> GameResult<ChangeResult> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(current) = read(&transaction, game_id)? else {
+        return Ok(ChangeResult::NotFound);
+    };
+    let duplicate: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM games WHERE executable_path = ?1 AND game_id <> ?2)",
+        [path, game_id],
+        |row| row.get(0),
+    )?;
+    if duplicate {
+        return Ok(ChangeResult::Duplicate);
+    }
+    transaction.execute(
+        "UPDATE games SET executable_path = ?2 WHERE game_id = ?1",
+        [game_id, path],
+    )?;
+    let settings = SandboxieConfiguration {
+        box_name: current.box_name,
+        virtual_executable_path: virtual_path.to_owned(),
+    };
+    save_configuration(&transaction, game_id, &settings)?;
+    provisional_storage::hand_over(&transaction, path, game_id)?;
+    check_comparison(comparison_failed)?;
+    transaction.commit()?;
+    Ok(ChangeResult::Changed)
+}
+
+/// Makes a game in a box another executable of the box, keeping all else about it.
+pub(super) fn change_executable(
+    app: &tauri::AppHandle,
+    game_id: &str,
+    path: &str,
+    virtual_path: &str,
+) -> GameResult<ChangeResult> {
+    let (mut connection, comparison_failed) = open_existing_database(&database_path(app)?)?;
+    change_executable_in(
+        &mut connection,
+        &comparison_failed,
+        game_id,
+        path,
+        virtual_path,
+    )
+}
+
+pub(super) fn read(
+    connection: &Connection,
+    game_id: &str,
+) -> GameResult<Option<GameSandboxieSettings>> {
     let result = connection
         .query_row(
             "SELECT g.executable_path, s.box_name, s.virtual_executable_path,

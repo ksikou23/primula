@@ -190,11 +190,13 @@ fn start_sandboxie(
     }
 }
 
-/// Runs a file in a box with Start.exe, from the folder the file is in.
+/// Runs a file in a box with Start.exe. `directory` is the folder the file is in, as seen from
+/// outside the box.
 pub(super) fn start_file_in_box(
     app: &tauri::AppHandle,
     box_name: &str,
     path: &str,
+    directory: &Path,
 ) -> Result<(), String> {
     let global = app
         .state::<crate::settings::SettingsState>()
@@ -214,7 +216,6 @@ pub(super) fn start_file_in_box(
         eprintln!("Failed to locate Sandboxie Start.exe: {error}");
         "sandboxie_launch_error".to_owned()
     })?;
-    let directory = Path::new(path).parent().ok_or("sandboxie_launch_error")?;
     let mut command = std::process::Command::new(&start);
     command
         .arg(format!("/box:{box_name}"))

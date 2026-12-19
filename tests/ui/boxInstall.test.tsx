@@ -44,7 +44,8 @@ beforeEach(async () => {
     list_installed_executables: () => [game, { ...game, executablePath: "other", title: "Other", likely: false }],
     register_installed_game: () => "game-id",
     create_box_snapshot: () => null,
-    discard_box_install: () => null,
+    stop_box_install: () => null,
+    try_installed_executable: () => null,
     plan_first_version: () => null,
     notify_box_operation: () => null,
   };
@@ -120,6 +121,15 @@ it("does not move on before any program was seen, but does when told", async () 
   expect(called("list_installed_executables")).toHaveLength(1);
 });
 
+it("tries out the chosen executable before registering", async () => {
+  await startInstall();
+  await click("games.boxInstall.finished");
+  await act(async () => document.body.querySelectorAll<HTMLInputElement>('[name="box-executable"]')[1].click());
+  await click("games.boxInstall.try");
+  expect(mocks.invoke).toHaveBeenCalledWith("try_installed_executable", { boxName: "Title", path: "other" });
+  expect(called("register_installed_game")).toHaveLength(0);
+});
+
 it("plans the first version when the box cannot be saved now", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   handlers.create_box_snapshot = () => Promise.reject("disk_full");
@@ -133,7 +143,7 @@ it.each([true, false])("gives up the installation, deleting the box only when as
   await startInstall();
   await click("games.boxInstall.stop");
   await click(remove ? "games.boxInstall.deleteBox" : "games.boxInstall.keepBox");
-  expect(called("discard_box_install")).toHaveLength(remove ? 1 : 0);
+  expect(mocks.invoke).toHaveBeenCalledWith("stop_box_install", { boxName: "Title", deleteBox: remove });
   expect(document.body.textContent).not.toContain("games.boxInstall.stopTitle");
   // Another file can be registered again.
   await act(async () => requestGameFileRegistration(["C:\\Disc\\setup.exe"]));

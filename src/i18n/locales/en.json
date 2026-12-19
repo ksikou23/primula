@@ -1289,6 +1289,13 @@
       "deleteBox": "Delete the box",
       "runFile": "Run a file in the box",
       "runFileHint": "Runs a file such as a patch in this game's box.",
+      "current": "Current",
+      "try": "Try it",
+      "tryHint": "Checks whether the chosen executable starts the game. Close it afterwards.",
+      "changeExecutable": "Change executable",
+      "changeTitle": "Change executable",
+      "changeDescription": "Choose another executable in this game's box. The title, links, playtime and versions are kept.",
+      "change": "Change",
       "errors": {
         "invalid_box_name": "Use up to 32 letters, digits and underscores for the box name.",
         "box_name_used": "Sandboxie or the archive has a box with the same name. Choose another name.",
@@ -1304,7 +1311,7 @@
         "game_archived": "The box is in the archive. Retrieve it first.",
         "file_not_found": "The file was not found.",
         "unsupported_file": "Choose an executable or a shortcut.",
-        "duplicate": "This executable is already registered.",
+        "duplicate": "This executable is registered as another game.",
         "invalid_title": "Enter a title.",
         "default": "Something went wrong. Try again."
       }

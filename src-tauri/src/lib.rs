@@ -356,7 +356,13 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             games::box_install::register_installed_game,
             #[cfg(target_os = "windows")]
-            games::box_install::discard_box_install,
+            games::box_install::stop_box_install,
+            #[cfg(target_os = "windows")]
+            games::box_install::try_installed_executable,
+            #[cfg(target_os = "windows")]
+            games::box_install::list_game_executables,
+            #[cfg(target_os = "windows")]
+            games::box_install::change_game_executable,
             #[cfg(target_os = "windows")]
             box_snapshots::create_box_snapshot,
             #[cfg(target_os = "windows")]

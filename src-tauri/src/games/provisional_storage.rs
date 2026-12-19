@@ -10,8 +10,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use super::launcher_storage::SandboxieConfiguration;
 use super::paths::{check_comparison, compare_paths};
+use super::playtime_storage::add_playtime;
 use super::storage::{database_path, insert_game, open_existing_database, registered_title};
-use super::{Game, GameResult, PlaytimeGame, PlaytimeMode};
+use super::{Game, GameResult, LastPlayedUpdate, PlaytimeGame, PlaytimeMode, PlaytimeUpdate};
 
 pub(super) const PROVISIONAL_SCHEMA: &str = "
 CREATE TABLE provisional_games (
@@ -355,6 +356,50 @@ pub(super) fn complete_registration(
     Ok(())
 }
 
+/// Adds the playtime of what is provisionally registered at the path, if anything, to a game that
+/// takes the executable over, and forgets that the executable was no game.
+pub(super) fn hand_over(
+    transaction: &Transaction<'_>,
+    path: &str,
+    game_id: &str,
+) -> GameResult<()> {
+    if let Some(id) = id_at(transaction, path)? {
+        let updates = transaction
+            .prepare(
+                "SELECT local_date, playtime_seconds, activity_minutes
+                 FROM provisional_daily_playtimes WHERE game_id = ?1",
+            )?
+            .query_map([&id], |row| {
+                Ok(PlaytimeUpdate {
+                    game_id: game_id.to_owned(),
+                    local_date: row.get(0)?,
+                    seconds: row.get(1)?,
+                    activity_minutes: row.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let timestamp: Option<String> = transaction.query_row(
+            "SELECT last_played_at FROM provisional_games WHERE game_id = ?1",
+            [&id],
+            |row| row.get(0),
+        )?;
+        let last_played: Vec<_> = timestamp
+            .map(|timestamp| LastPlayedUpdate {
+                game_id: game_id.to_owned(),
+                timestamp,
+            })
+            .into_iter()
+            .collect();
+        add_playtime(transaction, &updates, &last_played)?;
+        transaction.execute("DELETE FROM provisional_games WHERE game_id = ?1", [&id])?;
+    }
+    transaction.execute(
+        "DELETE FROM detection_exclusions WHERE executable_path = ?1",
+        [path],
+    )?;
+    Ok(())
+}
+
 /// Keeps a registered game that is about to be deleted from being found again.
 pub(super) fn exclude_registered(transaction: &Transaction<'_>, game_id: &str) -> GameResult<()> {
     transaction.execute(
@@ -540,6 +585,67 @@ mod tests {
         assert_eq!(registered, id);
         assert_eq!(recorded(&db).1, 60);
         assert!(read(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn changing_the_executable_keeps_the_game_and_takes_over_what_was_found_there() {
+        use super::super::launcher_storage::{
+            ChangeResult, SandboxieConfiguration, change_executable_in, read as get_in,
+        };
+
+        const RIGHT: &str = r"C:\Box\drive\C\Games\Title\game.exe";
+        const VIRTUAL: &str = r"C:\Games\Title\game.exe";
+        let (mut db, failed) = database();
+        let found = insert_provisional(&mut db, &failed, &detection(RIGHT))
+            .unwrap()
+            .unwrap();
+        play(&mut db, &found, 60);
+        let configuration = |path: &str| SandboxieConfiguration {
+            box_name: Some("BoxA".to_owned()),
+            virtual_executable_path: path.to_owned(),
+        };
+        let wrong = r"C:\Box\drive\C\Games\Title\config.exe";
+        let id = insert_game(
+            &mut db,
+            &failed,
+            wrong,
+            "Game",
+            Some(&configuration(r"C:\Games\Title\config.exe")),
+        )
+        .unwrap()
+        .unwrap();
+        play(&mut db, &id, 30);
+
+        assert_eq!(
+            change_executable_in(&mut db, &failed, &id, RIGHT, VIRTUAL).unwrap(),
+            ChangeResult::Changed
+        );
+        assert_eq!(
+            recorded(&db),
+            (id.clone(), 90, Some("2026-01-02T03:04:05Z".to_owned()))
+        );
+        assert_eq!(rows(&db, "provisional_games"), 0);
+        let path: String = db
+            .query_row("SELECT executable_path FROM games", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(path, RIGHT);
+        let settings = get_in(&db, &id).unwrap().unwrap();
+        assert!(settings.enabled);
+        assert_eq!(settings.box_name.as_deref(), Some("BoxA"));
+        assert_eq!(settings.virtual_executable_path, VIRTUAL);
+
+        // An executable another game has is refused, and nothing changes.
+        insert_game(&mut db, &failed, wrong, "Other", None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            change_executable_in(&mut db, &failed, &id, wrong, "C:\\x.exe").unwrap(),
+            ChangeResult::Duplicate
+        );
+        assert_eq!(
+            get_in(&db, &id).unwrap().unwrap().virtual_executable_path,
+            VIRTUAL
+        );
     }
 
     #[test]

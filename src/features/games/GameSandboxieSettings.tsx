@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { refreshSandboxieSettings, trackSettingsSave, useSettingsSnapshot } from "@/settings";
 import { boxInstallErrorKey } from "./boxInstall";
+import { ChangeExecutableDialog } from "./ChangeExecutableDialog";
 
 type GameSandboxieSettings = {
   enabled: boolean;
@@ -30,6 +31,7 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
   const [outdated, setOutdated] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [showing, setShowing] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const enabledId = useId();
   const inheritId = useId();
@@ -369,6 +371,15 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
               <p className="whitespace-pre-line text-sm text-muted-foreground">
                 {t("games.sandboxie.pathDescription")}
               </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!sandboxie?.enabled || !settings?.enabled || busy || outdated}
+                onClick={() => setChoosing(true)}
+              >
+                {t("games.boxInstall.changeExecutable")}
+              </Button>
             </div>
             {(outdated || (error && error !== "box")) && (
               <p role="alert" className="text-sm text-destructive">
@@ -427,6 +438,21 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>
+      {choosing && settings && (
+        <ChangeExecutableDialog
+          gameId={gameId}
+          current={settings.virtualExecutablePath}
+          onClose={() => setChoosing(false)}
+          onChanged={(virtualExecutablePath) => {
+            const next = { ...(saved.current ?? settings), virtualExecutablePath };
+            saved.current = next;
+            setSettings(next);
+            setPath(virtualExecutablePath);
+            setError(null);
+            setChoosing(false);
+          }}
+        />
+      )}
       <AlertDialog.Root
         open={confirm}
         onOpenChange={(open) => {

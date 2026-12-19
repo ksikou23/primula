@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::Serialize;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
 use windows_core::HSTRING;
 
@@ -26,6 +26,7 @@ const DRIVE_REMOTE: u32 = 4;
 const MAX_EXECUTABLES: usize = 20;
 
 /// The box made for the installation under way, the only one that giving up on it may delete.
+/// Games run in it are not registered by themselves.
 #[derive(Default)]
 pub(crate) struct BoxInstall(Mutex<Option<String>>);
 
@@ -35,10 +36,12 @@ impl BoxInstall {
         Ok(())
     }
 
-    fn is_for(&self, box_name: &str) -> bool {
-        self.0
-            .lock()
-            .is_ok_and(|current| current.as_deref() == Some(box_name))
+    pub(super) fn is_for(&self, box_name: &str) -> bool {
+        self.0.lock().is_ok_and(|current| {
+            current
+                .as_deref()
+                .is_some_and(|current| current.eq_ignore_ascii_case(box_name))
+        })
     }
 }
 
@@ -144,7 +147,7 @@ pub(crate) async fn start_box_install(
         check_reachable(&installer, &settings)?;
         boxes::register(&install_dir, &box_name, &settings).map_err(sandboxie)?;
         app.state::<BoxInstall>().set(Some(box_name.clone()))?;
-        launch::start_file_in_box(&app, &box_name, &installer).inspect_err(|_| {
+        run_file(&app, &box_name, &installer).inspect_err(|_| {
             if let Err(error) = remove_box(&app, &box_name) {
                 eprintln!("Failed to remove the box of an installer that did not start: {error}");
             }
@@ -198,9 +201,34 @@ pub(crate) async fn run_file_in_game_box(
             .map_err(box_snapshots::sandboxie_error)?
             .ok_or("box_not_found")?;
         check_reachable(&file, &settings)?;
-        launch::start_file_in_box(&app, &box_name, &file)
+        run_file(&app, &box_name, &file)
     })
     .await
+}
+
+/// Runs an executable left in the box of an installation, to see whether it is the game.
+#[tauri::command]
+pub(crate) async fn try_installed_executable(
+    app: tauri::AppHandle,
+    box_name: String,
+    path: String,
+) -> Result<(), String> {
+    blocking(move || run_file(&app, &box_name, &game_file::resolve(&path)?.executable_path)).await
+}
+
+/// Runs a file in a box. One that is in the box runs from where the programs there see it, as a
+/// registered game does.
+fn run_file(app: &tauri::AppHandle, box_name: &str, path: &str) -> Result<(), String> {
+    let folder = box_folder(app, box_name)?;
+    let directory = Path::new(path).parent().ok_or("invalid_path")?;
+    let inside = virtual_path(&folder, Path::new(path));
+    launch::start_file_in_box(app, box_name, inside.as_deref().unwrap_or(path), directory)
+}
+
+fn box_folder(app: &tauri::AppHandle, box_name: &str) -> Result<PathBuf, String> {
+    let install_dir = box_snapshots::sandboxie_install_dir(app)?;
+    crate::sandboxie::box_path(install_dir.to_str(), box_name)
+        .map_err(box_snapshots::sandboxie_error)
 }
 
 /// Whether programs run in the box of an installation.
@@ -236,24 +264,85 @@ pub(crate) async fn list_installed_executables(
 ) -> Result<Vec<InstalledExecutable>, String> {
     blocking(move || {
         let sandbox = box_snapshots::prepare_box(&app, &box_name)?;
-        Ok(installed_executables(&sandbox.folder)
-            .into_iter()
-            .take(MAX_EXECUTABLES)
-            .filter_map(|found| {
-                let virtual_path = virtual_path(&sandbox.folder, &found.path)?;
-                let path = found.path.to_str()?.to_owned();
-                let file = game_file::with_catalog_title(
-                    &app,
-                    game_file::GameFile::new(path, found.shortcut, false),
-                );
-                Some(InstalledExecutable {
-                    executable_path: file.executable_path,
-                    virtual_path,
-                    title: file.title,
-                    likely: found.rank <= RANK_ENGINE,
-                })
+        Ok(describe_executables(&app, &sandbox.folder))
+    })
+    .await
+}
+
+fn describe_executables(app: &tauri::AppHandle, folder: &Path) -> Vec<InstalledExecutable> {
+    installed_executables(folder)
+        .into_iter()
+        .take(MAX_EXECUTABLES)
+        .filter_map(|found| {
+            let virtual_path = virtual_path(folder, &found.path)?;
+            let path = found.path.to_str()?.to_owned();
+            let file = game_file::with_catalog_title(
+                app,
+                game_file::GameFile::new(path, found.shortcut, false),
+            );
+            Some(InstalledExecutable {
+                executable_path: file.executable_path,
+                virtual_path,
+                title: file.title,
+                likely: found.rank <= RANK_ENGINE,
             })
-            .collect())
+        })
+        .collect()
+}
+
+/// The executables in the box of a registered game, to choose another one for it.
+#[tauri::command]
+pub(crate) async fn list_game_executables(
+    app: tauri::AppHandle,
+    game_id: String,
+) -> Result<Vec<InstalledExecutable>, String> {
+    blocking(move || {
+        if super::is_archived(&app, &game_id)? {
+            return Err("game_archived".to_owned());
+        }
+        let folder = box_folder(&app, &super::sandboxie_box(&app, &game_id)?)?;
+        Ok(describe_executables(&app, &folder))
+    })
+    .await
+}
+
+/// Makes a registered game another executable in its box, keeping its title, links, playtime and
+/// versions. Returns where the programs in the box see the executable.
+#[tauri::command]
+pub(crate) async fn change_game_executable(
+    app: tauri::AppHandle,
+    game_id: String,
+    path: String,
+) -> Result<String, String> {
+    blocking(move || {
+        let state = app.state::<crate::erogamescape::ErogamescapeState>();
+        let _operation = state.coordinator.begin_operation()?;
+        let folder = box_folder(&app, &super::sandboxie_box(&app, &game_id)?)?;
+        let executable = game_file::resolve(&path)?.executable_path;
+        let inside = virtual_path(&folder, Path::new(&executable)).ok_or("invalid_path")?;
+        // The thumbnail may be the icon of the executable.
+        crate::erogamescape::thumbnail::with_cache_changes(&app, |cache| {
+            match launcher_storage::change_executable(&app, &game_id, &executable, &inside) {
+                Ok(launcher_storage::ChangeResult::Changed) => {}
+                Ok(launcher_storage::ChangeResult::NotFound) => return Err("not_found".to_owned()),
+                Ok(launcher_storage::ChangeResult::Duplicate) => {
+                    return Err("duplicate".to_owned());
+                }
+                Err(error) => {
+                    eprintln!("Failed to change the executable of a game: {error}");
+                    return Err("database_error".to_owned());
+                }
+            }
+            if let Err(error) = cache.expire(&game_id) {
+                eprintln!("Failed to expire the thumbnail of a changed game: {error}");
+            }
+            Ok(())
+        })?;
+        if let Err(error) = app.emit("thumbnail-invalidated", [&game_id]) {
+            eprintln!("Failed to report a changed thumbnail: {error}");
+        }
+        super::games_registered_or_deleted(&app);
+        Ok(inside)
     })
     .await
 }
@@ -269,9 +358,7 @@ pub(crate) async fn register_installed_game(
     blocking(move || {
         let state = app.state::<crate::erogamescape::ErogamescapeState>();
         let _operation = state.coordinator.begin_operation()?;
-        let install_dir = box_snapshots::sandboxie_install_dir(&app)?;
-        let folder = crate::sandboxie::box_path(install_dir.to_str(), &box_name)
-            .map_err(box_snapshots::sandboxie_error)?;
+        let folder = box_folder(&app, &box_name)?;
         let executable = game_file::resolve(&path)?.executable_path;
         let configuration = launcher_storage::SandboxieConfiguration {
             virtual_executable_path: virtual_path(&folder, Path::new(&executable))
@@ -286,15 +373,20 @@ pub(crate) async fn register_installed_game(
     .await
 }
 
-/// Deletes the box made for the installation under way, with all that was installed in it.
+/// Gives up the installation under way without registering a game, and deletes the box made for
+/// it with all that was installed in it, if asked to.
 #[tauri::command]
-pub(crate) async fn discard_box_install(
+pub(crate) async fn stop_box_install(
     app: tauri::AppHandle,
     box_name: String,
+    delete_box: bool,
 ) -> Result<(), String> {
     blocking(move || {
         if !app.state::<BoxInstall>().is_for(&box_name) {
             return Err("box_not_found".to_owned());
+        }
+        if !delete_box {
+            return app.state::<BoxInstall>().set(None);
         }
         remove_box(&app, &box_name)
     })

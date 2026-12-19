@@ -298,6 +298,15 @@ impl Detector {
                         |error| eprintln!("Failed to inspect Sandboxie window: {error}"),
                     ),
                 };
+                // The player is choosing which executable to register.
+                if let Ok(Some(sandboxie)) = &detection.sandboxie
+                    && let Some(box_name) = &sandboxie.box_name
+                    && app
+                        .state::<super::box_install::BoxInstall>()
+                        .is_for(box_name)
+                {
+                    return Ok(true);
+                }
                 let Some(game_id) = storage::add(app, &detection)? else {
                     return Ok(true);
                 };

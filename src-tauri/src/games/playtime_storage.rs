@@ -1,5 +1,5 @@
 use chrono::Datelike;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::GameResult as StorageResult;
 use super::storage::{database_path, open_existing_database, read_games};
@@ -249,6 +249,16 @@ pub(super) fn write_playtime(
     last_played: &[LastPlayedUpdate],
 ) -> StorageResult<()> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    add_playtime(&transaction, updates, last_played)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+pub(super) fn add_playtime(
+    transaction: &Transaction<'_>,
+    updates: &[PlaytimeUpdate],
+    last_played: &[LastPlayedUpdate],
+) -> StorageResult<()> {
     // Each game is in one of the tables, and the statements for the other change nothing. A game
     // confirmed since its playtime was counted has moved along with its ID.
     for (playtimes, games) in [
@@ -299,7 +309,6 @@ pub(super) fn write_playtime(
             )?;
         }
     }
-    transaction.commit()?;
     Ok(())
 }
 

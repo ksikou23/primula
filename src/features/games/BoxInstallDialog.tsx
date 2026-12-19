@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useSettingsSnapshot } from "@/settings";
 import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
+import { ExecutableChoice } from "./ExecutableChoice";
 import { boxInstallErrorKey, type InstalledExecutable } from "./boxInstall";
 
 const POLL_INTERVAL = 2000;
@@ -108,14 +109,14 @@ export function BoxInstallDialog({
     }
   }
 
-  async function discard() {
+  async function stop(deleteBox: boolean) {
     setBusy(true);
     setError(null);
     try {
-      await invoke("discard_box_install", { boxName });
+      await invoke("stop_box_install", { boxName, deleteBox });
       onClose();
     } catch (reason) {
-      console.error("Failed to delete the box of an installation:", reason);
+      console.error("Failed to stop an installation in a box:", reason);
       setError(boxInstallErrorKey(reason));
       setBusy(false);
     }
@@ -155,10 +156,10 @@ export function BoxInstallDialog({
                 <Button type="button" variant="outline" disabled={busy} onClick={() => setStopping(false)}>
                   {t("games.boxInstall.back")}
                 </Button>
-                <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+                <Button type="button" variant="outline" disabled={busy} onClick={() => void stop(false)}>
                   {t("games.boxInstall.keepBox")}
                 </Button>
-                <Button type="button" variant="destructive" disabled={busy} onClick={() => void discard()}>
+                <Button type="button" variant="destructive" disabled={busy} onClick={() => void stop(true)}>
                   {t("games.boxInstall.deleteBox")}
                 </Button>
               </div>
@@ -192,38 +193,13 @@ export function BoxInstallDialog({
               )}
               {executables.length > 0 && (
                 <>
-                  <fieldset disabled={busy}>
-                    <legend className="mb-1 text-sm font-medium">{t("games.boxInstall.choose")}</legend>
-                    <div className="max-h-[35vh] overflow-y-auto">
-                      {executables.map((executable) => (
-                        <label
-                          key={executable.executablePath}
-                          className="flex items-start gap-2 rounded-md p-2 text-sm hover:bg-muted"
-                        >
-                          <input
-                            type="radio"
-                            name="installed-executable"
-                            className="mt-0.5 size-4 shrink-0 accent-primary"
-                            checked={executable.executablePath === chosen}
-                            onChange={() => choose(executable)}
-                          />
-                          <span className="min-w-0">
-                            <span className="font-medium break-all">
-                              {executable.virtualPath.slice(executable.virtualPath.lastIndexOf("\\") + 1)}
-                            </span>
-                            {executable.likely && (
-                              <span className="ml-2 rounded border border-border px-1 text-xs text-muted-foreground">
-                                {t("games.boxInstall.likely")}
-                              </span>
-                            )}
-                            <span className="block text-xs break-all text-muted-foreground">
-                              {executable.virtualPath}
-                            </span>
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  </fieldset>
+                  <ExecutableChoice
+                    executables={executables}
+                    chosen={chosen}
+                    disabled={busy}
+                    onChoose={choose}
+                    onTry={(path) => invoke("try_installed_executable", { boxName, path })}
+                  />
                   <label className="space-y-1">
                     <span className="text-sm font-medium">{t("home.gameFile.gameTitle")}</span>
                     <Input
