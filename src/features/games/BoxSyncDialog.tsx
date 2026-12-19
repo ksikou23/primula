@@ -34,7 +34,7 @@ export function BoxSyncDialog() {
 
 function VersionChoice({ sync }: { sync: BoxSync }) {
   const { t } = useTranslation();
-  const [chosen, setChosen] = useState(sync.newer.id);
+  const [chosen, setChosen] = useState(sync.current.id);
   return (
     <>
       <div className="max-h-[50vh] overflow-y-auto">

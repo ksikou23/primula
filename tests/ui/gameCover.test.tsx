@@ -394,13 +394,13 @@ it("brings the box up to a newer version that follows its own before launching",
 
 it("asks which version to launch from when the box went on separately on two PCs", async () => {
   const launched = ["launch_game", { gameId: "game-1" }];
-  // The other PC's version is chosen until another one is.
+  // This PC's version is chosen until another one is.
   expect(await launchWithSync(boxSync(false), [])).toEqual([
-    ["sync_box", { gameId: "game-1", snapshotId: "newer" }],
+    ["sync_box", { gameId: "game-1", snapshotId: null }],
     launched,
   ]);
-  expect(await launchWithSync(boxSync(false), ["current"])).toEqual([
-    ["sync_box", { gameId: "game-1", snapshotId: null }],
+  expect(await launchWithSync(boxSync(false), ["newer"])).toEqual([
+    ["sync_box", { gameId: "game-1", snapshotId: "newer" }],
     launched,
   ]);
   // One from before the two went on separately.
