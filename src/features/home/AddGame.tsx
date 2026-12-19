@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { Menu } from "@base-ui/react/menu";
 import { invoke } from "@tauri-apps/api/core";
 import { AppWindow, FilePlus, PackagePlus } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -16,14 +17,15 @@ export function AddGame() {
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState(false);
 
-  async function pickFile(install = false) {
+  async function pickFile(kind: "program" | "installer" | "folder") {
     setPicking(true);
     setError(false);
     try {
       const path = await invoke<string | null>("pick_game_file", {
-        filterName: t(install ? "games.boxInstall.filter" : "home.gameFile.filter"),
+        filterName: t(kind === "program" ? "home.gameFile.filter" : "games.boxInstall.filter"),
+        folder: kind === "folder",
       });
-      if (path !== null) requestGameFileRegistration([path], install);
+      if (path !== null) requestGameFileRegistration([path], kind !== "program");
     } catch (reason) {
       console.error("Failed to choose a game file:", reason);
       setError(true);
@@ -53,22 +55,40 @@ export function AddGame() {
             variant="outline"
             title={t("home.gameFile.description")}
             disabled={picking}
-            onClick={() => void pickFile()}
+            onClick={() => void pickFile("program")}
           >
             <FilePlus aria-hidden="true" />
             {t("home.gameFile.choose")}
           </Button>
           {sandboxie?.enabled && (
-            <Button
-              type="button"
-              variant="outline"
-              title={t("games.boxInstall.installHint")}
-              disabled={picking}
-              onClick={() => void pickFile(true)}
-            >
-              <PackagePlus aria-hidden="true" />
-              {t("games.boxInstall.install")}
-            </Button>
+            <Menu.Root>
+              <Menu.Trigger
+                render={
+                  <Button type="button" variant="outline" title={t("games.boxInstall.menuHint")} disabled={picking} />
+                }
+              >
+                <PackagePlus aria-hidden="true" />
+                {t("games.boxInstall.menu")}
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Positioner align="end" sideOffset={4} className="z-50">
+                  <Menu.Popup className="min-w-52 rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none">
+                    <Menu.Item
+                      className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted"
+                      onClick={() => void pickFile("installer")}
+                    >
+                      {t("games.boxInstall.pickFile")}
+                    </Menu.Item>
+                    <Menu.Item
+                      className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted"
+                      onClick={() => void pickFile("folder")}
+                    >
+                      {t("games.boxInstall.pickFolder")}
+                    </Menu.Item>
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.Root>
           )}
         </div>
       </div>

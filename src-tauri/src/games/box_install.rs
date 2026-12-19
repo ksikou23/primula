@@ -1,8 +1,10 @@
 //! Installing a game in a Sandboxie box of its own: the box is made like the default one, the
-//! installer runs in it, and the game is registered from the executables it left there.
+//! installer runs in it or the game's folder is copied into it, and the game is registered from the
+//! executables found there.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use tauri::{Emitter, Manager};
@@ -10,7 +12,7 @@ use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
 use windows_core::HSTRING;
 
 use super::archive_storage::relative_to;
-use super::{engine, game_file, launch, launcher_storage, storage};
+use super::{box_copy, engine, game_file, launch, launcher_storage, storage};
 use crate::box_snapshots::{self, BoxSnapshots, blocking};
 use crate::sandboxie::boxes;
 use crate::windows::from_wide;
@@ -28,16 +30,20 @@ const MAX_EXECUTABLES: usize = 20;
 /// The box made for the installation under way, the only one that giving up on it may delete.
 /// Games run in it are not registered by themselves.
 #[derive(Default)]
-pub(crate) struct BoxInstall(Mutex<Option<String>>);
+pub(crate) struct BoxInstall {
+    box_name: Mutex<Option<String>>,
+    copy_cancelled: AtomicBool,
+}
 
 impl BoxInstall {
     fn set(&self, box_name: Option<String>) -> Result<(), String> {
-        *self.0.lock().map_err(|error| error.to_string())? = box_name;
+        *self.box_name.lock().map_err(|error| error.to_string())? = box_name;
+        self.copy_cancelled.store(false, Ordering::Relaxed);
         Ok(())
     }
 
     pub(super) fn is_for(&self, box_name: &str) -> bool {
-        self.0.lock().is_ok_and(|current| {
+        self.box_name.lock().is_ok_and(|current| {
             current
                 .as_deref()
                 .is_some_and(|current| current.eq_ignore_ascii_case(box_name))
@@ -59,7 +65,12 @@ pub(crate) async fn suggest_box_name(
         let names = titles
             .into_iter()
             .filter(|title| !is_installer_name(title))
-            .chain(volume_label(Path::new(&path)));
+            .chain(
+                // Only a disc's installer is named after what it installs by the disc alone.
+                is_installer_name(&stem(Path::new(&path)))
+                    .then(|| volume_label(Path::new(&path)))
+                    .flatten(),
+            );
         let base = names
             .map(|name| box_name_from(&name))
             .find(|name| name.len() >= MIN_BOX_NAME_LENGTH)
@@ -126,27 +137,9 @@ pub(crate) async fn start_box_install(
 ) -> Result<(), String> {
     blocking(move || {
         let installer = game_file::resolve(&path)?.executable_path;
-        if !boxes::valid_box_name(&box_name) {
-            return Err("invalid_box_name".to_owned());
-        }
-        let install_dir = box_snapshots::sandboxie_install_dir(&app)?;
-        let sandboxie = |error| box_snapshots::sandboxie_error(error);
-        if boxes::settings(&install_dir, &box_name)
-            .map_err(sandboxie)?
-            .is_some()
-            || box_snapshots::saved_box_names(&app).contains(&box_name.to_ascii_lowercase())
-        {
-            return Err("box_name_used".to_owned());
-        }
-        let default = super::default_sandboxie_box(&app)?;
-        let settings = new_box_settings(
-            boxes::settings(&install_dir, &default)
-                .map_err(sandboxie)?
-                .unwrap_or_default(),
-        );
-        check_reachable(&installer, &settings)?;
-        boxes::register(&install_dir, &box_name, &settings).map_err(sandboxie)?;
-        app.state::<BoxInstall>().set(Some(box_name.clone()))?;
+        make_box(&app, &box_name, |settings| {
+            check_reachable(&installer, settings)
+        })?;
         run_file(&app, &box_name, &installer).inspect_err(|_| {
             if let Err(error) = remove_box(&app, &box_name) {
                 eprintln!("Failed to remove the box of an installer that did not start: {error}");
@@ -154,6 +147,125 @@ pub(crate) async fn start_box_install(
         })
     })
     .await
+}
+
+/// Makes the box of an installation, like the default one, if its settings pass `check`.
+fn make_box(
+    app: &tauri::AppHandle,
+    box_name: &str,
+    check: impl FnOnce(&[(String, String)]) -> Result<(), String>,
+) -> Result<(), String> {
+    if !boxes::valid_box_name(box_name) {
+        return Err("invalid_box_name".to_owned());
+    }
+    let install_dir = box_snapshots::sandboxie_install_dir(app)?;
+    let sandboxie = |error| box_snapshots::sandboxie_error(error);
+    if boxes::settings(&install_dir, box_name)
+        .map_err(sandboxie)?
+        .is_some()
+        || box_snapshots::saved_box_names(app).contains(&box_name.to_ascii_lowercase())
+    {
+        return Err("box_name_used".to_owned());
+    }
+    let default = super::default_sandboxie_box(app)?;
+    let settings = new_box_settings(
+        boxes::settings(&install_dir, &default)
+            .map_err(sandboxie)?
+            .unwrap_or_default(),
+    );
+    check(&settings)?;
+    boxes::register(&install_dir, box_name, &settings).map_err(sandboxie)?;
+    app.state::<BoxInstall>().set(Some(box_name.to_owned()))
+}
+
+/// A folder to copy into a box, as a file to register is told.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CopySource {
+    #[serde(flatten)]
+    file: game_file::GameFile,
+    copied: bool,
+    /// The name of an installer directly in the folder, which may have to be run instead.
+    installer: Option<String>,
+}
+
+/// `None` for anything but a folder that can be copied into a box, which the root of a drive cannot.
+pub(super) fn copy_source(app: &tauri::AppHandle, path: &str) -> Option<CopySource> {
+    let source = Path::new(path);
+    if !source.is_dir() {
+        return None;
+    }
+    // The title is told from the folders of an executable.
+    let executable = source.join(format!("{}.exe", source.file_name()?.to_str()?));
+    let file = game_file::GameFile::new(executable.to_str()?.to_owned(), None, false);
+    Some(CopySource {
+        file: game_file::GameFile {
+            executable_path: path.to_owned(),
+            ..game_file::with_catalog_title(app, file)
+        },
+        copied: true,
+        installer: std::fs::read_dir(source)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+            })
+            .find(|path| {
+                let name = stem(path).to_lowercase();
+                is_installer_name(&name) && !name.contains("unins")
+            })
+            .and_then(|path| Some(path.file_name()?.to_str()?.to_owned())),
+    })
+}
+
+/// Makes a box like the default one for a game to be copied into.
+#[tauri::command]
+pub(crate) async fn make_box_for_copy(
+    app: tauri::AppHandle,
+    box_name: String,
+) -> Result<(), String> {
+    blocking(move || make_box(&app, &box_name, |_| Ok(()))).await
+}
+
+/// Copies a folder to `C:\Games` in the box just made for it. The box is deleted if that fails or
+/// is cancelled.
+#[tauri::command]
+pub(crate) async fn copy_into_box(
+    app: tauri::AppHandle,
+    box_name: String,
+    path: String,
+) -> Result<(), String> {
+    blocking(move || {
+        let install = app.state::<BoxInstall>();
+        if !install.is_for(&box_name) {
+            return Err("box_not_found".to_owned());
+        }
+        let source = Path::new(&path);
+        let copied = box_folder(&app, &box_name).and_then(|folder| {
+            let name = source.file_name().ok_or("file_not_found")?;
+            let destination = folder.join(r"drive\C\Games").join(name);
+            let mut report = box_snapshots::progress(&app, &box_name);
+            box_copy::copy(source, &destination, &mut |done, total| {
+                report(done, total);
+                !install.copy_cancelled.load(Ordering::Relaxed)
+            })
+        });
+        copied.inspect_err(|_| {
+            if let Err(error) = remove_box(&app, &box_name) {
+                eprintln!("Failed to remove the box of a game not copied: {error}");
+            }
+        })
+    })
+    .await
+}
+
+/// Stops the copying under way, which then ends with `cancelled`.
+#[tauri::command]
+pub(crate) fn cancel_box_copy(state: tauri::State<'_, BoxInstall>) {
+    state.copy_cancelled.store(true, Ordering::Relaxed);
 }
 
 fn new_box_settings(mut default: Vec<(String, String)>) -> Vec<(String, String)> {
@@ -834,5 +946,57 @@ mod tests {
         boxes::unregister(install_dir, &box_name).unwrap();
         println!("{found:#?}");
         assert!(!found.is_empty());
+    }
+
+    /// Copies the folder named by `PRIMULA_COPY_TEST_SOURCE` into a new box, runs the
+    /// likeliest executable from where the programs in the box see it and deletes the box.
+    #[test]
+    #[ignore = "requires an installed, running Sandboxie and a game to copy"]
+    fn copy_into_a_live_box() {
+        let source = PathBuf::from(std::env::var("PRIMULA_COPY_TEST_SOURCE").unwrap());
+        let start = crate::sandboxie::start_exe(None).unwrap();
+        let install_dir = start.parent().unwrap();
+        let box_name = format!("PrimulaTest_{}", std::process::id());
+        assert!(boxes::settings(install_dir, &box_name).unwrap().is_none());
+        let settings = new_box_settings(
+            boxes::settings(install_dir, "DefaultBox")
+                .unwrap()
+                .unwrap_or_default(),
+        );
+        boxes::register(install_dir, &box_name, &settings).unwrap();
+        let folder = crate::sandboxie::box_path(install_dir.to_str(), &box_name).unwrap();
+        let name = source.file_name().unwrap();
+        let copied = box_copy::copy(
+            &source,
+            &folder.join(r"drive\C\Games").join(name),
+            &mut |_, _| true,
+        );
+        let found = installed_executables(&folder);
+        let seen = found
+            .first()
+            .and_then(|found| virtual_path(&folder, &found.path));
+        if let Some(path) = &seen {
+            std::process::Command::new(&start)
+                .arg(format!("/box:{box_name}"))
+                .arg(path)
+                .current_dir(found[0].path.parent().unwrap())
+                .status()
+                .unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let running = box_snapshots::box_process_count(&start, &box_name).unwrap();
+        let written = std::fs::read_to_string(folder.join(r"drive\C\Games\primula-where.txt"));
+        let _ = std::process::Command::new(&start)
+            .arg(format!("/box:{box_name}"))
+            .arg("/terminate")
+            .status();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        if folder.exists() {
+            boxes::delete_contents(install_dir, &box_name, &folder).unwrap();
+        }
+        boxes::unregister(install_dir, &box_name).unwrap();
+        println!("{copied:?} {seen:?} {running} {written:?}");
+        copied.unwrap();
+        assert!(running > 0);
     }
 }

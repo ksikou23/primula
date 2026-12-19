@@ -11,7 +11,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FOLDERID_ProgramFilesX86, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NODEREFERENCELINKS,
-    FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW, KF_FLAG_DEFAULT,
+    FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW, KF_FLAG_DEFAULT,
     SHGetKnownFolderItem, SIGDN_FILESYSPATH, ShellLink,
 };
 use windows_core::{HSTRING, Interface, PCWSTR};
@@ -290,10 +290,15 @@ fn read_shortcut(path: &str) -> Result<(String, String), String> {
     })
 }
 
-/// Shows a file dialog for an executable or a shortcut, owned by the window so it stays modal.
+/// Shows a file dialog for an executable or a shortcut, or for a folder, owned by the window so it
+/// stays modal.
 /// Returns `None` when the dialog is cancelled. Call it on a thread of its own: the dialog needs a
 /// single-threaded apartment.
-pub(crate) fn pick(owner: Option<HWND>, filter_name: &str) -> Result<Option<String>, String> {
+pub(crate) fn pick(
+    owner: Option<HWND>,
+    filter_name: &str,
+    folder: bool,
+) -> Result<Option<String>, String> {
     let com = ComApartment::new()?;
     if !com.initialized {
         return Err("com_error".to_owned());
@@ -308,11 +313,21 @@ pub(crate) fn pick(owner: Option<HWND>, filter_name: &str) -> Result<Option<Stri
             pszSpec: PCWSTR(spec.as_ptr()),
         }];
         unsafe {
-            dialog.SetFileTypes(&filters)?;
+            if !folder {
+                dialog.SetFileTypes(&filters)?;
+            }
             // A chosen shortcut is returned itself, so its name can be suggested as the title.
             let options = dialog.GetOptions()?;
             dialog.SetOptions(
-                options | FOS_NODEREFERENCELINKS | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM,
+                options
+                    | FOS_NODEREFERENCELINKS
+                    | FOS_FILEMUSTEXIST
+                    | FOS_FORCEFILESYSTEM
+                    | if folder {
+                        FOS_PICKFOLDERS
+                    } else {
+                        Default::default()
+                    },
             )?;
         }
         // Opens in the 32-bit Program Files, where most games install, until a file is chosen;

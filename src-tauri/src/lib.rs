@@ -358,6 +358,12 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             games::box_install::stop_box_install,
             #[cfg(target_os = "windows")]
+            games::box_install::make_box_for_copy,
+            #[cfg(target_os = "windows")]
+            games::box_install::copy_into_box,
+            #[cfg(target_os = "windows")]
+            games::box_install::cancel_box_copy,
+            #[cfg(target_os = "windows")]
             games::box_install::try_installed_executable,
             #[cfg(target_os = "windows")]
             games::box_install::list_game_executables,

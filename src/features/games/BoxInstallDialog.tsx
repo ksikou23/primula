@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useSettingsSnapshot } from "@/settings";
 import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
+import { BoxSnapshotProgress } from "./boxSnapshotProgress";
 import { ExecutableChoice } from "./ExecutableChoice";
 import { boxInstallErrorKey, type InstalledExecutable } from "./boxInstall";
 
@@ -13,24 +14,27 @@ const POLL_INTERVAL = 2000;
 /** An installer may end before the program it hands over to starts, so one look is not enough. */
 const ENDED_POLLS = 3;
 
-type Phase = "installing" | "searching" | "choosing";
+type Phase = "copying" | "copyFailed" | "installing" | "searching" | "choosing";
 
 /**
- * Waits for an installer running in a new box, then registers one of the executables it left
- * there. Stays open until the game is registered or the installation is given up.
+ * Waits for an installer running in a new box, or copies the game's folder into the box, then
+ * registers one of the executables found there. Stays open until the game is registered or the installation is given up.
  */
 export function BoxInstallDialog({
   boxName,
+  copyFrom,
   onClose,
   onRegistered,
 }: {
   boxName: string;
+  /** The folder to copy into the box; null for an installer running in it. */
+  copyFrom: string | null;
   onClose: () => void;
   onRegistered: (gameId: string, save: boolean) => void;
 }) {
   const { t } = useTranslation();
   const { sandboxie } = useSettingsSnapshot();
-  const [phase, setPhase] = useState<Phase>("installing");
+  const [phase, setPhase] = useState<Phase>(copyFrom === null ? "installing" : "copying");
   const [executables, setExecutables] = useState<readonly InstalledExecutable[]>([]);
   const [chosen, setChosen] = useState<string | null>(null);
   const [title, setTitle] = useState("");
@@ -40,6 +44,8 @@ export function BoxInstallDialog({
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const searching = useRef(false);
+  const copyStarted = useRef(false);
+  const [cancelling, setCancelling] = useState(false);
   const canSave = Boolean(sandboxie?.archiveFolder);
 
   async function search() {
@@ -62,6 +68,37 @@ export function BoxInstallDialog({
       setPhase("choosing");
     }
   }
+
+  async function copyFiles(path: string) {
+    try {
+      await invoke("copy_into_box", { boxName, path });
+    } catch (reason) {
+      // The box is gone either way.
+      if (reason === "cancelled") {
+        onClose();
+        return;
+      }
+      console.error("Failed to copy a game into a box:", reason);
+      setError(boxInstallErrorKey(reason));
+      setPhase("copyFailed");
+      return;
+    }
+    await search();
+  }
+
+  function cancelCopy() {
+    setCancelling(true);
+    invoke("cancel_box_copy").catch((reason: unknown) => {
+      console.error("Failed to cancel copying a game into a box:", reason);
+      setCancelling(false);
+    });
+  }
+
+  useEffect(() => {
+    if (copyFrom === null || copyStarted.current) return;
+    copyStarted.current = true;
+    void copyFiles(copyFrom);
+  }, [copyFrom]);
 
   useEffect(() => {
     // Nothing moves on while the player decides whether to give up.
@@ -139,7 +176,9 @@ export function BoxInstallDialog({
       disablePointerDismissal
       onOpenChange={(open) => {
         // Escape asks whether to give up, and takes that back.
-        if (!open && !busy && phase !== "searching") setStopping((current) => !current);
+        if (open || busy) return;
+        if (phase === "copyFailed") onClose();
+        else if (phase === "installing" || phase === "choosing") setStopping((current) => !current);
       }}
     >
       <Dialog.Portal>
@@ -165,7 +204,27 @@ export function BoxInstallDialog({
               </div>
             </>
           )}
-          {!stopping && phase !== "choosing" && (
+          {phase === "copying" && (
+            <>
+              <BoxSnapshotProgress boxName={boxName} message={t("games.boxInstall.copying")} />
+              <div className="flex justify-end">
+                <Button type="button" variant="outline" disabled={cancelling} onClick={cancelCopy}>
+                  {t("games.boxInstall.stop")}
+                </Button>
+              </div>
+            </>
+          )}
+          {phase === "copyFailed" && (
+            <>
+              {errorText}
+              <div className="flex justify-end">
+                <Button type="button" variant="outline" onClick={onClose}>
+                  {t("common.close")}
+                </Button>
+              </div>
+            </>
+          )}
+          {!stopping && (phase === "installing" || phase === "searching") && (
             <p role="status" className="text-sm whitespace-pre-line">
               {t(`games.boxInstall.${phase}`)}
             </p>

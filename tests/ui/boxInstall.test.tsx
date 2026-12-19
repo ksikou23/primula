@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
 }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: mocks.t, i18n: { language: "en" } }) }));
 vi.mock("@/settings", () => ({
   useSettingsSnapshot: () => ({
@@ -119,6 +120,51 @@ it("does not move on before any program was seen, but does when told", async () 
   expect(called("list_installed_executables")).toHaveLength(0);
   await click("games.boxInstall.finished");
   expect(called("list_installed_executables")).toHaveLength(1);
+});
+
+async function startCopy() {
+  handlers.inspect_game_file = () => ({
+    executablePath: "C:\\Downloads\\Title",
+    title: "Title",
+    shortcutArguments: false,
+    copied: true,
+  });
+  handlers.make_box_for_copy = () => null;
+  await act(async () => requestGameFileRegistration(["C:\\Downloads\\Title"]));
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  await click("games.boxInstall.startCopy");
+}
+
+it("copies a folder into a new box and goes on to choosing the executable", async () => {
+  handlers.copy_into_box = () => null;
+  await startCopy();
+  expect(mocks.invoke).toHaveBeenCalledWith("copy_into_box", {
+    boxName: "Title",
+    path: "C:\\Downloads\\Title",
+  });
+  expect(called("start_box_install")).toHaveLength(0);
+  expect(called("is_box_install_running")).toHaveLength(0);
+  expect(called("list_installed_executables")).toHaveLength(1);
+  await click("home.registerGame");
+  expect(called("register_installed_game")).toHaveLength(1);
+});
+
+it("closes once copying is cancelled, and tells when it fails", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  let end: (reason: string) => void = () => {};
+  handlers.copy_into_box = () => new Promise((_, reject) => (end = reject));
+  handlers.cancel_box_copy = () => null;
+  await startCopy();
+  await click("games.boxInstall.stop");
+  expect(called("cancel_box_copy")).toHaveLength(1);
+  await act(async () => end("cancelled"));
+  expect(document.body.textContent).not.toContain("games.boxInstall.copying");
+
+  await startCopy();
+  await act(async () => end("disk_full"));
+  expect(document.body.textContent).toContain("games.boxInstall.errors.disk_full");
+  await click("common.close");
+  expect(document.body.textContent).not.toContain("games.boxInstall");
 });
 
 it("tries out the chosen executable before registering", async () => {

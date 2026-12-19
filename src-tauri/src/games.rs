@@ -5,6 +5,8 @@ pub(super) mod audio_restore_storage;
 #[cfg(target_os = "windows")]
 mod background_mute_storage;
 #[cfg(target_os = "windows")]
+mod box_copy;
+#[cfg(target_os = "windows")]
 pub(crate) mod box_install;
 #[cfg(target_os = "windows")]
 pub(crate) mod detection;
@@ -4337,6 +4339,7 @@ fn games_registered_or_deleted(app: &tauri::AppHandle) {
 pub(crate) async fn pick_game_file(
     window: tauri::WebviewWindow,
     filter_name: String,
+    folder: bool,
 ) -> Result<Option<String>, String> {
     #[cfg(target_os = "windows")]
     {
@@ -4346,7 +4349,7 @@ pub(crate) async fn pick_game_file(
             .name("game-file-dialog".to_owned())
             .spawn(move || {
                 let owner = owner.map(|hwnd| windows::Win32::Foundation::HWND(hwnd as _));
-                let _ = sender.send(game_file::pick(owner, &filter_name));
+                let _ = sender.send(game_file::pick(owner, &filter_name, folder));
             })
             .map_err(|error| {
                 eprintln!("Failed to start the game file dialog: {error}");
@@ -4357,14 +4360,15 @@ pub(crate) async fn pick_game_file(
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (window, filter_name);
+        let _ = (window, filter_name, folder);
         Err("unsupported_platform".to_owned())
     }
 }
 
 /// Reads which executable a chosen or dropped file registers, and the title suggested for it:
 /// the name of the game it was downloaded as from DLsite, or else the first of its candidates
-/// the local copy of a game list finds, so that linking it finds the game.
+/// the local copy of a game list finds, so that linking it finds the game. A folder can only
+/// be copied into a box, which the result tells.
 #[tauri::command]
 pub(crate) async fn inspect_game_file(
     app: tauri::AppHandle,
@@ -4373,15 +4377,20 @@ pub(crate) async fn inspect_game_file(
     #[cfg(target_os = "windows")]
     {
         let file = tauri::async_runtime::spawn_blocking(move || {
+            if let Some(source) = box_install::copy_source(&app, &path) {
+                return Ok(serde_json::to_value(source));
+            }
             let file = game_file::resolve(&path)?;
-            Ok::<_, String>(game_file::with_catalog_title(&app, file))
+            Ok::<_, String>(serde_json::to_value(game_file::with_catalog_title(
+                &app, file,
+            )))
         })
         .await
         .map_err(|error| {
             eprintln!("Game file inspection task failed: {error}");
             "inspect_error".to_owned()
         })??;
-        serde_json::to_value(file).map_err(|error| {
+        file.map_err(|error| {
             eprintln!("Failed to serialize game file: {error}");
             "inspect_error".to_owned()
         })

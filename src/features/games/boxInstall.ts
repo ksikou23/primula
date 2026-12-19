@@ -23,6 +23,8 @@ const knownErrors: readonly string[] = [
   "file_not_found",
   "unsupported_file",
   "duplicate",
+  "disk_full",
+  "copy_failed",
   "invalid_title",
 ];
 

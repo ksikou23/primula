@@ -5,16 +5,21 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { boxInstallErrorKey, boxNameTitles } from "./boxInstall";
 
-/** Asks for the name of the new box an installer runs in, and starts it there. */
+/**
+ * Asks for the name of the new box and makes it. An installer is started in it; a game that is
+ * `copied` is left to be copied into it.
+ */
 export function BoxInstallStart({
   path,
   title,
+  copied,
   onStarting,
   onStarted,
   onCancel,
 }: {
   path: string;
   title: string;
+  copied: boolean;
   onStarting: (starting: boolean) => void;
   onStarted: (boxName: string) => void;
   onCancel: () => void;
@@ -51,7 +56,8 @@ export function BoxInstallStart({
     onStarting(true);
     setError(null);
     try {
-      await invoke("start_box_install", { path, boxName: name });
+      if (copied) await invoke("make_box_for_copy", { boxName: name });
+      else await invoke("start_box_install", { path, boxName: name });
       onStarting(false);
       onStarted(name);
     } catch (reason) {
@@ -83,7 +89,7 @@ export function BoxInstallStart({
       </label>
       {starting && (
         <p role="status" className="text-sm text-muted-foreground">
-          {t("games.boxInstall.starting")}
+          {t(copied ? "games.boxInstall.makingBox" : "games.boxInstall.starting")}
         </p>
       )}
       {error !== null && (
@@ -96,7 +102,7 @@ export function BoxInstallStart({
           {t("common.cancel")}
         </Button>
         <Button type="submit" disabled={starting || boxName.trim() === ""}>
-          {t("games.boxInstall.start")}
+          {t(copied ? "games.boxInstall.startCopy" : "games.boxInstall.start")}
         </Button>
       </div>
     </form>

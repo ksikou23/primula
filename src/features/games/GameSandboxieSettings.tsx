@@ -240,7 +240,10 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
     setShowing(true);
     setRunError(null);
     try {
-      const path = await invoke<string | null>("pick_game_file", { filterName: t("games.boxInstall.filter") });
+      const path = await invoke<string | null>("pick_game_file", {
+        filterName: t("games.boxInstall.filter"),
+        folder: false,
+      });
       if (path !== null) await invoke("run_file_in_game_box", { gameId, path });
     } catch (reason) {
       console.error("Failed to run a file in a game's box:", reason);

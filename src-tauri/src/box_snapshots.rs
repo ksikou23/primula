@@ -1104,7 +1104,10 @@ fn run_start(start: &Path, box_name: &str, command: &str) -> Result<String, Stri
 }
 
 /// Reports progress to the window, at most every `PROGRESS_INTERVAL` and at the end.
-fn progress<'a>(app: &'a tauri::AppHandle, box_name: &'a str) -> impl FnMut(u64, u64) + 'a {
+pub(crate) fn progress<'a>(
+    app: &'a tauri::AppHandle,
+    box_name: &'a str,
+) -> impl FnMut(u64, u64) + 'a {
     let mut last: Option<Instant> = None;
     move |done, total| {
         if done < total && last.is_some_and(|last| last.elapsed() < PROGRESS_INTERVAL) {

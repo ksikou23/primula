@@ -31,7 +31,8 @@ type State =
 /**
  * Registers a game from an executable or a shortcut, chosen in a file dialog or dropped anywhere
  * on the window: shows which executable it registers and lets the title be changed first. An
- * installer is run in a Sandboxie box of its own instead, and the game registered from there.
+ * installer is run in a Sandboxie box of its own instead, or a folder copied into one,
+ * and the game registered from there.
  */
 export function GameFileRegistration() {
   const { t } = useTranslation();
@@ -42,7 +43,7 @@ export function GameFileRegistration() {
   const [dragging, setDragging] = useState(false);
   const [linkGameId, setLinkGameId] = useState<string | null>(null);
   const [install, setInstall] = useState(false);
-  const [installBox, setInstallBox] = useState<string | null>(null);
+  const [installBox, setInstallBox] = useState<{ boxName: string; copyFrom: string | null } | null>(null);
   /** The game whose box is saved once it has been linked, so that the version knows the link. */
   const unsaved = useRef<{ gameId: string; boxName: string } | null>(null);
   const request = useRef(0);
@@ -63,7 +64,7 @@ export function GameFileRegistration() {
         const file = await invoke<GameFile>("inspect_game_file", { path });
         if (id !== request.current) return;
         setTitle(file.title);
-        setInstall(installing || isInstaller(file.executablePath));
+        setInstall(installing || Boolean(file.copied) || isInstaller(file.executablePath));
         setState({ status: "ready", path, file, error: null });
       } catch (error) {
         if (id !== request.current) return;
@@ -110,10 +111,10 @@ export function GameFileRegistration() {
     setState(null);
   }
 
-  function installStarted(boxName: string) {
+  function installStarted(boxName: string, copyFrom: string | null) {
     request.current++;
     setState(null);
-    setInstallBox(boxName);
+    setInstallBox({ boxName, copyFrom });
     registeringRef.current = true;
   }
 
@@ -123,7 +124,7 @@ export function GameFileRegistration() {
   }
 
   function installed(gameId: string, save: boolean) {
-    if (installBox && save) unsaved.current = { gameId, boxName: installBox };
+    if (installBox && save) unsaved.current = { gameId, boxName: installBox.boxName };
     closeInstall();
     gameRegistrationEvents.dispatchEvent(new Event("change"));
     if (values.erogamescapeOnRegistration) {
@@ -205,7 +206,7 @@ export function GameFileRegistration() {
           }}
         />
       )}
-      {installBox && <BoxInstallDialog boxName={installBox} onClose={closeInstall} onRegistered={installed} />}
+      {installBox && <BoxInstallDialog {...installBox} onClose={closeInstall} onRegistered={installed} />}
       <Dialog.Root
         open={state !== null}
         onOpenChange={(open) => {
@@ -231,7 +232,7 @@ export function GameFileRegistration() {
                 {t("home.registered")}
               </p>
             )}
-            {state?.status === "ready" && sandboxie?.enabled && (
+            {state?.status === "ready" && sandboxie?.enabled && !state.file.copied && (
               <fieldset className="flex flex-col gap-2" disabled={registering}>
                 <legend className="sr-only">{t("games.boxInstall.action")}</legend>
                 {[false, true].map((value) => (
@@ -256,23 +257,35 @@ export function GameFileRegistration() {
             {state?.status === "ready" && installing && (
               <>
                 <div className="space-y-1">
-                  <p className="text-sm font-medium">{t("games.boxInstall.installer")}</p>
+                  <p className="text-sm font-medium">
+                    {t(state.file.copied ? "games.boxInstall.copySource" : "games.boxInstall.installer")}
+                  </p>
                   <p className="text-sm break-all text-muted-foreground">{state.file.executablePath}</p>
                 </div>
+                {state.file.copied && <p className="text-sm text-muted-foreground">{t("games.boxInstall.copyHint")}</p>}
+                {state.file.installer && (
+                  <p className="text-sm">{t("games.boxInstall.installerInFolder", { name: state.file.installer })}</p>
+                )}
                 <BoxInstallStart
                   key={state.path}
                   path={state.path}
                   title={state.file.title}
+                  copied={Boolean(state.file.copied)}
                   onStarting={(starting) => {
                     registeringRef.current = starting;
                     setRegistering(starting);
                   }}
-                  onStarted={installStarted}
+                  onStarted={(boxName) => installStarted(boxName, state.file.copied ? state.path : null)}
                   onCancel={close}
                 />
               </>
             )}
-            {state?.status === "ready" && !installing && (
+            {state?.status === "ready" && !installing && state.file.copied && (
+              <p role="alert" className="text-sm text-destructive">
+                {t("games.boxInstall.copyNeedsSandboxie")}
+              </p>
+            )}
+            {state?.status === "ready" && !installing && !state.file.copied && (
               <form
                 className="flex flex-col gap-4"
                 onSubmit={(event) => {
@@ -311,7 +324,7 @@ export function GameFileRegistration() {
                 </div>
               </form>
             )}
-            {state?.status !== "ready" && (
+            {(state?.status !== "ready" || (state.file.copied && !installing)) && (
               <div className="flex justify-end">
                 <Button type="button" variant="outline" autoFocus onClick={close}>
                   {t("common.close")}

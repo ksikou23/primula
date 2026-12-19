@@ -19,6 +19,10 @@ export type GameFile = {
   executablePath: string;
   title: string;
   shortcutArguments: boolean;
+  /** Whether it is a folder, which can only be copied into a box. */
+  copied?: boolean;
+  /** The name of an installer directly in the folder, which may have to be run instead. */
+  installer?: string | null;
 };
 
 const inspectErrors = [

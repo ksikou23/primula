@@ -1032,7 +1032,7 @@
       "argumentsIgnored": "The arguments in this shortcut are not used. The game is launched from its executable alone.",
       "errors": {
         "multiple_files": "Drop one file at a time.",
-        "unsupported_file": "Choose an executable or a shortcut.",
+        "unsupported_file": "Choose an executable or a shortcut. Extract zip and other compressed files first, and use the folder.",
         "file_not_found": "The file was not found.",
         "invalid_path": "The file path is invalid, so it cannot be registered.",
         "shortcut_unreadable": "The shortcut could not be read.",
@@ -1296,6 +1296,17 @@
       "changeTitle": "Change executable",
       "changeDescription": "Choose another executable in this game's box. The title, links, playtime and versions are kept.",
       "change": "Change",
+      "menu": "Put in Sandboxie",
+      "menuHint": "Creates a box for the game, and runs its installer or copies its files there.",
+      "pickFile": "Choose an installer",
+      "pickFolder": "Choose the game's folder",
+      "copySource": "Folder to put in the box",
+      "copyHint": "Copied to C:\\Games in a box of its own. The original files are kept.",
+      "installerInFolder": "This folder has {{name}}. If the game has to be installed, cancel and choose {{name}} instead.",
+      "copyNeedsSandboxie": "Folders are registered by putting them in a Sandboxie box. Enable Sandboxie in the game launch settings.",
+      "startCopy": "Start copying",
+      "makingBox": "Creating the box.",
+      "copying": "Copying the game into the box.",
       "errors": {
         "invalid_box_name": "Use up to 32 letters, digits and underscores for the box name.",
         "box_name_used": "Sandboxie or the archive has a box with the same name. Choose another name.",
@@ -1313,6 +1324,8 @@
         "unsupported_file": "Choose an executable or a shortcut.",
         "duplicate": "This executable is registered as another game.",
         "invalid_title": "Enter a title.",
+        "disk_full": "There is not enough free disk space.",
+        "copy_failed": "The files could not be copied. Check that no program has them open.",
         "default": "Something went wrong. Try again."
       }
     }
