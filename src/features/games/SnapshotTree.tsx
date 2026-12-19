@@ -76,7 +76,7 @@ export function SnapshotTree<T extends BoxSnapshot>({
 }
 
 /** The name of a snapshot; one saved by itself is named for how it was saved, in the app's language. */
-export function snapshotLabel(snapshot: BoxSnapshot, t: TFunction) {
+function snapshotLabel(snapshot: BoxSnapshot, t: TFunction) {
   if (!snapshot.automatic) return snapshot.label;
   return t(snapshot.parent ? "games.boxSnapshots.automatic" : "games.boxSnapshots.firstVersion");
 }

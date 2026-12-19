@@ -11,6 +11,8 @@ export type BoxSync = {
   newer: BoxSnapshot;
   /** Whether the newer one follows the current one and the box has not changed since. */
   fastForward: boolean;
+  /** All versions of the box, newest first, to show where the two are in its tree. */
+  snapshots: BoxSnapshot[];
 };
 
 /** Which version a box goes on from, or null to start nothing. */

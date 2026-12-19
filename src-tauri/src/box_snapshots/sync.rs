@@ -22,12 +22,15 @@ pub(crate) struct BoxSync {
     /// Whether the newer one follows the current one and the box has not changed since, so that
     /// it may replace the box without asking.
     fast_forward: bool,
+    /// All versions of the box, newest first, to show where the two are in its tree.
+    snapshots: Vec<BoxSnapshot>,
 }
 
 struct Pending {
     current: Manifest,
     newer: Manifest,
     fast_forward: bool,
+    snapshots: Vec<Manifest>,
 }
 
 /// What a game's box lacks of the versions in the snapshot folder, if anything. A game outside a
@@ -49,6 +52,7 @@ pub(crate) async fn check_box_sync(
             current: BoxSnapshot::from(&pending.current),
             newer: BoxSnapshot::from(&pending.newer),
             fast_forward: pending.fast_forward,
+            snapshots: newest_first(&pending.snapshots),
         }))
     })
     .await
@@ -171,7 +175,14 @@ fn pending(
         current: current.clone(),
         newer: newer.clone(),
         fast_forward,
+        snapshots,
     }))
+}
+
+fn newest_first(snapshots: &[Manifest]) -> Vec<BoxSnapshot> {
+    let mut sorted: Vec<&Manifest> = snapshots.iter().collect();
+    sorted.sort_by(|a, b| (time(&b.created_at), &b.id).cmp(&(time(&a.created_at), &a.id)));
+    sorted.into_iter().map(BoxSnapshot::from).collect()
 }
 
 /// The newest version of a box saved after the box here was last saved or restored, other than

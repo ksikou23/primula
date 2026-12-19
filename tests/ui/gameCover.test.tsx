@@ -331,12 +331,10 @@ const version = (id: string, label: string, computer: string) => ({
 });
 
 function boxSync(fastForward: boolean): BoxSync {
-  return {
-    boxName: "BoxA",
-    current: version("current", "Here", "PC-A"),
-    newer: version("newer", "There", "PC-B"),
-    fastForward,
-  };
+  const root = version("root", "Start", "PC-A");
+  const current = { ...version("current", "Here", "PC-A"), parent: "root" };
+  const newer = { ...version("newer", "There", "PC-B"), parent: "root" };
+  return { boxName: "BoxA", current, newer, fastForward, snapshots: [newer, current, root] };
 }
 
 async function launchWithSync(sync: BoxSync, choose?: string) {
@@ -358,8 +356,14 @@ async function launchWithSync(sync: BoxSync, choose?: string) {
       container.querySelector<HTMLButtonElement>('[aria-label="games.launchOrShow"]')!.click();
     });
     if (choose) {
-      expect(document.body.textContent).toContain("There");
-      expect(document.body.textContent).toContain("PC-B");
+      // The tree shows both versions and the one they went on from.
+      const rows = Array.from(document.body.querySelectorAll("li")).map((row) => row.textContent);
+      expect(rows).toHaveLength(3);
+      expect(rows[0]).toContain("There");
+      expect(rows[0]).toContain("games.boxSnapshots.syncNewer");
+      expect(rows[1]).toContain("Here");
+      expect(rows[1]).toContain("games.boxSnapshots.syncCurrent");
+      expect(rows[2]).toContain("Start");
       expect(mocks.invoke.mock.calls.some(([command]) => command === "launch_game")).toBe(false);
       const button = Array.from(document.body.querySelectorAll("button")).find(
         (candidate) => candidate.textContent === choose,
