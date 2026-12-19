@@ -2,13 +2,17 @@
 export const gameFileRequests = new EventTarget();
 
 export class GameFileRequest extends Event {
-  constructor(readonly paths: readonly string[]) {
+  constructor(
+    readonly paths: readonly string[],
+    readonly install: boolean,
+  ) {
     super("request");
   }
 }
 
-export function requestGameFileRegistration(paths: readonly string[]) {
-  gameFileRequests.dispatchEvent(new GameFileRequest(paths));
+/** `install` is for a file chosen to be run as an installer in Sandboxie. */
+export function requestGameFileRegistration(paths: readonly string[], install = false) {
+  gameFileRequests.dispatchEvent(new GameFileRequest(paths, install));
 }
 
 export type GameFile = {

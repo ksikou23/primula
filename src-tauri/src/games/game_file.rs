@@ -38,7 +38,7 @@ pub(crate) struct GameFile {
 }
 
 impl GameFile {
-    fn new(
+    pub(super) fn new(
         executable_path: String,
         shortcut_title: Option<String>,
         shortcut_arguments: bool,
@@ -221,6 +221,42 @@ pub(crate) fn resolve(path: &str) -> Result<GameFile, String> {
         return Err("sandboxie_shortcut".to_owned());
     }
     Ok(GameFile::new(executable_path, None, false))
+}
+
+/// The path a shortcut points to, whether or not there is a file.
+pub(super) fn shortcut_target(path: &str) -> Result<String, String> {
+    Ok(read_shortcut(path)?.0)
+}
+
+/// What a shortcut is named, as the title of what it opens.
+pub(super) fn shortcut_name(path: &Path) -> String {
+    shortcut_title(&file_stem(path))
+}
+
+/// Gives a file the title a game list on this PC has for it, if any.
+pub(super) fn with_catalog_title(app: &tauri::AppHandle, mut file: GameFile) -> GameFile {
+    match crate::game_catalogs::suggested_title(app, &file.title_candidates, &file.dlsite_ids) {
+        Ok(Some(title)) => {
+            let title = suggested_title(&title);
+            if !title.is_empty() {
+                file.title = title;
+            }
+        }
+        Ok(None) => {}
+        Err(error) => eprintln!("Failed to suggest a title from the game list: {error}"),
+    }
+    file
+}
+
+#[cfg(test)]
+pub(super) fn write_shortcut(path: &Path, target: &str) {
+    let _com = ComApartment::new().unwrap();
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+        link.SetPath(&HSTRING::from(target)).unwrap();
+        let file: IPersistFile = link.cast().unwrap();
+        file.Save(&HSTRING::from(path), true).unwrap();
+    }
 }
 
 fn read_shortcut(path: &str) -> Result<(String, String), String> {

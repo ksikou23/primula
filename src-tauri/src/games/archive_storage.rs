@@ -320,7 +320,7 @@ pub(super) fn restore(
 
 /// The path of `path` below `folder`, separated by `/`, comparing names as Windows does. Both
 /// are resolved first, since a box's folder may be reached through a link.
-fn relative_to(path: &Path, folder: &Path) -> Option<String> {
+pub(super) fn relative_to(path: &Path, folder: &Path) -> Option<String> {
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
     let mut parts = path.components();

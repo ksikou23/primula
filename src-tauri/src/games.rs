@@ -5,6 +5,8 @@ pub(super) mod audio_restore_storage;
 #[cfg(target_os = "windows")]
 mod background_mute_storage;
 #[cfg(target_os = "windows")]
+pub(crate) mod box_install;
+#[cfg(target_os = "windows")]
 pub(crate) mod detection;
 #[cfg(target_os = "windows")]
 mod engine;
@@ -4371,22 +4373,8 @@ pub(crate) async fn inspect_game_file(
     #[cfg(target_os = "windows")]
     {
         let file = tauri::async_runtime::spawn_blocking(move || {
-            let mut file = game_file::resolve(&path)?;
-            match crate::game_catalogs::suggested_title(
-                &app,
-                &file.title_candidates,
-                &file.dlsite_ids,
-            ) {
-                Ok(Some(title)) => {
-                    let title = game_file::suggested_title(&title);
-                    if !title.is_empty() {
-                        file.title = title;
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => eprintln!("Failed to suggest a title from the game list: {error}"),
-            }
-            Ok::<_, String>(file)
+            let file = game_file::resolve(&path)?;
+            Ok::<_, String>(game_file::with_catalog_title(&app, file))
         })
         .await
         .map_err(|error| {

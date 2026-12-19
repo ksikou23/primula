@@ -7,6 +7,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useSettingsSnapshot } from "@/settings";
 import { trackErogamescapeOperation } from "@/features/settings/general/erogamescapeUpdate";
+import { boxSnapshotErrorKey } from "./boxSnapshotProgress";
+import { runBoxOperation } from "./boxOperation";
+import { isInstaller } from "./boxInstall";
+import { BoxInstallDialog } from "./BoxInstallDialog";
+import { BoxInstallStart } from "./BoxInstallStart";
 import { GameLinkDialog } from "./GameLinkDialog";
 import { gameRegistrationEvents } from "./gameRegistrationEvents";
 import {
@@ -25,22 +30,27 @@ type State =
 
 /**
  * Registers a game from an executable or a shortcut, chosen in a file dialog or dropped anywhere
- * on the window: shows which executable it registers and lets the title be changed first.
+ * on the window: shows which executable it registers and lets the title be changed first. An
+ * installer is run in a Sandboxie box of its own instead, and the game registered from there.
  */
 export function GameFileRegistration() {
   const { t } = useTranslation();
-  const { values } = useSettingsSnapshot();
+  const { values, sandboxie } = useSettingsSnapshot();
   const [state, setState] = useState<State | null>(null);
   const [title, setTitle] = useState("");
   const [registering, setRegistering] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [linkGameId, setLinkGameId] = useState<string | null>(null);
+  const [install, setInstall] = useState(false);
+  const [installBox, setInstallBox] = useState<string | null>(null);
+  /** The game whose box is saved once it has been linked, so that the version knows the link. */
+  const unsaved = useRef<{ gameId: string; boxName: string } | null>(null);
   const request = useRef(0);
   const registeringRef = useRef(false);
 
   useEffect(() => {
-    async function inspect(paths: readonly string[]) {
-      // A file chosen while one is being registered waits for that registration.
+    async function inspect(paths: readonly string[], installing: boolean) {
+      // A file chosen while one is being registered or installed is left out.
       if (registeringRef.current) return;
       const id = ++request.current;
       if (paths.length !== 1) {
@@ -53,6 +63,7 @@ export function GameFileRegistration() {
         const file = await invoke<GameFile>("inspect_game_file", { path });
         if (id !== request.current) return;
         setTitle(file.title);
+        setInstall(installing || isInstaller(file.executablePath));
         setState({ status: "ready", path, file, error: null });
       } catch (error) {
         if (id !== request.current) return;
@@ -61,7 +72,7 @@ export function GameFileRegistration() {
       }
     }
     function handleRequest(event: Event) {
-      if (event instanceof GameFileRequest) void inspect(event.paths);
+      if (event instanceof GameFileRequest) void inspect(event.paths, event.install);
     }
     gameFileRequests.addEventListener("request", handleRequest);
     return () => gameFileRequests.removeEventListener("request", handleRequest);
@@ -99,6 +110,51 @@ export function GameFileRegistration() {
     setState(null);
   }
 
+  function installStarted(boxName: string) {
+    request.current++;
+    setState(null);
+    setInstallBox(boxName);
+    registeringRef.current = true;
+  }
+
+  function closeInstall() {
+    registeringRef.current = false;
+    setInstallBox(null);
+  }
+
+  function installed(gameId: string, save: boolean) {
+    if (installBox && save) unsaved.current = { gameId, boxName: installBox };
+    closeInstall();
+    gameRegistrationEvents.dispatchEvent(new Event("change"));
+    if (values.erogamescapeOnRegistration) {
+      setLinkGameId(gameId);
+    } else {
+      setState({ status: "registered" });
+      void saveInstalled();
+    }
+  }
+
+  async function saveInstalled() {
+    if (!unsaved.current) return;
+    const { gameId, boxName } = unsaved.current;
+    unsaved.current = null;
+    const result = await runBoxOperation(
+      boxName,
+      "create",
+      async () => {
+        await invoke("create_box_snapshot", { gameId, label: t("games.boxInstall.versionLabel") });
+        return "games.boxSnapshots.created";
+      },
+      (reason) => boxSnapshotErrorKey(reason, "games.boxSnapshots.createError"),
+      (message) => ({ title: t("games.boxSnapshots.notificationTitle", { box: boxName }), body: t(message) }),
+    );
+    if (result === "done") return;
+    // Saved when the game first ends instead.
+    invoke("plan_first_version", { gameId }).catch((reason: unknown) => {
+      console.error("Failed to plan the first version of a box:", reason);
+    });
+  }
+
   async function register() {
     if (state?.status !== "ready" || registeringRef.current) return;
     registeringRef.current = true;
@@ -128,6 +184,8 @@ export function GameFileRegistration() {
     }
   }
 
+  const installing = install && Boolean(sandboxie?.enabled);
+
   return (
     <>
       {dragging && (
@@ -138,7 +196,16 @@ export function GameFileRegistration() {
           <p className="text-lg font-semibold">{t("home.gameFile.dropHint")}</p>
         </div>
       )}
-      {linkGameId && <GameLinkDialog gameId={linkGameId} onClose={() => setLinkGameId(null)} />}
+      {linkGameId && (
+        <GameLinkDialog
+          gameId={linkGameId}
+          onClose={() => {
+            setLinkGameId(null);
+            void saveInstalled();
+          }}
+        />
+      )}
+      {installBox && <BoxInstallDialog boxName={installBox} onClose={closeInstall} onRegistered={installed} />}
       <Dialog.Root
         open={state !== null}
         onOpenChange={(open) => {
@@ -164,7 +231,48 @@ export function GameFileRegistration() {
                 {t("home.registered")}
               </p>
             )}
-            {state?.status === "ready" && (
+            {state?.status === "ready" && sandboxie?.enabled && (
+              <fieldset className="flex flex-col gap-2" disabled={registering}>
+                <legend className="sr-only">{t("games.boxInstall.action")}</legend>
+                {[false, true].map((value) => (
+                  <label key={String(value)} className="flex items-start gap-2 text-sm">
+                    <input
+                      type="radio"
+                      name="game-file-action"
+                      className="mt-0.5 size-4 shrink-0 accent-primary"
+                      checked={install === value}
+                      onChange={() => setInstall(value)}
+                    />
+                    <span>
+                      {t(value ? "games.boxInstall.install" : "games.boxInstall.registerOnly")}
+                      <span className="block text-muted-foreground">
+                        {t(value ? "games.boxInstall.installHint" : "games.boxInstall.registerOnlyHint")}
+                      </span>
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+            )}
+            {state?.status === "ready" && installing && (
+              <>
+                <div className="space-y-1">
+                  <p className="text-sm font-medium">{t("games.boxInstall.installer")}</p>
+                  <p className="text-sm break-all text-muted-foreground">{state.file.executablePath}</p>
+                </div>
+                <BoxInstallStart
+                  key={state.path}
+                  path={state.path}
+                  title={state.file.title}
+                  onStarting={(starting) => {
+                    registeringRef.current = starting;
+                    setRegistering(starting);
+                  }}
+                  onStarted={installStarted}
+                  onCancel={close}
+                />
+              </>
+            )}
+            {state?.status === "ready" && !installing && (
               <form
                 className="flex flex-col gap-4"
                 onSubmit={(event) => {

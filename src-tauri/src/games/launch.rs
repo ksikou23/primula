@@ -190,6 +190,46 @@ fn start_sandboxie(
     }
 }
 
+/// Runs a file in a box with Start.exe, from the folder the file is in.
+pub(super) fn start_file_in_box(
+    app: &tauri::AppHandle,
+    box_name: &str,
+    path: &str,
+) -> Result<(), String> {
+    let global = app
+        .state::<crate::settings::SettingsState>()
+        .get()?
+        .sandboxie;
+    if !global.enabled {
+        return Err("sandboxie_disabled".to_owned());
+    }
+    if app
+        .state::<crate::box_snapshots::BoxSnapshots>()
+        .is_busy(box_name)
+    {
+        return Err("box_snapshot_busy".to_owned());
+    }
+    reject_open_reminder()?;
+    let start = crate::sandboxie::start_exe(global.install_dir.as_deref()).map_err(|error| {
+        eprintln!("Failed to locate Sandboxie Start.exe: {error}");
+        "sandboxie_launch_error".to_owned()
+    })?;
+    let directory = Path::new(path).parent().ok_or("sandboxie_launch_error")?;
+    let mut command = std::process::Command::new(&start);
+    command
+        .arg(format!("/box:{box_name}"))
+        .arg(path)
+        .current_dir(directory);
+    let started = || {
+        crate::box_snapshots::box_process_count(&start, box_name)
+            .is_ok_and(|processes| processes > 0)
+    };
+    match run_sandboxie_start(&mut command, started, crate::sandboxie::reminder::is_open)? {
+        SandboxieStart::Started => Ok(()),
+        SandboxieStart::Reminder => reject_open_reminder(),
+    }
+}
+
 /// Fails with `sandboxie_reminder` while the Sandboxie support reminder is
 /// open, bringing it to the front so that it can be closed.
 fn reject_open_reminder() -> Result<(), String> {

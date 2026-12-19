@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { refreshSandboxieSettings, trackSettingsSave, useSettingsSnapshot } from "@/settings";
+import { boxInstallErrorKey } from "./boxInstall";
 
 type GameSandboxieSettings = {
   enabled: boolean;
@@ -29,6 +30,7 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
   const [outdated, setOutdated] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [showing, setShowing] = useState(false);
+  const [runError, setRunError] = useState<string | null>(null);
   const enabledId = useId();
   const inheritId = useId();
   const boxId = useId();
@@ -231,6 +233,21 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
     }
   }
 
+  async function runFile() {
+    if (busy || !sandboxie?.enabled || !settings?.enabled) return;
+    setShowing(true);
+    setRunError(null);
+    try {
+      const path = await invoke<string | null>("pick_game_file", { filterName: t("games.boxInstall.filter") });
+      if (path !== null) await invoke("run_file_in_game_box", { gameId, path });
+    } catch (reason) {
+      console.error("Failed to run a file in a game's box:", reason);
+      setRunError(boxInstallErrorKey(reason));
+    } finally {
+      setShowing(false);
+    }
+  }
+
   async function showGame() {
     if (busy || !sandboxie?.enabled || !settings?.enabled) return;
     setShowing(true);
@@ -367,7 +384,21 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
                 {t("games.sandboxie.saveError")}
               </p>
             )}
+            {runError && (
+              <p role="alert" className="text-sm text-destructive">
+                {t(runError)}
+              </p>
+            )}
             <div className="flex flex-wrap justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                title={t("games.boxInstall.runFileHint")}
+                disabled={!sandboxie?.enabled || !settings?.enabled || busy || outdated}
+                onClick={() => void runFile()}
+              >
+                {t("games.boxInstall.runFile")}
+              </Button>
               <Button
                 type="button"
                 variant="outline"

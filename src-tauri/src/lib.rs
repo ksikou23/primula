@@ -255,6 +255,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             app.manage(box_snapshots::BoxSnapshots::default());
             #[cfg(target_os = "windows")]
+            app.manage(games::box_install::BoxInstall::default());
+            #[cfg(target_os = "windows")]
             app.manage(box_snapshots::AutoSave::start(app.handle()));
             #[cfg(target_os = "windows")]
             {
@@ -341,6 +343,20 @@ pub fn run() {
             games::set_game_sandboxie_settings,
             #[cfg(target_os = "windows")]
             games::show_game_in_sandboxie,
+            #[cfg(target_os = "windows")]
+            games::box_install::suggest_box_name,
+            #[cfg(target_os = "windows")]
+            games::box_install::start_box_install,
+            #[cfg(target_os = "windows")]
+            games::box_install::run_file_in_game_box,
+            #[cfg(target_os = "windows")]
+            games::box_install::is_box_install_running,
+            #[cfg(target_os = "windows")]
+            games::box_install::list_installed_executables,
+            #[cfg(target_os = "windows")]
+            games::box_install::register_installed_game,
+            #[cfg(target_os = "windows")]
+            games::box_install::discard_box_install,
             #[cfg(target_os = "windows")]
             box_snapshots::create_box_snapshot,
             #[cfg(target_os = "windows")]

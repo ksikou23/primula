@@ -7,6 +7,7 @@ pub(crate) mod auto_save;
 mod store;
 pub(crate) mod sync;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -52,7 +53,7 @@ impl BoxSnapshots {
         self.begin("")
     }
 
-    fn begin(&self, box_name: &str) -> Result<Operation<'_>, String> {
+    pub(crate) fn begin(&self, box_name: &str) -> Result<Operation<'_>, String> {
         let mut operation = self.operation.lock().map_err(|_| "box_snapshot_error")?;
         if operation.is_some() {
             return Err("box_snapshot_busy".to_owned());
@@ -62,7 +63,7 @@ impl BoxSnapshots {
     }
 }
 
-struct Operation<'a>(&'a BoxSnapshots);
+pub(crate) struct Operation<'a>(&'a BoxSnapshots);
 
 impl Drop for Operation<'_> {
     fn drop(&mut self) {
@@ -623,7 +624,7 @@ pub(crate) fn notify_box_operation(app: tauri::AppHandle, title: String, body: S
     }
 }
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     task: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(task)
@@ -1004,19 +1005,19 @@ fn read(store: &Store, box_name: &str, snapshot_id: &str) -> Result<Manifest, St
     }
 }
 
-struct PreparedBox {
+pub(crate) struct PreparedBox {
     /// Sandboxie's installation folder.
-    install_dir: PathBuf,
+    pub(crate) install_dir: PathBuf,
     /// The folder of the box's files.
-    folder: PathBuf,
+    pub(crate) folder: PathBuf,
 }
 
-fn sandboxie_error(error: impl std::fmt::Display) -> String {
+pub(crate) fn sandboxie_error(error: impl std::fmt::Display) -> String {
     eprintln!("Failed to operate Sandboxie: {error}");
     "sandboxie_error".to_owned()
 }
 
-fn sandboxie_install_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn sandboxie_install_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let configured = app
         .state::<crate::settings::SettingsState>()
         .get()?
@@ -1029,8 +1030,19 @@ fn sandboxie_install_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .ok_or_else(|| sandboxie_error("Start.exe has no folder"))
 }
 
+/// The names, in lower case, of the boxes with saved versions, on whichever PC they were saved.
+/// Empty when they cannot be read, as without a snapshot folder.
+pub(crate) fn saved_box_names(app: &tauri::AppHandle) -> HashSet<String> {
+    open_store(app)
+        .and_then(|store| all(&store))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|manifest| manifest.box_name.to_ascii_lowercase())
+        .collect()
+}
+
 /// Ends the programs in a box, whose files are open while they run.
-fn prepare_box(app: &tauri::AppHandle, box_name: &str) -> Result<PreparedBox, String> {
+pub(crate) fn prepare_box(app: &tauri::AppHandle, box_name: &str) -> Result<PreparedBox, String> {
     let install_dir = sandboxie_install_dir(app)?;
     let folder =
         crate::sandboxie::box_path(install_dir.to_str(), box_name).map_err(sandboxie_error)?;
@@ -1058,7 +1070,7 @@ fn stop_box(start: &Path, box_name: &str) -> Result<(), String> {
 }
 
 /// The number of processes in a box, which Start.exe writes before their IDs.
-fn box_process_count(start: &Path, box_name: &str) -> Result<usize, String> {
+pub(crate) fn box_process_count(start: &Path, box_name: &str) -> Result<usize, String> {
     let output = run_start(start, box_name, "/listpids")?;
     parse_process_count(&output).ok_or_else(|| {
         eprintln!("Unexpected process list from Sandboxie: {output:?}");

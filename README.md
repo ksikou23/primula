@@ -52,7 +52,7 @@ Gamepads are not supported. For games played mainly with a keyboard or controlle
 
 - Launch a game, or bring it to the front if it is already running.
 - Change each running game's volume from the home screen, and mute games automatically when their window goes to the background.
-- Run games in [Sandboxie](https://sandboxie-plus.com/) boxes. Primula detects games that already have data in a box.
+- Run games in [Sandboxie](https://sandboxie-plus.com/) boxes. Primula detects games that already have data in a box. Give it an installer, and it creates a box for the game, installs it there and registers it.
 
 ### Snapshots and archive
 
