@@ -1152,7 +1152,7 @@
         "archive": "Moving the box to the archive…",
         "retrieve": "Retrieving the box…",
         "rename": "Renaming…",
-        "sync": "Bringing the box up to the newer version from another PC…",
+        "sync": "Switching the version…",
         "lock": "Changing the lock…"
       },
       "notificationTitle": "Box \"{{box}}\"",
@@ -1213,13 +1213,11 @@
       "renamed": "Renamed the version.",
       "renameError": "Could not rename the version.",
       "syncTitle": "Which version of the box \"{{box}}\" should the game start from?",
-      "syncDescription": "This PC and another one both went on from the same version. Choosing the other PC's version saves this PC's current state as a version before switching. The version not chosen stays as a branch you can return to later.",
+      "syncDescription": "This PC and another one both went on from the same version. Choose the version to launch from; one from before they went separate ways may be chosen too. Choosing any but this PC's version saves this PC's current state as a version before switching. The versions not chosen stay, and you can return to them later.",
       "syncNewer": "Newer version from another PC",
       "syncCurrent": "This PC's version (including later changes)",
-      "useNewer": "Start from the newer version",
-      "useCurrent": "Start from this PC's version",
-      "synced": "The box was brought up to the newer version saved on another PC.",
-      "syncError": "The box could not be brought up to the newer version saved on another PC.",
+      "synced": "The box was switched to another version.",
+      "syncError": "The box could not be switched to the version.",
       "firstVersionTitle": "Take snapshots of the box \"{{box}}\"?",
       "firstVersionDescription": "If so, the first version is saved automatically once this game first ends, and the changes are saved each time it ends after that. Other PCs can then retrieve the box and sync its save data. You can also start later by saving a snapshot by hand from the game's details.",
       "firstVersionSave": "Take snapshots",
@@ -1230,7 +1228,8 @@
       "locked": "The snapshot was locked. It will not be deleted.",
       "unlocked": "The snapshot was unlocked.",
       "lockError": "The snapshot could not be locked or unlocked.",
-      "deleteLocked": "A locked snapshot cannot be deleted. Unlock it first."
+      "deleteLocked": "A locked snapshot cannot be deleted. Unlock it first.",
+      "syncLaunch": "Launch"
     },
     "backgroundMute": {
       "enabledLabel": "Mute in the background",

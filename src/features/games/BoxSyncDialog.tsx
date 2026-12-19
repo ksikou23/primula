@@ -1,8 +1,9 @@
+import { useState } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { answerBoxSync, useBoxSyncQuestion } from "./boxSync";
-import { SnapshotTree } from "./SnapshotTree";
+import { answerBoxSync, useBoxSyncQuestion, type BoxSync } from "./boxSync";
+import { SnapshotTree, snapshotLabel } from "./SnapshotTree";
 
 /** Asks which version of a box to start a game from when two PCs went on from the same one. */
 export function BoxSyncDialog() {
@@ -24,32 +25,46 @@ export function BoxSyncDialog() {
           <AlertDialog.Description className="text-sm text-muted-foreground">
             {t("games.boxSnapshots.syncDescription")}
           </AlertDialog.Description>
-          {question && (
-            <div className="max-h-[50vh] overflow-y-auto">
-              <SnapshotTree
-                snapshots={question.sync.snapshots}
-                current={question.sync.current.id}
-                tags={(snapshot) => [
-                  snapshot.id === question.sync.newer.id ? t("games.boxSnapshots.syncNewer") : null,
-                  snapshot.id === question.sync.current.id ? t("games.boxSnapshots.syncCurrent") : null,
-                ]}
-                actions={() => null}
-              />
-            </div>
-          )}
-          <div className="flex flex-wrap justify-end gap-2">
-            <AlertDialog.Close render={<Button type="button" variant="outline" />}>
-              {t("common.cancel")}
-            </AlertDialog.Close>
-            <Button type="button" variant="outline" onClick={() => answerBoxSync("current")}>
-              {t("games.boxSnapshots.useCurrent")}
-            </Button>
-            <Button type="button" onClick={() => answerBoxSync("newer")}>
-              {t("games.boxSnapshots.useNewer")}
-            </Button>
-          </div>
+          {question && <VersionChoice key={question.sync.newer.id} sync={question.sync} />}
         </AlertDialog.Popup>
       </AlertDialog.Portal>
     </AlertDialog.Root>
+  );
+}
+
+function VersionChoice({ sync }: { sync: BoxSync }) {
+  const { t } = useTranslation();
+  const [chosen, setChosen] = useState(sync.newer.id);
+  return (
+    <>
+      <div className="max-h-[50vh] overflow-y-auto">
+        <SnapshotTree
+          snapshots={sync.snapshots}
+          current={sync.current.id}
+          tags={(snapshot) => [
+            snapshot.id === sync.newer.id ? t("games.boxSnapshots.syncNewer") : null,
+            snapshot.id === sync.current.id ? t("games.boxSnapshots.syncCurrent") : null,
+          ]}
+          onSelect={(snapshot) => setChosen(snapshot.id)}
+          actions={(snapshot) => (
+            <input
+              type="radio"
+              name="box-version"
+              value={snapshot.id}
+              checked={snapshot.id === chosen}
+              onChange={() => setChosen(snapshot.id)}
+              aria-label={snapshotLabel(snapshot, t)}
+              className="size-4 shrink-0 accent-primary"
+            />
+          )}
+        />
+      </div>
+      <div className="flex justify-end gap-2">
+        <AlertDialog.Close render={<Button type="button" variant="outline" />}>{t("common.cancel")}</AlertDialog.Close>
+        <Button type="button" onClick={() => answerBoxSync(chosen)}>
+          {t("games.boxSnapshots.syncLaunch")}
+        </Button>
+      </div>
+    </>
   );
 }

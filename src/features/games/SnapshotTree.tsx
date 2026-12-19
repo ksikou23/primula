@@ -15,12 +15,15 @@ export function SnapshotTree<T extends BoxSnapshot>({
   current,
   tags,
   actions,
+  onSelect,
 }: {
   snapshots: T[];
   current: string | null;
   /** Words added to what is told of a snapshot, such as where it is kept. */
   tags?: (snapshot: T) => (string | null)[];
   actions: (snapshot: T) => ReactNode;
+  /** Chooses the snapshot of a row that is clicked, which its actions offer to the keyboard. */
+  onSelect?: (snapshot: T) => void;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
@@ -36,8 +39,9 @@ export function SnapshotTree<T extends BoxSnapshot>({
           <li
             key={snapshot.id}
             data-current={isCurrent || undefined}
-            className="flex items-center gap-2 pr-2"
+            className={`flex items-center gap-2 pr-2 ${onSelect ? "cursor-pointer hover:bg-muted" : ""}`}
             style={{ height: ROW_HEIGHT }}
+            onClick={onSelect && (() => onSelect(snapshot))}
           >
             <GraphCell row={rows[index]} id={snapshot.id} lanes={lanes} filled={isCurrent} />
             <div className="min-w-0 flex-1">
@@ -76,7 +80,7 @@ export function SnapshotTree<T extends BoxSnapshot>({
 }
 
 /** The name of a snapshot; one saved by itself is named for how it was saved, in the app's language. */
-function snapshotLabel(snapshot: BoxSnapshot, t: TFunction) {
+export function snapshotLabel(snapshot: BoxSnapshot, t: TFunction) {
   if (!snapshot.automatic) return snapshot.label;
   return t(snapshot.parent ? "games.boxSnapshots.automatic" : "games.boxSnapshots.firstVersion");
 }

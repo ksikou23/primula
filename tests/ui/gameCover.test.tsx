@@ -337,7 +337,7 @@ function boxSync(fastForward: boolean): BoxSync {
   return { boxName: "BoxA", current, newer, fastForward, snapshots: [newer, current, root] };
 }
 
-async function launchWithSync(sync: BoxSync, choose?: string) {
+async function launchWithSync(sync: BoxSync, choose?: string[], answer = "games.boxSnapshots.syncLaunch") {
   mocks.invoke.mockImplementation(async (command: string) => (command === "check_box_sync" ? sync : null));
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const container = document.createElement("div");
@@ -365,8 +365,13 @@ async function launchWithSync(sync: BoxSync, choose?: string) {
       expect(rows[1]).toContain("games.boxSnapshots.syncCurrent");
       expect(rows[2]).toContain("Start");
       expect(mocks.invoke.mock.calls.some(([command]) => command === "launch_game")).toBe(false);
+      for (const id of choose) {
+        await act(async () => {
+          document.querySelector<HTMLInputElement>(`input[type="radio"][value="${id}"]`)!.click();
+        });
+      }
       const button = Array.from(document.body.querySelectorAll("button")).find(
-        (candidate) => candidate.textContent === choose,
+        (candidate) => candidate.textContent === answer,
       );
       await act(async () => {
         button!.click();
@@ -382,19 +387,26 @@ async function launchWithSync(sync: BoxSync, choose?: string) {
 
 it("brings the box up to a newer version that follows its own before launching", async () => {
   expect(await launchWithSync(boxSync(true))).toEqual([
-    ["sync_box", { gameId: "game-1", snapshotId: "newer", useNewer: true }],
+    ["sync_box", { gameId: "game-1", snapshotId: "newer" }],
     ["launch_game", { gameId: "game-1" }],
   ]);
 });
 
 it("asks which version to launch from when the box went on separately on two PCs", async () => {
-  expect(await launchWithSync(boxSync(false), "games.boxSnapshots.useCurrent")).toEqual([
-    ["sync_box", { gameId: "game-1", snapshotId: "newer", useNewer: false }],
-    ["launch_game", { gameId: "game-1" }],
+  const launched = ["launch_game", { gameId: "game-1" }];
+  // The other PC's version is chosen until another one is.
+  expect(await launchWithSync(boxSync(false), [])).toEqual([
+    ["sync_box", { gameId: "game-1", snapshotId: "newer" }],
+    launched,
   ]);
-  expect(await launchWithSync(boxSync(false), "games.boxSnapshots.useNewer")).toEqual([
-    ["sync_box", { gameId: "game-1", snapshotId: "newer", useNewer: true }],
-    ["launch_game", { gameId: "game-1" }],
+  expect(await launchWithSync(boxSync(false), ["current"])).toEqual([
+    ["sync_box", { gameId: "game-1", snapshotId: null }],
+    launched,
   ]);
-  expect(await launchWithSync(boxSync(false), "common.cancel")).toEqual([]);
+  // One from before the two went on separately.
+  expect(await launchWithSync(boxSync(false), ["root"])).toEqual([
+    ["sync_box", { gameId: "game-1", snapshotId: "root" }],
+    launched,
+  ]);
+  expect(await launchWithSync(boxSync(false), ["root"], "common.cancel")).toEqual([]);
 });

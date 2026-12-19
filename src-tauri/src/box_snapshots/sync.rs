@@ -58,14 +58,14 @@ pub(crate) async fn check_box_sync(
     .await
 }
 
-/// Brings a game's box to a newer version, keeping what the box has now as a version first, or
-/// keeps the box as it is, which no version saved until now is then newer than.
+/// Brings a game's box to the version `snapshot_id`, keeping what the box has now as a version
+/// first. Without one, the box stays as it is and the versions saved until now no longer count as
+/// newer.
 #[tauri::command]
 pub(crate) async fn sync_box(
     app: tauri::AppHandle,
     game_id: String,
-    snapshot_id: String,
-    use_newer: bool,
+    snapshot_id: Option<String>,
 ) -> Result<(), String> {
     super::blocking(move || {
         let box_name = crate::games::sandboxie_box(&app, &game_id)?;
@@ -75,10 +75,10 @@ pub(crate) async fn sync_box(
         let current = store
             .head(&crate::pc::pc_id(&app)?, &box_name)
             .map_err(io_error)?;
-        if !use_newer {
+        let Some(snapshot_id) = snapshot_id else {
             return set_head(&app, &store, &box_name, current.as_deref());
-        }
-        let newer = read(&store, &box_name, &snapshot_id)?;
+        };
+        let chosen = read(&store, &box_name, &snapshot_id)?;
         let sandbox = prepare_box(&app, &box_name)?;
         if current.is_some() {
             let manifest = capture(
@@ -91,7 +91,7 @@ pub(crate) async fn sync_box(
             )?;
             keep_if_changed(&store, &manifest)?;
         }
-        bring_to(&app, &store, &box_name, &newer, &sandbox.folder)
+        bring_to(&app, &store, &box_name, &chosen, &sandbox.folder)
     })
     .await
 }
@@ -132,13 +132,13 @@ fn bring_to(
     app: &tauri::AppHandle,
     store: &Store,
     box_name: &str,
-    newer: &Manifest,
+    chosen: &Manifest,
     folder: &std::path::Path,
 ) -> Result<(), String> {
     store
-        .restore(newer, folder, &mut progress(app, box_name))
+        .restore(chosen, folder, &mut progress(app, box_name))
         .map_err(|error| file_error("bring up", box_name, &error))?;
-    set_head(app, store, box_name, Some(&newer.id))?;
+    set_head(app, store, box_name, Some(&chosen.id))?;
     if let Err(error) = app.emit(auto_save::VERSIONS_CHANGED_EVENT, box_name) {
         eprintln!("Failed to report a box brought up: {error}");
     }

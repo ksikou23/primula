@@ -15,10 +15,8 @@ export type BoxSync = {
   snapshots: BoxSnapshot[];
 };
 
-/** Which version a box goes on from, or null to start nothing. */
-export type BoxSyncChoice = "newer" | "current" | null;
-
-type Question = { sync: BoxSync; answer: (choice: BoxSyncChoice) => void };
+/** Answers with the ID of the version to launch from, or null to start nothing. */
+type Question = { sync: BoxSync; answer: (snapshotId: string | null) => void };
 
 let question: Question | null = null;
 const listeners = new Set<() => void>();
@@ -40,22 +38,23 @@ export function useBoxSyncQuestion() {
   return useSyncExternalStore(subscribe, () => question);
 }
 
-export function answerBoxSync(choice: BoxSyncChoice) {
+export function answerBoxSync(snapshotId: string | null) {
   const current = question;
   if (!current) return;
   setQuestion(null);
-  current.answer(choice);
+  current.answer(snapshotId);
 }
 
 function ask(sync: BoxSync) {
   // A question left open by another launch is answered as cancelled.
   answerBoxSync(null);
-  return new Promise<BoxSyncChoice>((resolve) => setQuestion({ sync, answer: resolve }));
+  return new Promise<string | null>((resolve) => setQuestion({ sync, answer: resolve }));
 }
 
 /**
  * Brings a game's box up to a version another PC saved since it was last saved here, as a save
- * synced before the game starts, asking which to use when both PCs went on from the same one.
+ * synced before the game starts, asking which version to launch from when both PCs went on from
+ * the same one.
  * Returns whether the game may start. A box that cannot be checked is left as it is.
  */
 export async function syncBoxBeforeLaunch(gameId: string, t: TFunction) {
@@ -67,11 +66,11 @@ export async function syncBoxBeforeLaunch(gameId: string, t: TFunction) {
     return true;
   }
   if (!sync) return true;
-  const choice = sync.fastForward ? "newer" : await ask(sync);
-  if (!choice) return false;
-  const request = { gameId, snapshotId: sync.newer.id, useNewer: choice === "newer" };
-  if (choice === "current") {
-    await invoke("sync_box", request);
+  const snapshotId = sync.fastForward ? sync.newer.id : await ask(sync);
+  if (!snapshotId) return false;
+  // The version this box is at is launched as it is, with the changes since.
+  if (snapshotId === sync.current.id) {
+    await invoke("sync_box", { gameId, snapshotId: null });
     return true;
   }
   const boxName = sync.boxName;
@@ -79,7 +78,7 @@ export async function syncBoxBeforeLaunch(gameId: string, t: TFunction) {
     boxName,
     "sync",
     async () => {
-      await invoke("sync_box", request);
+      await invoke("sync_box", { gameId, snapshotId });
       return "games.boxSnapshots.synced";
     },
     (reason) => boxSnapshotErrorKey(reason, "games.boxSnapshots.syncError"),
