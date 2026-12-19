@@ -52,6 +52,7 @@ vi.mock("../../src/components/Sidebar", () => ({
       <button onClick={() => onFeatureSelect("games")}>open games</button>
       <button onClick={() => onFeatureSelect("brands")}>open brands</button>
       <button onClick={() => onFeatureSelect("home")}>open home</button>
+      <button onClick={() => onFeatureSelect("archive")}>open archive</button>
     </>
   ),
 }));
@@ -126,6 +127,7 @@ vi.mock("../../src/features/games/GamesFeature", () => ({
 vi.mock("../../src/features/featureRegistry", async () => {
   const { BrandsFeature } = await import("../../src/features/brands/BrandsFeature");
   const { GamesFeature } = await import("../../src/features/games/GamesFeature");
+  const { ArchiveFeature } = await import("../../src/features/archive/ArchiveFeature");
   return {
     featureRegistry: [
       {
@@ -147,6 +149,7 @@ vi.mock("../../src/features/featureRegistry", async () => {
       },
       { id: "games", labelKey: "navigation.games", component: GamesFeature },
       { id: "brands", labelKey: "navigation.brands", component: BrandsFeature },
+      { id: "archive", labelKey: "navigation.archive", component: ArchiveFeature },
     ],
   };
 });
@@ -268,6 +271,61 @@ it("opens the games list at the top and restores its position when returning fro
     });
     expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, left: 0, behavior: "instant" });
     expect(scrollTo).toHaveBeenCalledTimes(5);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    mocks.invoke.mockReset();
+  }
+});
+
+it("goes back and forth between a game's details and its box versions", async () => {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "set_tray_menu_text") return;
+    if (command === "get_game_data_snapshot") return gameDataFixture(games);
+    if (command === "has_own_sandboxie_box") return true;
+    if (command === "list_box_archive")
+      return { games: [{ gameId: "game", boxName: "BoxA", title: null }], archivedGames: [], archiveError: null };
+    if (command === "list_box_versions")
+      return { boxName: "BoxA", gameIds: ["game"], present: true, current: null, snapshots: [] };
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const button = (text: string) =>
+    Array.from(container.querySelectorAll("button")).find((item) => item.textContent === text);
+  const click = (text: string) => act(async () => button(text)!.click());
+  try {
+    await initializeGameData();
+    await act(async () => root.render(<App />));
+    // From the details, however often, back leads to where they were opened.
+    await click("open games");
+    await click("game");
+    for (let i = 0; i < 2; i++) {
+      await click("games.boxSnapshots.title");
+      expect(container.textContent).toContain("games.boxSnapshots.description");
+      await click("archive.openDetails");
+      expect(button("games.launchOrShowLabel")).toBeDefined();
+    }
+    await click("history.backTo");
+    expect(button("game")).toBeDefined();
+
+    // From the archive, back leads to the versions, and from there to its list.
+    await click("open archive");
+    await act(async () => container.querySelector<HTMLButtonElement>("li button")!.click());
+    for (let i = 0; i < 2; i++) {
+      await click("archive.openDetails");
+      await click("games.boxSnapshots.title");
+    }
+    // The cover opens the details too.
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="games.openDetails"]')!.click());
+    expect(button("games.launchOrShowLabel")).toBeDefined();
+    await click("history.backTo");
+    expect(container.textContent).toContain("games.boxSnapshots.description");
+    await click("archive.back");
+    expect(container.querySelector("li button")).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();

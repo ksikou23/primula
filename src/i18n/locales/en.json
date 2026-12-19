@@ -1452,6 +1452,7 @@
     "notInOwnBox": "This game is not launched in a Sandboxie box of its own, so versions of it cannot be saved. Choose a box other than the default one in the game's settings.",
     "archived": "Archived",
     "onThisPc": "On this PC",
-    "loadError": "Could not load the games."
+    "loadError": "Could not load the games.",
+    "openDetails": "Game details"
   }
 }

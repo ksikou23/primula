@@ -25,14 +25,15 @@ export function GameSettings({
   onDeleted,
   onLinkChanged,
   onBrandChange,
-  onOpenSnapshots,
+  onSandboxieClosed,
 }: {
   gameId: string;
   title: string;
   onDeleted: () => void;
   onLinkChanged: () => void;
   onBrandChange: () => void;
-  onOpenSnapshots: () => void;
+  /** The Sandboxie settings were closed, perhaps after a change. */
+  onSandboxieClosed: () => void;
 }) {
   const { t } = useTranslation();
   const { saving } = useSettingsSnapshot();
@@ -203,12 +204,6 @@ export function GameSettings({
               </Menu.Item>
               <Menu.Item
                 className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted"
-                onClick={onOpenSnapshots}
-              >
-                {t("games.boxSnapshots.title")}
-              </Menu.Item>
-              <Menu.Item
-                className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted"
                 onClick={() => setDialog("link")}
               >
                 {t("erogamescape.linkTitle")}
@@ -309,7 +304,15 @@ export function GameSettings({
           }}
         />
       )}
-      {dialog === "sandboxie" && <GameSandboxieSettings gameId={gameId} onClose={() => setDialog(null)} />}
+      {dialog === "sandboxie" && (
+        <GameSandboxieSettings
+          gameId={gameId}
+          onClose={() => {
+            setDialog(null);
+            onSandboxieClosed();
+          }}
+        />
+      )}
       <AlertDialog.Root
         open={confirm}
         onOpenChange={(open) => {

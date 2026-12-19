@@ -31,16 +31,24 @@ import {
 } from "./features/settings/general/erogamescapeUpdate";
 import "./App.css";
 
+type GameDetailScreen = {
+  type: "gameDetail";
+  feature: FeatureId;
+  gameId: string;
+  initialGame?: InitialGameDetails;
+  returnTo: Screen;
+  returnScrollY?: number;
+};
 type Screen =
-  | { type: "feature"; feature: FeatureId }
   | {
-      type: "gameDetail";
+      type: "feature";
       feature: FeatureId;
-      gameId: string;
-      initialGame?: InitialGameDetails;
-      returnTo: Screen;
-      returnScrollY?: number;
+      /** The game whose box versions the archive shows. */
+      archiveGame?: string | null;
+      /** The details the archive was opened from, which opening them there goes back to. */
+      openedFrom?: GameDetailScreen;
     }
+  | GameDetailScreen
   | {
       type: "peerGameDetail";
       feature: FeatureId;
@@ -59,6 +67,7 @@ function featureLabelKey(id: FeatureId) {
 
 /** The position to return to after a game opened from the screen is closed; the home screen does not keep it. */
 function scrollYToRestore(screen: Screen) {
+  if (screen.feature === "archive") return 0;
   return screen.type === "feature" &&
     (screen.feature === "games" || screen.feature === "brands" || screen.feature === "review")
     ? window.scrollY
@@ -72,7 +81,6 @@ function App() {
   const [refreshVersions, setRefreshVersions] = useState({ games: 0, review: 0 });
   const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
   const [reviewDate, setReviewDate] = useState<string | null>(null);
-  const [archiveGame, setArchiveGame] = useState<string | null>(null);
   const { t } = useTranslation();
   const update = useErogamescapeUpdate();
   const gameData = useGameData();
@@ -98,7 +106,6 @@ function App() {
       setSelectedBrand(null);
     }
     if (feature === "review") setReviewDate(null);
-    if (feature === "archive") setArchiveGame(null);
     if (screen.feature === feature && (feature === "games" || feature === "review")) {
       if (feature === "review") window.scrollTo({ top: 0, left: 0, behavior: "instant" });
       setRefreshVersions((current) => ({ ...current, [feature]: current[feature] + 1 }));
@@ -214,8 +221,14 @@ function App() {
               }}
               onOpenSnapshots={() => {
                 pendingScrollY.current = 0;
-                setArchiveGame(screen.gameId);
-                setScreen({ type: "feature", feature: "archive" });
+                const { returnTo, gameId } = screen;
+                // Going back and forth between the two does not pile up screens to go back through.
+                const cameFromThere = returnTo.type === "feature" && returnTo.archiveGame === gameId;
+                setScreen(
+                  cameFromThere
+                    ? returnTo
+                    : { type: "feature", feature: "archive", archiveGame: gameId, openedFrom: screen },
+                );
               }}
             />
           ) : screen.type === "peerGameDetail" ? (
@@ -235,10 +248,10 @@ function App() {
               const props = {
                 selectedBrand,
                 reviewDate,
-                archiveGame,
+                archiveGame: screen.archiveGame ?? null,
                 onSelectArchiveGame: (gameId: string | null) => {
                   pendingScrollY.current = 0;
-                  setArchiveGame(gameId);
+                  setScreen({ ...screen, archiveGame: gameId });
                 },
                 onReviewDateChange: setReviewDate,
                 onSelectBrand: (key: string | null) => {
@@ -247,7 +260,11 @@ function App() {
                   setSelectedBrand(key);
                 },
                 onOpenGame: (gameId: string, initialGame?: InitialGameDetails) => {
-                  if (screen.feature === "review") pendingScrollY.current = 0;
+                  if (screen.feature === "review" || screen.feature === "archive") pendingScrollY.current = 0;
+                  if (screen.openedFrom?.gameId === gameId) {
+                    setScreen(screen.openedFrom);
+                    return;
+                  }
                   setScreen({
                     type: "gameDetail",
                     feature: screen.feature,

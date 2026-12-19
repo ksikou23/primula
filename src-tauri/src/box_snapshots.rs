@@ -457,6 +457,20 @@ pub(crate) async fn retrieve_archived_snapshot(
     .await
 }
 
+/// Whether a game is launched in a Sandboxie box of its own, whose versions can be kept.
+#[tauri::command]
+pub(crate) async fn has_own_sandboxie_box(
+    app: tauri::AppHandle,
+    game_id: String,
+) -> Result<bool, String> {
+    blocking(move || {
+        Ok(crate::games::games_in_own_sandboxie_boxes(&app)?
+            .iter()
+            .any(|(id, _)| *id == game_id))
+    })
+    .await
+}
+
 /// Names a snapshot again.
 #[tauri::command]
 pub(crate) async fn rename_box_snapshot(

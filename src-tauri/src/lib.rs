@@ -368,6 +368,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             box_snapshots::auto_save::plan_first_version,
             #[cfg(target_os = "windows")]
+            box_snapshots::has_own_sandboxie_box,
+            #[cfg(target_os = "windows")]
             box_snapshots::rename_box_snapshot,
             #[cfg(target_os = "windows")]
             box_snapshots::set_box_snapshot_locked,

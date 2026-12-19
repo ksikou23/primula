@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { ArrowLeft, Play } from "lucide-react";
+import { ArrowLeft, History, Play } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -104,11 +105,24 @@ export function GameDetailFeature({
   const [deleted, setDeleted] = useState(false);
   const [brandDialogOpen, setBrandDialogOpen] = useState(false);
   const [thumbnailRevision, setThumbnailRevision] = useState(0);
+  const [ownBox, setOwnBox] = useState(false);
   const runningGames = useRunningGames();
   const showSavedError = useDelayedNotice(saved.error);
   const showGame =
     lastGame?.gameId === gameId &&
     (game.status === "loaded" || (game.status === "loading" && initialGame !== undefined));
+
+  async function loadOwnBox() {
+    try {
+      setOwnBox(await invoke<boolean>("has_own_sandboxie_box", { gameId }));
+    } catch (reason) {
+      console.error("Failed to check the Sandboxie box of a game:", reason);
+    }
+  }
+
+  useEffect(() => {
+    void loadOwnBox();
+  }, [gameId]);
 
   useEffect(() => {
     if (!showGame || deleted) setBrandDialogOpen(false);
@@ -171,7 +185,7 @@ export function GameDetailFeature({
               onDeleted={() => setDeleted(true)}
               onLinkChanged={() => void reloadGameData()}
               onBrandChange={() => setBrandDialogOpen(true)}
-              onOpenSnapshots={onOpenSnapshots}
+              onSandboxieClosed={() => void loadOwnBox()}
             />
           </div>
         )}
@@ -220,6 +234,12 @@ export function GameDetailFeature({
                         </p>
                       )}
                     </div>
+                  )}
+                  {ownBox && (
+                    <Button type="button" variant="outline" onClick={onOpenSnapshots}>
+                      <History aria-hidden="true" />
+                      {t("games.boxSnapshots.title")}
+                    </Button>
                   )}
                 </div>
                 {current && (

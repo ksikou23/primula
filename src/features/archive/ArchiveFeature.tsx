@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Info } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useGameData } from "@/gameData";
@@ -19,9 +19,11 @@ type Card = BoxGame & { archived: boolean };
 export function ArchiveFeature({
   archiveGame,
   onSelectArchiveGame,
+  onOpenGame,
 }: {
   archiveGame: string | null;
   onSelectArchiveGame: (gameId: string | null) => void;
+  onOpenGame: (gameId: string) => void;
 }) {
   const { t } = useTranslation();
   const { data } = useGameData();
@@ -56,6 +58,8 @@ export function ArchiveFeature({
       ].sort((a, b) => (a.title ?? "").localeCompare(b.title ?? ""))
     : [];
   const selected = archiveGame === null ? undefined : cards.find((card) => card.gameId === archiveGame);
+  // A game only in the archive has no details here until it is retrieved.
+  const registered = archiveGame !== null && data?.gamesById.has(archiveGame) === true;
 
   return (
     <section className="@container mx-auto w-full max-w-[1856px] space-y-6">
@@ -75,14 +79,33 @@ export function ArchiveFeature({
       )}
       {archiveGame !== null ? (
         <div className="space-y-4">
-          <Button type="button" variant="outline" size="sm" onClick={() => onSelectArchiveGame(null)}>
-            <ArrowLeft aria-hidden="true" />
-            {t("archive.back")}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => onSelectArchiveGame(null)}>
+              <ArrowLeft aria-hidden="true" />
+              {t("archive.back")}
+            </Button>
+            {registered && (
+              <Button type="button" variant="outline" size="sm" onClick={() => onOpenGame(archiveGame)}>
+                <Info aria-hidden="true" />
+                {t("archive.openDetails")}
+              </Button>
+            )}
+          </div>
           {selected ? (
             <div className="flex flex-col gap-6 @3xl:flex-row">
               <div className="w-48 shrink-0 space-y-2">
-                <Cover card={selected} />
+                {registered ? (
+                  <button
+                    type="button"
+                    className="block w-full rounded-md focus-visible:outline-2 focus-visible:outline-ring"
+                    aria-label={t("games.openDetails", { title: selected.title ?? t("games.unknownTitle") })}
+                    onClick={() => onOpenGame(selected.gameId)}
+                  >
+                    <Cover card={selected} />
+                  </button>
+                ) : (
+                  <Cover card={selected} />
+                )}
                 <h2 className="break-words text-xl font-semibold">{selected.title ?? t("games.unknownTitle")}</h2>
               </div>
               <div className="min-w-0 max-w-3xl flex-1">

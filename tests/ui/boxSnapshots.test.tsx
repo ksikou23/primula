@@ -420,7 +420,9 @@ it("lists the games of the archive and opens the versions of the chosen one", as
     if (command === "list_box_versions") return versions();
     throw new Error(`Unexpected command: ${command}`);
   });
-  const cleanup = await render(<ArchiveFeature archiveGame={null} onSelectArchiveGame={(id) => selected.push(id)} />);
+  const cleanup = await render(
+    <ArchiveFeature archiveGame={null} onSelectArchiveGame={(id) => selected.push(id)} onOpenGame={() => {}} />,
+  );
   try {
     const cards = Array.from(document.querySelectorAll("li"), (item) => item.textContent);
     expect(cards).toEqual([
@@ -435,7 +437,9 @@ it("lists the games of the archive and opens the versions of the chosen one", as
     await cleanup();
   }
 
-  const opened = await render(<ArchiveFeature archiveGame="game-1" onSelectArchiveGame={(id) => selected.push(id)} />);
+  const opened = await render(
+    <ArchiveFeature archiveGame="game-1" onSelectArchiveGame={(id) => selected.push(id)} onOpenGame={() => {}} />,
+  );
   try {
     expect(mocks.invoke).toHaveBeenCalledWith("list_box_versions", { boxName: "BoxA" });
     expect(document.body.textContent).toContain("Installed");
@@ -448,7 +452,9 @@ it("lists the games of the archive and opens the versions of the chosen one", as
 
 it("tells when the chosen game has no box of its own", async () => {
   mocks.invoke.mockResolvedValue({ games: [], archivedGames: [], archiveError: "archive_unavailable" });
-  const cleanup = await render(<ArchiveFeature archiveGame="game-1" onSelectArchiveGame={() => {}} />);
+  const cleanup = await render(
+    <ArchiveFeature archiveGame="game-1" onSelectArchiveGame={() => {}} onOpenGame={() => {}} />,
+  );
   try {
     expect(document.body.textContent).toContain("archive.notInOwnBox");
     expect(alert()).toBe("games.boxSnapshots.errors.archive_unavailable");
