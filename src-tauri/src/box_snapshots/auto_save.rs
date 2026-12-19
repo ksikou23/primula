@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
 use super::{
-    BoxSnapshots, Manifest, capture, io_error, keep_if_changed, list, open_store, prepare_box,
-    sandboxie_install_dir,
+    BoxSnapshots, Manifest, io_error, list, open_store, prepare_box, sandboxie_install_dir,
+    save_if_changed,
 };
 
 /// How long after a game ends its box is saved, for the game's other programs to end too.
@@ -252,8 +252,7 @@ fn save(app: &tauri::AppHandle, box_name: &str) -> Result<bool, String> {
         return Ok(false);
     };
     let sandbox = prepare_box(app, box_name)?;
-    let manifest = capture(app, &store, &sandbox, box_name, LABEL.to_owned(), true)?;
-    if keep_if_changed(&store, &manifest)? {
+    if save_if_changed(app, &store, &sandbox, box_name)? {
         prune(&store, box_name)?;
     }
     if first.remove(&key) {

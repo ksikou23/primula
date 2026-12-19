@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog } from "@base-ui/react/dialog";
-import { Lock, LockOpen, Pencil } from "lucide-react";
+import { ArrowRightLeft, Download, Lock, LockOpen, Pencil, Trash2, Undo2, type LucideIcon } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
@@ -16,13 +16,15 @@ import {
   type RetrievedSnapshot,
 } from "./boxSnapshotProgress";
 import { runBoxOperation, runningMessage, useBoxOperation, type BoxAction } from "./boxOperation";
-import { SnapshotTree } from "./SnapshotTree";
+import { SnapshotTree, snapshotLabel } from "./SnapshotTree";
 
 type BoxVersionList = {
   boxName: string;
   gameIds: string[];
   present: boolean;
   current: string | null;
+  /** Whether the box has changed since the current version, or null if that could not be told. */
+  changed: boolean | null;
   snapshots: BoxSnapshot[];
 };
 type SnapshotAction = "restore" | "delete" | "retrieve";
@@ -36,7 +38,7 @@ const MAX_LABEL_LENGTH = 100;
  * the operations that go through a game.
  */
 export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: string }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { data } = useGameData();
   const { sandboxie } = useSettingsSnapshot();
   const [list, setList] = useState<BoxVersionList | null>(null);
@@ -71,7 +73,11 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
     const unlisten = listen<string>("box-versions-changed", (event) => {
       if (event.payload.toLowerCase() === boxName.toLowerCase()) void load();
     });
+    // The box may have changed while the user was in a game.
+    const refresh = () => void load();
+    window.addEventListener("focus", refresh);
     return () => {
+      window.removeEventListener("focus", refresh);
       void unlisten.then((stop) => stop());
     };
   }, [boxName]);
@@ -148,7 +154,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
       switch (action) {
         case "restore":
           await invoke("restore_box_snapshot", { gameId, snapshotId: snapshot.id });
-          return "games.boxSnapshots.restored";
+          return `games.boxSnapshots.${restoreKey(snapshot)}Done`;
         case "delete":
           await invoke("delete_box_snapshot", { snapshotId: snapshot.id });
           return "games.boxSnapshots.deleted";
@@ -167,17 +173,38 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
     .filter((id) => id !== gameId)
     .map((id) => data?.gamesById.get(id)?.title ?? id);
 
-  function snapshotButton(action: SnapshotAction, snapshot: BoxSnapshot, text: string) {
+  /** Restoring the version the box is at undoes the changes since, while another one is switched to. */
+  function restoreKey(snapshot: BoxSnapshot) {
+    return snapshot.id === list?.current ? "undo" : "restore";
+  }
+
+  /** Tells versions with the same name, as those saved by themselves, apart by when they were saved. */
+  function datedLabel(snapshot: BoxSnapshot) {
+    const date = new Intl.DateTimeFormat(i18n.resolvedLanguage ?? i18n.language, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(snapshot.createdAt));
+    return t("games.boxSnapshots.datedLabel", { label: snapshotLabel(snapshot, t), date });
+  }
+
+  const confirmKey = confirm?.action === "restore" ? restoreKey(confirm.snapshot) : confirm?.action;
+
+  /** A button of a version, named when pointed at; `disabledReason` disables it and tells why. */
+  function iconButton(Icon: LucideIcon, text: string, onClick: () => void, disabledReason?: string) {
     return (
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={busy}
-        onClick={() => setConfirm({ action, snapshot })}
-      >
-        {text}
-      </Button>
+      // A disabled button takes no pointer, so the text is on what is around it.
+      <span title={disabledReason ?? text}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          disabled={busy || disabledReason !== undefined}
+          aria-label={text}
+          onClick={onClick}
+        >
+          <Icon aria-hidden="true" />
+        </Button>
+      </span>
     );
   }
 
@@ -248,49 +275,33 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
             <SnapshotTree
               snapshots={list.snapshots}
               current={list.current}
-              actions={(version) => {
-                return (
-                  <>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      disabled={busy}
-                      aria-label={t("games.boxSnapshots.rename")}
-                      title={t("games.boxSnapshots.rename")}
-                      onClick={() => startRename(version)}
-                    >
-                      <Pencil aria-hidden="true" />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      disabled={busy}
-                      aria-label={t(version.locked ? "games.boxSnapshots.unlock" : "games.boxSnapshots.lock")}
-                      title={t(version.locked ? "games.boxSnapshots.unlock" : "games.boxSnapshots.lock")}
-                      onClick={() => toggleLock(version)}
-                    >
-                      {version.locked ? <LockOpen aria-hidden="true" /> : <Lock aria-hidden="true" />}
-                    </Button>
-                    {list.present && snapshotButton("restore", version, t("games.boxSnapshots.restore"))}
-                    {!list.present && snapshotButton("retrieve", version, t("games.boxSnapshots.retrieve"))}
-                    {version.locked ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled
-                        title={t("games.boxSnapshots.deleteLocked")}
-                      >
-                        {t("games.boxSnapshots.delete")}
-                      </Button>
-                    ) : (
-                      snapshotButton("delete", version, t("games.boxSnapshots.delete"))
-                    )}
-                  </>
-                );
-              }}
+              changed={list.changed}
+              actions={(version) => (
+                <>
+                  {iconButton(Pencil, t("games.boxSnapshots.rename"), () => startRename(version))}
+                  {version.locked
+                    ? iconButton(LockOpen, t("games.boxSnapshots.unlock"), () => toggleLock(version))
+                    : iconButton(Lock, t("games.boxSnapshots.lock"), () => toggleLock(version))}
+                  {list.present
+                    ? iconButton(
+                        restoreKey(version) === "undo" ? Undo2 : ArrowRightLeft,
+                        t(`games.boxSnapshots.${restoreKey(version)}`),
+                        () => setConfirm({ action: "restore", snapshot: version }),
+                        restoreKey(version) === "undo" && list.changed === false
+                          ? t("games.boxSnapshots.nothingToUndo")
+                          : undefined,
+                      )
+                    : iconButton(Download, t("games.boxSnapshots.retrieve"), () =>
+                        setConfirm({ action: "retrieve", snapshot: version }),
+                      )}
+                  {iconButton(
+                    Trash2,
+                    t("games.boxSnapshots.delete"),
+                    () => setConfirm({ action: "delete", snapshot: version }),
+                    version.locked ? t("games.boxSnapshots.deleteLocked") : undefined,
+                  )}
+                </>
+              )}
             />
           )}
           {list.present && (
@@ -360,12 +371,12 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
               <>
                 <AlertDialog.Title className="text-lg font-semibold">
                   {t(
-                    `games.boxSnapshots.${confirm.action}ConfirmTitle`,
-                    confirm.action === "archive" ? { box: boxName } : { label: confirm.snapshot.label },
+                    `games.boxSnapshots.${confirmKey}ConfirmTitle`,
+                    confirm.action === "archive" ? { box: boxName } : { label: datedLabel(confirm.snapshot) },
                   )}
                 </AlertDialog.Title>
                 <AlertDialog.Description className="text-sm text-muted-foreground">
-                  {t(`games.boxSnapshots.${confirm.action}ConfirmDescription`, { box: boxName })}
+                  {t(`games.boxSnapshots.${confirmKey}ConfirmDescription`, { box: boxName })}
                 </AlertDialog.Description>
                 <div className="flex justify-end gap-2">
                   <AlertDialog.Close render={<Button type="button" variant="outline" />}>
@@ -373,10 +384,10 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
                   </AlertDialog.Close>
                   <Button
                     type="button"
-                    variant={confirm.action === "retrieve" ? "default" : "destructive"}
+                    variant={confirmKey === "retrieve" || confirmKey === "restore" ? "default" : "destructive"}
                     onClick={confirmAction}
                   >
-                    {t(`games.boxSnapshots.${confirm.action}`)}
+                    {t(`games.boxSnapshots.${confirmKey}`)}
                   </Button>
                 </div>
               </>

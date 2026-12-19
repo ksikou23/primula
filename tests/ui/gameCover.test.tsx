@@ -334,7 +334,7 @@ function boxSync(fastForward: boolean): BoxSync {
   const root = version("root", "Start", "PC-A");
   const current = { ...version("current", "Here", "PC-A"), parent: "root" };
   const newer = { ...version("newer", "There", "PC-B"), parent: "root" };
-  return { boxName: "BoxA", current, newer, fastForward, snapshots: [newer, current, root] };
+  return { boxName: "BoxA", current, newer, fastForward, changed: !fastForward, snapshots: [newer, current, root] };
 }
 
 async function launchWithSync(sync: BoxSync, choose?: string[], answer = "games.boxSnapshots.syncLaunch") {
@@ -363,6 +363,7 @@ async function launchWithSync(sync: BoxSync, choose?: string[], answer = "games.
       expect(rows[0]).toContain("games.boxSnapshots.syncNewer");
       expect(rows[1]).toContain("Here");
       expect(rows[1]).toContain("games.boxSnapshots.syncCurrent");
+      expect(rows[1]).toContain("games.boxSnapshots.changed");
       expect(rows[2]).toContain("Start");
       expect(mocks.invoke.mock.calls.some(([command]) => command === "launch_game")).toBe(false);
       for (const id of choose) {

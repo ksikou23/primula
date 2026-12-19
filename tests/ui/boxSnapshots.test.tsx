@@ -85,7 +85,9 @@ async function render(element: ReactNode) {
 }
 
 function buttons(text: string): HTMLButtonElement[] {
-  return Array.from(document.querySelectorAll("button")).filter((item) => item.textContent === text);
+  return Array.from(document.querySelectorAll("button")).filter(
+    (item) => item.textContent === text || item.getAttribute("aria-label") === text,
+  );
 }
 
 function button(text: string): HTMLButtonElement {
@@ -118,6 +120,7 @@ function versions(snapshots: object[] = [local], changes: object = {}) {
     gameIds: ["game-1"],
     present: true,
     current: null,
+    changed: null,
     snapshots,
     ...changes,
   };
@@ -226,7 +229,7 @@ it("locks a version so that it cannot be deleted, and unlocks it", async () => {
     expect(document.body.textContent).toContain("games.boxSnapshots.locked");
     expect(document.querySelector('[aria-label="games.boxSnapshots.lockedMark"]')).not.toBeNull();
     expect(button("games.boxSnapshots.delete").disabled).toBe(true);
-    expect(button("games.boxSnapshots.delete").title).toBe("games.boxSnapshots.deleteLocked");
+    expect(button("games.boxSnapshots.delete").parentElement!.title).toBe("games.boxSnapshots.deleteLocked");
 
     await click(document.querySelector<HTMLButtonElement>('button[aria-label="games.boxSnapshots.unlock"]')!);
     expect(mocks.invoke).toHaveBeenCalledWith("set_box_snapshot_locked", { snapshotId: "snapshot-1", locked: false });
@@ -298,7 +301,37 @@ it("restores a version, even one saved on another PC, after confirmation", async
     await click(button("games.boxSnapshots.restore"));
     await click(confirmButton("games.boxSnapshots.restore"));
     expect(mocks.invoke).toHaveBeenCalledWith("restore_box_snapshot", { gameId: "game-1", snapshotId: "snapshot-2" });
-    expect(document.body.textContent).toContain("games.boxSnapshots.restored");
+    expect(document.body.textContent).toContain("games.boxSnapshots.restoreDone");
+  } finally {
+    await cleanup();
+  }
+});
+
+it("offers to discard the changes since the version the box is at", async () => {
+  const automatic = { ...local, automatic: true, label: "Auto-save", parent: "snapshot-0" };
+  let changed = false;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "list_box_versions") return versions([automatic], { current: "snapshot-1", changed });
+    if (command === "restore_box_snapshot") return;
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const cleanup = await boxVersions();
+  try {
+    expect(button("games.boxSnapshots.restore")).toBeUndefined();
+    expect(document.body.textContent).toContain("games.boxSnapshots.unchanged");
+    expect(button("games.boxSnapshots.undo").disabled).toBe(true);
+    // The user comes back from the game.
+    changed = true;
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(document.body.textContent).toContain("games.boxSnapshots.changed");
+    await click(button("games.boxSnapshots.undo"));
+    expect(document.body.textContent).toContain("games.boxSnapshots.undoConfirmTitle");
+    // Named in the app's language rather than as it is kept.
+    expect(document.body.textContent).toContain("games.boxSnapshots.automatic");
+    expect(document.body.textContent).not.toContain("Auto-save");
+    await click(confirmButton("games.boxSnapshots.undo"));
+    expect(mocks.invoke).toHaveBeenCalledWith("restore_box_snapshot", { gameId: "game-1", snapshotId: "snapshot-1" });
+    expect(document.body.textContent).toContain("games.boxSnapshots.undoDone");
   } finally {
     await cleanup();
   }

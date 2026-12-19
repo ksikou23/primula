@@ -7,9 +7,8 @@ use serde::Serialize;
 use tauri::{Emitter, Manager};
 
 use super::{
-    BoxSnapshot, BoxSnapshots, Manifest, Store, auto_save, capture, file_error, io_error,
-    keep_if_changed, list, open_store, prepare_box, progress, read, sandboxie_install_dir,
-    set_head,
+    BoxSnapshot, BoxSnapshots, Manifest, Store, auto_save, file_error, io_error, list, open_store,
+    prepare_box, progress, read, sandboxie_install_dir, save_if_changed, set_head,
 };
 
 /// A version of a box newer than the one it is at here.
@@ -22,6 +21,8 @@ pub(crate) struct BoxSync {
     /// Whether the newer one follows the current one and the box has not changed since, so that
     /// it may replace the box without asking.
     fast_forward: bool,
+    /// Whether the box has changed since the current one.
+    changed: bool,
     /// All versions of the box, newest first, to show where the two are in its tree.
     snapshots: Vec<BoxSnapshot>,
 }
@@ -30,6 +31,7 @@ struct Pending {
     current: Manifest,
     newer: Manifest,
     fast_forward: bool,
+    changed: bool,
     snapshots: Vec<Manifest>,
 }
 
@@ -52,6 +54,7 @@ pub(crate) async fn check_box_sync(
             current: BoxSnapshot::from(&pending.current),
             newer: BoxSnapshot::from(&pending.newer),
             fast_forward: pending.fast_forward,
+            changed: pending.changed,
             snapshots: newest_first(&pending.snapshots),
         }))
     })
@@ -81,15 +84,7 @@ pub(crate) async fn sync_box(
         let chosen = read(&store, &box_name, &snapshot_id)?;
         let sandbox = prepare_box(&app, &box_name)?;
         if current.is_some() {
-            let manifest = capture(
-                &app,
-                &store,
-                &sandbox,
-                &box_name,
-                auto_save::LABEL.to_owned(),
-                true,
-            )?;
-            keep_if_changed(&store, &manifest)?;
+            save_if_changed(&app, &store, &sandbox, &box_name)?;
         }
         bring_to(&app, &store, &box_name, &chosen, &sandbox.folder)
     })
@@ -169,12 +164,13 @@ fn pending(
     if !folder.is_dir() || super::box_process_count(&install_dir.join("Start.exe"), box_name)? > 0 {
         return Ok(None);
     }
-    let fast_forward = follows(&snapshots, newer, &current.id)
-        && super::store::matches(current, &folder).map_err(io_error)?;
+    let changed = !super::store::matches(current, &folder).map_err(io_error)?;
+    let fast_forward = !changed && follows(&snapshots, newer, &current.id);
     Ok(Some(Pending {
         current: current.clone(),
         newer: newer.clone(),
         fast_forward,
+        changed,
         snapshots,
     }))
 }

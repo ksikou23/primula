@@ -41,6 +41,7 @@ function VersionChoice({ sync }: { sync: BoxSync }) {
         <SnapshotTree
           snapshots={sync.snapshots}
           current={sync.current.id}
+          changed={sync.changed}
           tags={(snapshot) => [
             snapshot.id === sync.newer.id ? t("games.boxSnapshots.syncNewer") : null,
             snapshot.id === sync.current.id ? t("games.boxSnapshots.syncCurrent") : null,

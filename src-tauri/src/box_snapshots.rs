@@ -129,6 +129,8 @@ pub(crate) async fn create_box_snapshot(
     .await
 }
 
+/// Switches a box to one of its snapshots. What the box has now is saved first if it has changed,
+/// except when it is brought back to the snapshot it is at, which is to discard the changes.
 #[tauri::command]
 pub(crate) async fn restore_box_snapshot(
     app: tauri::AppHandle,
@@ -141,7 +143,12 @@ pub(crate) async fn restore_box_snapshot(
         let _operation = state.begin(&box_name)?;
         let store = open_store(&app)?;
         let manifest = read(&store, &box_name, &snapshot_id)?;
+        let current = head(&app, &store, &box_name, &list(&store, &box_name)?)?
+            .map(|manifest| manifest.id.clone());
         let sandbox = prepare_box(&app, &box_name)?;
+        if current.as_ref() != Some(&manifest.id) {
+            save_if_changed(&app, &store, &sandbox, &box_name)?;
+        }
         store
             .restore(&manifest, &sandbox.folder, &mut progress(&app, &box_name))
             .map_err(|error| file_error("restore", &box_name, &error))?;
@@ -327,6 +334,8 @@ pub(crate) struct BoxVersions {
     present: bool,
     /// The snapshot the box here was last saved as or restored from.
     current: Option<String>,
+    /// Whether the box here has changed since that snapshot, if it could be told.
+    changed: Option<bool>,
     /// The snapshots of the box, newest first.
     snapshots: Vec<BoxSnapshot>,
 }
@@ -342,20 +351,39 @@ pub(crate) async fn list_box_versions(
             return Err("box_not_found".to_owned());
         }
         let game_ids = crate::games::games_in_sandboxie_box(&app, &box_name)?;
-        let present = crate::sandboxie::boxes::settings(&sandboxie_install_dir(&app)?, &box_name)
+        let install_dir = sandboxie_install_dir(&app)?;
+        let present = crate::sandboxie::boxes::settings(&install_dir, &box_name)
             .map_err(sandboxie_error)?
             .is_some();
         let store = open_store(&app)?;
         let manifests = list(&store, &box_name)?;
-        let current =
-            head(&app, &store, &box_name, &manifests)?.map(|manifest| manifest.id.clone());
+        let current = if present {
+            head(&app, &store, &box_name, &manifests)?
+        } else {
+            None
+        };
+        let changed = match current {
+            Some(current) => {
+                let folder = crate::sandboxie::box_path(install_dir.to_str(), &box_name)
+                    .map_err(sandboxie_error)?;
+                store::matches(current, &folder)
+                    .inspect_err(|error| {
+                        eprintln!("Failed to compare the box {box_name} with its version: {error}");
+                    })
+                    .ok()
+                    .map(|matches| !matches)
+            }
+            None => None,
+        };
+        let current = current.map(|manifest| manifest.id.clone());
         let mut snapshots: Vec<BoxSnapshot> = manifests.iter().map(BoxSnapshot::from).collect();
         snapshots.sort_by(|a, b| (&b.created_at, &b.id).cmp(&(&a.created_at, &a.id)));
         Ok(BoxVersions {
             box_name,
             game_ids,
             present,
-            current: present.then_some(current).flatten(),
+            current,
+            changed,
             snapshots,
         })
     })
@@ -799,6 +827,19 @@ fn capture(
         .map_err(|error| file_error("take a snapshot of", box_name, &error))?;
     set_head(app, store, box_name, Some(&manifest.id))?;
     Ok(manifest)
+}
+
+/// Saves a prepared box as an automatic version unless it is as the snapshot it is at. Returns
+/// whether a version was added.
+fn save_if_changed(
+    app: &tauri::AppHandle,
+    store: &Store,
+    sandbox: &PreparedBox,
+    box_name: &str,
+) -> Result<bool, String> {
+    let label = auto_save::LABEL.to_owned();
+    let manifest = capture(app, store, sandbox, box_name, label, true)?;
+    keep_if_changed(store, &manifest)
 }
 
 /// Keeps a snapshot just taken only if the box's files differ from the snapshot it follows.

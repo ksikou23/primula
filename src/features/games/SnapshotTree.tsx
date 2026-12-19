@@ -13,12 +13,15 @@ const DOT_RADIUS = 4;
 export function SnapshotTree<T extends BoxSnapshot>({
   snapshots,
   current,
+  changed = null,
   tags,
   actions,
   onSelect,
 }: {
   snapshots: T[];
   current: string | null;
+  /** Whether the box has changed since the current one, or null if that is not known. */
+  changed?: boolean | null;
   /** Words added to what is told of a snapshot, such as where it is kept. */
   tags?: (snapshot: T) => (string | null)[];
   actions: (snapshot: T) => ReactNode;
@@ -55,9 +58,23 @@ export function SnapshotTree<T extends BoxSnapshot>({
                   />
                 )}
                 {isCurrent && (
-                  <span className="shrink-0 rounded bg-primary px-1.5 text-xs text-primary-foreground">
-                    {t("games.boxSnapshots.current")}
-                  </span>
+                  <>
+                    <span className="shrink-0 rounded bg-primary px-1.5 text-xs text-primary-foreground">
+                      {t("games.boxSnapshots.current")}
+                    </span>
+                    {changed !== null && (
+                      <span
+                        className={`shrink-0 rounded border px-1.5 text-xs ${
+                          changed
+                            ? "border-amber-500 text-amber-700 dark:text-amber-400"
+                            : "border-border font-normal text-muted-foreground"
+                        }`}
+                        title={t(changed ? "games.boxSnapshots.changedHint" : "games.boxSnapshots.unchangedHint")}
+                      >
+                        {t(changed ? "games.boxSnapshots.changed" : "games.boxSnapshots.unchanged")}
+                      </span>
+                    )}
+                  </>
                 )}
               </p>
               <p className="truncate text-xs text-muted-foreground">
