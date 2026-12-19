@@ -200,6 +200,33 @@ pub(crate) fn exact_title(
     }
 }
 
+/// The names of the games with the given IDs, without those the copy does not have.
+pub(crate) fn names(
+    app: &tauri::AppHandle,
+    ids: &[i64],
+) -> Result<std::collections::HashMap<i64, String>, String> {
+    match open_existing(app)? {
+        Some(connection) => names_in(&connection, ids).map_err(|e| e.to_string()),
+        None => Ok(Default::default()),
+    }
+}
+
+fn names_in(
+    connection: &Connection,
+    ids: &[i64],
+) -> rusqlite::Result<std::collections::HashMap<i64, String>> {
+    let mut statement = connection
+        .prepare("SELECT game_name FROM catalog_games WHERE erogamescape_game_id = ?1")?;
+    let mut names = std::collections::HashMap::new();
+    for id in ids {
+        let mut rows = statement.query([id])?;
+        if let Some(row) = rows.next()? {
+            names.insert(*id, row.get(0)?);
+        }
+    }
+    Ok(names)
+}
+
 fn database_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(app
         .path()
@@ -1121,6 +1148,13 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
+    }
+
+    #[test]
+    fn names_games_by_id() {
+        let connection = catalog(&["ゲームA", "ゲームB"]);
+        let names = names_in(&connection, &[2, 9]).unwrap();
+        assert_eq!(names, [(2, "ゲームB".to_owned())].into());
     }
 
     #[test]

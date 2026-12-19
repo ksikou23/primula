@@ -13,6 +13,8 @@ type Searchable = { id: string; title: string | null; terms: SearchTerm[] };
 
 export type SearchCandidate =
   | { kind: "game"; id: string; title: string | null; game: Game; terms: SearchTerm[] }
+  /** A game in the archive that is not registered on this PC. */
+  | { kind: "archived"; id: string; title: string | null; terms: SearchTerm[] }
   | { kind: "brand"; id: string; title: string | null; brandKey: string; terms: SearchTerm[] };
 
 export type SearchIndexResult = {

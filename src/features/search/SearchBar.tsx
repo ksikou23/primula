@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Game, GameData } from "../../gameData";
+import type { BoxArchive } from "../archive/ArchiveFeature";
 import { brandKey } from "../brands/brands";
 import { japaneseReading } from "./japaneseReading";
 import { buildSearchIndex, searchIndex, type SearchCandidate } from "./searchIndex";
@@ -14,9 +15,11 @@ type SearchBarProps = {
   dataError: boolean;
   onOpenGame: (game: Game) => void;
   onOpenBrand: (key: string) => void;
+  /** Opens the versions of a game in the archive that is not registered on this PC. */
+  onOpenArchivedGame: (gameId: string) => void;
 };
 
-export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBarProps) {
+export function SearchBar({ data, dataError, onOpenGame, onOpenBrand, onOpenArchivedGame }: SearchBarProps) {
   const { t, i18n } = useTranslation();
   const wrapperRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -83,6 +86,37 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBa
     };
   }, [indexKey]);
 
+  const [archivedCandidates, setArchivedCandidates] = useState<SearchCandidate[]>([]);
+  const archivedKey = useRef("[]");
+
+  /** The archive may be changed by other PCs, so it is read again each time a search begins. */
+  async function loadArchivedGames() {
+    try {
+      const archive = await invoke<BoxArchive | undefined>("list_box_archive");
+      // What was read last is kept while the snapshot folder is out of reach.
+      if (!archive || archive.archiveError) return;
+      const key = JSON.stringify(archive.archivedGames.map((game) => [game.gameId, game.title, game.otherTitles]));
+      if (key === archivedKey.current) return;
+      archivedKey.current = key;
+      const games = archive.archivedGames.map((game) => ({
+        gameId: game.gameId,
+        title: game.title,
+        executablePath: "",
+        linkedId: null,
+        furigana: null,
+        vndbAliases: game.otherTitles,
+        releaseDate: null,
+        lastPlayedAt: null,
+        totalPlaytimeSeconds: 0,
+      }));
+      const { candidates } = await buildSearchIndex({ games, brands: { brands: [], games: [] } }, japaneseReading);
+      if (key !== archivedKey.current) return;
+      setArchivedCandidates(candidates.map(({ id, title, terms }) => ({ kind: "archived", id, title, terms })));
+    } catch (error) {
+      console.error("Failed to load the archived games to search:", error);
+    }
+  }
+
   useEffect(() => {
     function closeOnOutsidePointer(event: PointerEvent) {
       if (!wrapperRef.current?.contains(event.target as Node)) setOpen(false);
@@ -91,10 +125,11 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBa
     return () => document.removeEventListener("pointerdown", closeOnOutsidePointer);
   }, []);
 
-  const results = useMemo(
-    () => searchIndex(candidates, query, i18n.resolvedLanguage ?? i18n.language),
-    [candidates, i18n.language, i18n.resolvedLanguage, query],
-  );
+  const results = useMemo(() => {
+    const registered = new Set(data?.games.map((game) => game.gameId));
+    const all = [...candidates, ...archivedCandidates.filter((candidate) => !registered.has(candidate.id))];
+    return searchIndex(all, query, i18n.resolvedLanguage ?? i18n.language);
+  }, [candidates, archivedCandidates, data, i18n.language, i18n.resolvedLanguage, query]);
   const showResults = open && query.trim().length > 0;
 
   function choose(candidate: SearchCandidate) {
@@ -104,6 +139,7 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBa
     // The index keeps the game as it was when built, so the current details are opened.
     if (candidate.kind === "game")
       onOpenGame(dataRef.current?.games.find((game) => game.gameId === candidate.id) ?? candidate.game);
+    else if (candidate.kind === "archived") onOpenArchivedGame(candidate.id);
     else onOpenBrand(candidate.brandKey);
   }
 
@@ -126,7 +162,7 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBa
 
   function displayTitle(candidate: SearchCandidate) {
     if (candidate.title?.trim()) return candidate.title;
-    return t(candidate.kind === "game" ? "games.unknownTitle" : "brands.unknownName");
+    return t(candidate.kind === "brand" ? "brands.unknownName" : "games.unknownTitle");
   }
 
   return (
@@ -151,7 +187,10 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBa
           autoComplete="off"
           placeholder={t("search.placeholder")}
           value={query}
-          onFocus={() => setOpen(true)}
+          onFocus={() => {
+            setOpen(true);
+            void loadArchivedGames();
+          }}
           onChange={(event) => {
             setQuery(event.currentTarget.value);
             setActiveIndex(0);
@@ -210,9 +249,7 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand }: SearchBa
                   className="flex w-full items-center justify-between gap-3 rounded-sm px-3 py-2 text-left text-sm outline-none hover:bg-accent aria-selected:bg-accent"
                 >
                   <span className="min-w-0 truncate">{displayTitle(candidate)}</span>
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {t(candidate.kind === "game" ? "search.game" : "search.brand")}
-                  </span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{t(`search.${candidate.kind}`)}</span>
                 </button>
               ))
             )}

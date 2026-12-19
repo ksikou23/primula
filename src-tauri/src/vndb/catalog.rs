@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tauri::Manager;
 
 use super::{API_URL, FIELDS, REQUEST_INTERVAL, SearchResult, Vn, VndbState};
@@ -129,6 +129,40 @@ pub(crate) fn exact_title(
         return Ok(None);
     }
     exact_title_in(&open(app)?, titles, single_words)
+}
+
+/// The titles of the games with the given IDs, the original one first, without the games the copy
+/// does not have.
+pub(crate) fn names(
+    app: &tauri::AppHandle,
+    ids: &[&str],
+) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    if ids.is_empty() || !exists(app)? {
+        return Ok(Default::default());
+    }
+    names_in(&open(app)?, ids)
+}
+
+fn names_in(
+    connection: &Connection,
+    ids: &[&str],
+) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    let mut statement = connection
+        .prepare("SELECT original_title, title, english_title FROM catalog_games WHERE id = ?1")
+        .map_err(|e| e.to_string())?;
+    let mut names = std::collections::HashMap::new();
+    for id in ids {
+        let titles = statement
+            .query_row([number(id)?], |row| {
+                Ok([row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?])
+            })
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(titles) = titles {
+            names.insert((*id).to_owned(), titles.into_iter().flatten().collect());
+        }
+    }
+    Ok(names)
 }
 
 fn database_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
@@ -546,6 +580,21 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
+    }
+
+    #[test]
+    fn names_games_by_id_with_the_original_title_first() {
+        let connection = database();
+        connection
+            .execute_batch(
+                "INSERT INTO catalog_games (id, title, original_title, refresh)
+                 VALUES (1, 'Game A', 'ゲームA', 1), (2, 'Game B', NULL, 1);",
+            )
+            .unwrap();
+        let names = names_in(&connection, &["v1", "v2", "v9"]).unwrap();
+        assert_eq!(names.len(), 2);
+        assert_eq!(names["v1"], ["ゲームA", "Game A"]);
+        assert_eq!(names["v2"], ["Game B"]);
     }
 
     #[test]

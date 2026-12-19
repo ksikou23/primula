@@ -167,6 +167,12 @@ function App() {
               setSelectedBrand(key);
               setScreen({ type: "feature", feature: "brands" });
             }}
+            onOpenArchivedGame={(gameId) => {
+              pendingScrollY.current = 0;
+              archiveListScrollY.current = 0;
+              setArchiveGroup("archived");
+              setScreen({ type: "feature", feature: "archive", archiveGame: gameId });
+            }}
           />
           {/* Hidden while no notice shows, so it adds no space then. */}
           <div className="mx-auto mb-6 w-full max-w-3xl empty:hidden">

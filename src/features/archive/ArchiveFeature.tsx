@@ -13,10 +13,12 @@ type BoxGame = {
   gameId: string;
   boxName: string;
   title: string | null;
+  /** What else a game not registered here is called. */
+  otherTitles: string[];
   /** Whether its box is saved when its games end. */
   saved: boolean;
 };
-type BoxArchive = { games: BoxGame[]; archivedGames: BoxGame[]; archiveError: string | null };
+export type BoxArchive = { games: BoxGame[]; archivedGames: BoxGame[]; archiveError: string | null };
 type Card = BoxGame & { archived: boolean };
 export type ArchiveGroup = "saved" | "onThisPc" | "archived" | "notSaved";
 

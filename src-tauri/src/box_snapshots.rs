@@ -268,8 +268,10 @@ pub(crate) struct BoxArchive {
 pub(crate) struct BoxGame {
     game_id: String,
     box_name: String,
-    /// The title in the snapshot, for a game not registered here.
+    /// The title of a game not registered here.
     title: Option<String>,
+    /// What else such a game is called, to find it by.
+    other_titles: Vec<String>,
     /// Whether the box is saved when its games end: it has a snapshot, or its first one is
     /// planned.
     saved: bool,
@@ -296,25 +298,31 @@ pub(crate) async fn list_box_archive(app: tauri::AppHandle) -> Result<BoxArchive
                 saved: saved.contains(&box_name.trim().to_ascii_lowercase()),
                 box_name,
                 title: None,
+                other_titles: Vec::new(),
             })
             .collect();
-        let mut archived_games: Vec<BoxGame> = Vec::new();
+        let mut found: Vec<(&Manifest, &GameRecord)> = Vec::new();
         for manifest in archived.iter().rev() {
             for game in &manifest.games {
-                let known = games
-                    .iter()
-                    .chain(&archived_games)
-                    .any(|known| known.game_id == game.game_id);
+                let known = games.iter().any(|known| known.game_id == game.game_id)
+                    || found.iter().any(|(_, known)| known.game_id == game.game_id);
                 if !known {
-                    archived_games.push(BoxGame {
-                        game_id: game.game_id.clone(),
-                        box_name: manifest.box_name.clone(),
-                        title: Some(title(game)),
-                        saved: true,
-                    });
+                    found.push((manifest, game));
                 }
             }
         }
+        let records: Vec<&GameRecord> = found.iter().map(|(_, game)| *game).collect();
+        let archived_games = found
+            .iter()
+            .zip(titles(&app, &records))
+            .map(|((manifest, game), mut titles)| BoxGame {
+                game_id: game.game_id.clone(),
+                box_name: manifest.box_name.clone(),
+                title: Some(titles.remove(0)),
+                other_titles: titles,
+                saved: true,
+            })
+            .collect();
         Ok(BoxArchive {
             games,
             archived_games,
@@ -388,6 +396,52 @@ pub(crate) async fn list_box_versions(
         })
     })
     .await
+}
+
+/// What each of the games is called, the title to show first: the one the player gave it, that of
+/// the ErogameScape or VNDB entry it is linked to, if this PC has a copy of the list, or that of
+/// its window.
+fn titles(app: &tauri::AppHandle, games: &[&GameRecord]) -> Vec<Vec<String>> {
+    let erogamescape_ids: Vec<i64> = games
+        .iter()
+        .filter_map(|game| game.erogamescape_game_id)
+        .collect();
+    let vndb_ids: Vec<&str> = games
+        .iter()
+        .filter_map(|game| game.vndb_id.as_deref())
+        .collect();
+    let erogamescape = crate::erogamescape::catalog::names(app, &erogamescape_ids)
+        .inspect_err(|error| eprintln!("Failed to read ErogameScape titles: {error}"))
+        .unwrap_or_default();
+    let vndb = crate::vndb::catalog::names(app, &vndb_ids)
+        .inspect_err(|error| eprintln!("Failed to read VNDB titles: {error}"))
+        .unwrap_or_default();
+    games
+        .iter()
+        .map(|game| {
+            let erogamescape = game
+                .erogamescape_game_id
+                .and_then(|id| erogamescape.get(&id));
+            let vndb = game.vndb_id.as_ref().and_then(|id| vndb.get(id));
+            titles_of(game, erogamescape, vndb.map_or(&[], Vec::as_slice))
+        })
+        .collect()
+}
+
+fn titles_of(game: &GameRecord, erogamescape: Option<&String>, vndb: &[String]) -> Vec<String> {
+    let mut titles: Vec<String> = Vec::new();
+    for title in game
+        .user_title
+        .iter()
+        .chain(erogamescape)
+        .chain(vndb)
+        .chain([&game.registered_window_title])
+    {
+        if !titles.contains(title) {
+            titles.push(title.clone());
+        }
+    }
+    titles
 }
 
 fn title(game: &GameRecord) -> String {
@@ -1368,6 +1422,32 @@ mod tests {
         assert_eq!(kept_changed, Ok(true));
         assert_eq!(listed, ["First", "Changed"]);
         assert_eq!(refreshed.games, [game("Same")]);
+    }
+
+    #[test]
+    fn names_an_archived_game_by_its_entry_before_its_window() {
+        let mut game: GameRecord = serde_json::from_value(serde_json::json!({
+            "gameId": "game",
+            "userTitle": null,
+            "registeredWindowTitle": "GAME A Ver1.0",
+            "executable": "drive/C/game.exe",
+            "virtualExecutablePath": r"C:\game.exe",
+            "erogamescapeGameId": 1,
+            "vndbId": "v1",
+        }))
+        .unwrap();
+        let erogamescape = "ゲームA".to_owned();
+        let vndb = ["ゲームA".to_owned(), "Game A".to_owned()];
+        assert_eq!(
+            titles_of(&game, Some(&erogamescape), &vndb),
+            ["ゲームA", "Game A", "GAME A Ver1.0"]
+        );
+        assert_eq!(titles_of(&game, None, &[]), ["GAME A Ver1.0"]);
+        game.user_title = Some("タイトル".to_owned());
+        assert_eq!(
+            titles_of(&game, Some(&erogamescape), &[]),
+            ["タイトル", "ゲームA", "GAME A Ver1.0"]
+        );
     }
 
     #[test]
