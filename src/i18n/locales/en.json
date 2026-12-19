@@ -1463,7 +1463,7 @@
   "archive": {
     "title": "Archive",
     "description": "Games launched in Sandboxie boxes of their own, and games in the snapshot folder. Choose a game to save versions of its box or bring it back to an earlier one.",
-    "back": "Back to the games",
+    "back": "Back to the archive list",
     "empty": "No games are launched in Sandboxie boxes of their own.",
     "notInOwnBox": "This game is not launched in a Sandboxie box of its own, so versions of it cannot be saved. Choose a box other than the default one in the game's settings.",
     "loadError": "Could not load the games.",
