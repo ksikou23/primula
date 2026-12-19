@@ -150,11 +150,13 @@ export function ArchiveFeature({
           <p className="text-sm text-muted-foreground">{t("archive.empty")}</p>
         ) : (
           <Tabs value={shown.group} onValueChange={(value) => onSelectArchiveGroup(value as ArchiveGroup)}>
-            <TabsList>
+            <TabsList variant="line" className="relative w-fit">
               {groups.map(({ group, cards }) => (
-                <TabsTrigger key={group} value={group}>
+                <TabsTrigger key={group} value={group} className="flex-none px-3">
                   {t(`archive.groups.${group}.title`)}
-                  <span className="text-muted-foreground tabular-nums">{cards.length}</span>
+                  <span className="rounded-full bg-muted px-2 text-xs text-muted-foreground tabular-nums">
+                    {cards.length}
+                  </span>
                 </TabsTrigger>
               ))}
               <TabsIndicator />
