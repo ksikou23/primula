@@ -88,7 +88,10 @@ vi.mock("../../src/features/games/runningGames", () => ({
   useRunningGames: () => ({ status: "loaded", gameIds: new Set() }),
 }));
 vi.mock("@/settings", () => ({
-  useSettingsSnapshot: () => ({ playtime: { displayDays: false, displayFormat: "colon" } }),
+  useSettingsSnapshot: () => ({
+    playtime: { displayDays: false, displayFormat: "colon" },
+    sandboxie: { enabled: true, archiveFolder: "C:\\Snapshots" },
+  }),
   refreshSandboxieSettings: async () => true,
 }));
 vi.mock("../../src/features/games/GameThumbnail", () => ({ GameThumbnail: () => <div>cover</div> }));

@@ -1486,6 +1486,21 @@
       }
     },
     "emptyGroup": "No games in this group.",
+    "setup": {
+      "title": "Set up the archive",
+      "done": "Done",
+      "notDone": "Not set",
+      "sandboxie": {
+        "title": "Turn on Sandboxie",
+        "description": "Install Sandboxie-Plus, and turn it on in the game launch settings.\nOn the download page, choose Plus rather than Classic."
+      },
+      "folder": {
+        "title": "Set the snapshot folder",
+        "description": "Use a folder on this PC, or a shared one such as on a NAS."
+      },
+      "versionsKept": "Versions saved so far are not deleted. They are shown again once this is set up.",
+      "openSettings": "Open game launch settings"
+    },
     "help": {
       "open": "How it works",
       "title": "How snapshots and the archive work",

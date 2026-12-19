@@ -1491,6 +1491,21 @@
       }
     },
     "emptyGroup": "このグループのゲームはありません。",
+    "setup": {
+      "title": "アーカイブを使う準備",
+      "done": "設定済み",
+      "notDone": "未設定",
+      "sandboxie": {
+        "title": "Sandboxie をオンにする",
+        "description": "Sandboxie-Plus をインストールし、ゲーム起動設定でオンにします。\nダウンロードページでは、Classic ではなく Plus を選んでください。"
+      },
+      "folder": {
+        "title": "スナップショットの保存先を指定する",
+        "description": "この PC のフォルダーか、NAS などの共有フォルダーを指定します。"
+      },
+      "versionsKept": "これまでに保存した版は消えません。準備ができると、また表示されます。",
+      "openSettings": "ゲーム起動設定を開く"
+    },
     "help": {
       "open": "しくみ",
       "title": "スナップショットとアーカイブのしくみ",

@@ -18,6 +18,7 @@ import { GameDetailFeature, type InitialGameDetails } from "./features/games/Gam
 import { PeerGameDetailFeature } from "./features/games/PeerGameDetailFeature";
 import type { PeerGame } from "./features/games/peerGames";
 import { GameFileRegistration } from "./features/games/GameFileRegistration";
+import type { SettingsTab } from "./features/settings/SettingsFeature";
 import { SearchBar } from "./features/search/SearchBar";
 import type { ArchiveGroup } from "./features/archive/ArchiveFeature";
 import { useGameData, reloadGameData } from "./gameData";
@@ -48,6 +49,8 @@ type Screen =
       archiveGame?: string | null;
       /** The details the archive was opened from, which opening them there goes back to. */
       openedFrom?: GameDetailScreen;
+      /** The tab the settings open with, rather than the first. */
+      settingsTab?: SettingsTab;
     }
   | GameDetailScreen
   | {
@@ -270,6 +273,11 @@ function App() {
                 reviewDate,
                 archiveGroup,
                 onSelectArchiveGroup: setArchiveGroup,
+                settingsTab: screen.settingsTab,
+                onOpenLaunchSettings: () => {
+                  pendingScrollY.current = 0;
+                  setScreen({ type: "feature", feature: "settings", settingsTab: "gameLaunch" });
+                },
                 archiveGame: screen.archiveGame ?? null,
                 onSelectArchiveGame: (gameId: string | null) => {
                   if (gameId !== null) archiveListScrollY.current = window.scrollY;

@@ -5,9 +5,11 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsIndicator, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useGameData } from "@/gameData";
+import { useSettingsSnapshot } from "@/settings";
 import { BoxVersions } from "../games/BoxVersions";
 import { GameThumbnail } from "../games/GameThumbnail";
 import { boxSnapshotErrorKey } from "../games/boxSnapshotProgress";
+import { ArchiveSetup } from "./ArchiveSetup";
 import { SnapshotHelp } from "./SnapshotHelp";
 
 type BoxGame = {
@@ -33,6 +35,7 @@ export function ArchiveFeature({
   archiveGame,
   onSelectArchiveGame,
   onOpenGame,
+  onOpenLaunchSettings,
 }: {
   /** The group of games listed, or null for the first that has any. */
   archiveGroup: ArchiveGroup | null;
@@ -40,9 +43,13 @@ export function ArchiveFeature({
   archiveGame: string | null;
   onSelectArchiveGame: (gameId: string | null) => void;
   onOpenGame: (gameId: string) => void;
+  onOpenLaunchSettings: () => void;
 }) {
   const { t } = useTranslation();
   const { data } = useGameData();
+  const { sandboxie } = useSettingsSnapshot();
+  // Without Sandboxie its games do not launch, and without the folder nothing can be saved.
+  const needsSetup = sandboxie !== null && !(sandboxie.enabled && sandboxie.archiveFolder);
   const [archive, setArchive] = useState<BoxArchive | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -77,7 +84,7 @@ export function ArchiveFeature({
   // A game only in the archive has no details here until it is retrieved.
   const registered = archiveGame !== null && data?.gamesById.has(archiveGame) === true;
   // Without the snapshot folder it is not known which of the boxes here have versions.
-  const savedUnknown = Boolean(archive?.archiveError) && archive?.archiveError !== "archive_folder_not_set";
+  const savedUnknown = Boolean(archive?.archiveError);
 
   function groupOf(card: Card): ArchiveGroup {
     if (card.archived) return "archived";
@@ -90,6 +97,15 @@ export function ArchiveFeature({
   const shown =
     groups.find(({ group }) => group === archiveGroup) ?? groups.find(({ cards }) => cards.length > 0) ?? groups[0];
 
+  const setup = needsSetup && (
+    <ArchiveSetup
+      sandboxieEnabled={sandboxie.enabled}
+      folderSet={Boolean(sandboxie.archiveFolder)}
+      hasVersions={cards.some((card) => card.saved)}
+      onOpenLaunchSettings={onOpenLaunchSettings}
+    />
+  );
+
   return (
     <section className="@container mx-auto w-full max-w-[1856px] space-y-6">
       <div className="space-y-1">
@@ -99,12 +115,12 @@ export function ArchiveFeature({
         </div>
         {archiveGame === null && <p className="text-sm text-muted-foreground">{t("archive.description")}</p>}
       </div>
-      {loadError && (
+      {!needsSetup && loadError && (
         <p role="alert" className="text-sm text-destructive">
           {t(loadError)}
         </p>
       )}
-      {archive?.archiveError && (
+      {!needsSetup && archive?.archiveError && (
         <p role="alert" className="text-sm text-destructive">
           {t(boxSnapshotErrorKey(archive.archiveError, "games.boxSnapshots.archiveLoadError"))}
         </p>
@@ -123,7 +139,9 @@ export function ArchiveFeature({
               </Button>
             )}
           </div>
-          {selected ? (
+          {needsSetup ? (
+            setup
+          ) : selected ? (
             <div className="flex flex-col gap-6 @3xl:flex-row">
               <div className="w-48 shrink-0 space-y-2">
                 {registered ? (
@@ -148,6 +166,8 @@ export function ArchiveFeature({
             archive && <p className="text-sm text-muted-foreground">{t("archive.notInOwnBox")}</p>
           )}
         </div>
+      ) : needsSetup ? (
+        setup
       ) : (
         archive &&
         (cards.length === 0 ? (

@@ -12,7 +12,11 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
   reloadGameData: vi.fn(async () => {}),
+  openUrl: vi.fn(async () => {}),
+  sandboxie: { enabled: true, archiveFolder: "C:\\Snapshots" as string | null },
 }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mocks.openUrl }));
+vi.mock("../../src/settings", () => ({ useSettingsSnapshot: () => ({ sandboxie: mocks.sandboxie }) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (event: string, handler: (event: { payload: unknown }) => void) => {
@@ -56,6 +60,7 @@ afterEach(() => {
   dismissBoxOperation();
   mocks.invoke.mockReset();
   mocks.reloadGameData.mockClear();
+  mocks.sandboxie = { enabled: true, archiveFolder: "C:\\Snapshots" };
   vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
@@ -489,7 +494,12 @@ it("groups the games of the archive and opens the versions of the chosen one", a
     throw new Error(`Unexpected command: ${command}`);
   });
   const cleanup = await render(
-    <Archive archiveGame={null} onSelectArchiveGame={(id) => selected.push(id)} onOpenGame={() => {}} />,
+    <Archive
+      archiveGame={null}
+      onSelectArchiveGame={(id) => selected.push(id)}
+      onOpenGame={() => {}}
+      onOpenLaunchSettings={() => {}}
+    />,
   );
   try {
     expect(tabs().map((tab) => tab.textContent)).toEqual([
@@ -513,12 +523,18 @@ it("groups the games of the archive and opens the versions of the chosen one", a
   // A game only launched in Sandboxie, and one that may or may not be saved.
   for (const [error, group] of [
     [null, "notSaved"],
-    ["archive_folder_not_set", "notSaved"],
     ["archive_unavailable", "onThisPc"],
   ]) {
     saved = false;
     archiveError = error;
-    const listed = await render(<Archive archiveGame={null} onSelectArchiveGame={() => {}} onOpenGame={() => {}} />);
+    const listed = await render(
+      <Archive
+        archiveGame={null}
+        onSelectArchiveGame={() => {}}
+        onOpenGame={() => {}}
+        onOpenLaunchSettings={() => {}}
+      />,
+    );
     try {
       const tab = tabs().find((item) => item.textContent === `archive.groups.${group}.title1`)!;
       await click(tab);
@@ -529,7 +545,12 @@ it("groups the games of the archive and opens the versions of the chosen one", a
   }
 
   const opened = await render(
-    <Archive archiveGame="game-1" onSelectArchiveGame={(id) => selected.push(id)} onOpenGame={() => {}} />,
+    <Archive
+      archiveGame="game-1"
+      onSelectArchiveGame={(id) => selected.push(id)}
+      onOpenGame={() => {}}
+      onOpenLaunchSettings={() => {}}
+    />,
   );
   try {
     expect(mocks.invoke).toHaveBeenCalledWith("list_box_versions", { boxName: "BoxA" });
@@ -543,7 +564,14 @@ it("groups the games of the archive and opens the versions of the chosen one", a
 
 it("tells when the chosen game has no box of its own", async () => {
   mocks.invoke.mockResolvedValue({ games: [], archivedGames: [], archiveError: "archive_unavailable" });
-  const cleanup = await render(<Archive archiveGame="game-1" onSelectArchiveGame={() => {}} onOpenGame={() => {}} />);
+  const cleanup = await render(
+    <Archive
+      archiveGame="game-1"
+      onSelectArchiveGame={() => {}}
+      onOpenGame={() => {}}
+      onOpenLaunchSettings={() => {}}
+    />,
+  );
   try {
     expect(document.body.textContent).toContain("archive.notInOwnBox");
     expect(alert()).toBe("games.boxSnapshots.errors.archive_unavailable");
@@ -664,5 +692,49 @@ it("shows an operation still going when its page is opened again, and the versio
     expect(document.body.textContent).toBe("");
   } finally {
     await closeNotice();
+  }
+});
+
+it("tells what to set up instead of listing games while snapshots cannot be used", async () => {
+  mocks.invoke.mockResolvedValue({
+    games: [{ gameId: "game-1", boxName: "BoxA", title: null, saved: true }],
+    archivedGames: [],
+    archiveError: null,
+  });
+  const marks = () => Array.from(document.querySelectorAll("li [role=img]"), (mark) => mark.getAttribute("aria-label"));
+  for (const [enabled, archiveFolder, expected] of [
+    [false, null, ["archive.setup.notDone", "archive.setup.notDone"]],
+    [true, null, ["archive.setup.done", "archive.setup.notDone"]],
+    [false, "C:\\Snapshots", ["archive.setup.notDone", "archive.setup.done"]],
+  ] as const) {
+    mocks.sandboxie = { enabled, archiveFolder };
+    for (const archiveGame of [null, "game-1"]) {
+      const openSettings = vi.fn();
+      const cleanup = await render(
+        <Archive
+          archiveGame={archiveGame}
+          onSelectArchiveGame={() => {}}
+          onOpenGame={() => {}}
+          onOpenLaunchSettings={openSettings}
+        />,
+      );
+      try {
+        expect(tabs()).toEqual([]);
+        expect(marks()).toEqual(expected);
+        expect(document.body.textContent).toContain("archive.setup.versionsKept");
+        expect(mocks.invoke).not.toHaveBeenCalledWith("list_box_versions", expect.anything());
+        // Only of use while Sandboxie may not be installed yet.
+        const download = button("https://sandboxie-plus.com/downloads/ ");
+        expect(Boolean(download)).toBe(!enabled);
+        if (download) {
+          await click(download);
+          expect(mocks.openUrl).toHaveBeenCalledWith("https://sandboxie-plus.com/downloads/");
+        }
+        await click(button("archive.setup.openSettings"));
+        expect(openSettings).toHaveBeenCalled();
+      } finally {
+        await cleanup();
+      }
+    }
   }
 });
