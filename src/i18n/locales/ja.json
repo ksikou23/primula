@@ -1455,9 +1455,26 @@
     "back": "ゲームの一覧へ戻る",
     "empty": "Sandboxie の専用のボックスで起動するゲームはありません。",
     "notInOwnBox": "このゲームは Sandboxie の専用のボックスで起動していないため、版を保存できません。ゲームの設定で、既定以外のボックスを選んでください。",
-    "archived": "アーカイブ中",
-    "onThisPc": "この PC",
     "loadError": "ゲームを読み込めませんでした。",
-    "openDetails": "ゲームの詳細"
+    "openDetails": "ゲームの詳細",
+    "groups": {
+      "saved": {
+        "title": "スナップショットの対象",
+        "description": "この PC にあり、ゲームを終了すると自動で保存されるゲームです。"
+      },
+      "onThisPc": {
+        "title": "この PC のゲーム",
+        "description": "保存先を読み込めないため、スナップショットの対象かどうかを確かめられません。"
+      },
+      "archived": {
+        "title": "アーカイブ済み",
+        "description": "ボックスがこの PC になく、保存先から取り寄せられるゲームです。"
+      },
+      "notSaved": {
+        "title": "スナップショットの対象外",
+        "description": "Sandboxie で起動するだけのゲームです。ゲームを選んでスナップショットを保存すると、対象になります。"
+      }
+    },
+    "emptyGroup": "このグループのゲームはありません。"
   }
 }

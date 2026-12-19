@@ -1450,9 +1450,26 @@
     "back": "Back to the games",
     "empty": "No games are launched in Sandboxie boxes of their own.",
     "notInOwnBox": "This game is not launched in a Sandboxie box of its own, so versions of it cannot be saved. Choose a box other than the default one in the game's settings.",
-    "archived": "Archived",
-    "onThisPc": "On this PC",
     "loadError": "Could not load the games.",
-    "openDetails": "Game details"
+    "openDetails": "Game details",
+    "groups": {
+      "saved": {
+        "title": "Snapshots on",
+        "description": "Games on this PC that are saved automatically when they end."
+      },
+      "onThisPc": {
+        "title": "On this PC",
+        "description": "The snapshot folder could not be read, so it is not known which of these are saved."
+      },
+      "archived": {
+        "title": "Archived",
+        "description": "Games whose box is not on this PC and can be retrieved from the snapshot folder."
+      },
+      "notSaved": {
+        "title": "Snapshots off",
+        "description": "Games only launched in Sandboxie. Choose one and save a snapshot to start saving it."
+      }
+    },
+    "emptyGroup": "No games in this group."
   }
 }

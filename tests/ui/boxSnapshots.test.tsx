@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { act, useState, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { ArchivedGameRetrieval } from "../../src/features/games/ArchivedGameRetrieval";
-import { ArchiveFeature } from "../../src/features/archive/ArchiveFeature";
+import { ArchiveFeature, type ArchiveGroup } from "../../src/features/archive/ArchiveFeature";
 import { BoxVersions } from "../../src/features/games/BoxVersions";
 import { BoxOperationNotice } from "../../src/features/games/BoxOperationNotice";
 import { dismissBoxOperation } from "../../src/features/games/boxOperation";
@@ -405,40 +405,79 @@ it("retrieves or deletes a version of a box not on this PC", async () => {
   }
 });
 
-it("lists the games of the archive and opens the versions of the chosen one", async () => {
+/** The archive page, keeping the chosen group as the app does. */
+function Archive(props: Omit<ComponentProps<typeof ArchiveFeature>, "archiveGroup" | "onSelectArchiveGroup">) {
+  const [group, setGroup] = useState<ArchiveGroup | null>(null);
+  return <ArchiveFeature {...props} archiveGroup={group} onSelectArchiveGroup={setGroup} />;
+}
+
+function tabs() {
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]'));
+}
+
+function listedGames() {
+  return Array.from(document.querySelectorAll("li"), (item) => item.textContent);
+}
+
+it("groups the games of the archive and opens the versions of the chosen one", async () => {
+  let saved = true;
+  let archiveError: string | null = null;
   const selected: (string | null)[] = [];
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "list_box_archive")
       return {
         games: [
-          { gameId: "game-2", boxName: "BoxB", title: null },
-          { gameId: "game-1", boxName: "BoxA", title: null },
+          { gameId: "game-2", boxName: "BoxB", title: null, saved: true },
+          { gameId: "game-1", boxName: "BoxA", title: null, saved },
         ],
-        archivedGames: [{ gameId: "game-3", boxName: "BoxC", title: "Game C" }],
-        archiveError: null,
+        archivedGames: [{ gameId: "game-3", boxName: "BoxC", title: "Game C", saved: true }],
+        archiveError,
       };
     if (command === "list_box_versions") return versions();
     throw new Error(`Unexpected command: ${command}`);
   });
   const cleanup = await render(
-    <ArchiveFeature archiveGame={null} onSelectArchiveGame={(id) => selected.push(id)} onOpenGame={() => {}} />,
+    <Archive archiveGame={null} onSelectArchiveGame={(id) => selected.push(id)} onOpenGame={() => {}} />,
   );
   try {
-    const cards = Array.from(document.querySelectorAll("li"), (item) => item.textContent);
-    expect(cards).toEqual([
-      "cover game-1Game Aarchive.onThisPc",
-      "cover game-2Game Barchive.archived",
-      // A game not registered here shows the thumbnail its PC put in the snapshot folder.
-      "cover game-3Game Carchive.archived",
+    expect(tabs().map((tab) => tab.textContent)).toEqual([
+      "archive.groups.saved.title1",
+      "archive.groups.archived.title2",
+      "archive.groups.notSaved.title0",
     ]);
+    expect(listedGames()).toEqual(["cover game-1Game A"]);
+    await click(tabs()[1]);
+    // A game not registered here shows the thumbnail its PC put in the snapshot folder.
+    expect(listedGames()).toEqual(["cover game-2Game B", "cover game-3Game C"]);
+    await click(tabs()[2]);
+    expect(document.body.textContent).toContain("archive.emptyGroup");
+    await click(tabs()[0]);
     await click(document.querySelectorAll<HTMLButtonElement>("li button")[0]);
     expect(selected).toEqual(["game-1"]);
   } finally {
     await cleanup();
   }
 
+  // A game only launched in Sandboxie, and one that may or may not be saved.
+  for (const [error, group] of [
+    [null, "notSaved"],
+    ["archive_folder_not_set", "notSaved"],
+    ["archive_unavailable", "onThisPc"],
+  ]) {
+    saved = false;
+    archiveError = error;
+    const listed = await render(<Archive archiveGame={null} onSelectArchiveGame={() => {}} onOpenGame={() => {}} />);
+    try {
+      const tab = tabs().find((item) => item.textContent === `archive.groups.${group}.title1`)!;
+      await click(tab);
+      expect(listedGames()).toEqual(["cover game-1Game A"]);
+    } finally {
+      await listed();
+    }
+  }
+
   const opened = await render(
-    <ArchiveFeature archiveGame="game-1" onSelectArchiveGame={(id) => selected.push(id)} onOpenGame={() => {}} />,
+    <Archive archiveGame="game-1" onSelectArchiveGame={(id) => selected.push(id)} onOpenGame={() => {}} />,
   );
   try {
     expect(mocks.invoke).toHaveBeenCalledWith("list_box_versions", { boxName: "BoxA" });
@@ -452,9 +491,7 @@ it("lists the games of the archive and opens the versions of the chosen one", as
 
 it("tells when the chosen game has no box of its own", async () => {
   mocks.invoke.mockResolvedValue({ games: [], archivedGames: [], archiveError: "archive_unavailable" });
-  const cleanup = await render(
-    <ArchiveFeature archiveGame="game-1" onSelectArchiveGame={() => {}} onOpenGame={() => {}} />,
-  );
+  const cleanup = await render(<Archive archiveGame="game-1" onSelectArchiveGame={() => {}} onOpenGame={() => {}} />);
   try {
     expect(document.body.textContent).toContain("archive.notInOwnBox");
     expect(alert()).toBe("games.boxSnapshots.errors.archive_unavailable");

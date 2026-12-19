@@ -3,24 +3,37 @@ import { invoke } from "@tauri-apps/api/core";
 import { ArrowLeft, Info } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsContent, TabsIndicator, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useGameData } from "@/gameData";
 import { BoxVersions } from "../games/BoxVersions";
 import { GameThumbnail } from "../games/GameThumbnail";
 import { boxSnapshotErrorKey } from "../games/boxSnapshotProgress";
 
-type BoxGame = { gameId: string; boxName: string; title: string | null };
+type BoxGame = {
+  gameId: string;
+  boxName: string;
+  title: string | null;
+  /** Whether its box is saved when its games end. */
+  saved: boolean;
+};
 type BoxArchive = { games: BoxGame[]; archivedGames: BoxGame[]; archiveError: string | null };
 type Card = BoxGame & { archived: boolean };
+export type ArchiveGroup = "saved" | "onThisPc" | "archived" | "notSaved";
 
 /**
  * The games launched in Sandboxie boxes of their own and those in the archive: choosing one shows
  * the versions of its box.
  */
 export function ArchiveFeature({
+  archiveGroup,
+  onSelectArchiveGroup,
   archiveGame,
   onSelectArchiveGame,
   onOpenGame,
 }: {
+  /** The group of games listed, or null for the first that has any. */
+  archiveGroup: ArchiveGroup | null;
+  onSelectArchiveGroup: (group: ArchiveGroup) => void;
   archiveGame: string | null;
   onSelectArchiveGame: (gameId: string | null) => void;
   onOpenGame: (gameId: string) => void;
@@ -60,6 +73,19 @@ export function ArchiveFeature({
   const selected = archiveGame === null ? undefined : cards.find((card) => card.gameId === archiveGame);
   // A game only in the archive has no details here until it is retrieved.
   const registered = archiveGame !== null && data?.gamesById.has(archiveGame) === true;
+  // Without the snapshot folder it is not known which of the boxes here have versions.
+  const savedUnknown = Boolean(archive?.archiveError) && archive?.archiveError !== "archive_folder_not_set";
+
+  function groupOf(card: Card): ArchiveGroup {
+    if (card.archived) return "archived";
+    if (savedUnknown) return "onThisPc";
+    return card.saved ? "saved" : "notSaved";
+  }
+
+  const names: ArchiveGroup[] = savedUnknown ? ["onThisPc", "archived"] : ["saved", "archived", "notSaved"];
+  const groups = names.map((group) => ({ group, cards: cards.filter((card) => groupOf(card) === group) }));
+  const shown =
+    groups.find(({ group }) => group === archiveGroup) ?? groups.find(({ cards }) => cards.length > 0) ?? groups[0];
 
   return (
     <section className="@container mx-auto w-full max-w-[1856px] space-y-6">
@@ -121,25 +147,37 @@ export function ArchiveFeature({
         (cards.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t("archive.empty")}</p>
         ) : (
-          <ul className="game-grid">
-            {cards.map((card) => (
-              <li key={card.gameId}>
-                <button
-                  type="button"
-                  className="block w-full rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"
-                  onClick={() => onSelectArchiveGame(card.gameId)}
-                >
-                  <Cover card={card} />
-                  <span className="mt-2 line-clamp-2 break-words text-sm font-medium">
-                    {card.title ?? t("games.unknownTitle")}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {card.archived ? t("archive.archived") : t("archive.onThisPc")}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <Tabs value={shown.group} onValueChange={(value) => onSelectArchiveGroup(value as ArchiveGroup)}>
+            <TabsList>
+              {groups.map(({ group, cards }) => (
+                <TabsTrigger key={group} value={group}>
+                  {t(`archive.groups.${group}.title`)}
+                  <span className="text-muted-foreground tabular-nums">{cards.length}</span>
+                </TabsTrigger>
+              ))}
+              <TabsIndicator />
+            </TabsList>
+            <TabsContent value={shown.group} className="space-y-4 pt-2">
+              <p className="text-sm text-muted-foreground">{t(`archive.groups.${shown.group}.description`)}</p>
+              {shown.cards.length === 0 && <p className="text-sm text-muted-foreground">{t("archive.emptyGroup")}</p>}
+              <ul className="game-grid">
+                {shown.cards.map((card) => (
+                  <li key={card.gameId}>
+                    <button
+                      type="button"
+                      className="block w-full rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring"
+                      onClick={() => onSelectArchiveGame(card.gameId)}
+                    >
+                      <Cover card={card} />
+                      <span className="mt-2 line-clamp-2 break-words text-sm font-medium">
+                        {card.title ?? t("games.unknownTitle")}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </TabsContent>
+          </Tabs>
         ))
       )}
     </section>

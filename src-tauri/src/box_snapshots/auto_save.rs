@@ -313,7 +313,8 @@ fn first_versions_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .join(FIRST_VERSIONS_FILE))
 }
 
-fn first_versions(app: &tauri::AppHandle) -> Result<BTreeSet<String>, String> {
+/// The boxes, in lower case, whose first version is to be saved once their game ends.
+pub(super) fn first_versions(app: &tauri::AppHandle) -> Result<BTreeSet<String>, String> {
     match std::fs::read(first_versions_path(app)?) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),

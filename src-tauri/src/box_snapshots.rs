@@ -263,24 +263,34 @@ pub(crate) struct BoxGame {
     box_name: String,
     /// The title in the snapshot, for a game not registered here.
     title: Option<String>,
+    /// Whether the box is saved when its games end: it has a snapshot, or its first one is
+    /// planned.
+    saved: bool,
 }
 
 /// The games whose boxes can be saved, and those in the archive, for choosing one.
 #[tauri::command]
 pub(crate) async fn list_box_archive(app: tauri::AppHandle) -> Result<BoxArchive, String> {
     blocking(move || {
-        let games: Vec<BoxGame> = crate::games::games_in_own_sandboxie_boxes(&app)?
-            .into_iter()
-            .map(|(game_id, box_name)| BoxGame {
-                game_id,
-                box_name,
-                title: None,
-            })
-            .collect();
         let (archived, archive_error) = match open_store(&app).and_then(|store| all(&store)) {
             Ok(archived) => (archived, None),
             Err(error) => (Vec::new(), Some(error)),
         };
+        let mut saved = auto_save::first_versions(&app)?;
+        saved.extend(
+            archived
+                .iter()
+                .map(|manifest| manifest.box_name.to_ascii_lowercase()),
+        );
+        let games: Vec<BoxGame> = crate::games::games_in_own_sandboxie_boxes(&app)?
+            .into_iter()
+            .map(|(game_id, box_name)| BoxGame {
+                game_id,
+                saved: saved.contains(&box_name.trim().to_ascii_lowercase()),
+                box_name,
+                title: None,
+            })
+            .collect();
         let mut archived_games: Vec<BoxGame> = Vec::new();
         for manifest in archived.iter().rev() {
             for game in &manifest.games {
@@ -293,6 +303,7 @@ pub(crate) async fn list_box_archive(app: tauri::AppHandle) -> Result<BoxArchive
                         game_id: game.game_id.clone(),
                         box_name: manifest.box_name.clone(),
                         title: Some(title(game)),
+                        saved: true,
                     });
                 }
             }

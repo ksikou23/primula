@@ -19,6 +19,7 @@ import { PeerGameDetailFeature } from "./features/games/PeerGameDetailFeature";
 import type { PeerGame } from "./features/games/peerGames";
 import { GameFileRegistration } from "./features/games/GameFileRegistration";
 import { SearchBar } from "./features/search/SearchBar";
+import type { ArchiveGroup } from "./features/archive/ArchiveFeature";
 import { useGameData, reloadGameData } from "./gameData";
 import { useThumbnailCache } from "./features/games/useThumbnailCache";
 import { ErogamescapeUpdateDialog } from "./features/settings/general/ErogamescapeUpdateDialog";
@@ -78,8 +79,10 @@ function App() {
   const [screen, setScreen] = useState<Screen>({ type: "feature", feature: "home" });
   const pendingScrollY = useRef<number | null>(null);
   const brandListScrollY = useRef<number | null>(null);
+  const archiveListScrollY = useRef(0);
   const [refreshVersions, setRefreshVersions] = useState({ games: 0, review: 0 });
   const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
+  const [archiveGroup, setArchiveGroup] = useState<ArchiveGroup | null>(null);
   const [reviewDate, setReviewDate] = useState<string | null>(null);
   const { t } = useTranslation();
   const update = useErogamescapeUpdate();
@@ -104,6 +107,10 @@ function App() {
     if (feature === "brands") {
       brandListScrollY.current = null;
       setSelectedBrand(null);
+    }
+    if (feature === "archive") {
+      archiveListScrollY.current = 0;
+      setArchiveGroup(null);
     }
     if (feature === "review") setReviewDate(null);
     if (screen.feature === feature && (feature === "games" || feature === "review")) {
@@ -248,9 +255,12 @@ function App() {
               const props = {
                 selectedBrand,
                 reviewDate,
+                archiveGroup,
+                onSelectArchiveGroup: setArchiveGroup,
                 archiveGame: screen.archiveGame ?? null,
                 onSelectArchiveGame: (gameId: string | null) => {
-                  pendingScrollY.current = 0;
+                  if (gameId !== null) archiveListScrollY.current = window.scrollY;
+                  pendingScrollY.current = gameId === null ? archiveListScrollY.current : 0;
                   setScreen({ ...screen, archiveGame: gameId });
                 },
                 onReviewDateChange: setReviewDate,
