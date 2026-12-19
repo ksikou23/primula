@@ -10,9 +10,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOLDERID_ProgramFilesX86, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NODEREFERENCELINKS,
-    FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW, KF_FLAG_DEFAULT,
-    SHGetKnownFolderItem, SIGDN_FILESYSPATH, ShellLink,
+    FOLDERID_ProgramFilesX86, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+    FOS_NODEREFERENCELINKS, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
+    IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN_FILESYSPATH, ShellLink,
 };
 use windows_core::{HSTRING, Interface, PCWSTR};
 
@@ -290,46 +290,47 @@ fn read_shortcut(path: &str) -> Result<(String, String), String> {
     })
 }
 
-/// Shows a file dialog for an executable or a shortcut, or for a folder, owned by the window so it
-/// stays modal.
-/// Returns `None` when the dialog is cancelled. Call it on a thread of its own: the dialog needs a
+/// What a file dialog lets the player choose.
+pub(crate) enum Picked {
+    /// An executable or a shortcut, for which the filter has a name.
+    Game {
+        filter_name: String,
+    },
+    Folder,
+    /// One or more files of any kind.
+    Files,
+}
+
+/// Shows a file dialog, owned by the window so it stays modal.
+/// Returns nothing when the dialog is cancelled. Call it on a thread of its own: the dialog needs a
 /// single-threaded apartment.
-pub(crate) fn pick(
-    owner: Option<HWND>,
-    filter_name: &str,
-    folder: bool,
-) -> Result<Option<String>, String> {
+pub(crate) fn pick(owner: Option<HWND>, picked: &Picked) -> Result<Vec<String>, String> {
     let com = ComApartment::new()?;
     if !com.initialized {
         return Err("com_error".to_owned());
     }
-    let result = (|| -> windows_core::Result<Option<String>> {
+    let result = (|| -> windows_core::Result<Vec<String>> {
         let dialog: IFileOpenDialog =
             unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)? };
-        let name = HSTRING::from(filter_name);
-        let spec = HSTRING::from("*.exe;*.lnk");
-        let filters = [COMDLG_FILTERSPEC {
-            pszName: PCWSTR(name.as_ptr()),
-            pszSpec: PCWSTR(spec.as_ptr()),
-        }];
-        unsafe {
-            if !folder {
-                dialog.SetFileTypes(&filters)?;
-            }
-            // A chosen shortcut is returned itself, so its name can be suggested as the title.
-            let options = dialog.GetOptions()?;
-            dialog.SetOptions(
-                options
-                    | FOS_NODEREFERENCELINKS
-                    | FOS_FILEMUSTEXIST
-                    | FOS_FORCEFILESYSTEM
-                    | if folder {
-                        FOS_PICKFOLDERS
-                    } else {
-                        Default::default()
-                    },
-            )?;
+        if let Picked::Game { filter_name } = picked {
+            let name = HSTRING::from(filter_name);
+            let spec = HSTRING::from("*.exe;*.lnk");
+            let filters = [COMDLG_FILTERSPEC {
+                pszName: PCWSTR(name.as_ptr()),
+                pszSpec: PCWSTR(spec.as_ptr()),
+            }];
+            unsafe { dialog.SetFileTypes(&filters)? };
         }
+        // A chosen shortcut is returned itself, so its name can be suggested as the title.
+        let options = FOS_NODEREFERENCELINKS
+            | FOS_FILEMUSTEXIST
+            | FOS_FORCEFILESYSTEM
+            | match picked {
+                Picked::Game { .. } => Default::default(),
+                Picked::Folder => FOS_PICKFOLDERS,
+                Picked::Files => FOS_ALLOWMULTISELECT,
+            };
+        unsafe { dialog.SetOptions(dialog.GetOptions()? | options)? };
         // Opens in the 32-bit Program Files, where most games install, until a file is chosen;
         // afterwards Windows opens the folder used last. Without it the dialog keeps its usual
         // folder.
@@ -341,17 +342,19 @@ pub(crate) fn pick(
         }
         if let Err(error) = unsafe { dialog.Show(owner) } {
             if error.code() == ERROR_CANCELLED.to_hresult() {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             return Err(error);
         }
-        let item = unsafe { dialog.GetResult()? };
-        let path = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH)? };
-        let text = unsafe { path.to_string() };
-        unsafe { CoTaskMemFree(Some(path.0 as *const _)) };
-        Ok(Some(text.map_err(|_| {
-            windows_core::Error::from_hresult(E_UNEXPECTED)
-        })?))
+        let items = unsafe { dialog.GetResults()? };
+        (0..unsafe { items.GetCount()? })
+            .map(|index| {
+                let path = unsafe { items.GetItemAt(index)?.GetDisplayName(SIGDN_FILESYSPATH)? };
+                let text = unsafe { path.to_string() };
+                unsafe { CoTaskMemFree(Some(path.0 as *const _)) };
+                text.map_err(|_| windows_core::Error::from_hresult(E_UNEXPECTED))
+            })
+            .collect()
     })();
     result.map_err(|error| {
         eprintln!("Failed to show game file dialog: {error}");

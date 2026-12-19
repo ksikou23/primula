@@ -15,6 +15,22 @@ export function requestGameFileRegistration(paths: readonly string[], install = 
   gameFileRequests.dispatchEvent(new GameFileRequest(paths, install));
 }
 
+/** Takes the files dropped on the window in place of registering them as a game. */
+type FileDropTaker = { onDragging: (dragging: boolean) => void; onDrop: (paths: readonly string[]) => void };
+let taker: FileDropTaker | null = null;
+
+export function fileDropTaker() {
+  return taker;
+}
+
+/** Has dropped files go to `next`, as while a dialog for them is open, until the result is called. */
+export function takeFileDrops(next: FileDropTaker) {
+  taker = next;
+  return () => {
+    if (taker === next) taker = null;
+  };
+}
+
 export type GameFile = {
   executablePath: string;
   title: string;

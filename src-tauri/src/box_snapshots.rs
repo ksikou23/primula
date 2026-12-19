@@ -130,6 +130,19 @@ pub(crate) async fn create_box_snapshot(
     .await
 }
 
+/// Ends the programs in a box and saves it before its files are changed. A version is added even if
+/// nothing changed since the last one, as it tells where to go back to and is not deleted by itself.
+/// The caller holds the operation on the box.
+pub(crate) fn save_before_change(
+    app: &tauri::AppHandle,
+    box_name: &str,
+    label: String,
+) -> Result<(), String> {
+    let store = open_store(app)?;
+    let sandbox = prepare_box(app, box_name)?;
+    capture(app, &store, &sandbox, box_name, label, false).map(|_| ())
+}
+
 /// Switches a box to one of its snapshots. What the box has now is saved first if it has changed,
 /// except when it is brought back to the snapshot it is at, which is to discard the changes.
 /// Returns whether it was saved.

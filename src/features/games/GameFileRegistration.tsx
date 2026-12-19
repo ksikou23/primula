@@ -17,6 +17,7 @@ import { GameLinkDialog } from "./GameLinkDialog";
 import { gameRegistrationEvents } from "./gameRegistrationEvents";
 import {
   GameFileRequest,
+  fileDropTaker,
   gameFileErrorKey,
   gameFileRequests,
   requestGameFileRegistration,
@@ -86,11 +87,13 @@ export function GameFileRegistration() {
     async function subscribe() {
       try {
         const stop = await getCurrentWebview().onDragDropEvent(({ payload }) => {
-          if (payload.type === "enter" || payload.type === "over") {
-            setDragging(true);
-          } else {
-            setDragging(false);
-            if (payload.type === "drop" && payload.paths.length > 0) requestGameFileRegistration(payload.paths);
+          const taker = fileDropTaker();
+          const over = payload.type === "enter" || payload.type === "over";
+          setDragging(over && !taker);
+          taker?.onDragging(over);
+          if (payload.type === "drop" && payload.paths.length > 0) {
+            if (taker) taker.onDrop(payload.paths);
+            else requestGameFileRegistration(payload.paths);
           }
         });
         if (cancelled) stop();

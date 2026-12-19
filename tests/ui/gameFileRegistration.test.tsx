@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GameFileRegistration } from "../../src/features/games/GameFileRegistration";
-import { requestGameFileRegistration } from "../../src/features/games/gameFileRequests";
+import { requestGameFileRegistration, takeFileDrops } from "../../src/features/games/gameFileRequests";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -81,4 +81,19 @@ it("reports files it cannot register without registering them", async () => {
   await act(async () => requestGameFileRegistration(["C:\\a.exe", "C:\\b.exe"]));
   expect(document.body.textContent).toContain("home.gameFile.errors.multiple_files");
   expect(mocks.invoke).toHaveBeenCalledTimes(1);
+});
+
+it("leaves dropped files to a dialog that takes them while it is open", async () => {
+  const taker = { onDragging: vi.fn(), onDrop: vi.fn() };
+  const release = takeFileDrops(taker);
+  await act(async () => mocks.dragDrop!({ payload: { type: "enter", paths: ["C:\\Clear"] } }));
+  expect(taker.onDragging).toHaveBeenLastCalledWith(true);
+  expect(document.body.textContent).not.toContain("home.gameFile.dropHint");
+  await act(async () => mocks.dragDrop!({ payload: { type: "drop", paths: ["C:\\Clear"] } }));
+  expect(taker.onDragging).toHaveBeenLastCalledWith(false);
+  expect(taker.onDrop).toHaveBeenCalledWith(["C:\\Clear"]);
+  expect(mocks.invoke).not.toHaveBeenCalled();
+  release();
+  await act(async () => mocks.dragDrop!({ payload: { type: "enter" } }));
+  expect(document.body.textContent).toContain("home.gameFile.dropHint");
 });

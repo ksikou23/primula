@@ -380,7 +380,7 @@ fn run_file(app: &tauri::AppHandle, box_name: &str, path: &str) -> Result<(), St
     launch::start_file_in_box(app, box_name, inside.as_deref().unwrap_or(path), directory)
 }
 
-fn box_folder(app: &tauri::AppHandle, box_name: &str) -> Result<PathBuf, String> {
+pub(super) fn box_folder(app: &tauri::AppHandle, box_name: &str) -> Result<PathBuf, String> {
     let install_dir = box_snapshots::sandboxie_install_dir(app)?;
     crate::sandboxie::box_path(install_dir.to_str(), box_name)
         .map_err(box_snapshots::sandboxie_error)
@@ -595,7 +595,7 @@ fn box_roots(box_folder: &Path) -> Vec<(PathBuf, PathBuf)> {
 }
 
 /// The path by which programs in a box see a file of the box.
-fn virtual_path(box_folder: &Path, path: &Path) -> Option<String> {
+pub(super) fn virtual_path(box_folder: &Path, path: &Path) -> Option<String> {
     box_roots(box_folder)
         .into_iter()
         .find_map(|(inside, real)| {
@@ -742,7 +742,7 @@ fn collect(
 }
 
 /// Folders that hold what Windows, an installer or a runtime keeps, not a game.
-fn is_system_folder(path: &Path, box_folder: &Path) -> bool {
+pub(super) fn is_system_folder(path: &Path, box_folder: &Path) -> bool {
     const FOLDERS: [&str; 5] = [
         "temp",
         "recent",

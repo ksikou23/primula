@@ -25,6 +25,9 @@ const knownErrors: readonly string[] = [
   "disk_full",
   "copy_failed",
   "invalid_title",
+  "too_many_files",
+  "shared_box",
+  "dialog_error",
 ];
 
 /** The translation key for a command's error while installing in a box. */

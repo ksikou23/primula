@@ -330,6 +330,7 @@ pub fn run() {
             brands::set_game_brand,
             games::register_game,
             games::pick_game_file,
+            games::pick_files,
             games::inspect_game_file,
             games::register_game_file,
             #[cfg(target_os = "windows")]
@@ -364,6 +365,10 @@ pub fn run() {
             games::box_install::list_game_executables,
             #[cfg(target_os = "windows")]
             games::box_install::change_game_executable,
+            #[cfg(target_os = "windows")]
+            games::box_replace::find_files_to_replace,
+            #[cfg(target_os = "windows")]
+            games::box_replace::replace_box_files,
             #[cfg(target_os = "windows")]
             box_snapshots::create_box_snapshot,
             #[cfg(target_os = "windows")]

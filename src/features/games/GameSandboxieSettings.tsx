@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { refreshSandboxieSettings, trackSettingsSave, useSettingsSnapshot } from "@/settings";
 import { boxInstallErrorKey } from "./boxInstall";
+import { BoxFileReplacement } from "./BoxFileReplacement";
 import { BoxRename } from "./BoxRename";
 import { ChangeExecutableDialog } from "./ChangeExecutableDialog";
 
@@ -35,6 +36,7 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
   const [confirm, setConfirm] = useState(false);
   const [showing, setShowing] = useState(false);
   const [choosing, setChoosing] = useState(false);
+  const [replacing, setReplacing] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const enabledId = useId();
   const inheritId = useId();
@@ -471,6 +473,15 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
               <Button
                 type="button"
                 variant="outline"
+                title={t("games.boxReplace.hint")}
+                disabled={!sandboxie?.enabled || !settings?.enabled || busy || outdated}
+                onClick={() => setReplacing(true)}
+              >
+                {t("games.boxReplace.open")}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
                 disabled={!sandboxie?.enabled || !settings?.enabled || busy || outdated}
                 onClick={() => void showGame()}
               >
@@ -496,6 +507,7 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>
+      {replacing && <BoxFileReplacement gameId={gameId} onClose={() => setReplacing(false)} />}
       {choosing && settings && (
         <ChangeExecutableDialog
           gameId={gameId}

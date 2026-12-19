@@ -9,6 +9,8 @@ mod box_copy;
 #[cfg(target_os = "windows")]
 pub(crate) mod box_install;
 #[cfg(target_os = "windows")]
+pub(crate) mod box_replace;
+#[cfg(target_os = "windows")]
 pub(crate) mod detection;
 #[cfg(target_os = "windows")]
 mod engine;
@@ -4343,19 +4345,12 @@ pub(crate) async fn pick_game_file(
 ) -> Result<Option<String>, String> {
     #[cfg(target_os = "windows")]
     {
-        let owner = window.hwnd().map(|hwnd| hwnd.0 as isize).ok();
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        std::thread::Builder::new()
-            .name("game-file-dialog".to_owned())
-            .spawn(move || {
-                let owner = owner.map(|hwnd| windows::Win32::Foundation::HWND(hwnd as _));
-                let _ = sender.send(game_file::pick(owner, &filter_name, folder));
-            })
-            .map_err(|error| {
-                eprintln!("Failed to start the game file dialog: {error}");
-                "dialog_error".to_owned()
-            })?;
-        receiver.await.map_err(|_| "dialog_error".to_owned())?
+        let picked = if folder {
+            game_file::Picked::Folder
+        } else {
+            game_file::Picked::Game { filter_name }
+        };
+        Ok(pick(window, picked).await?.pop())
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -4363,6 +4358,49 @@ pub(crate) async fn pick_game_file(
         let _ = (window, filter_name, folder);
         Err("unsupported_platform".to_owned())
     }
+}
+
+/// Shows a file dialog for any files, or for a folder; empty when cancelled.
+#[tauri::command]
+pub(crate) async fn pick_files(
+    window: tauri::WebviewWindow,
+    folder: bool,
+) -> Result<Vec<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let picked = if folder {
+            game_file::Picked::Folder
+        } else {
+            game_file::Picked::Files
+        };
+        pick(window, picked).await
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, folder);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[cfg(target_os = "windows")]
+async fn pick(
+    window: tauri::WebviewWindow,
+    picked: game_file::Picked,
+) -> Result<Vec<String>, String> {
+    let owner = window.hwnd().map(|hwnd| hwnd.0 as isize).ok();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("game-file-dialog".to_owned())
+        .spawn(move || {
+            let owner = owner.map(|hwnd| windows::Win32::Foundation::HWND(hwnd as _));
+            let _ = sender.send(game_file::pick(owner, &picked));
+        })
+        .map_err(|error| {
+            eprintln!("Failed to start the game file dialog: {error}");
+            "dialog_error".to_owned()
+        })?;
+    receiver.await.map_err(|_| "dialog_error".to_owned())?
 }
 
 /// Reads which executable a chosen or dropped file registers, and the title suggested for it:

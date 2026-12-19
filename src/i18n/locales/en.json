@@ -1270,6 +1270,28 @@
       "invalidDelay": "Enter a whole number from 0 to 60 seconds."
     },
     "boxVersionsDiverged": "This game's box has a version saved separately on another PC. Launch the game again to choose which version to use.",
+    "boxReplace": {
+      "open": "Replace files",
+      "hint": "Replaces files in this game's box, such as save data, with your files of the same names.",
+      "title": "Replace files in the box",
+      "description": "Choose files, such as the save data of a finished game, to look for files of the same names in the box.\nBefore they are replaced, the programs in the box are closed and its current state is saved as a version.",
+      "pickFiles": "Choose files",
+      "pickFolder": "Choose a folder",
+      "dropHint": "or drop them on the window",
+      "searching": "Looking for files of the same names in the box.",
+      "nothingFound": "The box has no files of the same names.\nIf you have not saved in the game yet, save once, close the game and try again. This does not work for games that keep their saves in the registry.",
+      "same": "Unchanged (same contents)",
+      "added": "New:",
+      "source": "From: {{path}}",
+      "missing_one": "{{count}} file whose place in the box is unknown",
+      "missing_other": "{{count}} files whose place in the box is unknown",
+      "replace_one": "Replace {{count}} file",
+      "replace_other": "Replace {{count}} files",
+      "replacing": "Saving the current state and replacing the files.",
+      "done_one": "{{count}} file was replaced.\nTo undo this, switch to the snapshot \"{{label}}\".",
+      "done_other": "{{count}} files were replaced.\nTo undo this, switch to the snapshot \"{{label}}\".",
+      "versionLabel": "Before replacing files"
+    },
     "boxInstall": {
       "action": "What to do with the file",
       "registerOnly": "Register this executable as a game",
@@ -1341,6 +1363,9 @@
         "invalid_title": "Enter a title.",
         "disk_full": "There is not enough free disk space.",
         "copy_failed": "The files could not be copied. Check that no program has them open.",
+        "too_many_files": "There are too many files. Choose only the files or the folder of the save data.",
+        "shared_box": "This works only for games launched in a box of their own.",
+        "dialog_error": "Could not open the file dialog.",
         "default": "Something went wrong. Try again."
       }
     }
