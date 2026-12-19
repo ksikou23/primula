@@ -8,6 +8,7 @@ import { useGameData } from "@/gameData";
 import { BoxVersions } from "../games/BoxVersions";
 import { GameThumbnail } from "../games/GameThumbnail";
 import { boxSnapshotErrorKey } from "../games/boxSnapshotProgress";
+import { SnapshotHelp } from "./SnapshotHelp";
 
 type BoxGame = {
   gameId: string;
@@ -92,8 +93,11 @@ export function ArchiveFeature({
   return (
     <section className="@container mx-auto w-full max-w-[1856px] space-y-6">
       <div className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight">{t("archive.title")}</h1>
-        <p className="text-sm text-muted-foreground">{t("archive.description")}</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-2xl font-semibold tracking-tight">{t("archive.title")}</h1>
+          <SnapshotHelp />
+        </div>
+        {archiveGame === null && <p className="text-sm text-muted-foreground">{t("archive.description")}</p>}
       </div>
       {loadError && (
         <p role="alert" className="text-sm text-destructive">

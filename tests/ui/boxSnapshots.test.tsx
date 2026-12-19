@@ -11,7 +11,6 @@ import { dismissBoxOperation } from "../../src/features/games/boxOperation";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
-  archiveFolder: null as string | null,
   reloadGameData: vi.fn(async () => {}),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -43,17 +42,6 @@ vi.mock("../../src/gameData", () => ({
 vi.mock("../../src/features/games/GameThumbnail", () => ({
   GameThumbnail: ({ gameId }: { gameId: string }) => <div>cover {gameId}</div>,
 }));
-vi.mock("../../src/settings", () => ({
-  useSettingsSnapshot: () => ({
-    sandboxie: {
-      enabled: true,
-      installDir: null,
-      defaultBox: "DefaultBox",
-      keepVolume: true,
-      archiveFolder: mocks.archiveFolder,
-    },
-  }),
-}));
 
 const snapshot = { id: "snapshot-1", label: "Installed", createdAt: "2026-01-02T03:04:05Z", size: 3 * 1024 ** 3 };
 const archived = {
@@ -68,7 +56,6 @@ afterEach(() => {
   dismissBoxOperation();
   mocks.invoke.mockReset();
   mocks.reloadGameData.mockClear();
-  mocks.archiveFolder = null;
   vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
@@ -402,7 +389,6 @@ it("explains known failures", async () => {
 });
 
 it("moves the box to the archive after confirmation and then offers to retrieve it", async () => {
-  mocks.archiveFolder = "\\\\NAS\\Primula";
   let present = true;
   mocks.invoke.mockImplementation(async (command: string) => {
     if (command === "list_box_versions") return versions([local], { present });
@@ -414,9 +400,7 @@ it("moves the box to the archive after confirmation and then offers to retrieve 
   });
   const cleanup = await boxVersions();
   try {
-    expect(document.body.textContent).toContain(
-      `games.boxSnapshots.archiveDescription ${JSON.stringify({ folder: "\\\\NAS\\Primula" })}`,
-    );
+    expect(document.body.textContent).toContain("games.boxSnapshots.archiveDescription");
     expect(button("games.boxSnapshots.retrieve")).toBeUndefined();
     await click(button("games.boxSnapshots.archive"));
     expect(mocks.invoke).not.toHaveBeenCalledWith("archive_box", expect.anything());

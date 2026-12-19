@@ -1136,13 +1136,13 @@
     },
     "boxSnapshots": {
       "title": "Box snapshots",
-      "description": "Save the state of the box \"{{box}}\" to switch to that version later. Saving after switching to an older version branches off from it.",
-      "sharedBox": "Other games also use this box. Switching versions changes their data too: {{games}}",
+      "description": "Box \"{{box}}\"",
+      "sharedBox": "Switching versions also changes the games sharing this box: {{games}}",
       "separator": ", ",
       "label": "Snapshot name",
       "labelPlaceholder": "e.g. Just installed",
       "create": "Save",
-      "createDescription": "Programs running in the box are closed before saving. Later snapshots store only the files that changed.",
+      "createDescription": "Saving closes the programs running in the box.",
       "empty": "There are no snapshots yet.",
       "restore": "Switch to this version",
       "delete": "Delete",
@@ -1165,27 +1165,27 @@
       "restoreError": "Could not switch to the version.",
       "deleteError": "Could not delete the snapshot.",
       "restoreConfirmTitle": "Switch to \"{{label}}\"?",
-      "restoreConfirmDescription": "Programs running in the box \"{{box}}\" are closed, and the contents of the box, save data included, become what they were when this version was saved.",
-      "restoreAddsVersion": "The current state is not saved yet, so it is kept as \"Auto-save before switching\" first. This adds one version, and switching to it later brings the current state back.",
-      "restoreAddsNoVersion": "The current state is already saved as the current version, so no version is added.",
-      "restoreMayAddVersion": "If the current state has changes not saved yet, it is kept as \"Auto-save before switching\" first, which adds one version.",
+      "restoreConfirmDescription": "The contents of the box, save data included, become those of this version. Running programs are closed.",
+      "restoreAddsVersion": "The current state is kept as \"Auto-save before switching\", so you can return to it later. This adds one version.",
+      "restoreAddsNoVersion": "The current state is already saved, so no version is added.",
+      "restoreMayAddVersion": "Changes not saved yet are kept as \"Auto-save before switching\".",
       "deleteConfirmTitle": "Delete \"{{label}}\"?",
-      "deleteConfirmDescription": "No PC will be able to restore this snapshot any longer. The contents of the box do not change. Files no other snapshot uses are removed by the next deletion a day or more later.",
+      "deleteConfirmDescription": "No PC will be able to return to this version. The contents of the box do not change.",
       "archive": "Move to archive",
-      "archiveDescription": "Deletes the box from this PC. Its versions stay in {{folder}} and the games stay in the list, so you can retrieve it later on this PC or another.",
+      "archiveDescription": "Deletes the box from this PC. Its versions stay, and you can retrieve it later.",
       "archiveLabel": "When archived",
       "archiveConfirmTitle": "Move the box \"{{box}}\" to the archive?",
-      "archiveConfirmDescription": "Programs running in the box are closed and its current state is saved as a version if it changed since the last one. Then the box is deleted from this PC and removed from Sandboxie. Its versions stay in the snapshot folder.",
+      "archiveConfirmDescription": "The current state is saved, and then the box is deleted from this PC. Its versions stay in the snapshot folder. Running programs are closed.",
       "archived": "Moved the box to the archive. You can retrieve it here or from the game's details.",
       "archiveError": "Could not move the box to the archive.",
-      "archivedGame": "This game's box has been moved to the archive. Retrieving it adds the box to Sandboxie again and makes the game playable.",
+      "archivedGame": "The box is in the archive. Retrieve it to play.",
       "retrieve": "Retrieve",
       "current": "Current",
       "retrieved": "Retrieved the box.",
       "retrievedUnlinked": "Retrieved the box, but some games could not be linked to their ErogameScape or VNDB entries. Link them from the game's details.",
       "retrieveError": "Could not retrieve the box.",
       "retrieveConfirmTitle": "Retrieve \"{{label}}\"?",
-      "retrieveConfirmDescription": "The box \"{{box}}\" is added to Sandboxie from this snapshot, and the games are put back in it. The games are registered on this PC, with the titles, links and settings of the latest version in the snapshot folder, whichever version is chosen.",
+      "retrieveConfirmDescription": "The box \"{{box}}\" is put back in Sandboxie, and its games are registered on this PC.",
       "archiveLoadError": "Could not load the snapshot folder.",
       "errors": {
         "not_sandboxed": "This game is not set to launch in Sandboxie.",
@@ -1205,25 +1205,24 @@
         "default_box": "The default box cannot be moved to the archive, as Sandboxie also uses it for other programs.",
         "snapshot_locked": "A locked snapshot cannot be deleted. Unlock it first."
       },
-      "boxAbsent": "The box \"{{box}}\" is not on this PC. Retrieving a version adds the box and makes the games playable again.",
+      "boxAbsent": "The box \"{{box}}\" is not on this PC. Choose a version to retrieve and play.",
       "automatic": "Auto-save",
       "automaticBeforeSwitch": "Auto-save before switching",
       "firstVersion": "First version",
-      "autoSaveDescription": "Boxes that have a version are saved automatically when their games end. The latest 10 automatic versions are kept, along with the first version, versions where branches part or end, versions saved by hand, locked versions and the current version on any PC.",
       "rename": "Rename",
       "renameTitle": "Rename the version",
       "renameSave": "Rename",
-      "renameAutomatic": "Once named, an auto-saved version is kept like one saved by hand and is not deleted by itself.",
+      "renameAutomatic": "A named version is not deleted by itself.",
       "renamed": "Renamed the version.",
       "renameError": "Could not rename the version.",
       "syncTitle": "Which version of the box \"{{box}}\" should the game start from?",
-      "syncDescription": "This PC and another one both went on from the same version. Choose the version to launch from; one from before they went separate ways may be chosen too. Choosing any but this PC's version keeps this PC's current state as \"Auto-save before switching\" first if it has changes not saved yet. The versions not chosen stay, and you can return to them later.",
+      "syncDescription": "This PC and another one both went on from the same version. Choose the version to launch from. The versions not chosen and this PC's current state are kept.",
       "syncNewer": "Newer version from another PC",
       "syncCurrent": "This PC's version",
       "synced": "The box was switched to another version.",
       "syncError": "The box could not be switched to the version.",
       "firstVersionTitle": "Take snapshots of the box \"{{box}}\"?",
-      "firstVersionDescription": "If so, the first version is saved automatically once this game first ends, and the changes are saved each time it ends after that. Other PCs can then retrieve the box and sync its save data. You can also start later by saving a snapshot by hand from the game's details.",
+      "firstVersionDescription": "The box is saved each time the game ends, so you can return to an earlier state or continue on another PC. You can also start later.",
       "firstVersionSave": "Take snapshots",
       "firstVersionSkip": "Not now",
       "lock": "Lock",
@@ -1239,7 +1238,7 @@
       "undo": "Discard changes since",
       "undoDone": "Discarded the changes since the version was saved.",
       "undoConfirmTitle": "Discard the changes since \"{{label}}\"?",
-      "undoConfirmDescription": "Programs running in the box \"{{box}}\" are closed, and the contents of the box, save data included, go back to what they were when the current version was saved. Later changes are lost. To keep them, save a snapshot first.",
+      "undoConfirmDescription": "The box goes back to the current version, and later changes are lost. To keep them, save first. Running programs are closed.",
       "datedLabel": "{{label}} ({{date}})",
       "changed": "Changed since",
       "unchanged": "No changes",
@@ -1331,7 +1330,7 @@
         "loadError": "Could not load Sandboxie settings.",
         "saveError": "Could not save Sandboxie settings. Check the installation folder and box name.",
         "archiveFolder": "Snapshot folder",
-        "archiveFolderDescription": "The folder where snapshots (versions) of boxes are kept. It may be a folder on this PC or a shared folder such as a NAS. With a shared folder, other PCs can retrieve the boxes and the playtime of all of them adds up. Snapshots are not available while this is empty.",
+        "archiveFolderDescription": "A folder on this PC, or a shared one such as on a NAS. A shared folder lets PCs share versions and playtime. Snapshots are unavailable while this is empty.",
         "folderChangeTitle": "Move the snapshots to the new folder?",
         "folderChangeDescription": "The snapshots in {{from}}, and the files PCs share playtime and thumbnails with, are copied to {{to}}. Once everything is there, the new folder is used and the old one is emptied. If other PCs use {{from}} too, it keeps its contents; set the new folder on those PCs as well. If you do not move them, the old folder keeps its contents and only the new one is used.",
         "moveSnapshots": "Move",
@@ -1344,7 +1343,7 @@
         "movedKept": "Moved the snapshots to the new folder. The old folder keeps its contents, as other PCs use it too.",
         "moveError": "Could not move the snapshots to the new folder. The snapshot folder has not changed.",
         "snapshotNewGames": "Take snapshots of every newly registered game",
-        "snapshotNewGamesDescription": "When on, registering a Sandboxie game whose own box has no version yet saves its first version automatically once the game first ends. When off, Primula asks each time a game is registered. Boxes that have a version are saved after their games end either way."
+        "snapshotNewGamesDescription": "When off, you are asked each time you register a game. Games that have a version are saved after they end either way."
       },
       "backgroundMute": {
         "title": "Automatically mute in the background",
@@ -1462,7 +1461,7 @@
   },
   "archive": {
     "title": "Archive",
-    "description": "Games launched in Sandboxie boxes of their own, and games in the snapshot folder. Choose a game to save versions of its box or bring it back to an earlier one.",
+    "description": "Save the state of a game as versions, return to an earlier one, or move the game to another PC.",
     "back": "Back to the archive list",
     "empty": "No games are launched in Sandboxie boxes of their own.",
     "notInOwnBox": "This game is not launched in a Sandboxie box of its own, so versions of it cannot be saved. Choose a box other than the default one in the game's settings.",
@@ -1471,21 +1470,62 @@
     "groups": {
       "saved": {
         "title": "Snapshots on",
-        "description": "Games on this PC that are saved automatically when they end."
+        "description": "Saved automatically when the game ends."
       },
       "onThisPc": {
         "title": "On this PC",
-        "description": "The snapshot folder could not be read, so it is not known which of these are saved."
+        "description": "The snapshot folder could not be read, so it is not known which are saved."
       },
       "archived": {
         "title": "Archived",
-        "description": "Games whose box is not on this PC and can be retrieved from the snapshot folder."
+        "description": "Not on this PC. Retrieve a game to play it."
       },
       "notSaved": {
         "title": "Snapshots off",
-        "description": "Games only launched in Sandboxie. Choose one and save a snapshot to start saving it."
+        "description": "Save a game once, and it is saved automatically each time it ends from then on."
       }
     },
-    "emptyGroup": "No games in this group."
+    "emptyGroup": "No games in this group.",
+    "help": {
+      "open": "How it works",
+      "title": "How snapshots and the archive work",
+      "box": {
+        "title": "The whole Sandboxie box is saved",
+        "pc": "Windows",
+        "box": "Box",
+        "game": "Game",
+        "saves": "Save data",
+        "description": "Sandboxie is a tool that runs apps in a \"box\" set apart from Windows. When a game runs in a box, the files it writes go into the box too, so they can be saved and brought back together, save data included. This works for games launched in a box of their own rather than the default one."
+      },
+      "save": {
+        "title": "Saved each time you play",
+        "play": "Play",
+        "exit": "Exit",
+        "saved": "New version",
+        "description": "A game saved once is saved automatically each time it ends. Only changed files are stored, and no version is added if nothing changed."
+      },
+      "switch": {
+        "title": "Switching back starts a branch",
+        "before": "Before",
+        "after": "Go on here",
+        "description": "The state before switching is kept as a version too, so you can go back and forth."
+      },
+      "keep": {
+        "title": "Versions kept and deleted",
+        "kept": "Kept",
+        "deleted": "Oldest deleted as they add up",
+        "named": "Named or locked",
+        "description": "Of the auto-saves in between, the latest 9 are kept. Name or lock a version to keep it for good."
+      },
+      "move": {
+        "title": "Moving to another PC",
+        "thisPc": "This PC",
+        "folder": "Snapshot folder",
+        "otherPc": "Another PC",
+        "archive": "Archive",
+        "retrieve": "Retrieve",
+        "description": "Archiving removes the box from this PC and keeps its versions in the snapshot folder. If that folder is shared, other PCs can retrieve it too."
+      }
+    }
   }
 }

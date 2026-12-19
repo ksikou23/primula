@@ -8,7 +8,6 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { reloadGameData, useGameData } from "@/gameData";
-import { useSettingsSnapshot } from "@/settings";
 import {
   BoxSnapshotProgress,
   boxSnapshotErrorKey,
@@ -40,7 +39,6 @@ const MAX_LABEL_LENGTH = 100;
 export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: string }) {
   const { t, i18n } = useTranslation();
   const { data } = useGameData();
-  const { sandboxie } = useSettingsSnapshot();
   const [list, setList] = useState<BoxVersionList | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [label, setLabel] = useState("");
@@ -252,7 +250,6 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
                 </Button>
               </div>
               <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.createDescription")}</p>
-              <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.autoSaveDescription")}</p>
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.boxAbsent", { box: list.boxName })}</p>
@@ -313,9 +310,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
               <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirm({ action: "archive" })}>
                 {t("games.boxSnapshots.archive")}
               </Button>
-              <p className="text-sm text-muted-foreground">
-                {t("games.boxSnapshots.archiveDescription", { folder: sandboxie?.archiveFolder ?? "" })}
-              </p>
+              <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.archiveDescription")}</p>
             </div>
           )}
         </>
