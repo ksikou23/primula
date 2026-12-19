@@ -166,6 +166,8 @@
   }
   html {
     @apply font-sans;
+    /* Screens with and without a scrollbar are equally wide, so nothing moves from one to another. */
+    scrollbar-gutter: stable;
   }
 }
 
