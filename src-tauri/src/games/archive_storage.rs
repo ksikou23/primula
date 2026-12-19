@@ -318,6 +318,89 @@ pub(super) fn restore(
     Ok(pending)
 }
 
+/// Renames a box for the games in it and moves their executables to its new folder, along with
+/// its files, which `move_folder` moves once the database has taken the changes.
+pub(super) fn rename_box(
+    connection: &mut Connection,
+    old_name: &str,
+    new_name: &str,
+    old_folder: &Path,
+    new_folder: &Path,
+    move_folder: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let database = |error: Box<dyn std::error::Error>| {
+        eprintln!("Failed to rename the box of games: {error}");
+        "database_error".to_owned()
+    };
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| database(error.into()))?;
+    rename_box_in(&transaction, old_name, new_name, old_folder, new_folder).map_err(database)?;
+    let existed = old_folder.exists();
+    move_folder()?;
+    transaction.commit().map_err(|error| {
+        if existed
+            && old_folder != new_folder
+            && !old_folder.exists()
+            && let Err(error) = std::fs::rename(new_folder, old_folder)
+        {
+            eprintln!("Failed to move the files of a box back: {error}");
+        }
+        database(error.into())
+    })
+}
+
+fn rename_box_in(
+    transaction: &Transaction<'_>,
+    old_name: &str,
+    new_name: &str,
+    old_folder: &Path,
+    new_folder: &Path,
+) -> GameResult<()> {
+    for table in ["game_sandboxie_settings", "provisional_games"] {
+        let column = if table == "provisional_games" {
+            "sandboxie_box_name"
+        } else {
+            "box_name"
+        };
+        transaction.execute(
+            &format!("UPDATE {table} SET {column} = ?2 WHERE trim({column}) = ?1 COLLATE NOCASE"),
+            [old_name, new_name],
+        )?;
+    }
+    // The folder is not there yet, but the one it goes in may be reached through a link.
+    let new_folder = match (new_folder.parent(), new_folder.file_name()) {
+        (Some(parent), Some(name)) => std::fs::canonicalize(parent)
+            .unwrap_or_else(|_| parent.to_owned())
+            .join(name),
+        _ => new_folder.to_owned(),
+    };
+    for table in ["games", "provisional_games", "detection_exclusions"] {
+        let paths = transaction
+            .prepare(&format!("SELECT executable_path FROM {table}"))?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for path in paths {
+            let Some(relative) = relative_to(Path::new(&path), old_folder) else {
+                continue;
+            };
+            let moved = relative
+                .split('/')
+                .fold(new_folder.clone(), |path, part| path.join(part));
+            let moved = normalize_path(
+                moved
+                    .to_str()
+                    .ok_or("The box folder is not valid Unicode")?,
+            )?;
+            transaction.execute(
+                &format!("UPDATE {table} SET executable_path = ?2 WHERE executable_path = ?1"),
+                [&path, &moved],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// The path of `path` below `folder`, separated by `/`, comparing names as Windows does. Both
 /// are resolved first, since a box's folder may be reached through a link.
 pub(super) fn relative_to(path: &Path, folder: &Path) -> Option<String> {
@@ -387,6 +470,64 @@ mod tests {
                 Path::new(r"C:\Sandbox\User\BoxA")
             ),
             None
+        );
+    }
+
+    #[test]
+    fn renames_a_box_for_its_games_unless_its_files_stay() {
+        let mut connection = database();
+        connection
+            .execute_batch(
+                r"INSERT INTO games (game_id, executable_path, registered_window_title)
+                  VALUES ('a', 'C:\Sandbox\User\BoxA\drive\C\Games\game.exe', 'A'),
+                         ('b', 'C:\Sandbox\User\BoxAB\drive\C\Games\game.exe', 'B');
+                  INSERT INTO game_sandboxie_settings
+                  VALUES ('a', 'boxa', 'C:\Games\game.exe'), ('b', 'BoxAB', 'C:\Games\game.exe');
+                  INSERT INTO provisional_games (game_id, executable_path, title, sandboxie_box_name)
+                  VALUES ('p', 'C:\Sandbox\User\BoxA\drive\C\Games\tool.exe', 'P', 'BoxA');
+                  INSERT INTO detection_exclusions (executable_path)
+                  VALUES ('C:\Sandbox\User\BoxA\drive\C\Games\setup.exe');",
+            )
+            .unwrap();
+        let read = |connection: &Connection| -> Vec<String> {
+            connection
+                .prepare(
+                    "SELECT g.executable_path || '|' || s.box_name FROM games g
+                     JOIN game_sandboxie_settings s ON s.game_id = g.game_id
+                     UNION ALL
+                     SELECT executable_path || '|' || sandboxie_box_name FROM provisional_games
+                     UNION ALL SELECT executable_path FROM detection_exclusions",
+                )
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let before = read(&connection);
+        let mut rename = |moved: Result<(), String>| {
+            let result = rename_box(
+                &mut connection,
+                "BoxA",
+                "BoxC",
+                Path::new(r"C:\Sandbox\User\BoxA"),
+                Path::new(r"C:\Sandbox\User\BoxC"),
+                || moved,
+            );
+            (result, read(&connection))
+        };
+        let failed = rename(Err("box_in_use".to_owned()));
+        assert_eq!(failed, (Err("box_in_use".to_owned()), before));
+        let (renamed, after) = rename(Ok(()));
+        assert_eq!(renamed, Ok(()));
+        assert_eq!(
+            after,
+            [
+                r"C:\Sandbox\User\BoxC\drive\C\Games\game.exe|BoxC",
+                r"C:\Sandbox\User\BoxAB\drive\C\Games\game.exe|BoxAB",
+                r"C:\Sandbox\User\BoxC\drive\C\Games\tool.exe|BoxC",
+                r"C:\Sandbox\User\BoxC\drive\C\Games\setup.exe",
+            ]
         );
     }
 

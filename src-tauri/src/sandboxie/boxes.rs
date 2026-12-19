@@ -31,6 +31,39 @@ pub(crate) fn settings(
     Ok(section(&decode(&content)?, box_name))
 }
 
+/// The boxes that Sandboxie has, in the order of its settings.
+pub(crate) fn names(install_dir: &Path) -> Result<Vec<String>, String> {
+    let path = ini_path(install_dir)?;
+    let content = std::fs::read(&path)
+        .map_err(|error| format!("Failed to read {}: {error}", path.display()))?;
+    Ok(box_names(&decode(&content)?))
+}
+
+/// Gives a box another name in the settings, which may differ from the old one only in case. Its
+/// files are left as they are, and the old name stays if this fails.
+pub(crate) fn rename(
+    install_dir: &Path,
+    from: &str,
+    to: &str,
+    settings: &[(String, String)],
+) -> Result<(), String> {
+    if !from.eq_ignore_ascii_case(to) {
+        register(install_dir, to, settings)?;
+        return unregister(install_dir, from).inspect_err(|_| {
+            if let Err(error) = unregister(install_dir, to) {
+                eprintln!("Failed to remove the new name of a box not renamed: {error}");
+            }
+        });
+    }
+    // Sandboxie takes both names for the same box, so the old one has to go first.
+    unregister(install_dir, from)?;
+    register(install_dir, to, settings).inspect_err(|_| {
+        if let Err(error) = register(install_dir, from, settings) {
+            eprintln!("Failed to bring back a box not renamed: {error}");
+        }
+    })
+}
+
 /// Adds a box with the given lines, in order. Fails if the box exists.
 pub(crate) fn register(
     install_dir: &Path,
@@ -142,6 +175,23 @@ fn decode(content: &[u8]) -> Result<String, String> {
     }
 }
 
+/// The sections that are boxes, rather than global or user settings or templates.
+fn box_names(ini: &str) -> Vec<String> {
+    ini.lines()
+        .filter_map(|line| line.trim().strip_prefix('[')?.strip_suffix(']'))
+        .map(str::trim)
+        .filter(|name| {
+            valid_box_name(name)
+                && !name.eq_ignore_ascii_case("GlobalSettings")
+                && !["UserSettings_", "Template_"].iter().any(|prefix| {
+                    name.get(..prefix.len())
+                        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+                })
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 fn section(ini: &str, box_name: &str) -> Option<Vec<(String, String)>> {
     let mut lines = None;
     for line in ini.lines() {
@@ -190,6 +240,11 @@ mod tests {
         );
         assert_eq!(section(&ini, "BoxB").unwrap().len(), 1);
         assert!(section(&ini, "BoxC").is_none());
+        assert_eq!(box_names(&ini), ["BoxA", "BoxB"]);
+        assert_eq!(
+            box_names("[UserSettings_1D880000]\n[Template_Local_A]\n[DefaultBox]\nEnabled=y"),
+            ["DefaultBox"]
+        );
         assert_eq!(decode(b"[A]\nX=1").unwrap(), "[A]\nX=1");
         assert!(decode(&[0xFF, 0xFE, 0x00]).is_err());
     }

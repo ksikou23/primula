@@ -4570,6 +4570,29 @@ pub(crate) fn archive_records(
     })
 }
 
+/// Has the games of a box launched in it by its new name and from its new folder, once `move_folder`
+/// has moved its files there. Nothing is changed if that fails.
+#[cfg(target_os = "windows")]
+pub(crate) fn rename_sandboxie_box(
+    app: &tauri::AppHandle,
+    old_name: &str,
+    new_name: &str,
+    old_folder: &std::path::Path,
+    new_folder: &std::path::Path,
+    move_folder: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    archive_storage::rename_box(
+        &mut open_game_database(app)?,
+        old_name,
+        new_name,
+        old_folder,
+        new_folder,
+        move_folder,
+    )?;
+    games_registered_or_deleted(app);
+    Ok(())
+}
+
 /// Marks games whose box has been moved to the archive, which keeps them from launching.
 #[cfg(target_os = "windows")]
 pub(crate) fn mark_games_archived(
@@ -4637,8 +4660,9 @@ pub(crate) fn link_restored_games(
     failed
 }
 
+/// Whether a game's box has been moved to the archive.
 #[cfg(target_os = "windows")]
-fn is_archived(app: &tauri::AppHandle, game_id: &str) -> Result<bool, String> {
+pub(crate) fn is_archived(app: &tauri::AppHandle, game_id: &str) -> Result<bool, String> {
     archive_storage::is_archived(&open_game_database(app)?, game_id).map_err(|error| {
         eprintln!("Failed to check whether a game is archived: {error}");
         "database_error".to_owned()
@@ -4646,7 +4670,7 @@ fn is_archived(app: &tauri::AppHandle, game_id: &str) -> Result<bool, String> {
 }
 
 #[cfg(target_os = "windows")]
-fn default_sandboxie_box(app: &tauri::AppHandle) -> Result<String, String> {
+pub(crate) fn default_sandboxie_box(app: &tauri::AppHandle) -> Result<String, String> {
     use tauri::Manager;
     Ok(app
         .state::<crate::settings::SettingsState>()

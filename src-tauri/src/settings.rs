@@ -802,8 +802,6 @@ pub(crate) fn set_sandboxie_settings(
         app.state::<crate::games::sandboxie_monitor::SandboxieNotices>()
             .settings_changed();
         crate::running_games::request_refresh(&app);
-        // Snapshots kept in the app data folder go to the snapshot folder once it is chosen.
-        std::thread::spawn(move || crate::box_snapshots::move_local_snapshots(&app));
     }
     #[cfg(not(target_os = "windows"))]
     let _ = app;

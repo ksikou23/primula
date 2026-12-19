@@ -259,11 +259,6 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             app.manage(box_snapshots::AutoSave::start(app.handle()));
             #[cfg(target_os = "windows")]
-            {
-                let app = app.handle().clone();
-                std::thread::spawn(move || box_snapshots::move_local_snapshots(&app));
-            }
-            #[cfg(target_os = "windows")]
             app.manage(playtime_sharing::PlaytimeSharing::start(app.handle()));
             #[cfg(target_os = "windows")]
             app.manage(games::sandboxie_monitor::SandboxieNotices::new(
@@ -401,6 +396,10 @@ pub fn run() {
             box_snapshots::rename_box_snapshot,
             #[cfg(target_os = "windows")]
             box_snapshots::set_box_snapshot_locked,
+            #[cfg(target_os = "windows")]
+            box_snapshots::rename::rename_box,
+            #[cfg(target_os = "windows")]
+            box_snapshots::list_sandboxie_boxes,
             #[cfg(target_os = "windows")]
             box_snapshots::retrieve_archived_snapshot,
             #[cfg(target_os = "windows")]

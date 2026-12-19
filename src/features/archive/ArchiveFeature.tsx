@@ -15,6 +15,8 @@ import { SnapshotHelp } from "./SnapshotHelp";
 type BoxGame = {
   gameId: string;
   boxName: string;
+  /** Set for a game in the archive. */
+  boxId: string | null;
   title: string | null;
   /** What else a game not registered here is called. */
   otherTitles: string[];
@@ -159,7 +161,13 @@ export function ArchiveFeature({
                 <h2 className="break-words text-xl font-semibold">{selected.title ?? t("games.unknownTitle")}</h2>
               </div>
               <div className="min-w-0 max-w-3xl flex-1">
-                <BoxVersions key={selected.gameId} gameId={selected.gameId} boxName={selected.boxName} />
+                <BoxVersions
+                  key={selected.gameId}
+                  gameId={selected.gameId}
+                  boxName={selected.boxName}
+                  boxId={selected.boxId}
+                  onRenamed={() => void load()}
+                />
               </div>
             </div>
           ) : (
@@ -199,6 +207,9 @@ export function ArchiveFeature({
                       <Cover card={card} />
                       <span className="mt-2 line-clamp-2 break-words text-sm font-medium">
                         {card.title ?? t("games.unknownTitle")}
+                      </span>
+                      <span className="block truncate text-xs text-muted-foreground" title={card.boxName}>
+                        {card.boxName}
                       </span>
                     </button>
                   </li>

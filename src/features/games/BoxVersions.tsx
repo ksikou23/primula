@@ -15,6 +15,7 @@ import {
   type RetrievedSnapshot,
 } from "./boxSnapshotProgress";
 import { runBoxOperation, runningMessage, useBoxOperation, type BoxAction } from "./boxOperation";
+import { BoxRename } from "./BoxRename";
 import { SnapshotTree, snapshotLabel } from "./SnapshotTree";
 
 type BoxVersionList = {
@@ -34,9 +35,20 @@ const MAX_LABEL_LENGTH = 100;
 /**
  * The versions of a Sandboxie box in the snapshot folder, to save the box, bring it back to one
  * of them, or take it off this PC and retrieve it again. `gameId` is a game launched in the box, for
- * the operations that go through a game.
+ * the operations that go through a game. `boxId` is set for a box in the archive, and `onRenamed` is
+ * called once the box has another name.
  */
-export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: string }) {
+export function BoxVersions({
+  gameId,
+  boxName,
+  boxId,
+  onRenamed,
+}: {
+  gameId: string;
+  boxName: string;
+  boxId: string | null;
+  onRenamed: () => void;
+}) {
   const { t, i18n } = useTranslation();
   const { data } = useGameData();
   const [list, setList] = useState<BoxVersionList | null>(null);
@@ -55,7 +67,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
 
   async function load() {
     try {
-      setList(await invoke<BoxVersionList>("list_box_versions", { boxName }));
+      setList(await invoke<BoxVersionList>("list_box_versions", { boxName, boxId }));
       setLoadError(null);
     } catch (reason) {
       console.error("Failed to load box versions:", reason);
@@ -78,7 +90,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
       window.removeEventListener("focus", refresh);
       void unlisten.then((stop) => stop());
     };
-  }, [boxName]);
+  }, [boxName, boxId]);
 
   // Also when it ends after this page was left and opened again.
   const ended = ownOperation !== null && ownOperation.status !== "running";
@@ -219,7 +231,18 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
       )}
       {list && (
         <>
-          <p className="text-sm text-muted-foreground">{t("games.boxSnapshots.description", { box: list.boxName })}</p>
+          <div className="flex items-center gap-1">
+            <p className="text-sm text-muted-foreground">
+              {t("games.boxSnapshots.description", { box: list.boxName })}
+            </p>
+            <BoxRename
+              boxName={list.boxName}
+              boxId={boxId}
+              present={list.present}
+              disabled={busy}
+              onRenamed={onRenamed}
+            />
+          </div>
           {otherGames.length > 0 && (
             <p className="text-sm text-muted-foreground">
               {t("games.boxSnapshots.sharedBox", { games: otherGames.join(t("games.boxSnapshots.separator")) })}

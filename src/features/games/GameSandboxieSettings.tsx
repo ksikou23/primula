@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { refreshSandboxieSettings, trackSettingsSave, useSettingsSnapshot } from "@/settings";
 import { boxInstallErrorKey } from "./boxInstall";
+import { BoxRename } from "./BoxRename";
 import { ChangeExecutableDialog } from "./ChangeExecutableDialog";
 
 type GameSandboxieSettings = {
@@ -23,6 +24,8 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
   const [enabled, setEnabled] = useState(false);
   const [inherit, setInherit] = useState(true);
   const [boxName, setBoxName] = useState("");
+  /** The boxes Sandboxie has, or null until they are read or if they cannot be. */
+  const [boxes, setBoxes] = useState<string[] | null>(null);
   const [path, setPath] = useState("");
   const [loadError, setLoadError] = useState(false);
   const [globalError, setGlobalError] = useState(false);
@@ -62,6 +65,7 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
         console.error("Failed to load game Sandboxie settings:", reason);
         if (active) setLoadError(true);
       });
+    void loadBoxes();
     if (!sandboxie)
       void refreshSandboxieSettings().then((ok) => {
         if (active) setGlobalError(!ok);
@@ -70,6 +74,31 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
       active = false;
     };
   }, [gameId]);
+
+  async function loadBoxes() {
+    try {
+      setBoxes(await invoke<string[]>("list_sandboxie_boxes"));
+    } catch (reason) {
+      console.error("Failed to list the Sandboxie boxes:", reason);
+      setBoxes(null);
+    }
+  }
+
+  const sameBox = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const defaultBox = sandboxie?.defaultBox ?? "DefaultBox";
+  const chosenBox = boxes?.find((name) => sameBox(name, boxName)) ?? boxName;
+  const boxMissing = !inherit && boxName !== "" && boxes !== null && !boxes.includes(chosenBox);
+  // Sandboxie uses the default box for other programs too.
+  const renamable = !inherit && boxes !== null && boxes.includes(chosenBox) && !sameBox(boxName, defaultBox);
+
+  function boxRenamed(name: string) {
+    if (saved.current) {
+      saved.current = { ...saved.current, boxName: name };
+      setSettings(saved.current);
+    }
+    setBoxName(name);
+    void loadBoxes();
+  }
 
   function recordSave(change: Partial<GameSandboxieSettings>, succeeded: boolean) {
     const fields: (keyof GameSandboxieSettings)[] = ["enabled", "boxName", "virtualExecutablePath"];
@@ -319,26 +348,52 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
               <label htmlFor={boxId} className="text-sm">
                 {t("games.sandboxie.box")}
               </label>
-              <Input
-                id={boxId}
-                value={boxName}
-                disabled={!settings || showing || inherit || outdated}
-                aria-invalid={error === "box"}
-                aria-describedby={
-                  settings && inherit ? boxDescriptionId : error === "box" && !outdated ? boxErrorId : undefined
-                }
-                onChange={(event) => {
-                  setBoxName(event.currentTarget.value);
-                  setError(null);
-                }}
-                onBlur={(event) => saveBox(event.currentTarget.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    event.currentTarget.blur();
+              <div className="flex items-center gap-1">
+                <select
+                  id={boxId}
+                  value={inherit ? defaultBox : chosenBox}
+                  className="h-10 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50"
+                  disabled={!settings || showing || inherit || outdated}
+                  aria-invalid={error === "box"}
+                  aria-describedby={
+                    settings && inherit ? boxDescriptionId : error === "box" && !outdated ? boxErrorId : undefined
                   }
-                }}
-              />
+                  onChange={(event) => {
+                    setBoxName(event.currentTarget.value);
+                    saveBox(event.currentTarget.value);
+                  }}
+                >
+                  {inherit ? (
+                    <option value={defaultBox}>{defaultBox}</option>
+                  ) : (
+                    <>
+                      {boxName === "" && <option value="">{t("games.sandboxie.chooseBox")}</option>}
+                      {boxName !== "" && !boxes?.includes(chosenBox) && (
+                        <option value={boxName}>
+                          {boxMissing ? t("games.sandboxie.missingBox", { box: boxName }) : boxName}
+                        </option>
+                      )}
+                      {boxes?.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </>
+                  )}
+                </select>
+                {renamable && (
+                  <BoxRename
+                    boxName={chosenBox}
+                    boxId={null}
+                    present
+                    disabled={!settings || busy || confirm || outdated}
+                    onRenamed={boxRenamed}
+                  />
+                )}
+              </div>
+              {boxMissing && (
+                <p className="text-sm text-destructive">{t("games.sandboxie.boxMissing", { box: boxName })}</p>
+              )}
               {settings && inherit && (
                 <p id={boxDescriptionId} className="text-sm text-muted-foreground">
                   {t("games.sandboxie.boxInherited")}

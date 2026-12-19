@@ -6,8 +6,12 @@
 //! <store>/store.json          the format version
 //! <store>/blobs/ab/ab01…      file contents, named by their BLAKE3 hash
 //! <store>/snapshots/<id>.json the manifests
+//! <store>/boxes/<id>.json     the boxes the snapshots are of, with their names
+//! <store>/pcs/<id>.json       the boxes on each PC: what each is called and is at there
 //! <store>/tmp/<writer>/       files being written, in a folder for each open store
 //! ```
+//!
+//! Snapshots tell their box by an ID, so that a box can be renamed here or on a PC and keep them.
 //!
 //! The layout does not depend on Windows: paths in a manifest are relative and separated by `/`,
 //! and times and attributes are only data, so that a store can be kept on another machine. A
@@ -21,17 +25,22 @@ use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
+/// The format that told boxes by their names, which is brought up when a store is opened.
+const NAMED_FORMAT: u32 = 1;
 const STORE_FILE: &str = "store.json";
 const BLOBS: &str = "blobs";
 const SNAPSHOTS: &str = "snapshots";
 const TEMPORARY: &str = "tmp";
-/// Which snapshot each box was last saved as or restored from on each PC, in a file per PC.
-const HEADS: &str = "heads";
-/// Which snapshot each box was at, in a store that only one PC used.
-const LEGACY_HEADS_FILE: &str = "heads.json";
+const BOXES: &str = "boxes";
+const PCS: &str = "pcs";
+/// Which snapshot each box was at on each PC, by name, in a store of the old format.
+const NAMED_HEADS: &str = "heads";
+/// Keeps the manifests and heads as they were in the old format.
+const NAMED_BACKUP: &str = "backup-format-1";
 /// The suffix of a file being restored next to the file it replaces.
 const RESTORING: &str = ".primula-restoring";
 const BUFFER: usize = 1 << 20;
@@ -62,7 +71,7 @@ pub(crate) struct Manifest {
     pub(crate) label: String,
     /// RFC 3339.
     pub(crate) created_at: String,
-    pub(crate) box_name: String,
+    pub(crate) box_id: String,
     /// The snapshot the box was at when this one was taken, so that snapshots form a tree that
     /// branches where an older one was restored and changed. None for the first one of a box,
     /// and for snapshots saved before parents were kept.
@@ -92,7 +101,7 @@ pub(crate) struct Manifest {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Details {
     pub(crate) label: String,
-    pub(crate) box_name: String,
+    pub(crate) box_id: String,
     pub(crate) parent: Option<String>,
     pub(crate) computer: Option<String>,
     pub(crate) automatic: bool,
@@ -203,34 +212,91 @@ impl Drop for Store {
     }
 }
 
-/// The snapshot a box is at on a PC, and since when. A snapshot taken elsewhere before then is
-/// not newer for that PC, as when the box was brought back to an older one on purpose.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(untagged)]
-enum Head {
-    Since {
-        id: String,
-        since: String,
-    },
-    /// As kept before the time was.
-    Id(String),
+struct BoxRecord {
+    name: String,
 }
 
-impl Head {
-    fn id(&self) -> &str {
-        match self {
-            Self::Since { id, .. } | Self::Id(id) => id,
-        }
+/// A box on a PC.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PcBox {
+    /// What Sandboxie calls the box there.
+    name: String,
+    /// The snapshot it was last saved as or restored from, which its next snapshot there follows.
+    pub(crate) snapshot: Option<String>,
+    /// When it was set to that snapshot, as RFC 3339. A snapshot taken elsewhere before then is
+    /// not newer for that PC, as when the box was brought back to an older one on purpose.
+    pub(crate) since: Option<String>,
+}
+
+/// The boxes of a store by ID, with their names there and on a PC.
+pub(crate) struct Boxes {
+    names: BTreeMap<String, String>,
+    here: BTreeMap<String, PcBox>,
+}
+
+impl Boxes {
+    /// The box that Sandboxie calls `name` on the PC. One the PC has no record of is the one of
+    /// that name in the store, unless the PC has that one by another name.
+    pub(crate) fn id_of(&self, name: &str) -> Option<&str> {
+        self.here
+            .iter()
+            .find(|(_, here)| here.name.eq_ignore_ascii_case(name))
+            .map(|(id, _)| id.as_str())
+            .or_else(|| {
+                self.names
+                    .iter()
+                    .find(|(id, stored)| {
+                        stored.eq_ignore_ascii_case(name) && !self.here.contains_key(*id)
+                    })
+                    .map(|(id, _)| id.as_str())
+            })
+    }
+
+    /// What the box is called in the store.
+    pub(crate) fn name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.names.get(id).map_or(id, String::as_str)
+    }
+
+    /// What the box is called on the PC, if it was ever there.
+    pub(crate) fn name_here(&self, id: &str) -> Option<&str> {
+        self.here.get(id).map(|here| here.name.as_str())
+    }
+
+    pub(crate) fn here(&self, id: &str) -> Option<&PcBox> {
+        self.here.get(id)
     }
 }
 
-fn read_heads<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<BTreeMap<String, T>> {
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// The IDs that name the JSON files in a folder, which need not exist.
+fn ids_in(folder: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        if let Some(id) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".json"))
+            .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+        {
+            ids.push(id.to_owned());
+        }
+    }
+    Ok(ids)
 }
 
 /// Removes the files and folders in `temporaries` that `left` tells were left behind.
@@ -255,6 +321,7 @@ fn clear_temporaries(temporaries: &Path, left: impl Fn(&fs::Metadata) -> bool) -
 impl Store {
     /// Opens a store that only this app uses, creating it if needed. What an operation that did
     /// not finish left stays, as another operation here may be writing next to this one.
+    #[cfg(test)]
     pub(crate) fn open(root: &Path) -> io::Result<Self> {
         Self::open_with_grace_period(root, Duration::ZERO)
     }
@@ -274,12 +341,17 @@ impl Store {
         };
         fs::create_dir_all(root)?;
         let store_file = root.join(STORE_FILE);
+        // Two operations that open a store of the old format must not both bring it up.
+        static OPENING: Mutex<()> = Mutex::new(());
+        let _opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut named = false;
         match fs::read(&store_file) {
             Ok(content) => {
                 let format = serde_json::from_slice::<serde_json::Value>(&content)
                     .ok()
                     .and_then(|value| value.get("format")?.as_u64());
-                if format != Some(FORMAT.into()) {
+                named = format == Some(NAMED_FORMAT.into());
+                if !named && format != Some(FORMAT.into()) {
                     return Err(io::Error::other(format!(
                         "Unsupported snapshot store format in {}",
                         store_file.display()
@@ -287,10 +359,7 @@ impl Store {
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                store.write_atomically(
-                    &store_file,
-                    &serde_json::to_vec(&serde_json::json!({ "format": FORMAT }))?,
-                )?;
+                store.write_format()?;
             }
             Err(error) => return Err(error),
         }
@@ -301,30 +370,102 @@ impl Store {
             clear_temporaries(&temporaries, |metadata| store.unused_for_long(metadata))?;
         }
         fs::create_dir_all(&store.temporary)?;
+        if named {
+            store.give_boxes_ids()?;
+        }
         Ok(store)
     }
 
-    /// Whether there is a store at `root`.
-    pub(crate) fn exists(root: &Path) -> bool {
-        root.join(STORE_FILE).is_file()
+    fn write_format(&self) -> io::Result<()> {
+        self.write_atomically(
+            &self.root.join(STORE_FILE),
+            &serde_json::to_vec(&serde_json::json!({ "format": FORMAT }))?,
+        )
+    }
+
+    /// Brings a store that told boxes by their names to the present format. What was done before
+    /// an interruption is kept when it runs again.
+    fn give_boxes_ids(&self) -> io::Result<()> {
+        let backup = self.root.join(NAMED_BACKUP);
+        if !backup.exists() {
+            let copy = self.temporary_path();
+            for folder in [SNAPSHOTS, NAMED_HEADS] {
+                fs::create_dir_all(copy.join(folder))?;
+                for id in ids_in(&self.root.join(folder))? {
+                    let file = Path::new(folder).join(format!("{id}.json"));
+                    fs::copy(self.root.join(&file), copy.join(&file))?;
+                }
+            }
+            fs::rename(copy, backup)?;
+        }
+        let mut ids: BTreeMap<String, String> = self
+            .box_names()?
+            .into_iter()
+            .map(|(id, name)| (name.to_ascii_lowercase(), id))
+            .collect();
+        for snapshot_id in ids_in(&self.root.join(SNAPSHOTS))? {
+            let path = self.manifest_path(&snapshot_id)?;
+            let mut manifest: serde_json::Value = read_json(&path)?.unwrap_or_default();
+            let Some(name) = manifest["boxName"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let key = name.to_ascii_lowercase();
+            let id = match ids.get(&key) {
+                Some(id) => id.clone(),
+                None => {
+                    let id = self.add_box(&name)?;
+                    ids.insert(key, id.clone());
+                    id
+                }
+            };
+            if let Some(fields) = manifest.as_object_mut() {
+                fields.remove("boxName");
+                fields.insert("boxId".to_owned(), id.into());
+                fields.insert("format".to_owned(), FORMAT.into());
+            }
+            self.write_atomically(&path, &serde_json::to_vec(&manifest)?)?;
+        }
+        let names = self.box_names()?;
+        for pc_id in ids_in(&self.root.join(NAMED_HEADS))? {
+            let heads: BTreeMap<String, serde_json::Value> =
+                read_json(&self.root.join(NAMED_HEADS).join(format!("{pc_id}.json")))?
+                    .unwrap_or_default();
+            let boxes = heads
+                .into_iter()
+                .filter_map(|(key, head)| {
+                    let id = ids.get(&key)?;
+                    // Heads were only the ID of the snapshot before the time was kept.
+                    let snapshot = head.as_str().or_else(|| head["id"].as_str())?;
+                    let here = PcBox {
+                        name: names.get(id)?.clone(),
+                        snapshot: Some(snapshot.to_owned()),
+                        since: head["since"].as_str().map(str::to_owned),
+                    };
+                    Some((id.clone(), here))
+                })
+                .collect();
+            self.write_pc_boxes(&pc_id, &boxes)?;
+        }
+        self.write_format()?;
+        match fs::remove_dir_all(self.root.join(NAMED_HEADS)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
     }
 
     /// Removes the store at `root` once its snapshots are elsewhere, leaving other files in its
     /// folder.
     pub(crate) fn remove(root: &Path) -> io::Result<()> {
-        for folder in [BLOBS, SNAPSHOTS, TEMPORARY, HEADS] {
+        for folder in [BLOBS, SNAPSHOTS, TEMPORARY, BOXES, PCS, NAMED_BACKUP] {
             match fs::remove_dir_all(root.join(folder)) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
             }
         }
-        for file in [LEGACY_HEADS_FILE, STORE_FILE] {
-            match fs::remove_file(root.join(file)) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
+        match fs::remove_file(root.join(STORE_FILE)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// All snapshots, oldest first. A manifest that cannot be read fails the whole list, so that
@@ -441,7 +582,7 @@ impl Store {
             id: uuid::Uuid::new_v4().to_string(),
             label: details.label,
             created_at: chrono::Utc::now().to_rfc3339(),
-            box_name: details.box_name,
+            box_id: details.box_id,
             parent: details.parent,
             computer: details.computer,
             automatic: details.automatic,
@@ -547,7 +688,7 @@ impl Store {
     /// Deletes a snapshot and the contents no other snapshot uses, unless they were written within
     /// the grace period.
     /// The snapshots taken after it are attached to its parent, and a box at it is taken to be at
-    /// its parent.
+    /// its parent. A box is forgotten with its last snapshot.
     pub(crate) fn delete(&self, id: &str) -> io::Result<()> {
         let deleted = self.read(id)?;
         for mut child in self.list()? {
@@ -559,22 +700,32 @@ impl Store {
                 )?;
             }
         }
-        let key = deleted.box_name.to_ascii_lowercase();
-        for pc_id in self.pcs_with_heads()? {
-            let mut heads = self.stored_heads(&pc_id)?;
-            if let Some(head) = heads.get_mut(&key)
-                && head.id() == id
-            {
-                match (&deleted.parent, head) {
-                    (Some(parent), Head::Since { id, .. } | Head::Id(id)) => *id = parent.clone(),
-                    (None, _) => {
-                        heads.remove(&key);
-                    }
+        let last = !self
+            .list()?
+            .iter()
+            .any(|other| other.id != id && other.box_id == deleted.box_id);
+        for pc_id in self.pcs()? {
+            let mut boxes = self.pc_boxes(&pc_id)?;
+            if last {
+                if boxes.remove(&deleted.box_id).is_none() {
+                    continue;
                 }
-                self.write_heads(&pc_id, &heads)?;
+            } else if let Some(here) = boxes.get_mut(&deleted.box_id)
+                && here.snapshot.as_deref() == Some(id)
+            {
+                here.snapshot = deleted.parent.clone();
+            } else {
+                continue;
             }
+            self.write_pc_boxes(&pc_id, &boxes)?;
         }
         fs::remove_file(self.manifest_path(id)?)?;
+        if last {
+            match fs::remove_file(self.box_path(&deleted.box_id)?) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
         self.collect_garbage()
     }
 
@@ -606,101 +757,126 @@ impl Store {
         self.write_atomically(&self.manifest_path(id)?, &serde_json::to_vec(&manifest)?)
     }
 
-    /// The snapshot a box was last saved as or restored from on a PC, which its next snapshot
-    /// there follows.
-    pub(crate) fn head(&self, pc_id: &str, box_name: &str) -> io::Result<Option<String>> {
-        Ok(self.heads(pc_id)?.remove(&box_name.to_ascii_lowercase()))
+    /// Adds a box and returns its ID.
+    pub(crate) fn add_box(&self, name: &str) -> io::Result<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        self.put_box(&id, name)?;
+        Ok(id)
     }
 
-    /// When the snapshot a box is at on a PC was set there, as RFC 3339, if that is known.
-    pub(crate) fn head_since(&self, pc_id: &str, box_name: &str) -> io::Result<Option<String>> {
-        Ok(
-            match self
-                .stored_heads(pc_id)?
-                .remove(&box_name.to_ascii_lowercase())
-            {
-                Some(Head::Since { since, .. }) => Some(since),
-                _ => None,
-            },
-        )
-    }
-
-    /// Sets the snapshot a box is at on a PC from now on. Each PC sets only its own, but for a
-    /// snapshot that is deleted.
-    pub(crate) fn set_head(&self, pc_id: &str, box_name: &str, id: Option<&str>) -> io::Result<()> {
-        let mut heads = self.stored_heads(pc_id)?;
-        let key = box_name.to_ascii_lowercase();
-        match id {
-            Some(id) => heads.insert(
-                key,
-                Head::Since {
-                    id: id.to_owned(),
-                    since: chrono::Utc::now().to_rfc3339(),
-                },
-            ),
-            None => heads.remove(&key),
+    /// Names a box, adding it if it is not there. PCs go on calling it what they do.
+    pub(crate) fn put_box(&self, id: &str, name: &str) -> io::Result<()> {
+        fs::create_dir_all(self.root.join(BOXES))?;
+        let record = BoxRecord {
+            name: name.to_owned(),
         };
-        self.write_heads(pc_id, &heads)
+        self.write_atomically(&self.box_path(id)?, &serde_json::to_vec(&record)?)
     }
 
-    fn stored_heads(&self, pc_id: &str) -> io::Result<BTreeMap<String, Head>> {
-        read_heads(&self.heads_path(pc_id)?)
+    /// The names of the boxes by ID.
+    pub(crate) fn box_names(&self) -> io::Result<BTreeMap<String, String>> {
+        let mut names = BTreeMap::new();
+        for id in ids_in(&self.root.join(BOXES))? {
+            // Another PC may have just deleted its last snapshot.
+            if let Some(record) = read_json::<BoxRecord>(&self.box_path(&id)?)? {
+                names.insert(id, record.name);
+            }
+        }
+        Ok(names)
     }
 
-    fn write_heads(&self, pc_id: &str, heads: &BTreeMap<String, Head>) -> io::Result<()> {
-        fs::create_dir_all(self.root.join(HEADS))?;
-        self.write_atomically(&self.heads_path(pc_id)?, &serde_json::to_vec(heads)?)
+    pub(crate) fn boxes(&self, pc_id: &str) -> io::Result<Boxes> {
+        Ok(Boxes {
+            names: self.box_names()?,
+            here: self.pc_boxes(pc_id)?,
+        })
+    }
+
+    /// Sets the snapshot a box is at on a PC from now on, and what it is called there. Each PC
+    /// sets only its own, but for a snapshot that is deleted.
+    pub(crate) fn set_head(
+        &self,
+        pc_id: &str,
+        box_id: &str,
+        name: &str,
+        snapshot_id: &str,
+    ) -> io::Result<()> {
+        let mut boxes = self.pc_boxes(pc_id)?;
+        // A PC has one box of a name, so another it had by this name is gone.
+        boxes.retain(|_, here| !here.name.eq_ignore_ascii_case(name));
+        boxes.insert(
+            box_id.to_owned(),
+            PcBox {
+                name: name.to_owned(),
+                snapshot: Some(snapshot_id.to_owned()),
+                since: Some(chrono::Utc::now().to_rfc3339()),
+            },
+        );
+        self.write_pc_boxes(pc_id, &boxes)
+    }
+
+    /// Keeps what a box is called on a PC now.
+    pub(crate) fn rename_here(&self, pc_id: &str, box_id: &str, name: &str) -> io::Result<()> {
+        let mut boxes = self.pc_boxes(pc_id)?;
+        boxes
+            .entry(box_id.to_owned())
+            .and_modify(|here| here.name = name.to_owned())
+            .or_insert_with(|| PcBox {
+                name: name.to_owned(),
+                snapshot: None,
+                since: None,
+            });
+        self.write_pc_boxes(pc_id, &boxes)
+    }
+
+    /// Forgets a box that is gone from a PC.
+    pub(crate) fn forget_here(&self, pc_id: &str, box_id: &str) -> io::Result<()> {
+        let mut boxes = self.pc_boxes(pc_id)?;
+        boxes.remove(box_id);
+        self.write_pc_boxes(pc_id, &boxes)
+    }
+
+    /// Takes the boxes of a PC from another store, but for those this one knows there by ID or
+    /// by name.
+    pub(crate) fn add_pc_boxes(&self, from: &Store, pc_id: &str) -> io::Result<()> {
+        let mut boxes = self.pc_boxes(pc_id)?;
+        for (id, here) in from.pc_boxes(pc_id)? {
+            let known = boxes.contains_key(&id)
+                || boxes
+                    .values()
+                    .any(|other| other.name.eq_ignore_ascii_case(&here.name));
+            if !known {
+                boxes.insert(id, here);
+            }
+        }
+        self.write_pc_boxes(pc_id, &boxes)
+    }
+
+    fn pc_boxes(&self, pc_id: &str) -> io::Result<BTreeMap<String, PcBox>> {
+        Ok(read_json(&self.pc_path(pc_id)?)?.unwrap_or_default())
+    }
+
+    fn write_pc_boxes(&self, pc_id: &str, boxes: &BTreeMap<String, PcBox>) -> io::Result<()> {
+        fs::create_dir_all(self.root.join(PCS))?;
+        self.write_atomically(&self.pc_path(pc_id)?, &serde_json::to_vec(boxes)?)
     }
 
     /// The snapshots a box is at on any PC, which are kept while the box is there.
-    pub(crate) fn heads_of_box(&self, box_name: &str) -> io::Result<Vec<String>> {
-        let key = box_name.to_ascii_lowercase();
+    pub(crate) fn heads_of_box(&self, box_id: &str) -> io::Result<Vec<String>> {
         let mut heads = Vec::new();
-        for pc_id in self.pcs_with_heads()? {
-            heads.extend(self.heads(&pc_id)?.remove(&key));
+        for pc_id in self.pcs()? {
+            heads.extend(
+                self.pc_boxes(&pc_id)?
+                    .remove(box_id)
+                    .and_then(|here| here.snapshot),
+            );
         }
         Ok(heads)
     }
 
-    /// Which snapshot each box was at in a store that only one PC used, by lowercase box name.
-    pub(crate) fn legacy_heads(&self) -> io::Result<BTreeMap<String, String>> {
-        read_heads(&self.root.join(LEGACY_HEADS_FILE))
-    }
-
-    /// Which snapshot each box is at on a PC, by lowercase box name.
-    pub(crate) fn heads(&self, pc_id: &str) -> io::Result<BTreeMap<String, String>> {
-        Ok(self
-            .stored_heads(pc_id)?
-            .into_iter()
-            .map(|(name, head)| (name, head.id().to_owned()))
-            .collect())
-    }
-
-    fn heads_path(&self, pc_id: &str) -> io::Result<PathBuf> {
-        let id = uuid::Uuid::parse_str(pc_id)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid PC ID"))?;
-        Ok(self.root.join(HEADS).join(format!("{id}.json")))
-    }
-
-    /// The PCs that keep which snapshot their boxes are at here.
-    pub(crate) fn pcs_with_heads(&self) -> io::Result<Vec<String>> {
-        let entries = match fs::read_dir(self.root.join(HEADS)) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
-        let mut pcs = Vec::new();
-        for entry in entries {
-            let name = entry?.file_name();
-            if let Some(id) = name
-                .to_str()
-                .and_then(|name| name.strip_suffix(".json"))
-                .filter(|id| uuid::Uuid::parse_str(id).is_ok())
-            {
-                pcs.push(id.to_owned());
-            }
-        }
-        Ok(pcs)
+    /// The PCs that keep their boxes here.
+    pub(crate) fn pcs(&self) -> io::Result<Vec<String>> {
+        ids_in(&self.root.join(PCS))
     }
 
     fn collect_garbage(&self) -> io::Result<()> {
@@ -744,6 +920,18 @@ impl Store {
         uuid::Uuid::parse_str(id)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid snapshot ID"))?;
         Ok(self.root.join(SNAPSHOTS).join(format!("{id}.json")))
+    }
+
+    fn box_path(&self, id: &str) -> io::Result<PathBuf> {
+        uuid::Uuid::parse_str(id)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid box ID"))?;
+        Ok(self.root.join(BOXES).join(format!("{id}.json")))
+    }
+
+    fn pc_path(&self, id: &str) -> io::Result<PathBuf> {
+        uuid::Uuid::parse_str(id)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid PC ID"))?;
+        Ok(self.root.join(PCS).join(format!("{id}.json")))
     }
 
     fn blob_path(&self, hash: &str) -> io::Result<PathBuf> {
@@ -1111,6 +1299,9 @@ mod tests {
     const PC_A: &str = "00000000-0000-4000-8000-00000000000a";
     const PC_B: &str = "00000000-0000-4000-8000-00000000000b";
 
+    const BOX_A: &str = "00000000-0000-4000-8000-0000000000a0";
+    const BOX_B: &str = "00000000-0000-4000-8000-0000000000b0";
+
     struct TemporaryFolder(PathBuf);
 
     impl TemporaryFolder {
@@ -1181,7 +1372,7 @@ mod tests {
     fn details(label: &str) -> Details {
         Details {
             label: label.to_owned(),
-            box_name: "BoxA".to_owned(),
+            box_id: BOX_A.to_owned(),
             ..Details::default()
         }
     }
@@ -1428,6 +1619,11 @@ mod tests {
         assert!(while_in_use(|| fs::remove_file(&path)).is_err());
     }
 
+    /// The snapshot a box is at on a PC.
+    fn head(store: &Store, pc_id: &str, box_id: &str) -> Option<String> {
+        store.boxes(pc_id).unwrap().here(box_id)?.snapshot.clone()
+    }
+
     #[test]
     fn deleting_a_snapshot_attaches_its_children_to_its_parent() {
         let folder = TemporaryFolder::new();
@@ -1447,16 +1643,16 @@ mod tests {
                 .unwrap()
                 .id
         };
+        store.put_box(BOX_A, "BoxA").unwrap();
         let root = take("Root", None);
         let middle = take("Middle", Some(&root));
         let first = take("First", Some(&middle));
         let second = take("Second", Some(&middle));
-        assert_eq!(store.head(PC_A, "BoxA").unwrap(), None);
-        store.set_head(PC_A, "BoxA", Some(&middle)).unwrap();
+        assert_eq!(head(&store, PC_A, BOX_A), None);
+        store.set_head(PC_A, BOX_A, "BoxA", &middle).unwrap();
         // Another PC's box is at another snapshot.
-        store.set_head(PC_B, "BoxA", Some(&first)).unwrap();
-        assert_eq!(store.head(PC_A, "boxa").unwrap(), Some(middle.clone()));
-        let mut heads = store.heads_of_box("boxa").unwrap();
+        store.set_head(PC_B, BOX_A, "Other", &first).unwrap();
+        let mut heads = store.heads_of_box(BOX_A).unwrap();
         heads.sort();
         let mut expected = vec![middle.clone(), first.clone()];
         expected.sort();
@@ -1465,39 +1661,121 @@ mod tests {
         store.delete(&middle).unwrap();
         assert_eq!(store.read(&first).unwrap().parent, Some(root.clone()));
         assert_eq!(store.read(&second).unwrap().parent, Some(root.clone()));
-        assert_eq!(store.head(PC_A, "BoxA").unwrap(), Some(root.clone()));
-        assert_eq!(store.head(PC_B, "BoxA").unwrap(), Some(first.clone()));
+        assert_eq!(head(&store, PC_A, BOX_A), Some(root.clone()));
+        assert_eq!(head(&store, PC_B, BOX_A), Some(first.clone()));
         store.delete(&root).unwrap();
         assert_eq!(store.read(&first).unwrap().parent, None);
-        assert_eq!(store.head(PC_A, "BoxA").unwrap(), None);
-        store.set_head(PC_A, "BoxA", Some(&second)).unwrap();
-        store.set_head(PC_A, "BoxA", None).unwrap();
-        assert_eq!(store.head(PC_A, "BoxA").unwrap(), None);
-        assert!(store.set_head("../pc", "BoxA", None).is_err());
+        assert_eq!(head(&store, PC_A, BOX_A), None);
+        // The box is still known, though not which snapshot it is at.
+        assert_eq!(store.boxes(PC_A).unwrap().id_of("boxa"), Some(BOX_A));
+        assert!(store.forget_here("../pc", BOX_A).is_err());
+
+        // The box goes with its last snapshot.
+        store.delete(&first).unwrap();
+        store.delete(&second).unwrap();
+        assert_eq!(store.boxes(PC_A).unwrap().id_of("BoxA"), None);
+        assert_eq!(store.boxes(PC_B).unwrap().id_of("Other"), None);
     }
 
     #[test]
-    fn remembers_when_a_box_was_set_to_a_snapshot_and_reads_heads_without_it() {
+    fn a_box_keeps_its_id_when_renamed_in_the_store_or_on_a_pc() {
         let folder = TemporaryFolder::new();
         let store = Store::open(&folder.0.join("store")).unwrap();
-        fs::create_dir_all(folder.0.join("store").join(HEADS)).unwrap();
-        fs::write(
-            store.heads_path(PC_A).unwrap(),
-            r#"{"boxa":"old","boxb":{"id":"new","since":"2026-01-01T00:00:00+00:00"}}"#,
-        )
-        .unwrap();
-        assert_eq!(store.head(PC_A, "BoxA").unwrap(), Some("old".to_owned()));
-        assert_eq!(store.head_since(PC_A, "BoxA").unwrap(), None);
-        assert_eq!(store.head(PC_A, "BoxB").unwrap(), Some("new".to_owned()));
+        let id = store.add_box("BoxA").unwrap();
+        // A PC that has the box without a record of it finds it by its name.
+        assert_eq!(store.boxes(PC_A).unwrap().id_of("boxa"), Some(id.as_str()));
+        store.set_head(PC_A, &id, "BoxA", "snapshot").unwrap();
+
+        store.put_box(&id, "BoxB").unwrap();
+        let boxes = store.boxes(PC_A).unwrap();
+        assert_eq!(boxes.name(&id), "BoxB");
+        assert_eq!(boxes.name_here(&id), Some("BoxA"));
+        assert_eq!(boxes.id_of("BoxA"), Some(id.as_str()));
+        // A new box here named as the store now calls that one is not taken for it.
+        assert_eq!(boxes.id_of("BoxB"), None);
+
+        store.rename_here(PC_A, &id, "BoxB").unwrap();
+        let boxes = store.boxes(PC_A).unwrap();
+        assert_eq!(boxes.id_of("BoxB"), Some(id.as_str()));
+        assert_eq!(boxes.id_of("BoxA"), None);
+        let here = boxes.here(&id).unwrap();
+        assert_eq!(here.snapshot.as_deref(), Some("snapshot"));
+        assert!(chrono::DateTime::parse_from_rfc3339(here.since.as_ref().unwrap()).is_ok());
+
+        // A box made here by a name that another had takes the name over.
+        store.set_head(PC_A, BOX_B, "boxb", "other").unwrap();
+        let boxes = store.boxes(PC_A).unwrap();
+        assert_eq!(boxes.id_of("BoxB"), Some(BOX_B));
+        assert_eq!(boxes.name_here(&id), None);
+        store.forget_here(PC_A, BOX_B).unwrap();
+        assert_eq!(store.boxes(PC_A).unwrap().name_here(BOX_B), None);
+    }
+
+    #[test]
+    fn gives_ids_to_the_boxes_of_a_store_that_told_them_by_name() {
+        let folder = TemporaryFolder::new();
+        let root = folder.0.join("store");
+        let snapshot = |index: u32| format!("00000000-0000-4000-8000-00000000000{index}");
+        let old = |index: u32, box_name: &str| {
+            serde_json::json!({
+                "format": 1,
+                "id": snapshot(index),
+                "label": "Label",
+                "createdAt": format!("2026-01-0{index}T00:00:00Z"),
+                "boxName": box_name,
+                "locked": true,
+                "files": [],
+                "directories": [],
+            })
+            .to_string()
+        };
+        write(&root, "store.json", r#"{"format":1}"#);
+        for (index, box_name) in [(1, "BoxA"), (2, "boxa"), (3, "BoxB")] {
+            let path = format!("snapshots/{}.json", snapshot(index));
+            write(&root, &path, &old(index, box_name));
+        }
+        let heads = format!(
+            r#"{{"boxa":"{}","boxb":{{"id":"{}","since":"2026-01-05T00:00:00Z"}},"gone":"x"}}"#,
+            snapshot(2),
+            snapshot(3)
+        );
+        write(&root, &format!("heads/{PC_A}.json"), &heads);
+
+        let store = Store::open(&root).unwrap();
+        let manifests = store.list().unwrap();
+        assert_eq!(manifests.len(), 3);
+        assert!(manifests.iter().all(|manifest| manifest.locked));
+        assert_eq!(manifests[0].box_id, manifests[1].box_id);
+        assert_ne!(manifests[0].box_id, manifests[2].box_id);
+        let boxes = store.boxes(PC_A).unwrap();
+        assert_eq!(boxes.id_of("BoxA"), Some(manifests[0].box_id.as_str()));
+        let here = boxes.here(&manifests[0].box_id).unwrap();
+        assert_eq!(here.snapshot, Some(snapshot(2)));
+        assert_eq!(here.since, None);
+        let here = boxes.here(&manifests[2].box_id).unwrap();
+        assert_eq!(here.name, "BoxB");
+        assert_eq!(here.snapshot, Some(snapshot(3)));
+        assert_eq!(here.since.as_deref(), Some("2026-01-05T00:00:00Z"));
+        assert_eq!(boxes.id_of("gone"), None);
+        assert!(!root.join(NAMED_HEADS).exists());
         assert_eq!(
-            store.head_since(PC_A, "BoxB").unwrap().as_deref(),
-            Some("2026-01-01T00:00:00+00:00")
+            fs::read_to_string(
+                root.join(NAMED_BACKUP)
+                    .join(format!("snapshots/{}.json", snapshot(1)))
+            )
+            .unwrap(),
+            old(1, "BoxA")
         );
 
-        store.set_head(PC_A, "BoxA", Some("old")).unwrap();
-        let since = store.head_since(PC_A, "BoxA").unwrap().unwrap();
-        assert!(chrono::DateTime::parse_from_rfc3339(&since).is_ok());
-        assert_eq!(store.head(PC_A, "BoxB").unwrap(), Some("new".to_owned()));
+        // Interrupted after some of the snapshots, it goes on with the same IDs.
+        write(&root, "store.json", r#"{"format":1}"#);
+        let path = format!("snapshots/{}.json", snapshot(1));
+        write(&root, &path, &old(1, "BoxA"));
+        drop(store);
+        let store = Store::open(&root).unwrap();
+        assert_eq!(store.list().unwrap(), manifests);
+        write(&root, "store.json", r#"{"format":3}"#);
+        assert!(Store::open(&root).is_err());
     }
 
     #[test]
@@ -1669,7 +1947,7 @@ mod tests {
             ["other.json"]
         );
         Store::remove(&folder.0.join("missing")).unwrap();
-        fs::write(store_path.join(STORE_FILE), r#"{"format":2}"#).unwrap();
+        fs::write(store_path.join(STORE_FILE), r#"{"format":3}"#).unwrap();
         assert!(Store::open(&store_path).is_err());
     }
 }

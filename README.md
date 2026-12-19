@@ -60,7 +60,7 @@ Gamepads are not supported. For games played mainly with a keyboard or controlle
 
 - **Saved automatically**: A game saved once is saved as a new version each time it ends. Only changed files are stored, and no version is added if nothing changed. You can also save a version by hand and name it.
 - **Return to an earlier version**: Versions are shown as a tree, and you can switch to any of them. The state before switching is kept as a version too, so you can go back and forth. Older automatic versions in between are deleted over time, but named and locked ones are kept.
-- **Archive**: Remove the box of a game you have finished from the PC and keep only its versions in the snapshot folder. Retrieve it later to play again.
+- **Archive**: Remove the box of a game you have finished from the PC and keep only its versions in the snapshot folder. Retrieve it later to play again. Boxes can be renamed at any time to keep them in order.
 - **Continue on another PC**: With the snapshot folder on a shared folder, such as on a NAS, other PCs can retrieve the game. A retrieved game is brought up to the newer version from another PC before it launches, and its playtime is added up across PCs. If both PCs went on separately, you choose the version to launch from.
 
 ### Remote play

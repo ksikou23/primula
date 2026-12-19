@@ -46,6 +46,8 @@ async function setup(
     }
     if (command === "get_game_sandboxie_settings")
       return { enabled: gameEnabled, boxName, virtualExecutablePath: "C:\\sandbox\\game.exe" };
+    if (command === "list_sandboxie_boxes") return ["DefaultBox", "DetectedBox", "BoxA", "OtherBox"];
+    if (command === "rename_box") return;
     if (command === "set_game_sandboxie_settings" || command === "set_sandboxie_settings") return;
     throw new Error(`Unexpected command: ${command}`);
   });
@@ -77,6 +79,13 @@ async function edit(element: HTMLInputElement, value: string) {
     element.focus();
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(element, value);
     element.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function choose(element: HTMLElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(element, value);
+    element.dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
 
@@ -326,10 +335,9 @@ it("saves game settings while disabled and then enables them without losing chan
     const box = input("games.sandboxie.box");
     const boxError = document.getElementById(box.getAttribute("aria-describedby")!);
     expect(boxError?.textContent).toBe("games.sandboxie.invalidBox");
-    expect(boxError?.parentElement).toBe(box.parentElement);
-    await edit(box, "BoxA");
+    expect(boxError?.parentElement).toBe(box.parentElement?.parentElement);
+    await choose(box, "BoxA");
     await act(async () => {
-      box.blur();
       document.querySelector<HTMLElement>('[role="switch"]')!.click();
     });
     const saves = mocks.invoke.mock.calls.filter(([command]) => command === "set_game_sandboxie_settings");
@@ -356,6 +364,42 @@ it("saves game settings while disabled and then enables them without losing chan
         expectedEnabled: false,
       },
     ]);
+  } finally {
+    await cleanup();
+  }
+});
+
+it("renames the game's box, and offers the boxes there are for one that is gone", async () => {
+  const opened = await setup(true, true);
+  try {
+    await act(async () => opened.root.render(<GameSandboxieSettings gameId="game" onClose={() => {}} />));
+    const rename = document.querySelector<HTMLElement>('[aria-label="games.boxSnapshots.renameBox"]')!;
+    await act(async () => rename.click());
+    await edit(input("games.boxSnapshots.boxName"), "detectedbox");
+    await act(async () => button("games.boxSnapshots.renameSave").click());
+    expect(mocks.invoke).toHaveBeenCalledWith("rename_box", {
+      boxName: "DetectedBox",
+      boxId: null,
+      newName: "detectedbox",
+    });
+    // Closing does not save the old name again.
+    await act(async () => button("common.close").click());
+    expect(mocks.invoke).not.toHaveBeenCalledWith("set_game_sandboxie_settings", expect.anything());
+  } finally {
+    await opened.cleanup();
+  }
+
+  const { root, cleanup } = await setup(true, true, "GoneBox");
+  try {
+    await act(async () => root.render(<GameSandboxieSettings gameId="game" onClose={() => {}} />));
+    expect(document.body.textContent).toContain("games.sandboxie.boxMissing");
+    expect(document.querySelector('[aria-label="games.boxSnapshots.renameBox"]')).toBeNull();
+    await choose(input("games.sandboxie.box"), "BoxA");
+    expect(document.body.textContent).not.toContain("games.sandboxie.boxMissing");
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      "set_game_sandboxie_settings",
+      expect.objectContaining({ boxName: "BoxA", enabled: true }),
+    );
   } finally {
     await cleanup();
   }
@@ -507,8 +551,7 @@ it("keeps the failed-save option after another field is saved", async () => {
     });
     await act(async () => path.blur());
     const box = input("games.sandboxie.box");
-    await edit(box, "OtherBox");
-    await act(async () => box.blur());
+    await choose(box, "OtherBox");
     expect(document.body.textContent).toContain("games.sandboxie.saveError");
     expect(button("games.sandboxie.discardAndClose")).toBeTruthy();
   } finally {

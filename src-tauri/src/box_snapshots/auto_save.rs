@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
 use super::{
-    BoxSnapshots, Manifest, io_error, list, open_store, prepare_box, sandboxie_install_dir,
+    BoxSnapshots, Manifest, boxes, io_error, list, open_store, prepare_box, sandboxie_install_dir,
     save_if_changed,
 };
 
@@ -110,10 +110,22 @@ fn box_without_versions(app: &tauri::AppHandle, game_id: &str) -> Result<Option<
         return Ok(None);
     };
     // A box already saved is saved anyway. The snapshot folder may be out of reach now.
-    match open_store(app).and_then(|store| list(&store, &box_name)) {
-        Ok(snapshots) if !snapshots.is_empty() => Ok(None),
+    let saved = open_store(app).and_then(|store| has_versions(app, &store, &box_name));
+    match saved {
+        Ok(true) => Ok(None),
         Err(error) if error == "archive_folder_not_set" => Ok(None),
         _ => Ok(Some(box_name)),
+    }
+}
+
+fn has_versions(
+    app: &tauri::AppHandle,
+    store: &super::Store,
+    box_name: &str,
+) -> Result<bool, String> {
+    match boxes(app, store)?.id_of(box_name) {
+        Some(id) => Ok(!list(store, id)?.is_empty()),
+        None => Ok(false),
     }
 }
 
@@ -240,10 +252,9 @@ fn save(app: &tauri::AppHandle, box_name: &str) -> Result<bool, String> {
         Err(error) if error == "archive_unavailable" => return Ok(false),
         result => result?,
     };
-    let snapshots = list(&store, box_name)?;
     let key = box_name.to_ascii_lowercase();
     let mut first = first_versions(app)?;
-    if snapshots.is_empty() && !first.contains(&key) {
+    if !first.contains(&key) && !has_versions(app, &store, box_name)? {
         return Ok(true);
     }
     let start = sandboxie_install_dir(app)?.join("Start.exe");
@@ -255,8 +266,10 @@ fn save(app: &tauri::AppHandle, box_name: &str) -> Result<bool, String> {
         return Ok(false);
     };
     let sandbox = prepare_box(app, box_name)?;
-    if save_if_changed(app, &store, &sandbox, box_name, LABEL)? {
-        prune(&store, box_name)?;
+    if save_if_changed(app, &store, &sandbox, box_name, LABEL)?
+        && let Some(box_id) = boxes(app, &store)?.id_of(box_name)
+    {
+        prune(&store, box_id)?;
     }
     if first.remove(&key) {
         save_first_versions(app, &first)?;
@@ -270,9 +283,9 @@ fn save(app: &tauri::AppHandle, box_name: &str) -> Result<bool, String> {
 /// Deletes the oldest versions saved by themselves beyond those a box keeps, except those the box
 /// is at on any PC, locked ones, the first one, which is often the box as the game was installed
 /// in it, and those where branches part or end, so that no branch is lost.
-fn prune(store: &super::Store, box_name: &str) -> Result<(), String> {
-    let heads = store.heads_of_box(box_name).map_err(io_error)?;
-    let versions = list(store, box_name)?;
+fn prune(store: &super::Store, box_id: &str) -> Result<(), String> {
+    let heads = store.heads_of_box(box_id).map_err(io_error)?;
+    let versions = list(store, box_id)?;
     let children = |id: &str| {
         versions
             .iter()
@@ -324,9 +337,22 @@ pub(super) fn first_versions(app: &tauri::AppHandle) -> Result<BTreeSet<String>,
     }
 }
 
+/// Goes on expecting the first version of a box that was renamed.
+pub(super) fn box_renamed(app: &tauri::AppHandle, from: &str, to: &str) -> Result<(), String> {
+    let mut boxes = first_versions(app)?;
+    if boxes.remove(&from.to_ascii_lowercase()) {
+        boxes.insert(to.to_ascii_lowercase());
+        save_first_versions(app, &boxes)?;
+    }
+    Ok(())
+}
+
 fn save_first_versions(app: &tauri::AppHandle, boxes: &BTreeSet<String>) -> Result<(), String> {
     let path = first_versions_path(app)?;
     let temporary = path.with_extension("json.tmp");
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    }
     std::fs::write(
         &temporary,
         serde_json::to_vec(boxes).map_err(|error| error.to_string())?,
@@ -397,6 +423,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("primula-auto-save-{}", uuid::Uuid::new_v4()));
         let store = super::super::Store::open(&root).unwrap();
         let source = root.join("missing");
+        let box_id = store.add_box("BoxA").unwrap();
         let count = KEPT_AUTOMATIC + 9;
         let mut ids: Vec<String> = Vec::new();
         for index in 0..count {
@@ -405,7 +432,7 @@ mod tests {
                     &source,
                     super::super::store::Details {
                         label: format!("{index}"),
-                        box_name: "BoxA".to_owned(),
+                        box_id: box_id.clone(),
                         // 5 and 6 are a branch that parts from 4, and 7 goes on from 4 as well.
                         parent: if index == 7 {
                             Some(ids[4].clone())
@@ -426,11 +453,11 @@ mod tests {
             ("00000000-0000-4000-8000-00000000000a", &ids[count - 1]),
             ("00000000-0000-4000-8000-00000000000b", &ids[7]),
         ] {
-            store.set_head(pc_id, "BoxA", Some(id)).unwrap();
+            store.set_head(pc_id, &box_id, "BoxA", id).unwrap();
         }
         store.set_locked(&ids[2], true).unwrap();
-        prune(&store, "BoxA").unwrap();
-        let kept: Vec<String> = list(&store, "BoxA")
+        prune(&store, &box_id).unwrap();
+        let kept: Vec<String> = list(&store, &box_id)
             .unwrap()
             .into_iter()
             .map(|manifest| manifest.label)

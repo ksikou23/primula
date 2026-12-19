@@ -118,8 +118,10 @@ function versions(snapshots: object[] = [local], changes: object = {}) {
   };
 }
 
+const renamed = vi.fn();
+
 function boxVersions() {
-  return render(<BoxVersions gameId="game-1" boxName="BoxA" />);
+  return render(<BoxVersions gameId="game-1" boxName="BoxA" boxId={null} onRenamed={renamed} />);
 }
 
 function alert() {
@@ -130,7 +132,7 @@ it("lists the box's versions and names the other games that use the box", async 
   mocks.invoke.mockResolvedValue(versions([local], { gameIds: ["game-1", "game-2"] }));
   const cleanup = await boxVersions();
   try {
-    expect(mocks.invoke).toHaveBeenCalledWith("list_box_versions", { boxName: "BoxA" });
+    expect(mocks.invoke).toHaveBeenCalledWith("list_box_versions", { boxName: "BoxA", boxId: null });
     const text = document.body.textContent!;
     expect(text).toContain("Installed");
     expect(text).toContain("3 GB");
@@ -484,10 +486,10 @@ it("groups the games of the archive and opens the versions of the chosen one", a
     if (command === "list_box_archive")
       return {
         games: [
-          { gameId: "game-2", boxName: "BoxB", title: null, saved: true },
-          { gameId: "game-1", boxName: "BoxA", title: null, saved },
+          { gameId: "game-2", boxName: "BoxB", boxId: null, title: null, saved: true },
+          { gameId: "game-1", boxName: "BoxA", boxId: null, title: null, saved },
         ],
-        archivedGames: [{ gameId: "game-3", boxName: "BoxC", title: "Game C", saved: true }],
+        archivedGames: [{ gameId: "game-3", boxName: "BoxC", boxId: "box-c", title: "Game C", saved: true }],
         archiveError,
       };
     if (command === "list_box_versions") return versions();
@@ -507,10 +509,10 @@ it("groups the games of the archive and opens the versions of the chosen one", a
       "archive.groups.archived.title2",
       "archive.groups.notSaved.title0",
     ]);
-    expect(listedGames()).toEqual(["cover game-1Game A"]);
+    expect(listedGames()).toEqual(["cover game-1Game ABoxA"]);
     await click(tabs()[1]);
     // A game not registered here shows the thumbnail its PC put in the snapshot folder.
-    expect(listedGames()).toEqual(["cover game-2Game B", "cover game-3Game C"]);
+    expect(listedGames()).toEqual(["cover game-2Game BBoxB", "cover game-3Game CBoxC"]);
     await click(tabs()[2]);
     expect(document.body.textContent).toContain("archive.emptyGroup");
     await click(tabs()[0]);
@@ -538,7 +540,7 @@ it("groups the games of the archive and opens the versions of the chosen one", a
     try {
       const tab = tabs().find((item) => item.textContent === `archive.groups.${group}.title1`)!;
       await click(tab);
-      expect(listedGames()).toEqual(["cover game-1Game A"]);
+      expect(listedGames()).toEqual(["cover game-1Game ABoxA"]);
     } finally {
       await listed();
     }
@@ -553,12 +555,41 @@ it("groups the games of the archive and opens the versions of the chosen one", a
     />,
   );
   try {
-    expect(mocks.invoke).toHaveBeenCalledWith("list_box_versions", { boxName: "BoxA" });
+    expect(mocks.invoke).toHaveBeenCalledWith("list_box_versions", { boxName: "BoxA", boxId: null });
     expect(document.body.textContent).toContain("Installed");
     await click(button("archive.back"));
     expect(selected).toEqual(["game-1", null]);
   } finally {
     await opened();
+  }
+});
+
+it("renames a box, telling why when it cannot", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  let error: string | null = "box_name_used";
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "list_box_versions") return versions();
+    if (command === "rename_box" && error) throw error;
+  });
+  const cleanup = await boxVersions();
+  try {
+    await click(button("games.boxSnapshots.renameBox"));
+    expect(button("games.boxSnapshots.renameSave").disabled).toBe(true);
+    const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, " BoxB ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(button("games.boxSnapshots.renameSave"));
+    expect(mocks.invoke).toHaveBeenCalledWith("rename_box", { boxName: "BoxA", boxId: null, newName: "BoxB" });
+    expect(alert()).toBe("games.boxSnapshots.errors.box_name_used");
+    expect(renamed).not.toHaveBeenCalled();
+    error = null;
+    await click(button("games.boxSnapshots.renameSave"));
+    expect(renamed).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="dialog"] input')).toBeNull();
+  } finally {
+    await cleanup();
   }
 });
 
@@ -697,7 +728,7 @@ it("shows an operation still going when its page is opened again, and the versio
 
 it("tells what to set up instead of listing games while snapshots cannot be used", async () => {
   mocks.invoke.mockResolvedValue({
-    games: [{ gameId: "game-1", boxName: "BoxA", title: null, saved: true }],
+    games: [{ gameId: "game-1", boxName: "BoxA", boxId: null, title: null, saved: true }],
     archivedGames: [],
     archiveError: null,
   });

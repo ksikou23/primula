@@ -39,6 +39,9 @@ const KNOWN_ERRORS = [
   "archive_unavailable",
   "games_not_restored",
   "default_box",
+  "invalid_box_name",
+  "box_name_used",
+  "box_folder_exists",
 ];
 
 /** The message for a failed box snapshot operation. */

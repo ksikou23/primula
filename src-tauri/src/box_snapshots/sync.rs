@@ -7,8 +7,8 @@ use serde::Serialize;
 use tauri::{Emitter, Manager};
 
 use super::{
-    BoxSnapshot, BoxSnapshots, Manifest, Store, auto_save, file_error, io_error, list, open_store,
-    prepare_box, progress, read, sandboxie_install_dir, save_if_changed, set_head,
+    BoxSnapshot, BoxSnapshots, Manifest, Store, auto_save, boxes, file_error, io_error, list,
+    open_store, prepare_box, progress, read, sandboxie_install_dir, save_if_changed, set_head,
 };
 
 /// A version of a box newer than the one it is at here.
@@ -75,13 +75,18 @@ pub(crate) async fn sync_box(
         let state = app.state::<BoxSnapshots>();
         let _operation = state.begin(&box_name)?;
         let store = open_store(&app)?;
-        let current = store
-            .head(&crate::pc::pc_id(&app)?, &box_name)
-            .map_err(io_error)?;
+        let boxes = boxes(&app, &store)?;
+        let box_id = boxes.id_of(&box_name);
+        let current = box_id
+            .and_then(|id| boxes.here(id))
+            .and_then(|here| here.snapshot.as_ref());
         let Some(snapshot_id) = snapshot_id else {
-            return set_head(&app, &store, &box_name, current.as_deref());
+            return match current {
+                Some(current) => set_head(&app, &store, &box_name, &read(&store, box_id, current)?),
+                None => Ok(()),
+            };
         };
-        let chosen = read(&store, &box_name, &snapshot_id)?;
+        let chosen = read(&store, box_id, &snapshot_id)?;
         let sandbox = prepare_box(&app, &box_name)?;
         if current.is_some() {
             save_if_changed(
@@ -139,7 +144,7 @@ fn bring_to(
     store
         .restore(chosen, folder, &mut progress(app, box_name))
         .map_err(|error| file_error("bring up", box_name, &error))?;
-    set_head(app, store, box_name, Some(&chosen.id))?;
+    set_head(app, store, box_name, chosen)?;
     if let Err(error) = app.emit(auto_save::VERSIONS_CHANGED_EVENT, box_name) {
         eprintln!("Failed to report a box brought up: {error}");
     }
@@ -151,16 +156,21 @@ fn pending(
     store: &Store,
     box_name: &str,
 ) -> Result<Option<Pending>, String> {
-    let pc_id = crate::pc::pc_id(app)?;
-    let Some(head) = store.head(&pc_id, box_name).map_err(io_error)? else {
+    let boxes = boxes(app, store)?;
+    let Some((box_id, here)) = boxes
+        .id_of(box_name)
+        .and_then(|id| Some((id, boxes.here(id)?)))
+    else {
         return Ok(None);
     };
-    let snapshots = list(store, box_name)?;
-    let Some(current) = snapshots.iter().find(|manifest| manifest.id == head) else {
+    let snapshots = list(store, box_id)?;
+    let Some(current) = snapshots
+        .iter()
+        .find(|manifest| Some(&manifest.id) == here.snapshot.as_ref())
+    else {
         return Ok(None);
     };
-    let since = store.head_since(&pc_id, box_name).map_err(io_error)?;
-    let Some(newer) = newer(&snapshots, current, since.as_deref()) else {
+    let Some(newer) = newer(&snapshots, current, here.since.as_deref()) else {
         return Ok(None);
     };
     let install_dir = sandboxie_install_dir(app)?;
@@ -233,11 +243,11 @@ mod tests {
 
     fn version(id: &str, parent: Option<&str>, created_at: &str) -> Manifest {
         let mut manifest: Manifest = serde_json::from_value(serde_json::json!({
-            "format": 1,
+            "format": 2,
             "id": id,
             "label": id,
             "createdAt": created_at,
-            "boxName": "BoxA",
+            "boxId": "box",
             "files": [],
             "directories": [],
         }))
