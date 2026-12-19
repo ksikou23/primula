@@ -84,7 +84,13 @@ pub(crate) async fn sync_box(
         let chosen = read(&store, &box_name, &snapshot_id)?;
         let sandbox = prepare_box(&app, &box_name)?;
         if current.is_some() {
-            save_if_changed(&app, &store, &sandbox, &box_name)?;
+            save_if_changed(
+                &app,
+                &store,
+                &sandbox,
+                &box_name,
+                auto_save::LABEL_BEFORE_SWITCH,
+            )?;
         }
         bring_to(&app, &store, &box_name, &chosen, &sandbox.folder)
     })

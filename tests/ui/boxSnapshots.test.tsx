@@ -307,6 +307,41 @@ it("restores a version, even one saved on another PC, after confirmation", async
   }
 });
 
+it("tells whether switching adds a version of the state before, and names it for that", async () => {
+  const before = { ...local, id: "before", parent: "snapshot-1", automatic: true, label: "Auto-save before switching" };
+  const elsewhere = { ...local, id: "snapshot-2", label: "Elsewhere" };
+  let changed: boolean | null = false;
+  let switched = false;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "list_box_versions")
+      return switched
+        ? versions([before, elsewhere, local], { current: "snapshot-2", changed: false })
+        : versions([elsewhere, local], { current: "snapshot-1", changed });
+    if (command === "restore_box_snapshot") return (switched = true);
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const cleanup = await boxVersions();
+  try {
+    for (const [value, key] of [
+      [null, "restoreMayAddVersion"],
+      [false, "restoreAddsNoVersion"],
+      [true, "restoreAddsVersion"],
+    ] as const) {
+      changed = value;
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      await click(button("games.boxSnapshots.restore"));
+      expect(document.body.textContent).toContain(`games.boxSnapshots.${key}`);
+      if (value !== true) await click(button("common.cancel"));
+    }
+    expect(document.body.textContent).not.toContain("games.boxSnapshots.automaticBeforeSwitch");
+    await click(confirmButton("games.boxSnapshots.restore"));
+    expect(document.body.textContent).toContain("games.boxSnapshots.restoreSavedDone");
+    expect(document.body.textContent).toContain("games.boxSnapshots.automaticBeforeSwitch");
+  } finally {
+    await cleanup();
+  }
+});
+
 it("offers to discard the changes since the version the box is at", async () => {
   const automatic = { ...local, automatic: true, label: "Auto-save", parent: "snapshot-0" };
   let changed = false;

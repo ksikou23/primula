@@ -8,6 +8,8 @@ import { layoutSnapshotGraph, type GraphRow } from "./snapshotGraph";
 const LANE_WIDTH = 14;
 const ROW_HEIGHT = 56;
 const DOT_RADIUS = 4;
+/** The label the backend gives the state a box had before it was switched to another version. */
+const LABEL_BEFORE_SWITCH = "Auto-save before switching";
 
 /** The snapshots of a box, newest first, with lines from each to the one it was taken after. */
 export function SnapshotTree<T extends BoxSnapshot>({
@@ -99,7 +101,12 @@ export function SnapshotTree<T extends BoxSnapshot>({
 /** The name of a snapshot; one saved by itself is named for how it was saved, in the app's language. */
 export function snapshotLabel(snapshot: BoxSnapshot, t: TFunction) {
   if (!snapshot.automatic) return snapshot.label;
-  return t(snapshot.parent ? "games.boxSnapshots.automatic" : "games.boxSnapshots.firstVersion");
+  if (!snapshot.parent) return t("games.boxSnapshots.firstVersion");
+  return t(
+    snapshot.label === LABEL_BEFORE_SWITCH
+      ? "games.boxSnapshots.automaticBeforeSwitch"
+      : "games.boxSnapshots.automatic",
+  );
 }
 
 function GraphCell({ row, id, lanes, filled }: { row: GraphRow; id: string; lanes: number; filled: boolean }) {

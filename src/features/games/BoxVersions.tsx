@@ -153,7 +153,8 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
     run(action, async () => {
       switch (action) {
         case "restore":
-          await invoke("restore_box_snapshot", { gameId, snapshotId: snapshot.id });
+          if (await invoke<boolean>("restore_box_snapshot", { gameId, snapshotId: snapshot.id }))
+            return "games.boxSnapshots.restoreSavedDone";
           return `games.boxSnapshots.${restoreKey(snapshot)}Done`;
         case "delete":
           await invoke("delete_box_snapshot", { snapshotId: snapshot.id });
@@ -187,6 +188,9 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
     return t("games.boxSnapshots.datedLabel", { label: snapshotLabel(snapshot, t), date });
   }
 
+  // Whether switching adds a version, which would otherwise seem to come from nowhere.
+  const savedFirstKey =
+    list?.changed == null ? "restoreMayAddVersion" : list.changed ? "restoreAddsVersion" : "restoreAddsNoVersion";
   const confirmKey = confirm?.action === "restore" ? restoreKey(confirm.snapshot) : confirm?.action;
 
   /** A button of a version, named when pointed at; `disabledReason` disables it and tells why. */
@@ -378,6 +382,7 @@ export function BoxVersions({ gameId, boxName }: { gameId: string; boxName: stri
                 <AlertDialog.Description className="text-sm text-muted-foreground">
                   {t(`games.boxSnapshots.${confirmKey}ConfirmDescription`, { box: boxName })}
                 </AlertDialog.Description>
+                {confirmKey === "restore" && <p className="text-sm">{t(`games.boxSnapshots.${savedFirstKey}`)}</p>}
                 <div className="flex justify-end gap-2">
                   <AlertDialog.Close render={<Button type="button" variant="outline" />}>
                     {t("common.cancel")}

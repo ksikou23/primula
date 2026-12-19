@@ -131,12 +131,13 @@ pub(crate) async fn create_box_snapshot(
 
 /// Switches a box to one of its snapshots. What the box has now is saved first if it has changed,
 /// except when it is brought back to the snapshot it is at, which is to discard the changes.
+/// Returns whether it was saved.
 #[tauri::command]
 pub(crate) async fn restore_box_snapshot(
     app: tauri::AppHandle,
     game_id: String,
     snapshot_id: String,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     blocking(move || {
         let box_name = crate::games::sandboxie_box(&app, &game_id)?;
         let state = app.state::<BoxSnapshots>();
@@ -146,15 +147,20 @@ pub(crate) async fn restore_box_snapshot(
         let current = head(&app, &store, &box_name, &list(&store, &box_name)?)?
             .map(|manifest| manifest.id.clone());
         let sandbox = prepare_box(&app, &box_name)?;
-        if current.as_ref() != Some(&manifest.id) {
-            save_if_changed(&app, &store, &sandbox, &box_name)?;
-        }
+        let saved = current.as_ref() != Some(&manifest.id)
+            && save_if_changed(
+                &app,
+                &store,
+                &sandbox,
+                &box_name,
+                auto_save::LABEL_BEFORE_SWITCH,
+            )?;
         store
             .restore(&manifest, &sandbox.folder, &mut progress(&app, &box_name))
             .map_err(|error| file_error("restore", &box_name, &error))?;
         set_head(&app, &store, &box_name, Some(&manifest.id))?;
         crate::running_games::request_refresh(&app);
-        Ok(())
+        Ok(saved)
     })
     .await
 }
@@ -890,9 +896,9 @@ fn save_if_changed(
     store: &Store,
     sandbox: &PreparedBox,
     box_name: &str,
+    label: &str,
 ) -> Result<bool, String> {
-    let label = auto_save::LABEL.to_owned();
-    let manifest = capture(app, store, sandbox, box_name, label, true)?;
+    let manifest = capture(app, store, sandbox, box_name, label.to_owned(), true)?;
     keep_if_changed(store, &manifest)
 }
 
