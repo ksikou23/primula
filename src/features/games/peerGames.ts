@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
+import type { SearchTerm } from "../search/searchIndex";
 
 /** A game on another PC that this PC shows among its own as the PC's hub. */
 export type PeerGame = {
@@ -19,6 +20,8 @@ export type PeerGame = {
   running: boolean | null;
   /** Whether its PC streams it. */
   streaming: boolean;
+  /** What its PC finds it by, or null until Primula there has prepared it. */
+  searchTerms: SearchTerm[] | null;
 };
 
 type PeerGames = { games: PeerGame[]; failedPcs: string[] };
@@ -102,10 +105,14 @@ function subscribe(listener: () => void) {
   };
 }
 
+function subscribeToNothing() {
+  return () => {};
+}
+
 /**
  * The other PCs' games, read again every minute, when Primula is back in front and when the hub reports a change,
- * while a screen shows them.
+ * while a screen shows them. While not `active`, those read last are kept as they are.
  */
-export function usePeerGames(): PeerGames {
-  return useSyncExternalStore(subscribe, () => state);
+export function usePeerGames(active = true): PeerGames {
+  return useSyncExternalStore(active ? subscribe : subscribeToNothing, () => state);
 }

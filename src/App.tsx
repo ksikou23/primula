@@ -137,6 +137,12 @@ function App() {
     });
   }, [t]);
 
+  function openPeerGame(game: PeerGame) {
+    const returnScrollY = scrollYToRestore(screen);
+    pendingScrollY.current = 0;
+    setScreen({ type: "peerGameDetail", feature: screen.feature, game, returnTo: screen, returnScrollY });
+  }
+
   return (
     <TooltipProvider>
       <SidebarProvider>
@@ -167,6 +173,7 @@ function App() {
               setSelectedBrand(key);
               setScreen({ type: "feature", feature: "brands" });
             }}
+            onOpenPeerGame={openPeerGame}
             onOpenArchivedGame={(gameId) => {
               pendingScrollY.current = 0;
               archiveListScrollY.current = 0;
@@ -290,11 +297,7 @@ function App() {
                     returnScrollY: scrollYToRestore(screen),
                   });
                 },
-                onOpenPeerGame: (game: PeerGame) => {
-                  const returnScrollY = scrollYToRestore(screen);
-                  pendingScrollY.current = 0;
-                  setScreen({ type: "peerGameDetail", feature: screen.feature, game, returnTo: screen, returnScrollY });
-                },
+                onOpenPeerGame: openPeerGame,
               };
               return screen.feature === feature.id ? (
                 <FeatureComponent

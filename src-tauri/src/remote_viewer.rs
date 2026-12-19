@@ -1,6 +1,7 @@
 //! The games of other PCs that this PC shows among its own as their hub, and the window of this
 //! PC's remote in which Primula opens them.
 
+use crate::games::RemoteSearchTerm;
 use crate::remote_process::Remote;
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -47,6 +48,8 @@ struct PeerPageGame {
     #[serde(default)]
     total_playtime_seconds: u64,
     running: Option<bool>,
+    /// What its PC finds it by, or none until Primula there has prepared it.
+    search_terms: Option<Vec<RemoteSearchTerm>>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -67,6 +70,7 @@ pub(crate) struct PeerGame {
     running: Option<bool>,
     /// Whether its PC streams it.
     streaming: bool,
+    search_terms: Option<Vec<RemoteSearchTerm>>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -113,6 +117,7 @@ fn collect_peer_games(
                     total_playtime_seconds: game.total_playtime_seconds,
                     running: game.running,
                     streaming: false,
+                    search_terms: game.search_terms,
                 }));
         }
         if !current.more {
@@ -296,7 +301,10 @@ mod tests {
             Ok(match (source, offset) {
                 (None, 0) => page(serde_json::json!({
                     "pc": { "id": "b", "name": "pc-b" },
-                    "games": [{ "gameId": "game-1", "title": "A", "totalPlaytimeSeconds": 60 }],
+                    "games": [{
+                        "gameId": "game-1", "title": "A", "totalPlaytimeSeconds": 60,
+                        "searchTerms": [{ "value": "a", "priority": 0 }],
+                    }],
                     "more": true,
                     "streamGameId": null,
                 })),
@@ -321,6 +329,7 @@ mod tests {
         assert_eq!(result.games[0].pc_name, "pc-b");
         assert_eq!(result.games[0].total_playtime_seconds, 60);
         assert!(result.games[0].streaming);
+        assert_eq!(result.games[0].search_terms.as_ref().unwrap().len(), 1);
     }
 
     #[test]

@@ -1,14 +1,15 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Search, X } from "lucide-react";
+import { Monitor, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Game, GameData } from "../../gameData";
 import type { BoxArchive } from "../archive/ArchiveFeature";
 import { brandKey } from "../brands/brands";
+import { usePeerGames, type PeerGame } from "../games/peerGames";
 import { japaneseReading } from "./japaneseReading";
-import { buildSearchIndex, searchIndex, type SearchCandidate } from "./searchIndex";
+import { buildSearchIndex, peerSearchCandidate, searchIndex, type SearchCandidate } from "./searchIndex";
 
 type SearchBarProps = {
   data: GameData | null;
@@ -17,9 +18,17 @@ type SearchBarProps = {
   onOpenBrand: (key: string) => void;
   /** Opens the versions of a game in the archive that is not registered on this PC. */
   onOpenArchivedGame: (gameId: string) => void;
+  onOpenPeerGame: (game: PeerGame) => void;
 };
 
-export function SearchBar({ data, dataError, onOpenGame, onOpenBrand, onOpenArchivedGame }: SearchBarProps) {
+export function SearchBar({
+  data,
+  dataError,
+  onOpenGame,
+  onOpenBrand,
+  onOpenArchivedGame,
+  onOpenPeerGame,
+}: SearchBarProps) {
   const { t, i18n } = useTranslation();
   const wrapperRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -31,6 +40,10 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand, onOpenArch
   const [readingError, setReadingError] = useState(false);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [focused, setFocused] = useState(false);
+  // Other PCs are only asked for their games while a search may be made.
+  const { games: peerGames } = usePeerGames(focused);
+  const peerCandidates = useMemo(() => peerGames.map(peerSearchCandidate), [peerGames]);
   const dataRef = useRef(data);
   dataRef.current = data;
   // Only the names and readings are indexed, so saved playtime and other changes do not build the index again.
@@ -127,9 +140,13 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand, onOpenArch
 
   const results = useMemo(() => {
     const registered = new Set(data?.games.map((game) => game.gameId));
-    const all = [...candidates, ...archivedCandidates.filter((candidate) => !registered.has(candidate.id))];
+    const all = [
+      ...candidates,
+      ...peerCandidates,
+      ...archivedCandidates.filter((candidate) => !registered.has(candidate.id)),
+    ];
     return searchIndex(all, query, i18n.resolvedLanguage ?? i18n.language);
-  }, [candidates, archivedCandidates, data, i18n.language, i18n.resolvedLanguage, query]);
+  }, [candidates, peerCandidates, archivedCandidates, data, i18n.language, i18n.resolvedLanguage, query]);
   const showResults = open && query.trim().length > 0;
 
   function choose(candidate: SearchCandidate) {
@@ -139,6 +156,7 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand, onOpenArch
     // The index keeps the game as it was when built, so the current details are opened.
     if (candidate.kind === "game")
       onOpenGame(dataRef.current?.games.find((game) => game.gameId === candidate.id) ?? candidate.game);
+    else if (candidate.kind === "peer") onOpenPeerGame(candidate.game);
     else if (candidate.kind === "archived") onOpenArchivedGame(candidate.id);
     else onOpenBrand(candidate.brandKey);
   }
@@ -188,9 +206,11 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand, onOpenArch
           placeholder={t("search.placeholder")}
           value={query}
           onFocus={() => {
+            setFocused(true);
             setOpen(true);
             void loadArchivedGames();
           }}
+          onBlur={() => setFocused(false)}
           onChange={(event) => {
             setQuery(event.currentTarget.value);
             setActiveIndex(0);
@@ -248,8 +268,18 @@ export function SearchBar({ data, dataError, onOpenGame, onOpenBrand, onOpenArch
                   onClick={() => choose(candidate)}
                   className="flex w-full items-center justify-between gap-3 rounded-sm px-3 py-2 text-left text-sm outline-none hover:bg-accent aria-selected:bg-accent"
                 >
-                  <span className="min-w-0 truncate">{displayTitle(candidate)}</span>
-                  <span className="shrink-0 text-xs text-muted-foreground">{t(`search.${candidate.kind}`)}</span>
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="truncate">{displayTitle(candidate)}</span>
+                    {candidate.kind === "peer" && (
+                      <span className="flex max-w-[40%] shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                        <Monitor aria-hidden="true" className="size-3 shrink-0" />
+                        <span className="truncate">{candidate.game.pcName}</span>
+                      </span>
+                    )}
+                  </span>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {t(`search.${candidate.kind === "peer" ? "game" : candidate.kind}`)}
+                  </span>
                 </button>
               ))
             )}

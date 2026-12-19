@@ -1,5 +1,6 @@
 import type { Game, GameData } from "../../gameData";
 import { brandKey } from "../brands/brands";
+import type { PeerGame } from "../games/peerGames";
 
 export type RomanizationSystem = "hepburn" | "nippon";
 
@@ -15,6 +16,8 @@ export type SearchCandidate =
   | { kind: "game"; id: string; title: string | null; game: Game; terms: SearchTerm[] }
   /** A game in the archive that is not registered on this PC. */
   | { kind: "archived"; id: string; title: string | null; terms: SearchTerm[] }
+  /** A game on another PC that this PC is the hub of. */
+  | { kind: "peer"; id: string; title: string | null; game: PeerGame; terms: SearchTerm[] }
   | { kind: "brand"; id: string; title: string | null; brandKey: string; terms: SearchTerm[] };
 
 export type SearchIndexResult = {
@@ -49,6 +52,18 @@ function addTerm(
   }
   bestPriorities.set(normalized, priority);
   terms.push({ value: normalized, priority });
+}
+
+export function peerSearchCandidate(game: PeerGame): SearchCandidate {
+  let terms = game.searchTerms;
+  if (!terms) {
+    terms = [];
+    const priorities = new Map<string, number>();
+    addTerm(terms, priorities, game.title, 0);
+    addTerm(terms, priorities, game.furigana, 1);
+    addTerm(terms, priorities, game.romanizedTitle, 3);
+  }
+  return { kind: "peer", id: game.gameId, title: game.title, game, terms };
 }
 
 export async function buildSearchIndex(
