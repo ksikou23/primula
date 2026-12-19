@@ -266,17 +266,27 @@ fn save(app: &tauri::AppHandle, box_name: &str) -> Result<bool, String> {
 }
 
 /// Deletes the oldest versions saved by themselves beyond those a box keeps, except those the box
-/// is at on any PC, locked ones and the first one, which is often the box as the game was
-/// installed in it.
+/// is at on any PC, locked ones, the first one, which is often the box as the game was installed
+/// in it, and those where branches part or end, so that no branch is lost.
 fn prune(store: &super::Store, box_name: &str) -> Result<(), String> {
     let heads = store.heads_of_box(box_name).map_err(io_error)?;
-    let automatic: Vec<Manifest> = list(store, box_name)?
-        .into_iter()
+    let versions = list(store, box_name)?;
+    let children = |id: &str| {
+        versions
+            .iter()
+            .filter(|version| version.parent.as_deref() == Some(id))
+            .count()
+    };
+    // Deleting a version with one child hands that child to its parent, so the branches stay as
+    // counted here.
+    let automatic: Vec<&Manifest> = versions
+        .iter()
         .filter(|manifest| {
             manifest.automatic
                 && !manifest.locked
                 && manifest.parent.is_some()
                 && !heads.contains(&manifest.id)
+                && children(&manifest.id) == 1
         })
         .collect();
     let excess = (automatic.len() + 1).saturating_sub(KEPT_AUTOMATIC);
@@ -380,11 +390,11 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_latest_automatic_versions_and_the_current_locked_and_first_ones() {
+    fn keeps_the_latest_automatic_versions_and_those_not_to_be_lost() {
         let root = std::env::temp_dir().join(format!("primula-auto-save-{}", uuid::Uuid::new_v4()));
         let store = super::super::Store::open(&root).unwrap();
         let source = root.join("missing");
-        let count = KEPT_AUTOMATIC + 4;
+        let count = KEPT_AUTOMATIC + 9;
         let mut ids: Vec<String> = Vec::new();
         for index in 0..count {
             let manifest = store
@@ -393,7 +403,12 @@ mod tests {
                     super::super::store::Details {
                         label: format!("{index}"),
                         box_name: "BoxA".to_owned(),
-                        parent: ids.last().cloned(),
+                        // 5 and 6 are a branch that parts from 4, and 7 goes on from 4 as well.
+                        parent: if index == 7 {
+                            Some(ids[4].clone())
+                        } else {
+                            ids.last().cloned()
+                        },
                         automatic: index != 1,
                         ..Default::default()
                     },
@@ -403,15 +418,14 @@ mod tests {
                 .unwrap();
             ids.push(manifest.id);
         }
-        // The box was brought back to an older one on a PC.
-        store
-            .set_head(
-                "00000000-0000-4000-8000-00000000000a",
-                "BoxA",
-                Some(&ids[2]),
-            )
-            .unwrap();
-        store.set_locked(&ids[3], true).unwrap();
+        // One PC is at the latest one, and another at an older one.
+        for (pc_id, id) in [
+            ("00000000-0000-4000-8000-00000000000a", &ids[count - 1]),
+            ("00000000-0000-4000-8000-00000000000b", &ids[7]),
+        ] {
+            store.set_head(pc_id, "BoxA", Some(id)).unwrap();
+        }
+        store.set_locked(&ids[2], true).unwrap();
         prune(&store, "BoxA").unwrap();
         let kept: Vec<String> = list(&store, "BoxA")
             .unwrap()
@@ -420,10 +434,13 @@ mod tests {
             .collect();
         drop(store);
         let _ = std::fs::remove_dir_all(&root);
-        // The first, the one saved by hand, the current and the locked ones stay, with the latest
-        // others.
-        let mut expected: Vec<String> = (0..4).map(|index| index.to_string()).collect();
-        expected.extend((count - (KEPT_AUTOMATIC - 1)..count).map(|index| index.to_string()));
+        // The first, the one saved by hand, the locked one, where the branches part, the end of the
+        // branch and the older current one stay, with the latest others.
+        let expected: Vec<String> = [0, 1, 2, 4, 6, 7]
+            .into_iter()
+            .chain(count - KEPT_AUTOMATIC..count)
+            .map(|index| index.to_string())
+            .collect();
         assert_eq!(kept, expected);
     }
 }

@@ -1205,7 +1205,7 @@
       "boxAbsent": "The box \"{{box}}\" is not on this PC. Retrieving a version adds the box and makes the games playable again.",
       "automatic": "Auto-save",
       "firstVersion": "First version",
-      "autoSaveDescription": "Boxes that have a version are saved automatically when their games end. The latest 10 automatic versions are kept, along with the first version, versions saved by hand, locked versions and the current version on any PC.",
+      "autoSaveDescription": "Boxes that have a version are saved automatically when their games end. The latest 10 automatic versions are kept, along with the first version, versions where branches part or end, versions saved by hand, locked versions and the current version on any PC.",
       "rename": "Rename",
       "renameTitle": "Rename the version",
       "renameSave": "Rename",
