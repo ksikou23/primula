@@ -5,7 +5,8 @@ import type { PeerGame } from "../games/peerGames";
 export type RomanizationSystem = "hepburn" | "nippon";
 
 export interface JapaneseReading {
-  toHiragana(value: string): Promise<string | null>;
+  /** `spaced` puts spaces between the words of a value with kanji. */
+  toHiragana(value: string, spaced?: boolean): Promise<string | null>;
   toRomaji(value: string, system: RomanizationSystem): Promise<string | null>;
 }
 

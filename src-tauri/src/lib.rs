@@ -339,7 +339,7 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             games::show_game_in_sandboxie,
             #[cfg(target_os = "windows")]
-            games::box_install::suggest_box_name,
+            games::box_install::suggest_box_names,
             #[cfg(target_os = "windows")]
             games::box_install::start_box_install,
             #[cfg(target_os = "windows")]

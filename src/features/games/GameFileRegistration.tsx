@@ -11,6 +11,7 @@ import { boxSnapshotErrorKey } from "./boxSnapshotProgress";
 import { runBoxOperation } from "./boxOperation";
 import { isInstaller } from "./boxInstall";
 import { BoxInstallDialog } from "./BoxInstallDialog";
+import { BoxInstallName } from "./BoxInstallName";
 import { BoxInstallStart } from "./BoxInstallStart";
 import { GameLinkDialog } from "./GameLinkDialog";
 import { gameRegistrationEvents } from "./gameRegistrationEvents";
@@ -44,8 +45,8 @@ export function GameFileRegistration() {
   const [linkGameId, setLinkGameId] = useState<string | null>(null);
   const [install, setInstall] = useState(false);
   const [installBox, setInstallBox] = useState<{ boxName: string; copyFrom: string | null } | null>(null);
-  /** The game whose box is saved once it has been linked, so that the version knows the link. */
-  const unsaved = useRef<{ gameId: string; boxName: string } | null>(null);
+  /** The installed game whose box is named, and then saved, once the game has been linked. */
+  const [unnamed, setUnnamed] = useState<{ gameId: string; boxName: string; save: boolean } | null>(null);
   const request = useRef(0);
   const registeringRef = useRef(false);
 
@@ -124,21 +125,23 @@ export function GameFileRegistration() {
   }
 
   function installed(gameId: string, save: boolean) {
-    if (installBox && save) unsaved.current = { gameId, boxName: installBox.boxName };
-    closeInstall();
+    if (!installBox) return;
+    // Other files are left out until the box has its name.
+    setInstallBox(null);
+    setUnnamed({ gameId, boxName: installBox.boxName, save });
     gameRegistrationEvents.dispatchEvent(new Event("change"));
-    if (values.erogamescapeOnRegistration) {
-      setLinkGameId(gameId);
-    } else {
-      setState({ status: "registered" });
-      void saveInstalled();
-    }
+    if (values.erogamescapeOnRegistration) setLinkGameId(gameId);
   }
 
-  async function saveInstalled() {
-    if (!unsaved.current) return;
-    const { gameId, boxName } = unsaved.current;
-    unsaved.current = null;
+  function named(boxName: string) {
+    if (!unnamed) return;
+    registeringRef.current = false;
+    setUnnamed(null);
+    setState({ status: "registered" });
+    if (unnamed.save) void saveInstalled(unnamed.gameId, boxName);
+  }
+
+  async function saveInstalled(gameId: string, boxName: string) {
     const result = await runBoxOperation(
       boxName,
       "create",
@@ -197,15 +200,8 @@ export function GameFileRegistration() {
           <p className="text-lg font-semibold">{t("home.gameFile.dropHint")}</p>
         </div>
       )}
-      {linkGameId && (
-        <GameLinkDialog
-          gameId={linkGameId}
-          onClose={() => {
-            setLinkGameId(null);
-            void saveInstalled();
-          }}
-        />
-      )}
+      {linkGameId && <GameLinkDialog gameId={linkGameId} onClose={() => setLinkGameId(null)} />}
+      {unnamed && !linkGameId && <BoxInstallName gameId={unnamed.gameId} boxName={unnamed.boxName} onNamed={named} />}
       {installBox && <BoxInstallDialog {...installBox} onClose={closeInstall} onRegistered={installed} />}
       <Dialog.Root
         open={state !== null}
@@ -269,7 +265,6 @@ export function GameFileRegistration() {
                 <BoxInstallStart
                   key={state.path}
                   path={state.path}
-                  title={state.file.title}
                   copied={Boolean(state.file.copied)}
                   onStarting={(starting) => {
                     registeringRef.current = starting;

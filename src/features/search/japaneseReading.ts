@@ -36,7 +36,7 @@ function getKuroshiro(): Promise<Kuroshiro> {
 }
 
 export const japaneseReading: JapaneseReading = {
-  async toHiragana(value) {
+  async toHiragana(value, spaced = false) {
     const normalized = value.normalize("NFKC");
     if (!/[\u3040-\u30ff\u3400-\u9fff]/u.test(normalized)) return null;
     const { default: KuroshiroClass } = await import("kuroshiro");
@@ -44,7 +44,7 @@ export const japaneseReading: JapaneseReading = {
     if (!KuroshiroClass.Util.hasKanji(normalized)) {
       return KuroshiroClass.Util.kanaToHiragna(normalized);
     }
-    return (await getKuroshiro()).convert(normalized, { to: "hiragana" });
+    return (await getKuroshiro()).convert(normalized, { to: "hiragana", mode: spaced ? "spaced" : "normal" });
   },
 
   async toRomaji(value, system: RomanizationSystem) {

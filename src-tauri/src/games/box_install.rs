@@ -2,26 +2,27 @@
 //! installer runs in it or the game's folder is copied into it, and the game is registered from the
 //! executables found there.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use tauri::{Emitter, Manager};
-use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
+use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows_core::HSTRING;
 
 use super::archive_storage::relative_to;
 use super::{box_copy, engine, game_file, launch, launcher_storage, storage};
 use crate::box_snapshots::{self, BoxSnapshots, blocking};
 use crate::sandboxie::boxes;
-use crate::windows::from_wide;
 
-/// The name of a new box when nothing tells a better one.
-const FALLBACK_BOX_NAME: &str = "Game";
 const MAX_BOX_NAME_LENGTH: usize = 32;
 /// A name of fewer characters, such as the number left of a Japanese title, tells nothing.
 const MIN_BOX_NAME_LENGTH: usize = 3;
+/// A shorter alias, such as a game's initials, does not tell the game well.
+const MIN_CLEAR_ALIAS_LENGTH: usize = 5;
+const MAX_SUGGESTED_NAMES: usize = 6;
 /// Settings that say where a box is, or what it is called, which no other box can share.
 const OWN_SETTINGS: [&str; 4] = ["FileRootPath", "KeyRootPath", "IpcRootPath", "BoxNameTitle"];
 const DRIVE_REMOTE: u32 = 4;
@@ -51,43 +52,82 @@ impl BoxInstall {
     }
 }
 
-/// A name for the box of an installer that no box or archived box has, from the first title that
-/// leaves enough letters Sandboxie accepts.
+/// Names for the box of an installed game that no box or archived box has, the best first, from
+/// the first title that leaves enough letters Sandboxie accepts and from the game's aliases.
 #[tauri::command]
-pub(crate) async fn suggest_box_name(
+pub(crate) async fn suggest_box_names(
     app: tauri::AppHandle,
-    path: String,
     titles: Vec<String>,
-) -> Result<String, String> {
+    aliases: Vec<String>,
+) -> Result<Vec<String>, String> {
     blocking(move || {
         let install_dir = box_snapshots::sandboxie_install_dir(&app)?;
         let archived = box_snapshots::saved_box_names(&app);
-        let names = titles
-            .into_iter()
-            .filter(|title| !is_installer_name(title))
-            .chain(
-                // Only a disc's installer is named after what it installs by the disc alone.
-                is_installer_name(&stem(Path::new(&path)))
-                    .then(|| volume_label(Path::new(&path)))
-                    .flatten(),
-            );
-        let base = names
-            .map(|name| box_name_from(&name))
-            .find(|name| name.len() >= MIN_BOX_NAME_LENGTH)
-            .unwrap_or_else(|| FALLBACK_BOX_NAME.to_owned());
-        for number in 1.. {
-            let name = numbered(&base, number);
-            if !archived.contains(&name.to_ascii_lowercase())
-                && boxes::settings(&install_dir, &name)
-                    .map_err(box_snapshots::sandboxie_error)?
-                    .is_none()
-            {
-                return Ok(name);
-            }
-        }
-        unreachable!("some number is not used yet")
+        name_candidates(&titles, &aliases)
+            .iter()
+            .map(|base| unused_name(&install_dir, &archived, |number| numbered(base, number)))
+            .collect()
     })
     .await
+}
+
+/// The whole title comes first if it fits. Otherwise it is left without its subtitle, then told by
+/// an alias, then cut.
+fn name_candidates(titles: &[String], aliases: &[String]) -> Vec<String> {
+    let fits = |name: &String| (MIN_BOX_NAME_LENGTH..=MAX_BOX_NAME_LENGTH).contains(&name.len());
+    let mut names = Vec::new();
+    if let Some(title) = titles
+        .iter()
+        .find(|title| box_name_from(title).len() >= MIN_BOX_NAME_LENGTH)
+    {
+        names.push(box_name_from(title));
+        names.push(box_name_from(without_subtitle(title)));
+    }
+    let (clear, short): (Vec<_>, Vec<_>) = aliases
+        .iter()
+        // Only the number would be left of a Japanese one.
+        .filter(|alias| alias.is_ascii())
+        .map(|alias| box_name_from(alias))
+        .partition(|alias| alias.len() >= MIN_CLEAR_ALIAS_LENGTH);
+    let cut = names.first().map(|name| shortened(name));
+    names.extend(clear);
+    names.extend(cut);
+    names.extend(short);
+    let mut seen = HashSet::new();
+    names.retain(|name| fits(name) && seen.insert(name.to_ascii_lowercase()));
+    names.truncate(MAX_SUGGESTED_NAMES);
+    names
+}
+
+/// A title up to the `~` or the `-` after a space that its subtitle starts with.
+fn without_subtitle(title: &str) -> &str {
+    let mut before = ' ';
+    for (index, character) in title.char_indices() {
+        if matches!(character, '~' | '～' | '〜') || character == '-' && before.is_whitespace() {
+            return &title[..index];
+        }
+        before = character;
+    }
+    title
+}
+
+/// The first name, counting from 1, that neither a box nor an archived one has.
+fn unused_name(
+    install_dir: &Path,
+    archived: &HashSet<String>,
+    name: impl Fn(usize) -> String,
+) -> Result<String, String> {
+    for number in 1.. {
+        let name = name(number);
+        if !archived.contains(&name.to_ascii_lowercase())
+            && boxes::settings(install_dir, &name)
+                .map_err(box_snapshots::sandboxie_error)?
+                .is_none()
+        {
+            return Ok(name);
+        }
+    }
+    unreachable!("some number is not used yet")
 }
 
 fn numbered(base: &str, number: usize) -> String {
@@ -99,74 +139,79 @@ fn numbered(base: &str, number: usize) -> String {
     format!("{}{suffix}", &base[..length])
 }
 
-/// The ASCII letters and digits of a title, with an underscore for anything between them.
+/// What a box is called until the game installed in it is known.
+fn temporary_name(date: chrono::NaiveDate, number: usize) -> String {
+    format!("Primula_{}_{number}", date.format("%Y%m%d"))
+}
+
+/// The ASCII letters and digits of a title, with an underscore for anything between them but
+/// apostrophes. May be too long.
 fn box_name_from(title: &str) -> String {
-    let words: Vec<&str> = title
+    title
+        .replace(['\'', '’'], "")
         .split(|character: char| !character.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())
-        .collect();
-    let mut name = words.join("_");
-    name.truncate(MAX_BOX_NAME_LENGTH);
-    name.trim_end_matches('_').to_owned()
+        .collect::<Vec<_>>()
+        .join("_")
 }
 
-/// The label of a disc whose installer is at its root, where no folder names the game.
-fn volume_label(path: &Path) -> Option<String> {
-    let root = path.parent().filter(|parent| parent.parent().is_none())?;
-    let mut label = [0u16; 261];
-    unsafe {
-        GetVolumeInformationW(
-            &HSTRING::from(root),
-            Some(&mut label),
-            None,
-            None,
-            None,
-            None,
-        )
+/// Cuts a name that is too long after a whole word, unless that leaves out most of it, and not
+/// after one that joins others.
+fn shortened(name: &str) -> String {
+    const JOINING: [&str; 19] = [
+        "a", "and", "de", "e", "for", "ga", "ha", "he", "kara", "na", "ni", "no", "node", "o",
+        "of", "the", "to", "wa", "wo",
+    ];
+    if name.len() <= MAX_BOX_NAME_LENGTH {
+        return name.to_owned();
     }
-    .ok()?;
-    Some(from_wide(&label)).filter(|label| !label.is_empty())
+    let Some(end) = name[..=MAX_BOX_NAME_LENGTH]
+        .rfind('_')
+        .filter(|end| *end >= MAX_BOX_NAME_LENGTH / 2)
+    else {
+        return name[..MAX_BOX_NAME_LENGTH].to_owned();
+    };
+    let mut name = &name[..end];
+    while let Some((before, last)) = name.rsplit_once('_')
+        && JOINING.contains(&last.to_ascii_lowercase().as_str())
+    {
+        name = before;
+    }
+    name.to_owned()
 }
 
-/// Makes a box like the default one and starts an installer in it.
+/// Makes a box like the default one and starts an installer in it. Returns the name of the box.
 #[tauri::command]
 pub(crate) async fn start_box_install(
     app: tauri::AppHandle,
     path: String,
-    box_name: String,
-) -> Result<(), String> {
+) -> Result<String, String> {
     blocking(move || {
         let installer = game_file::resolve(&path)?.executable_path;
-        make_box(&app, &box_name, |settings| {
-            check_reachable(&installer, settings)
-        })?;
+        let box_name = make_box(&app, |settings| check_reachable(&installer, settings))?;
         run_file(&app, &box_name, &installer).inspect_err(|_| {
             if let Err(error) = remove_box(&app, &box_name) {
                 eprintln!("Failed to remove the box of an installer that did not start: {error}");
             }
-        })
+        })?;
+        Ok(box_name)
     })
     .await
 }
 
-/// Makes the box of an installation, like the default one, if its settings pass `check`.
+/// Makes the box of an installation, like the default one, if its settings pass `check`. Returns
+/// its name, which is temporary.
 fn make_box(
     app: &tauri::AppHandle,
-    box_name: &str,
     check: impl FnOnce(&[(String, String)]) -> Result<(), String>,
-) -> Result<(), String> {
-    if !boxes::valid_box_name(box_name) {
-        return Err("invalid_box_name".to_owned());
-    }
+) -> Result<String, String> {
     let install_dir = box_snapshots::sandboxie_install_dir(app)?;
     let sandboxie = |error| box_snapshots::sandboxie_error(error);
-    if boxes::settings(&install_dir, box_name)
-        .map_err(sandboxie)?
-        .is_some()
-        || box_snapshots::saved_box_names(app).contains(&box_name.to_ascii_lowercase())
-    {
-        return Err("box_name_used".to_owned());
-    }
+    let today = chrono::Local::now().date_naive();
+    let archived = box_snapshots::saved_box_names(app);
+    let box_name = unused_name(&install_dir, &archived, |number| {
+        temporary_name(today, number)
+    })?;
     let default = super::default_sandboxie_box(app)?;
     let settings = new_box_settings(
         boxes::settings(&install_dir, &default)
@@ -174,8 +219,9 @@ fn make_box(
             .unwrap_or_default(),
     );
     check(&settings)?;
-    boxes::register(&install_dir, box_name, &settings).map_err(sandboxie)?;
-    app.state::<BoxInstall>().set(Some(box_name.to_owned()))
+    boxes::register(&install_dir, &box_name, &settings).map_err(sandboxie)?;
+    app.state::<BoxInstall>().set(Some(box_name.clone()))?;
+    Ok(box_name)
 }
 
 /// A folder to copy into a box, as a file to register is told.
@@ -221,13 +267,10 @@ pub(super) fn copy_source(app: &tauri::AppHandle, path: &str) -> Option<CopySour
     })
 }
 
-/// Makes a box like the default one for a game to be copied into.
+/// Makes a box like the default one for a game to be copied into. Returns its name.
 #[tauri::command]
-pub(crate) async fn make_box_for_copy(
-    app: tauri::AppHandle,
-    box_name: String,
-) -> Result<(), String> {
-    blocking(move || make_box(&app, &box_name, |_| Ok(()))).await
+pub(crate) async fn make_box_for_copy(app: tauri::AppHandle) -> Result<String, String> {
+    blocking(move || make_box(&app, |_| Ok(()))).await
 }
 
 /// Copies a folder to `C:\Games` in the box just made for it. The box is deleted if that fails or
@@ -790,14 +833,50 @@ mod tests {
     #[test]
     fn box_names_keep_what_sandboxie_accepts() {
         assert_eq!(box_name_from("Title: The Game!"), "Title_The_Game");
+        assert_eq!(box_name_from("shin'ai Player’s"), "shinai_Players");
         assert_eq!(box_name_from("タイトル 2"), "2");
         assert_eq!(box_name_from("タイトル"), "");
-        let long = box_name_from(&"Abcdefg ".repeat(8));
-        assert_eq!(long, "Abcdefg_Abcdefg_Abcdefg_Abcdefg");
-        assert!(boxes::valid_box_name(&long));
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+        assert_eq!(temporary_name(date, 3), "Primula_20260102_3");
+        assert!(boxes::valid_box_name(&temporary_name(date, 1)));
         assert_eq!(numbered("Title", 1), "Title");
-        assert_eq!(numbered("Title", 2), "Title_2");
-        assert!(boxes::valid_box_name(&numbered(&"a".repeat(32), 10)));
+        assert_eq!(
+            numbered(&"a".repeat(32), 12),
+            format!("{}_12", "a".repeat(29))
+        );
+    }
+
+    #[test]
+    fn long_titles_are_told_without_the_subtitle_or_by_an_alias_or_cut() {
+        let names = |title: &str, aliases: &[&str]| {
+            let aliases: Vec<String> = aliases.iter().map(|alias| alias.to_string()).collect();
+            name_candidates(&["題名".to_owned(), title.to_owned()], &aliases)
+        };
+        assert_eq!(
+            names(
+                "Title -Part-",
+                &["T1", "TTL", "Taitl", "タイトル123", "title"]
+            ),
+            ["Title_Part", "Title", "Taitl", "TTL"]
+        );
+        assert_eq!(
+            names(
+                "Daimei ~Totemo Nagai Fukudai no Monogatari~",
+                &["Daimeishou"]
+            ),
+            ["Daimei", "Daimeishou", "Daimei_Totemo_Nagai_Fukudai"]
+        );
+        let long = "Totemo Nagai Daimei no Sakuhin no Hanashi";
+        assert_eq!(
+            names(long, &["TND", "Nagadai"]),
+            ["Nagadai", "Totemo_Nagai_Daimei_no_Sakuhin", "TND"]
+        );
+        assert_eq!(names(long, &[]), ["Totemo_Nagai_Daimei_no_Sakuhin"]);
+        // Cut within a word where little would be left.
+        assert_eq!(names(&"c".repeat(40), &[]), ["c".repeat(32)]);
+        assert_eq!(names("題名 2", &[]), Vec::<String>::new());
+        assert_eq!(without_subtitle("as:1-two- Title"), "as:1-two- Title");
+        assert_eq!(without_subtitle("題名〜副題〜"), "題名");
     }
 
     #[test]

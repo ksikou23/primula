@@ -185,11 +185,11 @@ export function BoxInstallDialog({
         <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
         <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
           <Dialog.Title className="text-lg font-semibold">
-            {t(stopping ? "games.boxInstall.stopTitle" : "games.boxInstall.title", { box: boxName })}
+            {t(stopping ? "games.boxInstall.stopTitle" : "games.boxInstall.title")}
           </Dialog.Title>
           {stopping && (
             <>
-              <p className="text-sm text-muted-foreground">{t("games.boxInstall.stopDescription")}</p>
+              <p className="text-sm text-muted-foreground">{t("games.boxInstall.stopDescription", { box: boxName })}</p>
               {errorText}
               <div className="flex flex-wrap justify-end gap-2">
                 <Button type="button" variant="outline" disabled={busy} onClick={() => setStopping(false)}>

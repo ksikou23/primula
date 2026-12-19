@@ -11,7 +11,7 @@ declare module "kuroshiro" {
     };
 
     init(analyzer: unknown): Promise<void>;
-    convert(value: string, options: { to: "hiragana" }): Promise<string>;
+    convert(value: string, options: { to: "hiragana"; mode?: "normal" | "spaced" }): Promise<string>;
   }
 
   export default Kuroshiro;

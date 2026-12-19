@@ -1,3 +1,4 @@
+import type { Game } from "@/gameData";
 import { japaneseReading } from "@/features/search/japaneseReading";
 
 export type InstalledExecutable = {
@@ -8,8 +9,6 @@ export type InstalledExecutable = {
 };
 
 const knownErrors: readonly string[] = [
-  "invalid_box_name",
-  "box_name_used",
   "network_file",
   "sandboxie_disabled",
   "sandboxie_reminder",
@@ -39,17 +38,28 @@ export function isInstaller(path: string) {
 }
 
 /**
- * The titles to name a box after, best first. Sandboxie takes only ASCII names, so a Japanese
- * title comes first as it is read.
+ * The titles to name the box of a game after, best first. Sandboxie takes only ASCII names, so a
+ * Japanese title is told as VNDB romanizes it, or as it is read.
  */
-export async function boxNameTitles(title: string) {
-  try {
-    const hiragana = await japaneseReading.toHiragana(title);
-    const romaji = hiragana && (await japaneseReading.toRomaji(hiragana, "hepburn"));
-    // The marks of long vowels are left out.
-    if (romaji) return [romaji.normalize("NFD").replace(/[\u0300-\u036f]/g, ""), title];
-  } catch (error) {
-    console.error("Failed to read a title for a box name:", error);
+export async function boxNameTitles(game: Pick<Game, "title" | "romanizedTitle" | "furigana">) {
+  // Full-width letters are told as ASCII ones.
+  const title = game.title?.normalize("NFKC") ?? "";
+  if (!/[\u3040-\u30ff\u3400-\u9fff]/u.test(title)) return [title];
+  let romanized = game.romanizedTitle;
+  if (!romanized) {
+    try {
+      // May be read wrong, but has its words told apart, which the stored reading often has not.
+      romanized = await romaji(await japaneseReading.toHiragana(title, true));
+    } catch (error) {
+      console.error("Failed to read a title for a box name:", error);
+    }
   }
-  return [title];
+  romanized ||= await romaji(game.furigana);
+  // The marks of long vowels are left out.
+  return [romanized?.normalize("NFD").replace(/[\u0300-\u036f]/g, ""), title].filter((value) => value != null);
+}
+
+async function romaji(reading: string | null) {
+  // Takes katakana too, which a reading may be written in.
+  return reading && japaneseReading.toRomaji(reading.normalize("NFKC"), "hepburn");
 }
