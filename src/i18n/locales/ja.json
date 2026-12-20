@@ -595,7 +595,7 @@
     "home": "ホーム",
     "games": "ゲーム一覧",
     "brands": "ブランド",
-    "review": "1日の振り返り",
+    "review": "振り返り",
     "settings": "設定",
     "toggleSidebar": "サイドバーを切り替え",
     "sidebar": "サイドバー",
@@ -892,7 +892,7 @@
     }
   },
   "history": {
-    "title": "1日の振り返り",
+    "title": "振り返り",
     "gameDetails": "ゲーム詳細",
     "backTo": "{{destination}}に戻る",
     "date": "表示する日付: {{date}}",
@@ -916,7 +916,19 @@
     "dailyTotal": "この日の合計: {{time}}",
     "recentDays": "この{{count}}日間",
     "dayRange": "{{from}}〜{{to}}",
-    "periodTotal": "合計 {{time}}"
+    "periodTotal": "合計 {{time}}",
+    "unit": {
+      "label": "振り返る期間",
+      "day": "日",
+      "week": "週",
+      "month": "月",
+      "year": "年"
+    },
+    "previousPeriod": "前の記録がある期間",
+    "nextPeriod": "次の期間",
+    "periodEmpty": "この期間の記録はありません。",
+    "daysPlayed_other": "{{count}}日間",
+    "gamesPlayed": "遊んだゲーム"
   },
   "sandboxieNotices": {
     "unavailable": "Sandboxie に必要なファイルを確認できないため、連携機能を一時的に停止しています。Sandboxie のインストールフォルダーの指定が正しいか設定を確認してください。",

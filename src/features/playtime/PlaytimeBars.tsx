@@ -67,7 +67,7 @@ export function PlaytimeBars({
       </div>
       <div
         aria-hidden="true"
-        className={`mt-1 flex h-4 gap-0.5 text-xs text-muted-foreground tabular-nums sm:gap-1 ${bars.length > 7 ? "*:last:justify-end" : ""}`}
+        className={`mt-1 flex h-4 gap-0.5 text-xs text-muted-foreground tabular-nums sm:gap-1 ${bars.length > 12 ? "*:last:justify-end" : ""}`}
       >
         {bars.map((bar) => (
           <span key={bar.date} className="flex min-w-0 flex-1 justify-center whitespace-nowrap">

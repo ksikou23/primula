@@ -29,7 +29,7 @@ vi.mock("../../src/features/playtime/DayTimeline", () => ({
 vi.mock("../../src/features/playtime/PlaytimeHistoryDateSelector", () => ({
   PlaytimeHistoryDateSelector: ({ selectedDate }: { selectedDate: string }) => <div>{selectedDate}</div>,
 }));
-const reviewProps = { reviewDate: null, onReviewDateChange: () => {}, onOpenGame: () => {} };
+const reviewProps = { reviewPeriod: null, onReviewPeriodChange: () => {}, onOpenGame: () => {} };
 const games = ["a", "b", "empty"].map((gameId) => ({
   gameId,
   title: gameId,

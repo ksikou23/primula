@@ -6,6 +6,7 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Sidebar } from "./components/Sidebar";
 import { featureRegistry, type FeatureId } from "./features/featureRegistry";
+import type { ReviewPeriod } from "./features/playtime/period";
 import { PlaytimeNotifications } from "./features/playtime/PlaytimeNotifications";
 import { AudioNotifications } from "./features/audio/AudioNotifications";
 import { SettingsNotifications } from "./features/settings/SettingsNotifications";
@@ -86,7 +87,7 @@ function App() {
   const [refreshVersions, setRefreshVersions] = useState({ games: 0, review: 0 });
   const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
   const [archiveGroup, setArchiveGroup] = useState<ArchiveGroup | null>(null);
-  const [reviewDate, setReviewDate] = useState<string | null>(null);
+  const [reviewPeriod, setReviewPeriod] = useState<ReviewPeriod | null>(null);
   const { t } = useTranslation();
   const update = useErogamescapeUpdate();
   const gameData = useGameData();
@@ -115,7 +116,7 @@ function App() {
       archiveListScrollY.current = 0;
       setArchiveGroup(null);
     }
-    if (feature === "review") setReviewDate(null);
+    if (feature === "review") setReviewPeriod(null);
     if (screen.feature === feature && (feature === "games" || feature === "review")) {
       if (feature === "review") window.scrollTo({ top: 0, left: 0, behavior: "instant" });
       setRefreshVersions((current) => ({ ...current, [feature]: current[feature] + 1 }));
@@ -270,7 +271,7 @@ function App() {
 
               const props = {
                 selectedBrand,
-                reviewDate,
+                reviewPeriod,
                 archiveGroup,
                 onSelectArchiveGroup: setArchiveGroup,
                 settingsTab: screen.settingsTab,
@@ -284,7 +285,7 @@ function App() {
                   pendingScrollY.current = gameId === null ? archiveListScrollY.current : 0;
                   setScreen({ ...screen, archiveGame: gameId });
                 },
-                onReviewDateChange: setReviewDate,
+                onReviewPeriodChange: setReviewPeriod,
                 onSelectBrand: (key: string | null) => {
                   if (selectedBrand === null && key !== null) brandListScrollY.current = window.scrollY;
                   if (selectedBrand !== null && key === null) pendingScrollY.current = brandListScrollY.current ?? 0;

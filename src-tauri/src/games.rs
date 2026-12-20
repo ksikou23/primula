@@ -640,6 +640,16 @@ pub(crate) struct BackgroundMuteGame {
     pub(crate) delay_seconds: u8,
 }
 
+/// The playtime of a game over a period and the number of days it was played on.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlaytimeTotal {
+    game_id: String,
+    title: Option<String>,
+    playtime_seconds: u64,
+    days: u32,
+}
+
 /// A date with records and the playtime on it.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -3982,6 +3992,26 @@ pub(crate) async fn get_playtime_days(
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (app, game_id);
+        Err("unsupported_platform".to_owned())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn get_playtime_totals(
+    app: tauri::AppHandle,
+    from: String,
+    to: String,
+) -> Result<Vec<PlaytimeTotal>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        playtime_storage::playtime_totals(&app, &from, &to).map_err(|error| {
+            eprintln!("Failed to retrieve playtime totals: {error}");
+            error.to_string()
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, from, to);
         Err("unsupported_platform".to_owned())
     }
 }

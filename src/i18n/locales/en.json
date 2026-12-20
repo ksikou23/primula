@@ -596,7 +596,7 @@
     "home": "Home",
     "games": "Games",
     "brands": "Brands",
-    "review": "Daily review",
+    "review": "Review",
     "settings": "Settings",
     "toggleSidebar": "Toggle sidebar",
     "sidebar": "Sidebar",
@@ -894,7 +894,7 @@
     }
   },
   "history": {
-    "title": "Daily review",
+    "title": "Review",
     "gameDetails": "Game details",
     "backTo": "Back to {{destination}}",
     "date": "Selected date: {{date}}",
@@ -911,7 +911,20 @@
     "dailyTotal": "Daily total: {{time}}",
     "recentDays": "Last {{count}} days",
     "dayRange": "{{from}} – {{to}}",
-    "periodTotal": "Total {{time}}"
+    "periodTotal": "Total {{time}}",
+    "unit": {
+      "label": "Period to review",
+      "day": "Day",
+      "week": "Week",
+      "month": "Month",
+      "year": "Year"
+    },
+    "previousPeriod": "Previous period with records",
+    "nextPeriod": "Next period",
+    "periodEmpty": "There are no records for this period.",
+    "daysPlayed_one": "{{count}} day",
+    "daysPlayed_other": "{{count}} days",
+    "gamesPlayed": "Games played"
   },
   "sandboxieNotices": {
     "unavailable": "Sandboxie integration is temporarily paused because its required files could not be verified. Check the Sandboxie installation folder in settings.",

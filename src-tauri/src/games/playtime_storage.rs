@@ -5,7 +5,7 @@ use super::GameResult as StorageResult;
 use super::storage::{database_path, open_existing_database, read_games};
 use super::{
     ACTIVITY_BITMAP_BYTES, DailyActivity, HistoryGame, LastPlayedUpdate, PlaytimeDay, PlaytimeGame,
-    PlaytimeHistory, PlaytimeMode, PlaytimeUpdate,
+    PlaytimeHistory, PlaytimeMode, PlaytimeTotal, PlaytimeUpdate,
 };
 
 fn validate_date(date: Option<&str>, today: chrono::NaiveDate) -> StorageResult<Option<String>> {
@@ -72,6 +72,65 @@ pub(super) fn playtime_days(
     }
     let (connection, _) = open_existing_database(&path)?;
     read_playtime_days(&connection, game_id, chrono::Local::now().date_naive())
+}
+
+/// The playtime of each game played from one day to another, both included, the longest first.
+fn read_playtime_totals(
+    connection: &Connection,
+    from: &str,
+    to: &str,
+) -> StorageResult<Vec<PlaytimeTotal>> {
+    for date in [from, to] {
+        chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| "invalid_date")?;
+    }
+    let games = read_games(connection)?;
+    let mut statement = connection.prepare(
+        "SELECT game_id, SUM(playtime_seconds), COUNT(*) FROM combined_daily_playtimes
+         WHERE local_date BETWEEN ?1 AND ?2 AND playtime_seconds > 0
+         GROUP BY game_id",
+    )?;
+    let rows = statement.query_map([from, to], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, u32>(2)?,
+        ))
+    })?;
+    let mut totals = Vec::new();
+    for row in rows {
+        let (game_id, seconds, days) = row?;
+        let game = games
+            .iter()
+            .find(|game| game.game_id == game_id)
+            .ok_or("Game not found for playtime total")?;
+        totals.push(PlaytimeTotal {
+            game_id,
+            title: game.title.clone(),
+            playtime_seconds: u64::try_from(seconds)?,
+            days,
+        });
+    }
+    totals.sort_by(|left, right| {
+        right
+            .playtime_seconds
+            .cmp(&left.playtime_seconds)
+            .then(left.title.cmp(&right.title))
+            .then(left.game_id.cmp(&right.game_id))
+    });
+    Ok(totals)
+}
+
+pub(super) fn playtime_totals(
+    app: &tauri::AppHandle,
+    from: &str,
+    to: &str,
+) -> StorageResult<Vec<PlaytimeTotal>> {
+    let path = database_path(app)?;
+    if !path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let (connection, _) = open_existing_database(&path)?;
+    read_playtime_totals(&connection, from, to)
 }
 
 pub(super) fn read_history(
@@ -477,6 +536,44 @@ mod tests {
         assert_eq!(read_game_total(&db, "a").unwrap(), Some(30));
         assert_eq!(read_game_total(&db, "empty").unwrap(), Some(0));
         assert_eq!(read_game_total(&db, "missing").unwrap(), None);
+    }
+
+    #[test]
+    fn playtime_totals_add_up_the_days_of_each_game() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE games (game_id TEXT, user_title TEXT, registered_window_title TEXT,
+             latest_window_title TEXT, executable_path TEXT, registered_at TEXT);
+             CREATE TABLE game_erogamescape_links (game_id TEXT, erogamescape_game_id INTEGER);
+             CREATE TABLE erogamescape_games (erogamescape_game_id INTEGER, game_name TEXT, vndb_id TEXT);
+             CREATE TABLE game_vndb_links (game_id TEXT, vndb_id TEXT);
+             CREATE TABLE vndb_vn (id TEXT, title TEXT, alttitle TEXT);
+             CREATE TABLE daily_playtimes (game_id TEXT, local_date TEXT, playtime_seconds INTEGER, activity_minutes BLOB);
+             INSERT INTO games VALUES ('a', NULL, 'Alpha', NULL, 'a.exe', '2026-01-01');
+             INSERT INTO games VALUES ('b', NULL, 'Beta', NULL, 'b.exe', '2026-01-01');
+             INSERT INTO games VALUES ('c', NULL, 'Gamma', NULL, 'c.exe', '2026-01-01');
+             INSERT INTO daily_playtimes VALUES
+               ('a', '2025-12-31', 900, x''), ('a', '2026-01-01', 10, x''),
+               ('b', '2026-01-01', 20, x''), ('b', '2026-01-31', 30, x''),
+               ('b', '2026-01-15', 0, x''), ('c', '2026-02-01', 900, x'');",
+        )
+        .unwrap();
+        super::super::peer_playtime_storage::add_to_test_database(&db);
+        db.execute_batch(
+            "INSERT INTO peer_daily_playtimes (pc_id, game_id, local_date, playtime_seconds, activity_minutes)
+             VALUES ('pc', 'b', '2026-01-31', 5, zeroblob(180));",
+        )
+        .unwrap();
+        let totals = read_playtime_totals(&db, "2026-01-01", "2026-01-31")
+            .unwrap()
+            .into_iter()
+            .map(|total| (total.title.unwrap(), total.playtime_seconds, total.days))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            totals,
+            [("Beta".to_owned(), 55, 2), ("Alpha".to_owned(), 10, 1)]
+        );
+        assert!(read_playtime_totals(&db, "2026-01-01", "x").is_err());
     }
 
     #[test]

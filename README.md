@@ -12,7 +12,7 @@ Store libraries and general game launchers center on managing and launching game
 
 - **Recording starts without registering**: Primula finds the game you are playing from its engine or title, registers it provisionally and records playtime from then on. There is no import step that needs install folders.
 - **Information for visual novels**: Titles, brands, release dates and images come from ErogameScape and VNDB. Games can be browsed by brand, sorted by their Japanese reading and searched by it.
-- **Time you actually played**: Playtime can be counted only while the window is active, and idle time can be left out, so time spent away or with auto mode running does not count. The daily review shows when you played on a timeline.
+- **Time you actually played**: Playtime can be counted only while the window is active, and idle time can be left out, so time spent away or with auto mode running does not count. The review shows when you played on a timeline.
 - **Help while playing**: Games are muted in the background, and their volume can be changed one by one.
 - **The whole state of a game, saved**: Games played in Sandboxie boxes can be saved each time they end, save data included. You can return to an earlier state or continue on another PC.
 
@@ -46,7 +46,7 @@ Gamepads are not supported. For games played mainly with a keyboard or controlle
 
 - Counts playtime while the game is running, or only while its window is active, globally or per game.
 - Optionally stops counting while there is no keyboard, click or scroll input, and lets you decide afterwards how much of an idle period to keep.
-- The daily review shows when you played each game on a timeline.
+- The review shows when you played each game on a timeline, and how long you played each in a week, month or year.
 
 ### Launching and audio
 
