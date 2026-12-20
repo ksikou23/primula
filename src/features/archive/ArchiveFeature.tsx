@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, Info } from "lucide-react";
+import { Info } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { BackButton } from "@/components/BackButton";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsIndicator, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useGameData } from "@/gameData";
@@ -130,10 +131,7 @@ export function ArchiveFeature({
       {archiveGame !== null ? (
         <div className="space-y-4">
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => onSelectArchiveGame(null)}>
-              <ArrowLeft aria-hidden="true" />
-              {t("archive.back")}
-            </Button>
+            <BackButton label={t("archive.back")} onBack={() => onSelectArchiveGame(null)} />
             {registered && (
               <Button type="button" variant="outline" size="sm" onClick={() => onOpenGame(archiveGame)}>
                 <Info aria-hidden="true" />

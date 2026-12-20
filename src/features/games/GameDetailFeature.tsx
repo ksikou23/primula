@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { ArrowLeft, History, Play } from "lucide-react";
+import { History, Play } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { BackButton } from "@/components/BackButton";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
@@ -173,10 +174,7 @@ export function GameDetailFeature({
   return (
     <section className="mx-auto w-full max-w-3xl space-y-4">
       <div className="flex min-h-8 items-start justify-between gap-4">
-        <Button type="button" variant="outline" size="sm" onClick={onBack}>
-          <ArrowLeft aria-hidden="true" />
-          {backLabel}
-        </Button>
+        <BackButton label={backLabel} onBack={onBack} />
         {!deleted && lastGame?.gameId === gameId && (
           <div hidden={game.status !== "loaded"}>
             <GameSettings

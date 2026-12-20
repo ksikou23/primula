@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, Monitor, Radio } from "lucide-react";
+import { Monitor, Radio } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { BackButton } from "@/components/BackButton";
 import { Button } from "@/components/ui/button";
 import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { useSettingsSnapshot } from "@/settings";
@@ -119,10 +120,7 @@ export function PeerGameDetailFeature({
   return (
     <section className="mx-auto w-full max-w-3xl space-y-4">
       <div className="flex min-h-8 items-start gap-4">
-        <Button type="button" variant="outline" size="sm" onClick={onBack}>
-          <ArrowLeft aria-hidden="true" />
-          {backLabel}
-        </Button>
+        <BackButton label={backLabel} onBack={onBack} />
         <p className="flex min-h-8 min-w-0 items-center gap-2 text-sm">
           <Monitor aria-hidden="true" className="size-4 shrink-0" />
           <span className="min-w-0 break-words">{game.pcName}</span>

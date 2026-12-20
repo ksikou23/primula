@@ -4,8 +4,9 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog } from "@base-ui/react/dialog";
 import { Select } from "@base-ui/react/select";
-import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ImageOff, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, ImageOff, Pencil, Plus, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { BackButton } from "@/components/BackButton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useSettingsSnapshot } from "@/settings";
@@ -329,10 +330,7 @@ export function BrandsFeature({
         </p>
       ) : selectedBrand !== null ? (
         <>
-          <Button type="button" variant="outline" size="sm" onClick={() => onSelectBrand(null)}>
-            <ArrowLeft aria-hidden="true" />
-            {t("brands.back")}
-          </Button>
+          <BackButton label={t("brands.back")} onBack={() => onSelectBrand(null)} />
           {selectedBrand === "unassigned" ? (
             <h2 className="text-xl font-semibold">{t("brands.unassigned")}</h2>
           ) : current ? (
