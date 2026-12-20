@@ -138,6 +138,21 @@ export function SearchBar({
     return () => document.removeEventListener("pointerdown", closeOnOutsidePointer);
   }, []);
 
+  useEffect(() => {
+    function focusSearch(event: globalThis.KeyboardEvent) {
+      const key = event.key.toLowerCase();
+      if ((key !== "k" && key !== "f") || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
+      // Also keeps the web view from opening its own search for text on the page.
+      event.preventDefault();
+      // A dialog keeps the focus to itself.
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+    window.addEventListener("keydown", focusSearch);
+    return () => window.removeEventListener("keydown", focusSearch);
+  }, []);
+
   const results = useMemo(() => {
     const registered = new Set(data?.games.map((game) => game.gameId));
     const all = [
@@ -161,6 +176,11 @@ export function SearchBar({
     else onOpenBrand(candidate.brandKey);
   }
 
+  function moveActive(index: number) {
+    setActiveIndex(index);
+    document.getElementById(`${listboxId}-${index}`)?.scrollIntoView({ block: "nearest" });
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === "Escape") {
       setOpen(false);
@@ -168,10 +188,10 @@ export function SearchBar({
     }
     if (event.key === "ArrowDown" && showResults && results.length > 0) {
       event.preventDefault();
-      setActiveIndex((index) => (index + 1) % results.length);
+      moveActive((activeIndex + 1) % results.length);
     } else if (event.key === "ArrowUp" && showResults && results.length > 0) {
       event.preventDefault();
-      setActiveIndex((index) => (index - 1 + results.length) % results.length);
+      moveActive((activeIndex - 1 + results.length) % results.length);
     } else if (event.key === "Enter" && showResults && results[activeIndex]) {
       event.preventDefault();
       choose(results[activeIndex]);
@@ -202,6 +222,7 @@ export function SearchBar({
           aria-expanded={showResults}
           aria-controls={showResults ? listboxId : undefined}
           aria-activedescendant={showResults && results[activeIndex] ? `${listboxId}-${activeIndex}` : undefined}
+          aria-keyshortcuts="Control+K Control+F"
           autoComplete="off"
           placeholder={t("search.placeholder")}
           value={query}
@@ -219,6 +240,14 @@ export function SearchBar({
           onKeyDown={handleKeyDown}
           className="h-10 pl-10 pr-10"
         />
+        {!query && !focused && (
+          <kbd
+            aria-hidden="true"
+            className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 rounded border bg-muted px-1.5 font-sans text-xs text-muted-foreground"
+          >
+            Ctrl+K
+          </kbd>
+        )}
         {query && (
           <Button
             type="button"

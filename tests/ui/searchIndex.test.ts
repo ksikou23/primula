@@ -95,6 +95,40 @@ describe("search index", () => {
     ]);
   });
 
+  it("finds titles however their spaces, symbols and kana are typed", async () => {
+    const result = await buildSearchIndex(
+      data([game("symbols", "ゲーム・A ～Second Season～"), game("reading", "写真"), game("star", "★")]),
+      reading,
+    );
+    const found = (query: string) => searchIndex(result.candidates, query, "ja").map((candidate) => candidate.id);
+
+    for (const query of ["ゲームA", "げーむa", "ゲーム A", "ゲーム-A", "A second", "secondseason"])
+      expect(found(query)).toEqual(["symbols"]);
+    expect(found("シャシン")).toEqual(["reading"]);
+    expect(found("★")).toEqual(["star"]);
+    expect(found("☆")).toEqual([]);
+    expect(found("  ")).toEqual([]);
+  });
+
+  it("finds games with every word, in any order and in different names", async () => {
+    const result = await buildSearchIndex(
+      data([game("both", "東京 写真", "とうきょう しゃしん", ["Alias"]), game("one", "東京")]),
+      reading,
+    );
+    const found = (query: string) => searchIndex(result.candidates, query, "ja").map((candidate) => candidate.id);
+
+    expect(found("写真 東京")).toEqual(["both"]);
+    expect(found("しゃしん alias")).toEqual(["both"]);
+    expect(found("東京 missing")).toEqual([]);
+    expect(found("東京")).toEqual(["one", "both"]);
+  });
+
+  it("puts names that start with the query first among equally good matches", async () => {
+    const result = await buildSearchIndex(data([game("inside", "A Story"), game("start", "Story B")]), reading);
+
+    expect(searchIndex(result.candidates, "story", "en").map((candidate) => candidate.id)).toEqual(["start", "inside"]);
+  });
+
   it("caps results at ten and keeps each game or brand unique", async () => {
     const games = Array.from({ length: 12 }, (_, index) =>
       game(`game-${index}`, `Search ${index}`, "search", ["search alias"]),

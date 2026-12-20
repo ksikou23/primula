@@ -33,6 +33,51 @@ export function normalizeSearchText(value: string): string {
   return value.normalize("NFKC").trim().toLowerCase();
 }
 
+/**
+ * The text as it is compared: Katakana as Hiragana, and without spaces and symbols, which are easily
+ * left out or typed differently.
+ */
+function matchText(value: string): string {
+  return normalizeSearchText(value)
+    .replace(/[\u30a1-\u30f6]/gu, (kana) => String.fromCharCode(kana.charCodeAt(0) - 0x60))
+    .replace(/[^\p{L}\p{N}\p{M}]/gu, "");
+}
+
+// Terms are compared at every key press, but only change when the index is built again.
+const matchTexts = new WeakMap<SearchTerm, string>();
+
+function termMatchText(term: SearchTerm): string {
+  let text = matchTexts.get(term);
+  if (text === undefined) {
+    text = matchText(term.value);
+    matchTexts.set(term, text);
+  }
+  return text;
+}
+
+type Match = { priority: number; atStart: boolean };
+
+/** The best term holding the word. A word of symbols alone is looked for as it is. */
+function matchWord(terms: SearchTerm[], word: string): Match | null {
+  const text = matchText(word);
+  let best: Match | null = null;
+  for (const term of terms) {
+    const index = text ? termMatchText(term).indexOf(text) : term.value.indexOf(word);
+    if (index < 0) continue;
+    const atStart = index === 0;
+    if (!best || term.priority < best.priority || (term.priority === best.priority && atStart && !best.atStart))
+      best = { priority: term.priority, atStart };
+  }
+  return best;
+}
+
+/** How a candidate holds every word, in any order, or null when one is missing. */
+function matchWords(terms: SearchTerm[], words: string[]): Match | null {
+  const matches = words.map((word) => matchWord(terms, word));
+  if (!matches.every((match) => match !== null)) return null;
+  return { priority: Math.max(...matches.map((match) => match.priority)), atStart: matches[0].atStart };
+}
+
 function addTerm(
   terms: SearchTerm[],
   bestPriorities: Map<string, number>,
@@ -151,6 +196,7 @@ export async function buildSearchIndex(
   return { candidates, readingError: hasReadingError };
 }
 
+/** The candidates with every word of the query, the closest matches first. */
 export function searchIndex<T extends Searchable>(
   candidates: T[],
   query: string,
@@ -160,20 +206,18 @@ export function searchIndex<T extends Searchable>(
   const normalizedQuery = normalizeSearchText(query);
   if (!normalizedQuery) return [];
 
+  const words = normalizedQuery.split(/\s+/u);
   const collator = new Intl.Collator(locale, { sensitivity: "base", numeric: true });
 
   return candidates
-    .map((candidate) => ({
-      candidate,
-      priority: candidate.terms.reduce(
-        (best, term) => (term.value.includes(normalizedQuery) ? Math.min(best, term.priority) : best),
-        Number.POSITIVE_INFINITY,
-      ),
-    }))
-    .filter(({ priority }) => Number.isFinite(priority))
+    .flatMap((candidate) => {
+      const match = matchWords(candidate.terms, words);
+      return match ? [{ candidate, match }] : [];
+    })
     .sort(
       (left, right) =>
-        left.priority - right.priority ||
+        left.match.priority - right.match.priority ||
+        Number(right.match.atStart) - Number(left.match.atStart) ||
         collator.compare(left.candidate.title ?? "", right.candidate.title ?? "") ||
         left.candidate.id.localeCompare(right.candidate.id),
     )

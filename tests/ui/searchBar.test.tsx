@@ -213,3 +213,62 @@ it("finds other PCs' games, which are only read while the search is in use", asy
     mocks.invoke.mockReset();
   }
 });
+
+it("moves to the search with a shortcut unless a dialog is open, and keeps the chosen result in view", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  mocks.invoke.mockImplementation(async (command: string) =>
+    command === "get_peer_games" ? { games: [], failedPcs: [] } : undefined,
+  );
+  const scrolled: string[] = [];
+  Element.prototype.scrollIntoView = function () {
+    scrolled.push(this.textContent ?? "");
+  };
+  const root = createRoot(container);
+  const press = (target: EventTarget, init: KeyboardEventInit) => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+    act(() => void target.dispatchEvent(event));
+    return event;
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <SearchBar
+          data={gameDataFixture([game, { ...game, gameId: "other", title: "Other" }])}
+          dataError={false}
+          onOpenGame={() => {}}
+          onOpenBrand={() => {}}
+          onOpenArchivedGame={() => {}}
+          onOpenPeerGame={() => {}}
+        />,
+      ),
+    );
+    const input = container.querySelector("input")!;
+    document.body.appendChild(dialog);
+    expect(press(document.body, { key: "k", ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(document.activeElement).not.toBe(input);
+    dialog.remove();
+    expect(press(document.body, { key: "k" }).defaultPrevented).toBe(false);
+    expect(document.activeElement).not.toBe(input);
+    await act(async () => void press(document.body, { key: "F", ctrlKey: true }));
+    expect(document.activeElement).toBe(input);
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Game");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    press(input, { key: "ArrowDown" });
+    press(input, { key: "ArrowDown" });
+    press(input, { key: "ArrowUp" });
+    expect(scrolled).toEqual(["Othersearch.game", "Gamesearch.game", "Othersearch.game"]);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    dialog.remove();
+    mocks.invoke.mockReset();
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  }
+});
