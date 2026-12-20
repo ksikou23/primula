@@ -1,6 +1,9 @@
 import type { Position } from "./remoteInput";
 import type { BlackBarTarget } from "./deviceSettings";
 
+// Rounding can put the pointer just outside the image at its very edge, where a click would be dropped.
+const EDGE_TOLERANCE = 0.001;
+
 // Maps a client point to coordinates relative to the shown image, which may fall outside 0 to 1 on a black bar.
 function imagePoint(
   video: HTMLVideoElement,
@@ -28,7 +31,10 @@ export function videoPosition(
   image?: HTMLImageElement | null,
 ): Position | null {
   const point = imagePoint(video, clientX, clientY, image);
-  return point && point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1 ? point : null;
+  if (!point) return null;
+  const x = Math.min(Math.max(point.x, 0), 1);
+  const y = Math.min(Math.max(point.y, 0), 1);
+  return Math.abs(point.x - x) <= EDGE_TOLERANCE && Math.abs(point.y - y) <= EDGE_TOLERANCE ? { x, y } : null;
 }
 
 export function blackBarPosition(

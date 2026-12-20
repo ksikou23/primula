@@ -161,6 +161,14 @@ fn normalized_coordinate(value: f64, size: i32) -> Result<i32, Box<dyn Error>> {
     Ok((value * f64::from(size - 1)).round() as i32)
 }
 
+/// Some games ignore presses on the outermost pixels of their window, so a press there is moved
+/// slightly inwards. The distance grows with the window, as a game may stretch a smaller screen.
+fn press_coordinate(value: f64, size: i32) -> Result<i32, Box<dyn Error>> {
+    let position = normalized_coordinate(value, size)?;
+    let inset = (size / 400).max(2).min((size - 1) / 2);
+    Ok(position.clamp(inset, size - 1 - inset))
+}
+
 fn valid_coordinate(value: f64) -> bool {
     value.is_finite() && (0.0..=1.0).contains(&value)
 }
@@ -484,7 +492,7 @@ fn prime_foreground() -> Result<(), Box<dyn Error>> {
 
 trait MouseBackend {
     fn prepare_target(&self) -> Result<(), Box<dyn Error>>;
-    fn move_to(&self, x: f64, y: f64) -> Result<(), Box<dyn Error>>;
+    fn move_to(&self, x: f64, y: f64, press: bool) -> Result<(), Box<dyn Error>>;
     fn send(&self, flags: u32, data: u32) -> Result<(), Box<dyn Error>>;
     fn type_text(&self, text: &str) -> Result<(), Box<dyn Error>>;
     fn press_key(&self, key: EditKey) -> Result<(), Box<dyn Error>>;
@@ -522,7 +530,7 @@ impl MouseBackend for WindowBackend {
         activate(hwnd as HWND, self.pid, || self.validate_target())
     }
 
-    fn move_to(&self, x: f64, y: f64) -> Result<(), Box<dyn Error>> {
+    fn move_to(&self, x: f64, y: f64, press: bool) -> Result<(), Box<dyn Error>> {
         self.validate_target()?;
         let mut rect = RECT::default();
         let mut origin = POINT::default();
@@ -559,14 +567,19 @@ impl MouseBackend for WindowBackend {
             .bottom
             .checked_sub(rect.top)
             .ok_or("Invalid client height")?;
+        let coordinate = if press {
+            press_coordinate
+        } else {
+            normalized_coordinate
+        };
         let point = POINT {
             x: origin
                 .x
-                .checked_add(normalized_coordinate(x, width)?)
+                .checked_add(coordinate(x, width)?)
                 .ok_or("Invalid horizontal position")?,
             y: origin
                 .y
-                .checked_add(normalized_coordinate(y, height)?)
+                .checked_add(coordinate(y, height)?)
                 .ok_or("Invalid vertical position")?,
         };
         let hit = unsafe { WindowFromPoint(point) };
@@ -782,7 +795,9 @@ impl<B: MouseBackend> Controller<B> {
                 } else {
                     self.backend.prepare_target()?;
                 }
-                self.backend.move_to(x, y)?;
+                // Hovering still reaches the very edge, where games may scroll or show a menu.
+                let press = self.left_pressed || !matches!(command, Command::Move { .. });
+                self.backend.move_to(x, y, press)?;
                 match command {
                     Command::Click { .. } => {
                         self.backend.send(MOUSEEVENTF_LEFTDOWN, 0)?;
@@ -1150,6 +1165,7 @@ mod tests {
         can_focus: Rc<Cell<bool>>,
         focus_attempts: Rc<Cell<usize>>,
         events: Rc<RefCell<Vec<(u32, u32)>>>,
+        presses: Rc<RefCell<Vec<bool>>>,
         event_times: Rc<RefCell<Vec<Instant>>>,
         texts: Rc<RefCell<Vec<String>>>,
         keys: Rc<RefCell<Vec<EditKey>>>,
@@ -1169,9 +1185,10 @@ mod tests {
             Ok(())
         }
 
-        fn move_to(&self, x: f64, y: f64) -> Result<(), Box<dyn Error>> {
+        fn move_to(&self, x: f64, y: f64, press: bool) -> Result<(), Box<dyn Error>> {
             normalized_coordinate(x, 100)?;
             normalized_coordinate(y, 100)?;
+            self.presses.borrow_mut().push(press);
             if !self.target_available() {
                 return Err("target unavailable".into());
             }
@@ -1421,6 +1438,40 @@ mod tests {
         assert_eq!(desktop_coordinate(-1920, -1920, 3840).unwrap(), 0);
         assert_eq!(desktop_coordinate(1919, -1920, 3840).unwrap(), 65_535);
         assert!(desktop_coordinate(1920, -1920, 3840).is_err());
+    }
+
+    #[test]
+    fn keeps_presses_off_the_window_edge() {
+        assert_eq!(press_coordinate(0.0, 1920).unwrap(), 4);
+        assert_eq!(press_coordinate(1.0, 1920).unwrap(), 1915);
+        assert_eq!(press_coordinate(0.5, 1920).unwrap(), 960);
+        assert_eq!(press_coordinate(0.0, 640).unwrap(), 2);
+        assert_eq!(press_coordinate(1.0, 1).unwrap(), 0);
+        assert_eq!(press_coordinate(1.0, 2).unwrap(), 1);
+        assert!(press_coordinate(0.0, 0).is_err());
+        assert!(press_coordinate(1.1, 1920).is_err());
+    }
+
+    #[test]
+    fn only_hovering_reaches_the_window_edge() {
+        let backend = FakeBackend::default();
+        backend.available.set(true);
+        let presses = backend.presses.clone();
+        let mut controller = Controller {
+            backend,
+            left_pressed: false,
+            right_pressed: false,
+        };
+        for command in [
+            Command::Move { x: 0.0, y: 0.0 },
+            Command::Down { x: 0.0, y: 0.0 },
+            Command::Move { x: 0.0, y: 0.0 },
+            Command::Up {},
+            Command::Move { x: 0.0, y: 0.0 },
+        ] {
+            controller.handle(command).unwrap();
+        }
+        assert_eq!(*presses.borrow(), vec![false, true, true, false]);
     }
 
     #[test]
