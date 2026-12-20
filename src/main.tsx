@@ -93,8 +93,10 @@ async function start() {
           <AudioNotifications />
           <PlaytimeNotifications />
         </div>
-        <div className="p-4">
+        <div className="space-y-4 p-4">
           <p role="alert">{i18n.t("common.databaseLoadError")}</p>
+          <p>{i18n.t("common.databaseBackups")}</p>
+          <SettingsFolderButton />
         </div>
       </>,
     );

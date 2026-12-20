@@ -5,6 +5,8 @@ pub(super) mod audio_restore_storage;
 #[cfg(target_os = "windows")]
 mod background_mute_storage;
 #[cfg(target_os = "windows")]
+mod backup;
+#[cfg(target_os = "windows")]
 mod box_copy;
 #[cfg(target_os = "windows")]
 pub(crate) mod box_install;
@@ -800,7 +802,15 @@ pub(crate) fn setup_database(app: &mut tauri::App) {
     use tauri::Manager;
     #[cfg(target_os = "windows")]
     let result = storage::database_path(app.handle())
-        .and_then(|path| storage::initialize_database_at(&path))
+        .and_then(|path| {
+            // Primula stays usable without the copy, as when the disk is full.
+            if let Err(error) = backup::before_migration(&path, storage::SCHEMA_VERSION) {
+                eprintln!("Failed to back up the game database before changing it: {error}");
+            }
+            storage::initialize_database_at(&path)?;
+            backup::start(path);
+            Ok(())
+        })
         .map_err(|error| {
             eprintln!("Failed to initialize game database: {error}");
             error.to_string()
@@ -850,7 +860,7 @@ pub(crate) mod storage {
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    const SCHEMA_VERSION: i64 = 18;
+    pub(super) const SCHEMA_VERSION: i64 = 18;
 
     const LAUNCHER_SCHEMA: &str = "
 CREATE TABLE game_launcher_steps (
@@ -958,6 +968,16 @@ CREATE TABLE game_erogamescape_links (
         Ok(app.path().app_data_dir()?.join(DATABASE_NAME))
     }
 
+    /// Adds how executable paths are compared, which reading the games takes.
+    pub(super) fn add_path_collation(connection: &Connection) -> rusqlite::Result<Arc<AtomicBool>> {
+        let comparison_failed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&comparison_failed);
+        connection.create_collation("WINDOWS_PATH", move |left, right| {
+            compare_paths(left, right, &flag)
+        })?;
+        Ok(comparison_failed)
+    }
+
     pub(super) fn prepare_connection(
         connection: Connection,
     ) -> StorageResult<(Connection, Arc<AtomicBool>)> {
@@ -970,11 +990,7 @@ CREATE TABLE game_erogamescape_links (
     ) -> StorageResult<(Connection, Arc<AtomicBool>)> {
         connection.busy_timeout(timeout)?;
         connection.pragma_update(None, "foreign_keys", true)?;
-        let comparison_failed = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&comparison_failed);
-        connection.create_collation("WINDOWS_PATH", move |left, right| {
-            compare_paths(left, right, &flag)
-        })?;
+        let comparison_failed = add_path_collation(&connection)?;
         super::peer_playtime_storage::register_functions(&connection)?;
 
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;

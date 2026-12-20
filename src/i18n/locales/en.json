@@ -621,6 +621,7 @@
     "cancel": "Cancel",
     "settingsLoadError": "Could not load settings. Check the settings file and restart the app.",
     "databaseLoadError": "Could not open the game database. Check the database and restart the app.",
+    "databaseBackups": "The \"backups\" folder in the settings folder has a backup of each day with changes. To go back to one, quit Primula and copy its file to the settings folder as \"primula.sqlite3\". Keep the current file under another name to be safe.",
     "settingsSaveError": "Could not save settings."
   },
   "brands": {

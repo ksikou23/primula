@@ -77,6 +77,7 @@ Launch a game on the PC from a phone or tablet's browser and play it with its vi
 
 - English and Japanese.
 - Light and dark themes with a choice of accent color.
+- Backs up playtime and the other records by itself on each day they change.
 - Stays in the tray, and can start when you sign in to Windows.
 
 ## Requirements

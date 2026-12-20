@@ -36,6 +36,8 @@ it("reports game database initialization errors instead of showing the app", asy
     });
     expect(mocks.invoke).toHaveBeenCalledWith("check_game_database");
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("common.databaseLoadError");
+    expect(container.textContent).toContain("common.databaseBackups");
+    expect(container.textContent).toContain("settings.general.openSettingsFolder");
     expect(container.textContent).not.toContain("App");
     expect(mocks.invoke).toHaveBeenCalledWith("log_startup_timings", {
       timings: expect.objectContaining({ outcome: "database_error", databaseCheckMs: expect.any(Number) }),
