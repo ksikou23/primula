@@ -38,6 +38,7 @@ mod startup;
 mod tray;
 #[cfg(target_os = "windows")]
 mod vndb;
+mod window_state;
 mod windows;
 
 use std::sync::Arc;
@@ -227,6 +228,7 @@ pub fn run() {
     let mut shutdown = Shutdown::default();
     builder
         .plugin(tauri_plugin_opener::init())
+        .plugin(window_state::plugin())
         .setup(move |app| {
             #[cfg(debug_assertions)]
             eprintln!(

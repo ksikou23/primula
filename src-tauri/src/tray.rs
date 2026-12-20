@@ -5,6 +5,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, Tray
 use tauri::{Manager, State, WindowEvent};
 
 use crate::settings::SettingsState;
+use crate::window_state;
 
 struct TrayStatus {
     enabled: bool,
@@ -96,6 +97,8 @@ pub(crate) fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                 if let Err(error) = window.hide() {
                     eprintln!("Failed to hide the main window: {error}");
                 }
+                // Shutting down the PC may end the app without another chance to save it.
+                window_state::save(window.app_handle());
             }
             Ok(_) => {
                 api.prevent_close();
