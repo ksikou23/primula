@@ -222,6 +222,9 @@ enum ClientAction {
     Launch {
         game_id: String,
     },
+    GameIcon {
+        game_id: String,
+    },
     TerminateGame {
         game_id: String,
     },
@@ -1578,6 +1581,11 @@ fn run_client_action(
         ClientAction::GameDetails { game_id, date } => {
             uuid::Uuid::parse_str(&game_id).map_err(|_| "not_found")?;
             crate::games::remote_game_details(app, &game_id, date.as_deref())
+        }
+        ClientAction::GameIcon { game_id } => {
+            uuid::Uuid::parse_str(&game_id).map_err(|_| "not_found")?;
+            let icon = crate::games::shortcut::remote_game_icon(app, &game_id)?;
+            Ok(serde_json::json!({ "icon": icon }))
         }
         ClientAction::Launch { game_id } => {
             uuid::Uuid::parse_str(&game_id).map_err(|_| "not_found")?;

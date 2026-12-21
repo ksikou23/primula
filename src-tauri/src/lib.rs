@@ -468,6 +468,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             games::shortcut::create_game_shortcut,
             #[cfg(target_os = "windows")]
+            games::shortcut::create_peer_game_shortcut,
+            #[cfg(target_os = "windows")]
             games::shortcut::take_shortcut_launches,
             #[cfg(target_os = "windows")]
             games::shortcut::show_main_window,

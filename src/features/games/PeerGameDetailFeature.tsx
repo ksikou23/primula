@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import { Menu } from "@base-ui/react/menu";
 import { invoke } from "@tauri-apps/api/core";
-import { Monitor, Radio } from "lucide-react";
+import { Ellipsis, Monitor, Radio } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { BackButton } from "@/components/BackButton";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ import { availableHistoryDates, localToday } from "../playtime/activity";
 import { formatPlaytime, formatTypicalPlaytime } from "../playtime/playtime";
 import { GameDetailTitle } from "./GameDetailFeature";
 import { GamePageLink } from "./GamePageLink";
+import { createShortcut, ShortcutResultDialog, type ShortcutResult } from "./GameShortcut";
 import { showsRomanized, titleForLanguage } from "./gameLanguage";
 import { erogamescapeGameUrl, vndbGameUrl } from "./linkResults";
 import { PeerGameBadges, PeerGameThumbnail } from "./PeerGameThumbnail";
@@ -75,6 +77,7 @@ export function PeerGameDetailFeature({
   // The day chosen, or none for the last one with playtime.
   const [date, setDate] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
+  const [shortcut, setShortcut] = useState<ShortcutResult | null>(null);
 
   // Read again when the list tells that the game was played meanwhile.
   useEffect(() => {
@@ -125,6 +128,41 @@ export function PeerGameDetailFeature({
           <Monitor aria-hidden="true" className="size-4 shrink-0" />
           <span className="min-w-0 break-words">{game.pcName}</span>
         </p>
+        <Menu.Root>
+          <Menu.Trigger
+            render={
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="ml-auto"
+                aria-label={t("games.peer.menu")}
+              />
+            }
+          >
+            <Ellipsis aria-hidden="true" />
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Positioner align="end" sideOffset={4} className="z-50">
+              <Menu.Popup className="min-w-52 rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none">
+                <Menu.Item
+                  className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted"
+                  onClick={() =>
+                    void createShortcut("create_peer_game_shortcut", {
+                      pcId,
+                      gameId: peerGameId,
+                      title: titleForLanguage(game.title, game.romanizedTitle, language),
+                      pcName: game.pcName,
+                    }).then(setShortcut)
+                  }
+                >
+                  {t("games.shortcut.create")}
+                </Menu.Item>
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+        <ShortcutResultDialog result={shortcut} onClose={() => setShortcut(null)} />
       </div>
       <div className="flex items-start gap-6">
         <div className="relative w-32 shrink-0">

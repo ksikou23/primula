@@ -1117,7 +1117,8 @@
       "openDetails": "Open details for {{title}} on {{pc}}",
       "detailsOutdated": "Primula on {{pc}} is too old to show the details. Update Primula on {{pc}}.",
       "detailsUnreachable": "Could not load the details because {{pc}} did not answer. Check that the remote is running on {{pc}}.",
-      "openError": "Could not open the stream. Check that the remote is running on this PC."
+      "openError": "Could not open the stream. Check that the remote is running on this PC.",
+      "menu": "More actions"
     },
     "runningCheckError": "Could not check whether the game is running. Please try again.",
     "focusError": "Could not bring the running game's window to the foreground.",

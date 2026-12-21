@@ -174,6 +174,7 @@ pub(crate) fn no_games_result(action: &ClientAction) -> Result<Value, &'static s
         | ClientAction::TakeScreenshot {} => Err("not_viewing"),
         ClientAction::Thumbnail { .. }
         | ClientAction::GameDetails { .. }
+        | ClientAction::GameIcon { .. }
         | ClientAction::Launch { .. }
         | ClientAction::TerminateGame { .. }
         | ClientAction::PrepareStream { .. }

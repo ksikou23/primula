@@ -1367,6 +1367,22 @@ fn a_hub_passes_actions_and_signalling_on_to_the_pc_that_has_the_game() {
     });
     assert_eq!(details["data"], json!({ "totalPlaytimeSeconds": 60 }));
 
+    // So does the icon of a game, for a shortcut to it.
+    let icon = std::thread::scope(|scope| {
+        let icon = scope.spawn(|| {
+            hub.parent(json!({
+                "action": "peer_game_icon", "peer_id": peer_id, "game_id": "game-2"
+            }))
+        });
+        answer_client_request(
+            &mut peer,
+            json!({ "action": "game_icon", "game_id": "game-2" }),
+            json!({ "icon": "AAABAA==" }),
+        );
+        icon.join().unwrap()
+    });
+    assert_eq!(icon["data"], json!({ "icon": "AAABAA==" }));
+
     // Preparing the stream of a game on the other PC makes it the PC the phone watches.
     let prepared = send(
         "/api/stream/prepare",

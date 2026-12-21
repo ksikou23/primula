@@ -68,6 +68,10 @@ pub(crate) enum ClientAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         date: Option<String>,
     },
+    /// The icon of the game's executable as an .ico file, for a shortcut on another PC.
+    GameIcon {
+        game_id: String,
+    },
     Launch {
         game_id: String,
     },

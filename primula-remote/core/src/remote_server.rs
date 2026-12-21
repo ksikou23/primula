@@ -1018,6 +1018,7 @@ fn audited(action: &ClientAction) -> bool {
         | ClientAction::GameStatus {}
         | ClientAction::Thumbnail { .. }
         | ClientAction::GameDetails { .. }
+        | ClientAction::GameIcon { .. }
         | ClientAction::CurrentGame {}
         | ClientAction::PrepareTerminate {}
         | ClientAction::GameVolume {}
@@ -1709,6 +1710,7 @@ fn action_game_id(action: &ClientAction) -> Option<&str> {
     match action {
         ClientAction::Thumbnail { game_id, .. }
         | ClientAction::GameDetails { game_id, .. }
+        | ClientAction::GameIcon { game_id }
         | ClientAction::ScreenshotList { game_id }
         | ClientAction::ScreenshotImage { game_id, .. }
         | ClientAction::ScreenshotFile { game_id, .. }
@@ -2280,6 +2282,11 @@ pub enum ParentCommand {
         game_id: String,
         date: Option<String>,
     },
+    /// The icon of a game on another PC, for a shortcut to it.
+    PeerGameIcon {
+        peer_id: String,
+        game_id: String,
+    },
     RemovePeer {
         id: String,
     },
@@ -2618,6 +2625,23 @@ fn run_command(
                 serde_json::json!({ "gameId": game_id, "date": date }),
             ))?)
         }
+        ParentCommand::PeerGameIcon { peer_id, game_id } => {
+            let peers = state
+                .peers
+                .lock()
+                .map_err(|_| "Peer lock poisoned")?
+                .list()?;
+            let (peer, token) = peers
+                .iter()
+                .find(|(peer, _)| peer.id == peer_id)
+                .ok_or("not_found")?;
+            Ok(runtime.block_on(state.peer_client.request(
+                peer,
+                token,
+                "/api/games/icon",
+                serde_json::json!({ "gameId": game_id }),
+            ))?)
+        }
         ParentCommand::RemovePeer { id } => {
             let peers = state.peers.lock().map_err(|_| "Peer lock poisoned")?;
             let peer = peers.list()?.into_iter().find(|(peer, _)| peer.id == id);
@@ -2936,6 +2960,12 @@ impl AuthServer {
                     client_route(|request: ThumbnailRequest| ClientAction::Thumbnail {
                         game_id: request.game_id,
                         version: request.version,
+                    }),
+                )
+                .route(
+                    "/api/games/icon",
+                    client_route(|request: GameRequest| ClientAction::GameIcon {
+                        game_id: request.game_id,
                     }),
                 )
                 .route(
