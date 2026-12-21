@@ -147,6 +147,39 @@ it("shows the streamed game's screenshots alone and saves the original in parts"
   expect(onClose).toHaveBeenCalled();
 });
 
+it("downloads the original with one click when used with a mouse", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: fine)" }));
+  // A PC's browser can share files, but its share sheet cannot save them.
+  vi.stubGlobal("navigator", { ...navigator, canShare: () => true, share: vi.fn() });
+  const clicked = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const request = backend();
+  await act(async () =>
+    root.render(
+      <RemoteAlbum
+        open
+        games={[]}
+        target={{ gameId: "game-1", title: "Title" }}
+        request={request}
+        onClose={() => {}}
+      />,
+    ),
+  );
+  await settle();
+  await act(async () => (container.querySelector(".remote-album-thumbnail") as HTMLElement).click());
+  await settle();
+  expect(buttonNamed("remote.album.save")).toBeUndefined();
+
+  await act(async () => (buttonNamed("remote.album.download") as HTMLElement).click());
+  await settle();
+  expect(clicked).toHaveBeenCalledTimes(1);
+  const started = clicked.mock.contexts[0] as HTMLAnchorElement;
+  expect(started.getAttribute("href")).toBe("blob:original");
+  expect(started.download).toBe(shots[0].name);
+  // The link stays for downloading it again, and nothing is shared.
+  expect((buttonNamed("remote.album.download") as HTMLAnchorElement).getAttribute("download")).toBe(shots[0].name);
+  expect(buttonNamed("remote.album.share")).toBeUndefined();
+});
+
 it("does not offer a file that changed while it was received", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const request = backend();

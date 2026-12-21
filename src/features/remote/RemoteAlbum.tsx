@@ -355,7 +355,10 @@ function AlbumViewer({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<number | null>(null);
   const [saved, setSaved] = useState<Saved | null>(null);
-  const canShare = useRef(typeof navigator.canShare === "function");
+  // With a mouse the file is downloaded at once: a PC's browser can share files too, but its share sheet cannot save
+  // them.
+  const mouse = useRef(window.matchMedia?.("(pointer: fine)").matches ?? false);
+  const canShare = useRef(!mouse.current && typeof navigator.canShare === "function");
   const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const element = dialog.current;
@@ -425,7 +428,14 @@ function AlbumViewer({
         setSaving(size === 0 ? 1 : offset / size);
       } while (offset < size);
       const file = new File(parts, name, { type: mimeType(name) });
-      setSaved({ url: URL.createObjectURL(file), file });
+      const url = URL.createObjectURL(file);
+      setSaved({ url, file });
+      if (mouse.current) {
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = name;
+        link.click();
+      }
     } catch (reason) {
       const message = failure(reason, "remote.album.saveError");
       if (message) setError(message);
@@ -483,7 +493,9 @@ function AlbumViewer({
         ) : (
           <button type="button" disabled={saving !== null} onClick={() => void fetchOriginal()}>
             <Download aria-hidden="true" />
-            {saving === null ? t("remote.album.save") : t("remote.album.saving", { percent: Math.floor(saving * 100) })}
+            {saving !== null
+              ? t("remote.album.saving", { percent: Math.floor(saving * 100) })
+              : t(mouse.current ? "remote.album.download" : "remote.album.save")}
           </button>
         )}
         <button
