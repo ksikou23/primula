@@ -103,6 +103,22 @@ pub(crate) enum ClientAction {
     },
     /// Saves a screenshot of the streamed game's window on the PC.
     TakeScreenshot {},
+    /// The game's screenshots by file name, newest first.
+    ScreenshotList {
+        game_id: String,
+    },
+    /// A JPEG of one screenshot: a small one for the list, or a larger one to view it with.
+    ScreenshotImage {
+        game_id: String,
+        name: String,
+        preview: bool,
+    },
+    /// The part of a screenshot's file from `offset`, which is sent in parts as it was saved.
+    ScreenshotFile {
+        game_id: String,
+        name: String,
+        offset: u64,
+    },
     SandboxieReminder {},
     ContinueSandboxieReminder {},
 }

@@ -603,6 +603,15 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
         ("/api/game/volume/capture/reset", "{}"),
         ("/api/game/isolation/set", r#"{"enabled":true}"#),
         ("/api/game/screenshot", "{}"),
+        ("/api/games/screenshots", r#"{"gameId":"registered-id"}"#),
+        (
+            "/api/games/screenshots/image",
+            r#"{"gameId":"registered-id","name":"a.png","preview":true}"#,
+        ),
+        (
+            "/api/games/screenshots/file",
+            r#"{"gameId":"registered-id","name":"a.png","offset":0}"#,
+        ),
     ] {
         assert_eq!(
             request(server.port, path, &trusted_headers(), body).status,
@@ -769,6 +778,25 @@ fn authenticated_client_requests_are_correlated_and_revocation_blocks_queued_req
             r#"{"targetId":"target"}"#,
             json!({"action":"terminate","target_id":"target"}),
             json!({}),
+        ),
+        (
+            "/api/games/screenshots",
+            r#"{"gameId":"registered-id"}"#,
+            json!({"action":"screenshot_list","game_id":"registered-id"}),
+            json!({"screenshots":[{"name":"a.png","modifiedAt":1}]}),
+        ),
+        (
+            "/api/games/screenshots/image",
+            r#"{"gameId":"registered-id","name":"a.png","preview":true}"#,
+            json!({"action":"screenshot_image","game_id":"registered-id","name":"a.png","preview":true}),
+            json!({"image":"data:image/jpeg;base64,AA=="}),
+        ),
+        // A part of a screenshot's file is far larger than other answers.
+        (
+            "/api/games/screenshots/file",
+            r#"{"gameId":"registered-id","name":"a.png","offset":0}"#,
+            json!({"action":"screenshot_file","game_id":"registered-id","name":"a.png","offset":0}),
+            json!({"data":"A".repeat(700_000),"size":524_288}),
         ),
     ] {
         let response = send(path, body);

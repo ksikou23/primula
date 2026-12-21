@@ -22,6 +22,18 @@ pub(super) fn folder(connection: &Connection, game_id: &str) -> GameResult<Optio
         .optional()?)
 }
 
+/// Every game's folder, by game ID.
+pub(super) fn folders(
+    connection: &Connection,
+) -> GameResult<std::collections::HashMap<String, String>> {
+    let mut statement =
+        connection.prepare("SELECT game_id, folder FROM game_screenshot_folders")?;
+    let folders = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(folders)
+}
+
 /// Returns the game's folder, or records the first of `candidates` that no other game uses.
 pub(super) fn assign_folder(
     connection: &mut Connection,
@@ -83,6 +95,10 @@ mod tests {
         let b = assign_folder(&mut db, "b", candidates(r"c:\pictures\primula\TITLE")).unwrap();
         assert_eq!(b, r"c:\pictures\primula\TITLE (2)");
         assert_eq!(folder(&db, "b").unwrap().as_deref(), Some(b.as_str()));
+        assert_eq!(
+            folders(&db).unwrap(),
+            std::collections::HashMap::from([("a".to_owned(), a), ("b".to_owned(), b)])
+        );
     }
 
     #[test]

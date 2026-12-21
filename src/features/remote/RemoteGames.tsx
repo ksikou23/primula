@@ -22,6 +22,8 @@ type Game = {
   searchTerms: SearchTerm[] | null;
   /** The PC the game is on, when this PC lists other PCs' games as their hub. */
   pc: { name: string } | null;
+  /** How many screenshots its PC has of it, which a PC from before screenshots does not tell. */
+  screenshotCount: number;
 };
 type GamePage = {
   games: Game[];
@@ -251,6 +253,7 @@ function gamePage(value: unknown): GamePage {
     const playtime = "totalPlaytimeSeconds" in game ? game.totalPlaytimeSeconds : 0;
     const searchTerms = "searchTerms" in game ? game.searchTerms : null;
     const pc = "pc" in game ? gamePc(game.pc) : null;
+    const screenshotCount = "screenshotCount" in game ? game.screenshotCount : 0;
     if (
       !optionalString(furigana) ||
       !optionalString(releaseDate) ||
@@ -258,6 +261,9 @@ function gamePage(value: unknown): GamePage {
       typeof playtime !== "number" ||
       !Number.isFinite(playtime) ||
       playtime < 0 ||
+      typeof screenshotCount !== "number" ||
+      !Number.isInteger(screenshotCount) ||
+      screenshotCount < 0 ||
       (searchTerms !== null && searchTerms !== undefined && !isSearchTerms(searchTerms))
     ) {
       throw new Error("Invalid game list response");
@@ -272,6 +278,7 @@ function gamePage(value: unknown): GamePage {
       totalPlaytimeSeconds: playtime,
       searchTerms: searchTerms ?? null,
       pc,
+      screenshotCount,
     };
   });
   const nextSource = "nextSource" in value ? value.nextSource : null;
@@ -334,6 +341,17 @@ export type RemoteGamesHandle = {
   restartStream: (gameId: string, quality: StreamQuality) => void;
   /** Starts the game's stream as if it were chosen in the list, launching it if it is not running. */
   playGame: (gameId: string) => void;
+  /** The listed games that have screenshots, in the list's order. */
+  albumGames: () => AlbumGame[];
+};
+
+export type AlbumGame = {
+  gameId: string;
+  title: string | null;
+  pcName: string | null;
+  count: number;
+  /** The game's cover, once the list has loaded it. */
+  image: string | null;
 };
 
 // The parts of a game that starting its stream needs.
@@ -846,6 +864,16 @@ export function RemoteGames({
   useImperativeHandle(ref, () => ({
     restartStream: (gameId, quality) => void startGame({ gameId, running: true }, undefined, quality),
     playGame: (gameId) => void playGame(gameId),
+    albumGames: () =>
+      (displayedGames ?? [])
+        .filter((game) => game.screenshotCount > 0)
+        .map((game) => ({
+          gameId: game.gameId,
+          title: game.title,
+          pcName: game.pc?.name ?? null,
+          count: game.screenshotCount,
+          image: images[game.gameId]?.data ?? null,
+        })),
   }));
 
   // A game whose state is unknown is streamed if it has a window, and launched only if it has none.

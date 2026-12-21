@@ -22,6 +22,10 @@ use crate::settings::{ScreenshotSettings, SettingsState};
 const IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 const THUMBNAIL_SIZE: u32 = 480;
 const FOLDER_NAME_LENGTH: usize = 80;
+const REMOTE_THUMBNAIL_SIZE: u32 = 320;
+const REMOTE_PREVIEW_SIZE: u32 = 1920;
+/// What one reply to the remote carries at most, leaving room for base64 within the service's limit.
+const REMOTE_CHUNK_BYTES: usize = 512 * 1024;
 
 /// One screenshot at a time, as a held hotkey or repeated clicks would otherwise pile them up.
 static TAKING: AtomicBool = AtomicBool::new(false);
@@ -239,6 +243,19 @@ fn list(folder: &Path) -> io::Result<Vec<Screenshot>> {
     Ok(screenshots)
 }
 
+/// How many screenshots the folder has, or none when it cannot be read.
+pub(crate) fn count(folder: &Path) -> u32 {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_file()) && is_image(&entry.path())
+        })
+        .count() as u32
+}
+
 /// The path of one of the game's screenshots, refusing any other file.
 fn screenshot_path(app: &tauri::AppHandle, game_id: &str, path: &str) -> Result<PathBuf, String> {
     let folder =
@@ -252,6 +269,132 @@ fn screenshot_path(app: &tauri::AppHandle, game_id: &str, path: &str) -> Result<
         return Err("not_found".to_owned());
     }
     Ok(path)
+}
+
+/// Whether `name` names a file by itself, not a path that leads out of the folder.
+fn is_file_name(name: &str) -> bool {
+    Path::new(name).file_name().and_then(|file| file.to_str()) == Some(name)
+}
+
+/// One of the game's screenshots by its file name, which is all the remote knows of it.
+fn remote_path(app: &tauri::AppHandle, game_id: &str, name: &str) -> Result<PathBuf, String> {
+    if !is_file_name(name) {
+        return Err("not_found".to_owned());
+    }
+    let folder =
+        crate::games::screenshot_folder(app, game_id)?.ok_or_else(|| "not_found".to_owned())?;
+    let path = screenshot_path(
+        app,
+        game_id,
+        &Path::new(&folder).join(name).to_string_lossy(),
+    )?;
+    if !path.is_file() {
+        return Err("not_found".to_owned());
+    }
+    Ok(path)
+}
+
+/// The game's screenshots for the remote, by file name and newest first.
+pub(crate) fn remote_list(
+    app: &tauri::AppHandle,
+    game_id: &str,
+) -> Result<serde_json::Value, String> {
+    let Some(folder) = crate::games::screenshot_folder(app, game_id)? else {
+        return Ok(serde_json::json!({ "screenshots": [] }));
+    };
+    let screenshots = list(Path::new(&folder)).map_err(|error| {
+        eprintln!("Failed to list screenshots: {error}");
+        "list_failed".to_owned()
+    })?;
+    let screenshots: Vec<_> = screenshots
+        .iter()
+        .filter_map(|screenshot| {
+            let name = Path::new(&screenshot.path).file_name()?.to_str()?;
+            Some(serde_json::json!({ "name": name, "modifiedAt": screenshot.modified_at }))
+        })
+        .collect();
+    Ok(serde_json::json!({ "screenshots": screenshots }))
+}
+
+/// A JPEG of a screenshot for the remote: a small one for its list, or one to view it with.
+/// Either fits in one reply, so the quality is lowered for images that would not.
+pub(crate) fn remote_image(
+    app: &tauri::AppHandle,
+    game_id: &str,
+    name: &str,
+    preview: bool,
+) -> Result<serde_json::Value, String> {
+    use base64::Engine;
+    let path = remote_path(app, game_id, name)?;
+    let image = image::open(&path).map_err(|error| {
+        eprintln!("Failed to read a screenshot: {error}");
+        "read_failed".to_owned()
+    })?;
+    let size = if preview {
+        REMOTE_PREVIEW_SIZE
+    } else {
+        REMOTE_THUMBNAIL_SIZE
+    };
+    let image = if image.width().max(image.height()) > size {
+        image.thumbnail(size, size)
+    } else {
+        image
+    }
+    .into_rgb8();
+    for quality in [85, 70, 55, 40] {
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
+            .encode_image(&image)
+            .map_err(|error| {
+                eprintln!("Failed to make a screenshot for the remote: {error}");
+                "read_failed".to_owned()
+            })?;
+        if bytes.len() <= REMOTE_CHUNK_BYTES {
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+            return Ok(serde_json::json!({ "image": format!("data:image/jpeg;base64,{data}") }));
+        }
+    }
+    Err("read_failed".to_owned())
+}
+
+/// A part of a screenshot's file as it was saved, as the whole is too large for one reply.
+pub(crate) fn remote_file_part(
+    app: &tauri::AppHandle,
+    game_id: &str,
+    name: &str,
+    offset: u64,
+) -> Result<serde_json::Value, String> {
+    use base64::Engine;
+    let path = remote_path(app, game_id, name)?;
+    let (data, size) = read_part(&path, offset).map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidInput {
+            return "invalid_offset".to_owned();
+        }
+        eprintln!("Failed to read a screenshot: {error}");
+        "read_failed".to_owned()
+    })?;
+    Ok(serde_json::json!({
+        "data": base64::engine::general_purpose::STANDARD.encode(data),
+        "size": size,
+    }))
+}
+
+/// The bytes of the file from `offset`, at most one reply's worth, and the file's size.
+fn read_part(path: &Path, offset: u64) -> io::Result<(Vec<u8>, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = File::open(path)?;
+    let size = file.metadata()?.len();
+    if offset > size {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "The offset is past the end of the file",
+        ));
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    let mut data = Vec::new();
+    file.take(REMOTE_CHUNK_BYTES as u64)
+        .read_to_end(&mut data)?;
+    Ok((data, size))
 }
 
 async fn blocking<T: Send + 'static>(
@@ -528,12 +671,48 @@ mod tests {
         std::fs::create_dir(folder.join("sub.png")).unwrap();
         let listed = list(&folder).unwrap();
         assert_eq!(listed.len(), 2);
+        assert_eq!(count(&folder), 2);
+        assert_eq!(count(&folder.join("missing")), 0);
         assert!(
             listed
                 .iter()
                 .all(|screenshot| screenshot.path.ends_with(".png"))
         );
         assert!(list(&folder.join("missing")).unwrap().is_empty());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn accepts_only_bare_file_names_from_the_remote() {
+        assert!(is_file_name("20260101-120000.png"));
+        assert!(!is_file_name(""));
+        assert!(!is_file_name("."));
+        assert!(!is_file_name(".."));
+        assert!(!is_file_name(r"..\other.png"));
+        assert!(!is_file_name("sub/20260101-120000.png"));
+        assert!(!is_file_name(r"C:\Pictures\20260101-120000.png"));
+        assert!(!is_file_name("C:20260101-120000.png"));
+    }
+
+    #[test]
+    fn reads_a_file_in_parts() {
+        let folder =
+            std::env::temp_dir().join(format!("primula-screenshots-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("20260101-120000.png");
+        let bytes: Vec<u8> = (0..REMOTE_CHUNK_BYTES + 10).map(|i| i as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+
+        let (first, size) = read_part(&path, 0).unwrap();
+        assert_eq!(size, bytes.len() as u64);
+        assert_eq!(first, bytes[..REMOTE_CHUNK_BYTES]);
+        let (rest, _) = read_part(&path, first.len() as u64).unwrap();
+        assert_eq!(rest, bytes[REMOTE_CHUNK_BYTES..]);
+        assert!(read_part(&path, size).unwrap().0.is_empty());
+        assert_eq!(
+            read_part(&path, size + 1).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

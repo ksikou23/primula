@@ -18,7 +18,8 @@ import {
   parseVolumeState,
   type VolumeNotice,
 } from "./HostVolumePanel";
-import { RemoteGames, type RemoteGamesHandle } from "./RemoteGames";
+import { RemoteGames, type AlbumGame, type RemoteGamesHandle } from "./RemoteGames";
+import { RemoteAlbum, type AlbumTarget } from "./RemoteAlbum";
 import { ScreenshotButton } from "./ScreenshotButton";
 import { launchRequest, type LaunchRequest } from "./launchRequest";
 import { requestWindowClose, requestWindowFullscreen } from "./primulaWindow";
@@ -53,6 +54,7 @@ import {
   Gauge,
   Hand,
   Keyboard,
+  Images,
   Lock,
   Maximize2,
   Menu,
@@ -220,6 +222,10 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
     [savedGamePoint],
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // The album, with the games it lists when opened from the library or the streamed game it shows alone.
+  const [album, setAlbum] = useState<{ games: AlbumGame[]; target: AlbumTarget | null } | null>(null);
+  // Settings and the album each take the place of the library and the stream.
+  const panelOpen = settingsOpen || album !== null;
   const [textInputOpen, setTextInputOpen] = useState(false);
   const [hostVolumeOpen, setHostVolumeOpen] = useState(false);
   const [menuBarOpen, setMenuBarOpen] = useState(false);
@@ -1516,8 +1522,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
 
   // Returns whether a gesture set to the mode can open a display now; with run, also opens it.
   function openGestureDisplay(mode: AutoDisplay, run: boolean) {
-    if (screen !== "stream" || settingsOpen || mode === "none" || !available || (!connecting && !connected))
-      return false;
+    if (screen !== "stream" || panelOpen || mode === "none" || !available || (!connecting && !connected)) return false;
     if (!run) return true;
     // The touch or press is still a user activation here, so the fullscreen request is allowed.
     if (mode === "fullscreen") void fullscreenDisplay(true);
@@ -1631,7 +1636,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
       pendingAutoDisplay.current = false;
       return;
     }
-    if (!pendingAutoDisplay.current || settingsOpen || !available || (!connecting && !connected) || !display.current)
+    if (!pendingAutoDisplay.current || panelOpen || !available || (!connecting && !connected) || !display.current)
       return;
     pendingAutoDisplay.current = false;
     if (displayMode !== "normal" || autoDisplay === "none") return;
@@ -1668,8 +1673,8 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
 
   const canPickBlackBarPoint = screen === "stream" && available && connected && streamGame !== null;
   useEffect(() => {
-    if (!canPickBlackBarPoint || settingsOpen) setPickingBlackBarPoint(false);
-  }, [canPickBlackBarPoint, settingsOpen]);
+    if (!canPickBlackBarPoint || panelOpen) setPickingBlackBarPoint(false);
+  }, [canPickBlackBarPoint, panelOpen]);
 
   function startPickingBlackBarPoint() {
     controls.current?.cancel();
@@ -1694,6 +1699,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
                 className="remote-icon-button remote-stream-button"
                 onClick={() => {
                   setSettingsOpen(false);
+                  setAlbum(null);
                   pendingAutoDisplay.current = true;
                   setScreen("stream");
                   connect();
@@ -1729,8 +1735,37 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
               <button
                 type="button"
                 className="remote-icon-button"
+                aria-pressed={album !== null}
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setAlbum((open) =>
+                    open
+                      ? null
+                      : {
+                          games: remoteGames.current?.albumGames() ?? [],
+                          // The stream shows the streamed game's screenshots alone.
+                          target:
+                            screen === "stream" && streamGame
+                              ? { gameId: streamGame.gameId, title: streamGame.title }
+                              : null,
+                        },
+                  );
+                }}
+                aria-label={t("remote.album.title")}
+                title={t("remote.album.title")}
+              >
+                <Images aria-hidden="true" />
+              </button>
+            )}
+            {registration === "ready" && (
+              <button
+                type="button"
+                className="remote-icon-button"
                 aria-pressed={settingsOpen}
-                onClick={() => setSettingsOpen((open) => !open)}
+                onClick={() => {
+                  setAlbum(null);
+                  setSettingsOpen((open) => !open);
+                }}
                 aria-label={t("remote.settings")}
                 title={t("remote.settings")}
               >
@@ -1808,10 +1843,17 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
               canPickBlackBarPoint={canPickBlackBarPoint}
               onPickBlackBarPoint={startPickingBlackBarPoint}
             />
-            <div hidden={settingsOpen || screen !== "library"}>
+            <RemoteAlbum
+              open={album !== null}
+              games={album?.games ?? []}
+              target={album?.target ?? null}
+              request={remoteActionRequest}
+              onClose={() => setAlbum(null)}
+            />
+            <div hidden={panelOpen || screen !== "library"}>
               <RemoteGames
                 ref={remoteGames}
-                visible={!settingsOpen && screen === "library" && !streamOnly}
+                visible={!panelOpen && screen === "library" && !streamOnly}
                 listHidden={streamOnly}
                 available={available}
                 onStreamChanged={streamChanged}
@@ -1821,7 +1863,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
                 streamQuality={settings.streamQuality}
               />
             </div>
-            <div hidden={settingsOpen || screen !== "stream"}>
+            <div hidden={panelOpen || screen !== "stream"}>
               <div className="remote-stream-bar">
                 {/* Primula's own list is where another game is chosen. */}
                 {!streamOnly && (
@@ -2076,7 +2118,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
       </div>
       {registration === "ready" && available && (
         <div
-          hidden={settingsOpen || screen !== "stream"}
+          hidden={panelOpen || screen !== "stream"}
           ref={display}
           className={`${displayMode === "expanded" ? "remote-display expanded" : "remote-display"}${keyboardFrame ? " keyboard" : ""}`}
           style={

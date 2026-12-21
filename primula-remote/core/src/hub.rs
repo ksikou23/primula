@@ -177,7 +177,10 @@ pub(crate) fn no_games_result(action: &ClientAction) -> Result<Value, &'static s
         | ClientAction::Launch { .. }
         | ClientAction::TerminateGame { .. }
         | ClientAction::PrepareStream { .. }
-        | ClientAction::StartStream { .. } => Err("not_found"),
+        | ClientAction::StartStream { .. }
+        | ClientAction::ScreenshotList { .. }
+        | ClientAction::ScreenshotImage { .. }
+        | ClientAction::ScreenshotFile { .. } => Err("not_found"),
     }
 }
 

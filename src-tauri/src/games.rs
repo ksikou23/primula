@@ -101,6 +101,8 @@ pub(crate) struct RemoteGame {
     total_playtime_seconds: u64,
     running: Option<bool>,
     search_terms: Option<Vec<RemoteSearchTerm>>,
+    /// How many screenshots the remote's album has of it.
+    screenshot_count: u32,
 }
 
 const REMOTE_SEARCH_TERM_CHARS: usize = 256;
@@ -195,6 +197,7 @@ fn remote_game_page(
     games: Vec<GameListItem>,
     snapshot: &crate::running_games::RunningGamesState,
     search_terms: &std::collections::HashMap<String, Vec<RemoteSearchTerm>>,
+    screenshot_counts: &std::collections::HashMap<String, u32>,
     offset: u32,
     stream_game_id: Option<&str>,
 ) -> Result<serde_json::Value, String> {
@@ -204,8 +207,10 @@ fn remote_game_page(
     for game in games.into_iter().skip(offset as usize) {
         let running = remote_running(snapshot, &game.game_id);
         let terms = search_terms.get(&game.game_id).cloned();
+        let screenshot_count = screenshot_counts.get(&game.game_id).copied().unwrap_or(0);
         let item = RemoteGame {
             search_terms: terms,
+            screenshot_count,
             game_id: game.game_id,
             title: game.title.map(remote_text),
             romanized_title: game.romanized_title.map(remote_text),
@@ -245,7 +250,21 @@ pub(crate) fn remote_game_list(
         .snapshot()?;
     let search_terms = app.state::<RemoteSearchTerms>();
     let search_terms = search_terms.0.lock().map_err(|error| error.to_string())?;
-    remote_game_page(games, &snapshot, &search_terms, offset, stream_game_id)
+    let screenshot_counts = screenshot_folders(app)?
+        .into_iter()
+        .map(|(game_id, folder)| {
+            let count = crate::screenshots::count(std::path::Path::new(&folder));
+            (game_id, count)
+        })
+        .collect();
+    remote_game_page(
+        games,
+        &snapshot,
+        &search_terms,
+        &screenshot_counts,
+        offset,
+        stream_game_id,
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -516,8 +535,15 @@ mod remote_tests {
             let games = (0..200)
                 .map(|index| item(format!("game-{index:03}"), "長".repeat(300)))
                 .collect();
-            let page =
-                remote_game_page(games, &snapshot, &terms, offset, Some("game-001")).unwrap();
+            let page = remote_game_page(
+                games,
+                &snapshot,
+                &terms,
+                &std::collections::HashMap::new(),
+                offset,
+                Some("game-001"),
+            )
+            .unwrap();
             assert!(serde_json::to_vec(&page).unwrap().len() < 60_000);
             let items = page["games"].as_array().unwrap();
             assert!(!items.is_empty());
@@ -569,11 +595,13 @@ mod remote_tests {
             vec![item("game".to_owned(), "Game".to_owned())],
             &RunningGamesState::Loading,
             &std::collections::HashMap::new(),
+            &std::collections::HashMap::from([("game".to_owned(), 3)]),
             0,
             None,
         )
         .unwrap();
         assert_eq!(page["games"][0]["searchTerms"], serde_json::Value::Null);
+        assert_eq!(page["games"][0]["screenshotCount"], 3);
     }
 
     #[test]
@@ -4705,6 +4733,17 @@ pub(crate) fn screenshot_folder(
 ) -> Result<Option<String>, String> {
     screenshot_storage::folder(&open_game_database(app)?, game_id).map_err(|error| {
         eprintln!("Failed to read the screenshot folder: {error}");
+        "database_error".to_owned()
+    })
+}
+
+/// Every game's screenshot folder, by game ID.
+#[cfg(target_os = "windows")]
+pub(crate) fn screenshot_folders(
+    app: &tauri::AppHandle,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    screenshot_storage::folders(&open_game_database(app)?).map_err(|error| {
+        eprintln!("Failed to read the screenshot folders: {error}");
         "database_error".to_owned()
     })
 }

@@ -52,7 +52,8 @@ const PASSKEY_USER_ID: &[u8] = b"primula-owner";
 /// (see `peers`), so that a PC that does not answer is reported as such rather than cutting off the
 /// connection that asked.
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_PARENT_COMMAND: u64 = 65_536;
+/// Large enough for a part of a screenshot that Primula sends in its answer to a device.
+const MAX_PARENT_COMMAND: u64 = 1024 * 1024;
 const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -555,6 +556,22 @@ struct GameDetailsRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScreenshotImageRequest {
+    game_id: String,
+    name: String,
+    preview: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScreenshotFileRequest {
+    game_id: String,
+    name: String,
+    offset: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StartStreamRequest {
     game_id: String,
     quality: StreamQuality,
@@ -1006,6 +1023,9 @@ fn audited(action: &ClientAction) -> bool {
         | ClientAction::GameVolume {}
         | ClientAction::SetGameVolume { .. }
         | ClientAction::ResetCaptureVolume {}
+        | ClientAction::ScreenshotList { .. }
+        | ClientAction::ScreenshotImage { .. }
+        | ClientAction::ScreenshotFile { .. }
         | ClientAction::SandboxieReminder {} => false,
     }
 }
@@ -1689,6 +1709,9 @@ fn action_game_id(action: &ClientAction) -> Option<&str> {
     match action {
         ClientAction::Thumbnail { game_id, .. }
         | ClientAction::GameDetails { game_id, .. }
+        | ClientAction::ScreenshotList { game_id }
+        | ClientAction::ScreenshotImage { game_id, .. }
+        | ClientAction::ScreenshotFile { game_id, .. }
         | ClientAction::Launch { game_id }
         | ClientAction::TerminateGame { game_id }
         | ClientAction::PrepareStream { game_id, .. }
@@ -2921,6 +2944,32 @@ impl AuthServer {
                         game_id: request.game_id,
                         date: request.date,
                     }),
+                )
+                .route(
+                    "/api/games/screenshots",
+                    client_route(|request: GameRequest| ClientAction::ScreenshotList {
+                        game_id: request.game_id,
+                    }),
+                )
+                .route(
+                    "/api/games/screenshots/image",
+                    client_route(
+                        |request: ScreenshotImageRequest| ClientAction::ScreenshotImage {
+                            game_id: request.game_id,
+                            name: request.name,
+                            preview: request.preview,
+                        },
+                    ),
+                )
+                .route(
+                    "/api/games/screenshots/file",
+                    client_route(
+                        |request: ScreenshotFileRequest| ClientAction::ScreenshotFile {
+                            game_id: request.game_id,
+                            name: request.name,
+                            offset: request.offset,
+                        },
+                    ),
                 )
                 .route(
                     "/api/games/launch",

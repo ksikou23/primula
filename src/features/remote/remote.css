@@ -1251,3 +1251,191 @@ dialog::backdrop {
     transform: none;
   }
 }
+.remote-album-count {
+  margin-top: 0.25rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.remote-album-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 0.5rem;
+  margin: 1rem 0;
+  padding: 0;
+  list-style: none;
+}
+.remote-album-thumbnail {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  outline: 1px solid var(--cover-outline);
+  outline-offset: -1px;
+  border-radius: 0.5rem;
+  background: var(--cover-bg);
+  color: var(--cover-text);
+  font-size: 0.75rem;
+}
+.remote-album-thumbnail img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* The image keeps its own dark backdrop in either theme, like the video. */
+.remote-album-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: #000;
+  color: #fff;
+  outline: none;
+  /* The image is zoomed by the page itself; the browser would zoom the whole page instead. */
+  touch-action: none;
+}
+.remote-album-viewer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem;
+}
+.remote-album-viewer-bar p {
+  flex: 1 1 auto;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.remote-album-position {
+  margin-left: 0.75rem;
+  color: #c0c6d2;
+}
+.remote-album-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0 1rem;
+  border: 1px solid #454c58;
+  border-radius: 0.6rem;
+  background: #252a33;
+  color: #f3f4f6;
+  text-decoration: none;
+}
+.remote-album-error {
+  margin: 0;
+  padding: 0 0.75rem 0.5rem;
+  color: #ffb4a9;
+}
+.remote-album-stage {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+}
+.remote-album-zoom {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: 0 0;
+}
+.remote-album-zoom img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+/* Each side's quarter moves to the next image, with its arrow in the middle. */
+.remote-album-side {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  width: 25%;
+  padding: 0 0.5rem;
+  border: 0;
+  background: none;
+  color: #fff;
+  /* Safari would shade the whole quarter on each tap. */
+  -webkit-tap-highlight-color: transparent;
+}
+.remote-album-side:disabled {
+  visibility: hidden;
+}
+.remote-album-side-left {
+  left: 0;
+  justify-content: flex-start;
+}
+.remote-album-side-right {
+  right: 0;
+  justify-content: flex-end;
+}
+.remote-album-side span {
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 50%;
+  background: #000a;
+}
+.remote-album-viewer-bar button:not(.remote-icon-button) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+}
+.remote-album-zoomed .remote-album-side {
+  visibility: hidden;
+  pointer-events: none;
+}
+/* Over the black backdrop the buttons keep the dark theme's colors in either theme. */
+.remote-album-viewer-bar button {
+  border-color: #454c58;
+  background: #252a33;
+  color: #f3f4f6;
+}
+.remote-album-viewer button:focus-visible,
+.remote-album-download:focus-visible {
+  outline-color: #aebeff;
+}
+/* The other images of the game in a row, which a finger slides through while the rest of the viewer keeps still. */
+.remote-album-strip {
+  display: flex;
+  flex: none;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0 0.5rem 0.5rem;
+  overflow-x: auto;
+  list-style: none;
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+.remote-album-strip li {
+  flex: none;
+  width: 6.5rem;
+}
+.remote-album-strip .remote-album-thumbnail {
+  outline-color: #454c58;
+  background: #1d222c;
+  color: #a7b5d3;
+}
+.remote-album-strip .remote-album-thumbnail[aria-current="true"] {
+  outline: 2px solid #aebeff;
+  outline-offset: -2px;
+}
+.remote-album-strip .remote-album-thumbnail:not([aria-current="true"]) img {
+  opacity: 0.6;
+}

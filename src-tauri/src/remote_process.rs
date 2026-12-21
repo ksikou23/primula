@@ -25,7 +25,8 @@ use windows_sys::Win32::{
     },
 };
 
-const MAX_RESPONSE_BYTES: u64 = 65_536;
+/// Large enough for a part of a screenshot that the remote asks for (see `screenshots`).
+const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -253,6 +254,19 @@ enum ClientAction {
         enabled: bool,
     },
     TakeScreenshot {},
+    ScreenshotList {
+        game_id: String,
+    },
+    ScreenshotImage {
+        game_id: String,
+        name: String,
+        preview: bool,
+    },
+    ScreenshotFile {
+        game_id: String,
+        name: String,
+        offset: u64,
+    },
     SandboxieReminder {},
     ContinueSandboxieReminder {},
 }
@@ -1520,6 +1534,15 @@ impl RemoteSupervisor {
     }
 }
 
+/// Refuses IDs that are not of a game this PC has registered.
+fn remote_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
+    uuid::Uuid::parse_str(game_id).map_err(|_| "not_found")?;
+    if !crate::games::remote_game_exists(app, game_id)? {
+        return Err("not_found".to_owned());
+    }
+    Ok(())
+}
+
 fn run_client_action(
     app: &tauri::AppHandle,
     instance: uuid::Uuid,
@@ -1679,6 +1702,26 @@ fn run_client_action(
             };
             crate::screenshots::take(app, &game_id)?;
             Ok(serde_json::json!({}))
+        }
+        ClientAction::ScreenshotList { game_id } => {
+            remote_game(app, &game_id)?;
+            crate::screenshots::remote_list(app, &game_id)
+        }
+        ClientAction::ScreenshotImage {
+            game_id,
+            name,
+            preview,
+        } => {
+            remote_game(app, &game_id)?;
+            crate::screenshots::remote_image(app, &game_id, &name, preview)
+        }
+        ClientAction::ScreenshotFile {
+            game_id,
+            name,
+            offset,
+        } => {
+            remote_game(app, &game_id)?;
+            crate::screenshots::remote_file_part(app, &game_id, &name, offset)
         }
         ClientAction::SandboxieReminder {} => {
             let reminder = crate::sandboxie::reminder::find()?;
@@ -3454,7 +3497,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         child.timeout = Duration::from_millis(100);
         let started = Instant::now();
         let oversized: Result<Empty, RequestError> =
-            child.request(serde_json::json!({ "message": "x".repeat(1_000_000) }));
+            child.request(serde_json::json!({ "message": "x".repeat(1_100_000) }));
         assert!(
             matches!(oversized, Err(RequestError::Transport(error)) if error.contains("size limit"))
         );
@@ -3471,7 +3514,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     fn rejects_oversized_and_malformed_responses() {
         let timeout = Duration::from_secs(5);
         for script in [
-            r#"[Console]::WriteLine(('x' * 65537)); $null = [Console]::ReadLine()"#,
+            r#"[Console]::WriteLine(('x' * 1048577)); $null = [Console]::ReadLine()"#,
             r#"[Console]::WriteLine('{"event":"ready","port":0}'); $null = [Console]::ReadLine()"#,
             r#"[Console]::WriteLine('{"event":"ready","port":1234,"token":"unexpected"}'); $null = [Console]::ReadLine()"#,
         ] {
