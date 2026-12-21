@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, ChevronLeft, ChevronRight, Download, Monitor, Share, X } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Download, Monitor, Share } from "lucide-react";
 import type { AlbumGame } from "./RemoteGames";
 import { ZoomStage } from "../../components/ZoomStage";
 
@@ -484,6 +484,16 @@ function AlbumViewer({
       }}
     >
       <div className="remote-album-viewer-bar">
+        {/* At the top left, where the other pages go back. */}
+        <button
+          type="button"
+          className="remote-icon-button"
+          onClick={onClose}
+          aria-label={t("remote.album.closeImage")}
+          title={t("remote.album.closeImage")}
+        >
+          <ArrowLeft aria-hidden="true" />
+        </button>
         <p>
           {formatTakenAt(shot, i18n.resolvedLanguage ?? i18n.language)}
           <span className="remote-album-position">
@@ -510,15 +520,6 @@ function AlbumViewer({
               : t(mouse.current ? "remote.album.download" : "remote.album.save")}
           </button>
         )}
-        <button
-          type="button"
-          className="remote-icon-button"
-          onClick={onClose}
-          aria-label={t("remote.album.closeImage")}
-          title={t("remote.album.closeImage")}
-        >
-          <X aria-hidden="true" />
-        </button>
       </div>
       {error && (
         <p role="alert" className="remote-album-error">
