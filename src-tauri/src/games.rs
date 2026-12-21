@@ -43,6 +43,8 @@ mod provisional_storage;
 mod running;
 #[cfg(target_os = "windows")]
 pub(crate) mod sandboxie_monitor;
+#[cfg(target_os = "windows")]
+mod screenshot_storage;
 
 #[cfg(target_os = "windows")]
 type GameResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -870,7 +872,7 @@ pub(crate) mod storage {
     use crate::windows::{ExecutablePathError, WindowInfo, processes};
 
     const DATABASE_NAME: &str = "primula.sqlite3";
-    pub(super) const SCHEMA_VERSION: i64 = 18;
+    pub(super) const SCHEMA_VERSION: i64 = 19;
 
     const LAUNCHER_SCHEMA: &str = "
 CREATE TABLE game_launcher_steps (
@@ -1055,7 +1057,7 @@ CREATE TABLE game_erogamescape_links (
                      ALTER TABLE erogamescape_games ADD COLUMN erogame INTEGER CHECK (erogame IN (0, 1));",
                 )?;
             }
-            8..=17 => {}
+            8..=18 => {}
             SCHEMA_VERSION => {}
             _ => return Err(format!("Unsupported game database schema version: {version}").into()),
         }
@@ -1089,6 +1091,9 @@ CREATE TABLE game_erogamescape_links (
         }
         if version < 18 {
             transaction.execute_batch(super::peer_playtime_storage::PEER_PLAYTIME_SCHEMA)?;
+        }
+        if version < 19 {
+            transaction.execute_batch(super::screenshot_storage::SCREENSHOT_SCHEMA)?;
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         transaction.commit()?;
@@ -1854,6 +1859,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP VIEW combined_daily_playtimes;
                  DROP TABLE peer_daily_playtimes;
                  DROP TABLE peer_last_played;
+                 DROP TABLE game_screenshot_folders;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -1895,6 +1901,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP VIEW combined_daily_playtimes;
                  DROP TABLE peer_daily_playtimes;
                  DROP TABLE peer_last_played;
+                 DROP TABLE game_screenshot_folders;
                  PRAGMA user_version = 11;",
             )
             .unwrap();
@@ -1935,6 +1942,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP VIEW combined_daily_playtimes;
                  DROP TABLE peer_daily_playtimes;
                  DROP TABLE peer_last_played;
+                 DROP TABLE game_screenshot_folders;
                  PRAGMA user_version = 12;",
             )
             .unwrap();
@@ -1968,6 +1976,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP VIEW combined_daily_playtimes;
                  DROP TABLE peer_daily_playtimes;
                  DROP TABLE peer_last_played;
+                 DROP TABLE game_screenshot_folders;
                  PRAGMA user_version = 13;",
             )
             .unwrap();
@@ -1981,12 +1990,34 @@ CREATE TABLE game_erogamescape_links (
         }
 
         #[test]
+        fn migrates_schema_eighteen_adding_screenshot_folders() {
+            let (db, _) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
+            db.execute_batch(
+                "DROP TABLE game_screenshot_folders;
+                 PRAGMA user_version = 18;",
+            )
+            .unwrap();
+            let (db, _) = prepare_connection(db).unwrap();
+            let count: i64 = db
+                .query_row("SELECT COUNT(*) FROM game_screenshot_folders", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0);
+            let version: i64 = db
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+        }
+
+        #[test]
         fn migrates_schema_seventeen_adding_the_playtime_of_other_pcs() {
             let (db, _) = prepare_connection(Connection::open_in_memory().unwrap()).unwrap();
             db.execute_batch(
                 "DROP VIEW combined_daily_playtimes;
                  DROP TABLE peer_daily_playtimes;
                  DROP TABLE peer_last_played;
+                 DROP TABLE game_screenshot_folders;
                  PRAGMA user_version = 17;",
             )
             .unwrap();
@@ -2013,6 +2044,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP VIEW combined_daily_playtimes;
                  DROP TABLE peer_daily_playtimes;
                  DROP TABLE peer_last_played;
+                  DROP TABLE game_screenshot_folders;
                   PRAGMA user_version = 16;",
             )
             .unwrap();
@@ -2036,6 +2068,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP VIEW combined_daily_playtimes;
                  DROP TABLE peer_daily_playtimes;
                  DROP TABLE peer_last_played;
+                 DROP TABLE game_screenshot_folders;
                  PRAGMA user_version = 15;",
             )
             .unwrap();
@@ -2111,6 +2144,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP VIEW combined_daily_playtimes;
                  DROP TABLE peer_daily_playtimes;
                  DROP TABLE peer_last_played;
+                 DROP TABLE game_screenshot_folders;
                  PRAGMA user_version = 8;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -2152,6 +2186,7 @@ CREATE TABLE game_erogamescape_links (
                  DROP VIEW combined_daily_playtimes;
                  DROP TABLE peer_daily_playtimes;
                  DROP TABLE peer_last_played;
+                 DROP TABLE game_screenshot_folders;
                  PRAGMA user_version = 9;",
             ).unwrap();
             let (db, _) = prepare_connection(db).unwrap();
@@ -4638,6 +4673,56 @@ fn open_game_database(app: &tauri::AppHandle) -> Result<rusqlite::Connection, St
             eprintln!("Failed to open the game database: {error}");
             "database_error".to_owned()
         })
+}
+
+/// A registered game, provisional ones included.
+#[cfg(target_os = "windows")]
+pub(crate) fn registered_game(app: &tauri::AppHandle, game_id: &str) -> Result<Game, String> {
+    storage::list(app)
+        .map_err(|error| {
+            eprintln!("Failed to read games: {error}");
+            "database_error".to_owned()
+        })?
+        .into_iter()
+        .find(|game| game.game_id == game_id)
+        .ok_or_else(|| "not_found".to_owned())
+}
+
+/// The game's window in front of its others, if it has one.
+#[cfg(target_os = "windows")]
+pub(crate) fn main_game_window(
+    app: &tauri::AppHandle,
+    game: &Game,
+) -> Result<Option<usize>, String> {
+    Ok(launch::game_window(app, game)?.map(|(window, _)| window))
+}
+
+/// The folder the game's screenshots are saved in, once one has been taken.
+#[cfg(target_os = "windows")]
+pub(crate) fn screenshot_folder(
+    app: &tauri::AppHandle,
+    game_id: &str,
+) -> Result<Option<String>, String> {
+    screenshot_storage::folder(&open_game_database(app)?, game_id).map_err(|error| {
+        eprintln!("Failed to read the screenshot folder: {error}");
+        "database_error".to_owned()
+    })
+}
+
+/// The game's screenshot folder, recording the first of `candidates` no other game uses if it
+/// has none yet.
+#[cfg(target_os = "windows")]
+pub(crate) fn assign_screenshot_folder(
+    app: &tauri::AppHandle,
+    game_id: &str,
+    candidates: impl IntoIterator<Item = String>,
+) -> Result<String, String> {
+    screenshot_storage::assign_folder(&mut open_game_database(app)?, game_id, candidates).map_err(
+        |error| {
+            eprintln!("Failed to record the screenshot folder: {error}");
+            "database_error".to_owned()
+        },
+    )
 }
 
 /// What it takes to register the games of a box again where it is restored.

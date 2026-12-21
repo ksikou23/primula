@@ -33,6 +33,8 @@ mod remote_viewer;
 mod running_games;
 #[cfg(target_os = "windows")]
 mod sandboxie;
+#[cfg(target_os = "windows")]
+mod screenshots;
 mod settings;
 mod startup;
 mod tray;
@@ -276,6 +278,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             startup_step!("game detection", games::detection::setup(app))?;
             #[cfg(target_os = "windows")]
+            startup_step!("screenshot hotkey", screenshots::setup(app));
+            #[cfg(target_os = "windows")]
             startup_step!(
                 "remote startup",
                 remote_process::start_on_launch(app.handle().clone())
@@ -300,6 +304,26 @@ pub fn run() {
             log_startup_timings,
             settings::get_ui_settings,
             settings::open_settings_folder,
+            #[cfg(target_os = "windows")]
+            screenshots::take_screenshot,
+            #[cfg(target_os = "windows")]
+            screenshots::list_screenshots,
+            #[cfg(target_os = "windows")]
+            screenshots::get_screenshot_thumbnail,
+            #[cfg(target_os = "windows")]
+            screenshots::read_screenshot,
+            #[cfg(target_os = "windows")]
+            screenshots::delete_screenshot,
+            #[cfg(target_os = "windows")]
+            screenshots::open_screenshot_folder,
+            #[cfg(target_os = "windows")]
+            screenshots::reveal_screenshot,
+            #[cfg(target_os = "windows")]
+            screenshots::get_screenshot_settings,
+            #[cfg(target_os = "windows")]
+            screenshots::set_screenshot_settings,
+            #[cfg(target_os = "windows")]
+            screenshots::notify_screenshot_failed,
             window_state::reset_window,
             settings::set_ui_setting,
             settings::get_background_mute_settings,

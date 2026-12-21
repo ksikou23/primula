@@ -8,6 +8,7 @@ import { useSettingsSnapshot } from "@/settings";
 import { watchBackendChanges } from "@/lib/backendChanges";
 import { refreshRunningGames, useRunningGamesSnapshot, type RunningGame } from "../games/runningGames";
 import { GameThumbnail } from "../games/GameThumbnail";
+import { TakeScreenshotButton } from "../screenshots/TakeScreenshotButton";
 import { useGameTitle } from "../games/useGameTitle";
 import { RunningGameAudio, type RunningGameAudioReading, type RunningGameAudioState } from "./RunningGameAudio";
 import type { InitialGameDetails } from "../games/GameDetailFeature";
@@ -294,16 +295,19 @@ export function RunningGames({
                         ))}
                     </div>
                     <div className="flex max-w-full flex-col items-end gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={focusing.has(game.gameId)}
-                        onClick={() => void showGame(game)}
-                        aria-label={t("home.showGame", { title: title ?? t("games.unknownTitle") })}
-                      >
-                        {t("home.showGameLabel")}
-                      </Button>
+                      <div className="flex flex-wrap items-start justify-end gap-2">
+                        <TakeScreenshotButton gameId={game.gameId} title={title ?? t("games.unknownTitle")} />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={focusing.has(game.gameId)}
+                          onClick={() => void showGame(game)}
+                          aria-label={t("home.showGame", { title: title ?? t("games.unknownTitle") })}
+                        >
+                          {t("home.showGameLabel")}
+                        </Button>
+                      </div>
                       <RunningGameAudio
                         gameId={game.gameId}
                         title={title ?? t("games.unknownTitle")}

@@ -791,7 +791,10 @@ fn disabled_sibling_form(form: HWND, pid: u32) -> Option<HWND> {
     }
 }
 
-fn game_window(app: &tauri::AppHandle, game: &Game) -> Result<Option<(usize, u32)>, String> {
+pub(super) fn game_window(
+    app: &tauri::AppHandle,
+    game: &Game,
+) -> Result<Option<(usize, u32)>, String> {
     let mut windows = enumerate_windows().map_err(|error| {
         eprintln!("Failed to enumerate game windows: {error}");
         "focus_error".to_owned()

@@ -10,6 +10,7 @@ import { useDelayedNotice } from "@/hooks/useDelayedNotice";
 import { useGameData, initialPlaytimeHistory, reloadGameData } from "@/gameData";
 import { useSettingsSnapshot } from "@/settings";
 import { PlaytimeHistory } from "../playtime/PlaytimeHistory";
+import { ScreenshotGallery } from "../screenshots/ScreenshotGallery";
 import { formatPlaytime, formatTypicalPlaytime } from "../playtime/playtime";
 import { usePlaytimeSaved } from "../playtime/usePlaytimeSaved";
 import type { InitialGameBrand } from "../brands/brands";
@@ -288,6 +289,7 @@ export function GameDetailFeature({
               {t("history.autoUpdateError")}
             </p>
           )}
+          {current && <ScreenshotGallery gameId={gameId} />}
           {(current || !data) && (
             <PlaytimeHistory
               gameId={gameId}

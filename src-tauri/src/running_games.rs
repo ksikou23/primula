@@ -281,6 +281,7 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
                     let game_ids = result.games.iter().map(|game| game.game_id.clone());
                     crate::box_snapshots::running_games_changed(&handle, game_ids.collect());
                     crate::playtime_sharing::request(&handle);
+                    crate::screenshots::update_hotkey(&handle);
                 }
                 notify_changed(&handle);
                 #[cfg(target_os = "windows")]
@@ -312,6 +313,7 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         foreground.set_recorded_listener(move || {
             notify_changed(&handle);
             games::detection::foreground_changed(&handle);
+            crate::screenshots::update_hotkey(&handle);
         });
     }
     Ok(())

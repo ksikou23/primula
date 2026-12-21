@@ -1490,6 +1490,23 @@
         "invalidDelay": "Enter a whole number from 0 to 60 seconds.",
         "loadError": "Could not load the automatic mute settings.",
         "saveError": "Could not save the automatic mute settings. Please try again."
+      },
+      "screenshots": {
+        "title": "Screenshots",
+        "description": "Captures only the window of a running game and saves it as PNG in a folder for each game. Use Screenshot on the home screen's running games, or the hotkey. On Windows 10, a yellow border shows around the window for a moment while it is captured.",
+        "hotkey": "Hotkey",
+        "hotkeyDescription": "Works only while a registered game is in front, and reaches other apps as usual otherwise. Keys that type text need Ctrl, Alt or Shift.",
+        "noHotkey": "Not set",
+        "pressKeys": "Press keys (Esc to cancel)",
+        "clearHotkey": "Clear",
+        "hotkeyInUse": "Another app uses this key. Choose another.",
+        "hotkeyNeedsModifier": "Combine this key with Ctrl, Alt or Shift.",
+        "hotkeyUnsupported": "This key cannot be used as a hotkey.",
+        "folder": "Folder",
+        "folderDescription": "A folder for each game is made in it. When empty, screenshots go to Primula in the Pictures folder. Games that already have screenshots keep their folders when it changes.",
+        "invalidFolder": "Enter an absolute path for the folder.",
+        "saveError": "Could not save the screenshot settings.",
+        "loadError": "Could not load the screenshot settings."
       }
     },
     "appearance": {
@@ -1675,6 +1692,42 @@
         "retrieve": "Retrieve",
         "description": "Archiving removes the box from this PC and keeps its versions in the snapshot folder. If that folder is shared, other PCs can retrieve it too."
       }
+    }
+  },
+  "screenshots": {
+    "title": "Screenshots",
+    "count_one": "{{count}} image",
+    "count_other": "{{count}} images",
+    "take": "Screenshot",
+    "takeFor": "Take a screenshot of {{title}}",
+    "saved": "Screenshot saved.",
+    "openFolder": "Open folder",
+    "openFolderError": "Could not open the folder.",
+    "showAll": "Show all ({{count}})",
+    "showFewer": "Show recent only",
+    "open": "Open the screenshot of {{date}}",
+    "thumbnailError": "Cannot load",
+    "loadError": "Could not load the screenshots.",
+    "readError": "Could not load the image.",
+    "imageAlt": "Screenshot",
+    "copy": "Copy",
+    "copied": "Copied to the clipboard.",
+    "copyError": "Could not copy the image.",
+    "reveal": "Show in Explorer",
+    "revealError": "Could not show the file in Explorer.",
+    "delete": "Move to Recycle Bin",
+    "deleteError": "Could not move the screenshot to the Recycle Bin.",
+    "newer": "Newer screenshot",
+    "older": "Older screenshot",
+    "failedTitle": "Could not take a screenshot of {{title}}",
+    "errors": {
+      "windowNotFound": "The game's window was not found.",
+      "windowMinimized": "The game's window is minimized. Restore it and try again.",
+      "captureFailed": "Could not capture the window.",
+      "saveFailed": "Could not save the image. Check the folder in the settings.",
+      "busy": "The previous screenshot is still being saved.",
+      "notFound": "The screenshot was not found.",
+      "failed": "Could not take a screenshot."
     }
   }
 }

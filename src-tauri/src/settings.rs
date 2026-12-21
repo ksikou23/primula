@@ -359,6 +359,102 @@ impl RemoteAudioSettings {
     }
 }
 
+/// A key with modifiers, named by the `code` of the browser's keyboard events, such as `KeyS`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Hotkey {
+    pub(crate) ctrl: bool,
+    pub(crate) alt: bool,
+    pub(crate) shift: bool,
+    pub(crate) key: String,
+}
+
+impl Hotkey {
+    /// The Windows virtual-key code of the key.
+    pub(crate) fn virtual_key(&self) -> Option<u32> {
+        let key = self.key.as_str();
+        if let Some(letter) = key.strip_prefix("Key")
+            && let [byte @ b'A'..=b'Z'] = letter.as_bytes()
+        {
+            return Some(u32::from(*byte));
+        }
+        if let Some(digit) = key.strip_prefix("Digit")
+            && let [byte @ b'0'..=b'9'] = digit.as_bytes()
+        {
+            return Some(u32::from(*byte));
+        }
+        if let Some(digit) = key.strip_prefix("Numpad")
+            && let [byte @ b'0'..=b'9'] = digit.as_bytes()
+        {
+            return Some(0x60 + u32::from(byte - b'0'));
+        }
+        if let Some(text) = key.strip_prefix('F')
+            && !text.starts_with('0')
+            && let Ok(number @ 1..=24) = text.parse::<u32>()
+        {
+            return Some(0x6f + number);
+        }
+        Some(match key {
+            "PrintScreen" => 0x2c,
+            "Pause" => 0x13,
+            "ScrollLock" => 0x91,
+            "Insert" => 0x2d,
+            "Delete" => 0x2e,
+            "Home" => 0x24,
+            "End" => 0x23,
+            "PageUp" => 0x21,
+            "PageDown" => 0x22,
+            _ => return None,
+        })
+    }
+
+    /// Keys that type text or move in games need a modifier, so that they still reach the game.
+    fn needs_modifier(&self) -> bool {
+        ["Key", "Digit", "Numpad"]
+            .iter()
+            .any(|prefix| self.key.starts_with(prefix))
+            || matches!(
+                self.key.as_str(),
+                "Insert" | "Delete" | "Home" | "End" | "PageUp" | "PageDown"
+            )
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.virtual_key().is_none() {
+            return Err("invalid_hotkey".to_owned());
+        }
+        if self.needs_modifier() && !(self.ctrl || self.alt || self.shift) {
+            return Err("hotkey_needs_modifier".to_owned());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct ScreenshotSettings {
+    /// Where the folders of each game's screenshots are made; the Pictures folder when not set.
+    pub(crate) folder: Option<String>,
+    /// Takes a screenshot of the game in front; registered only while a game is in front.
+    pub(crate) hotkey: Option<Hotkey>,
+}
+
+impl ScreenshotSettings {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if let Some(folder) = &self.folder
+            && (folder.trim().is_empty()
+                || folder.contains('\0')
+                || !Path::new(folder).is_absolute())
+        {
+            return Err("invalid_screenshot_folder".to_owned());
+        }
+        if let Some(hotkey) = &self.hotkey {
+            hotkey.validate()?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AppSettings {
@@ -374,6 +470,8 @@ pub(crate) struct AppSettings {
     pub(crate) remote: RemoteSettings,
     #[serde(default)]
     pub(crate) remote_audio: RemoteAudioSettings,
+    #[serde(default)]
+    pub(crate) screenshots: ScreenshotSettings,
     ui: UiSettings,
 }
 
@@ -387,6 +485,7 @@ impl Default for AppSettings {
             remote_port: default_remote_port(),
             remote: RemoteSettings::default(),
             remote_audio: RemoteAudioSettings::default(),
+            screenshots: ScreenshotSettings::default(),
             ui: UiSettings::default(),
         }
     }
@@ -825,6 +924,57 @@ pub(crate) fn set_sandboxie_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hotkey(ctrl: bool, key: &str) -> Hotkey {
+        Hotkey {
+            ctrl,
+            alt: false,
+            shift: false,
+            key: key.to_owned(),
+        }
+    }
+
+    #[test]
+    fn maps_hotkeys_to_virtual_keys() {
+        assert_eq!(hotkey(true, "KeyS").virtual_key(), Some(0x53));
+        assert_eq!(hotkey(true, "Digit0").virtual_key(), Some(0x30));
+        assert_eq!(hotkey(true, "Numpad5").virtual_key(), Some(0x65));
+        assert_eq!(hotkey(false, "F1").virtual_key(), Some(0x70));
+        assert_eq!(hotkey(false, "F24").virtual_key(), Some(0x87));
+        assert_eq!(hotkey(false, "PrintScreen").virtual_key(), Some(0x2c));
+        for key in ["F0", "F25", "F01", "Keys", "KeyAB", "Space", ""] {
+            assert_eq!(hotkey(false, key).virtual_key(), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn screenshot_settings_validation() {
+        let loaded: AppSettings = serde_json::from_value({
+            let mut old = serde_json::to_value(AppSettings::default()).unwrap();
+            old.as_object_mut().unwrap().remove("screenshots");
+            old
+        })
+        .unwrap();
+        assert_eq!(loaded.screenshots, ScreenshotSettings::default());
+
+        let mut settings = ScreenshotSettings {
+            folder: Some(r"C:\Pictures".to_owned()),
+            hotkey: Some(hotkey(false, "F12")),
+        };
+        assert_eq!(settings.validate(), Ok(()));
+        settings.hotkey = Some(hotkey(false, "KeyS"));
+        assert_eq!(settings.validate(), Err("hotkey_needs_modifier".to_owned()));
+        settings.hotkey = Some(hotkey(true, "KeyS"));
+        assert_eq!(settings.validate(), Ok(()));
+        settings.hotkey = Some(hotkey(true, "Space"));
+        assert_eq!(settings.validate(), Err("invalid_hotkey".to_owned()));
+        settings.hotkey = None;
+        settings.folder = Some("Pictures".to_owned());
+        assert_eq!(
+            settings.validate(),
+            Err("invalid_screenshot_folder".to_owned())
+        );
+    }
 
     #[test]
     fn sandboxie_defaults_and_validation() {

@@ -12,6 +12,7 @@ import { AudioNotifications } from "./features/audio/AudioNotifications";
 import { SettingsNotifications } from "./features/settings/SettingsNotifications";
 import { RemoteStartupNotification } from "./features/settings/remote/RemoteStartupNotification";
 import { SandboxieNotifications } from "./features/games/SandboxieNotifications";
+import { ScreenshotNotifications } from "./features/screenshots/ScreenshotNotifications";
 import { BoxOperationNotice } from "./features/games/BoxOperationNotice";
 import { BoxSyncDialog } from "./features/games/BoxSyncDialog";
 import { FirstVersionDialog } from "./features/games/FirstVersionDialog";
@@ -192,6 +193,7 @@ function App() {
             <SettingsNotifications />
             <RemoteStartupNotification />
             <SandboxieNotifications />
+            <ScreenshotNotifications />
             <BoxOperationNotice />
             <BoxSyncDialog />
             <FirstVersionDialog />
