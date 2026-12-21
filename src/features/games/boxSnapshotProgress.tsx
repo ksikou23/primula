@@ -9,6 +9,8 @@ export type BoxSnapshot = {
   label: string;
   createdAt: string;
   size: number;
+  /** The bytes it added to the store after its parent, or null if the parent is not known. */
+  addedSize?: number | null;
   /** The snapshot the box was at when this one was taken. */
   parent?: string | null;
   /** The PC it was taken on. */

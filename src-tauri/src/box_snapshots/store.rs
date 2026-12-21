@@ -168,6 +168,18 @@ impl Manifest {
     pub(crate) fn size(&self) -> u64 {
         self.files.iter().map(|file| file.size).sum()
     }
+
+    /// The bytes of contents this snapshot added to the store after `parent`: those `parent` does
+    /// not have, each counted once however many files share it.
+    pub(crate) fn added_size(&self, parent: &Manifest) -> u64 {
+        let kept: HashSet<&str> = parent.files.iter().map(|file| file.hash.as_str()).collect();
+        let mut added = HashSet::new();
+        self.files
+            .iter()
+            .filter(|file| !kept.contains(file.hash.as_str()) && added.insert(file.hash.as_str()))
+            .map(|file| file.size)
+            .sum()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1405,6 +1417,30 @@ mod tests {
             path.is_dir(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn counts_as_added_only_contents_the_parent_lacks_and_each_once() {
+        let folder = TemporaryFolder::new();
+        let source = folder.0.join("box");
+        write(&source, "game.exe", "game");
+        write(&source, "save.dat", "save");
+        let store = Store::open(&folder.0.join("store")).unwrap();
+        let parent = store
+            .capture(&source, details("Installed"), None, &mut |_, _| {})
+            .unwrap();
+
+        write(&source, "save.dat", "changed save");
+        write(&source, "copy-a.dat", "copy");
+        write(&source, "copy-b.dat", "copy");
+        write(&source, "moved.exe", "game");
+        let child = store
+            .capture(&source, details("Played"), None, &mut |_, _| {})
+            .unwrap();
+
+        assert_eq!(child.size(), 4 + 12 + 4 + 4 + 4);
+        assert_eq!(child.added_size(&parent), 12 + 4);
+        assert_eq!(child.added_size(&child), 0);
     }
 
     #[test]

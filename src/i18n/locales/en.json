@@ -1255,6 +1255,7 @@
       "lock": "Lock",
       "unlock": "Unlock",
       "lockedMark": "Locked",
+      "addedSize": "+{{added}} ({{total}} in all)",
       "locked": "The snapshot was locked. It will not be deleted.",
       "unlocked": "The snapshot was unlocked.",
       "lockError": "The snapshot could not be locked or unlocked.",

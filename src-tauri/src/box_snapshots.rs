@@ -80,19 +80,27 @@ pub(crate) struct BoxSnapshot {
     label: String,
     created_at: String,
     size: u64,
+    /// The bytes it added to the store after its parent, or None if the parent is not known.
+    added_size: Option<u64>,
     parent: Option<String>,
     computer: Option<String>,
     automatic: bool,
     locked: bool,
 }
 
-impl From<&Manifest> for BoxSnapshot {
-    fn from(manifest: &Manifest) -> Self {
+impl BoxSnapshot {
+    /// The snapshot of `manifest`, whose parent is looked for among `others`.
+    fn new(manifest: &Manifest, others: &[Manifest]) -> Self {
+        let parent = manifest
+            .parent
+            .as_ref()
+            .and_then(|parent| others.iter().find(|other| &other.id == parent));
         Self {
             id: manifest.id.clone(),
             label: manifest.label.clone(),
             created_at: manifest.created_at.clone(),
             size: manifest.size(),
+            added_size: parent.map(|parent| manifest.added_size(parent)),
             parent: manifest.parent.clone(),
             computer: manifest.computer.clone(),
             automatic: manifest.automatic,
@@ -125,7 +133,7 @@ pub(crate) async fn create_box_snapshot(
         let _operation = state.begin(&box_name)?;
         let sandbox = prepare_box(&app, &box_name)?;
         let manifest = capture(&app, &open_store(&app)?, &sandbox, &box_name, label, false)?;
-        Ok(BoxSnapshot::from(&manifest))
+        Ok(BoxSnapshot::new(&manifest, &[]))
     })
     .await
 }
@@ -434,7 +442,10 @@ pub(crate) async fn list_box_versions(
             None => None,
         };
         let current = current.map(|manifest| manifest.id.clone());
-        let mut snapshots: Vec<BoxSnapshot> = manifests.iter().map(BoxSnapshot::from).collect();
+        let mut snapshots: Vec<BoxSnapshot> = manifests
+            .iter()
+            .map(|manifest| BoxSnapshot::new(manifest, &manifests))
+            .collect();
         snapshots.sort_by(|a, b| (&b.created_at, &b.id).cmp(&(&a.created_at, &a.id)));
         Ok(BoxVersions {
             box_name,
@@ -508,11 +519,12 @@ pub(crate) async fn list_archived_snapshots(
     blocking(move || {
         let store = open_store(&app)?;
         let names = store.box_names().map_err(io_error)?;
-        Ok(all(&store)?
+        let manifests = all(&store)?;
+        Ok(manifests
             .iter()
             .rev()
             .map(|manifest| ArchivedSnapshot {
-                snapshot: BoxSnapshot::from(manifest),
+                snapshot: BoxSnapshot::new(manifest, &manifests),
                 box_name: names.get(&manifest.box_id).cloned().unwrap_or_default(),
                 games: manifest
                     .games

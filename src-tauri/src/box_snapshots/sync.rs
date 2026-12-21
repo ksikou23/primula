@@ -51,8 +51,8 @@ pub(crate) async fn check_box_sync(
         };
         Ok(pending(&app, &store, &box_name)?.map(|pending| BoxSync {
             box_name,
-            current: BoxSnapshot::from(&pending.current),
-            newer: BoxSnapshot::from(&pending.newer),
+            current: BoxSnapshot::new(&pending.current, &pending.snapshots),
+            newer: BoxSnapshot::new(&pending.newer, &pending.snapshots),
             fast_forward: pending.fast_forward,
             changed: pending.changed,
             snapshots: newest_first(&pending.snapshots),
@@ -194,7 +194,10 @@ fn pending(
 fn newest_first(snapshots: &[Manifest]) -> Vec<BoxSnapshot> {
     let mut sorted: Vec<&Manifest> = snapshots.iter().collect();
     sorted.sort_by(|a, b| (time(&b.created_at), &b.id).cmp(&(time(&a.created_at), &a.id)));
-    sorted.into_iter().map(BoxSnapshot::from).collect()
+    sorted
+        .into_iter()
+        .map(|manifest| BoxSnapshot::new(manifest, snapshots))
+        .collect()
 }
 
 /// The newest version of a box saved after the box here was last saved or restored, other than

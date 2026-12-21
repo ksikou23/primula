@@ -36,20 +36,25 @@ export function SnapshotTree<T extends BoxSnapshot>({
   const rows = layoutSnapshotGraph(snapshots.map(({ id, parent }) => ({ id, parent: parent ?? null })));
   const lanes = Math.max(1, ...rows.map((row) => Math.max(row.above.length, row.below.length, row.column + 1)));
 
+  // The rows share the columns of the list, so that the date, size and PC of each line up whatever
+  // the length of the others.
   return (
-    <ul className="rounded-md border border-border">
+    <ul className="grid grid-cols-[auto_auto_auto_minmax(0,1fr)_auto] gap-x-2 rounded-md border border-border">
       {snapshots.map((snapshot, index) => {
         const isCurrent = snapshot.id === current;
+        const rest = [snapshot.computer, ...(tags?.(snapshot) ?? [])].filter(Boolean);
         return (
           <li
             key={snapshot.id}
             data-current={isCurrent || undefined}
-            className={`flex items-center gap-2 pr-2 ${onSelect ? "cursor-pointer hover:bg-muted" : ""}`}
+            className={`col-span-full grid grid-cols-subgrid grid-rows-2 pr-2 ${onSelect ? "cursor-pointer hover:bg-muted" : ""}`}
             style={{ height: ROW_HEIGHT }}
             onClick={onSelect && (() => onSelect(snapshot))}
           >
-            <GraphCell row={rows[index]} id={snapshot.id} lanes={lanes} filled={isCurrent} />
-            <div className="min-w-0 flex-1">
+            <div className="row-span-2">
+              <GraphCell row={rows[index]} id={snapshot.id} lanes={lanes} filled={isCurrent} />
+            </div>
+            <div className="col-span-3 min-w-0 self-end">
               <p className="flex items-center gap-2 text-sm font-medium">
                 <span className="truncate">{snapshotLabel(snapshot, t)}</span>
                 {snapshot.locked && (
@@ -79,18 +84,26 @@ export function SnapshotTree<T extends BoxSnapshot>({
                   </>
                 )}
               </p>
-              <p className="truncate text-xs text-muted-foreground">
-                {[
-                  dateFormat.format(new Date(snapshot.createdAt)),
-                  formatSize(snapshot.size, locale),
-                  snapshot.computer,
-                  ...(tags?.(snapshot) ?? []),
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
             </div>
-            {actions(snapshot)}
+            <div className="row-span-2 flex items-center gap-2">{actions(snapshot)}</div>
+            <p className="self-start text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+              {dateFormat.format(new Date(snapshot.createdAt))}
+            </p>
+            <p className="self-start pl-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+              {snapshot.addedSize == null
+                ? formatSize(snapshot.size, locale)
+                : t("games.boxSnapshots.addedSize", {
+                    added: formatSize(snapshot.addedSize, locale),
+                    total: formatSize(snapshot.size, locale),
+                  })}
+            </p>
+            <p className="flex min-w-0 gap-4 self-start pl-2 text-xs text-muted-foreground">
+              {rest.map((word, wordIndex) => (
+                <span key={wordIndex} className="truncate">
+                  {word}
+                </span>
+              ))}
+            </p>
           </li>
         );
       })}

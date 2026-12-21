@@ -161,6 +161,20 @@ it("draws the versions as a tree and marks the one the box is at", async () => {
   }
 });
 
+it("tells what a version added after its parent, and the whole size of one without", async () => {
+  const later = { ...local, id: "snapshot-2", label: "Played", parent: "snapshot-1", addedSize: 5 * 1024 ** 2 };
+  mocks.invoke.mockResolvedValue(versions([later, { ...local, addedSize: null }]));
+  const cleanup = await boxVersions();
+  try {
+    const [laterRow, firstRow] = Array.from(document.querySelectorAll("li"));
+    expect(laterRow.textContent).toContain('games.boxSnapshots.addedSize {"added":"5 MB","total":"3 GB"}');
+    expect(firstRow.textContent).toContain("3 GB");
+    expect(firstRow.textContent).not.toContain("games.boxSnapshots.addedSize");
+  } finally {
+    await cleanup();
+  }
+});
+
 it("names versions saved by themselves and shows them once saved", async () => {
   const first = { ...local, id: "first", automatic: true, label: "Auto-save" };
   const later = { ...local, id: "later", parent: "first", automatic: true, label: "Auto-save" };
