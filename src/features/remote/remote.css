@@ -1439,3 +1439,15 @@ dialog::backdrop {
 .remote-album-strip .remote-album-thumbnail:not([aria-current="true"]) img {
   opacity: 0.6;
 }
+/* Read out by screen readers but not shown. */
+.remote-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.remote-stream-actions .remote-screenshot-saved {
+  color: var(--success-text);
+}

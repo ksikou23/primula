@@ -50,9 +50,18 @@ export function ScreenshotButton({
   }
 
   return (
-    <button onClick={() => void take()} disabled={disabled || state === "busy"}>
+    // The label stays the same, as a longer one would not fit among the stream's buttons; the check mark and the color
+    // tell that it was saved.
+    <button
+      onClick={() => void take()}
+      disabled={disabled || state === "busy"}
+      className={state === "saved" ? "remote-screenshot-saved" : undefined}
+    >
       {state === "saved" ? <Check aria-hidden="true" /> : <Camera aria-hidden="true" />}
-      <span aria-live="polite">{t(state === "saved" ? "remote.screenshotSaved" : "screenshots.take")}</span>
+      <span>{t("screenshots.take")}</span>
+      <span aria-live="polite" className="remote-visually-hidden">
+        {state === "saved" ? t("remote.screenshotSaved") : ""}
+      </span>
     </button>
   );
 }

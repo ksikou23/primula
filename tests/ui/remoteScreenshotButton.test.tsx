@@ -38,7 +38,8 @@ it("asks the PC for a screenshot and shows that it was saved for a moment", asyn
   const onError = await render(request);
   await act(async () => button().click());
   expect(request).toHaveBeenCalledWith("/api/game/screenshot", {});
-  expect(button().textContent).toBe("remote.screenshotSaved");
+  expect(button().textContent).toBe("screenshots.takeremote.screenshotSaved");
+  expect(button().classList.contains("remote-screenshot-saved")).toBe(true);
   expect(onError).toHaveBeenLastCalledWith("");
   await act(async () => vi.advanceTimersByTime(2000));
   expect(button().textContent).toBe("screenshots.take");
