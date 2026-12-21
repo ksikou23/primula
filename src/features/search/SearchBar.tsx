@@ -254,7 +254,7 @@ export function SearchBar({
             variant="ghost"
             size="icon"
             aria-label={t("search.clear")}
-            className="absolute right-1 top-1/2 size-8 -translate-y-1/2"
+            className="absolute inset-y-0 right-1 my-auto size-8"
             onClick={() => {
               setQuery("");
               setOpen(false);
