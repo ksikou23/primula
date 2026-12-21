@@ -175,6 +175,10 @@ it("downloads the original with one click when used with a mouse", async () => {
   const started = clicked.mock.contexts[0] as HTMLAnchorElement;
   expect(started.getAttribute("href")).toBe("blob:original");
   expect(started.download).toBe(shots[0].name);
+  // The shown image is a JPEG copy, so the browser's menu does not offer to save it.
+  const menu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+  container.querySelector(".remote-album-stage img")!.dispatchEvent(menu);
+  expect(menu.defaultPrevented).toBe(true);
   // The link stays for downloading it again, and nothing is shared.
   expect((buttonNamed("remote.album.download") as HTMLAnchorElement).getAttribute("download")).toBe(shots[0].name);
   expect(buttonNamed("remote.album.share")).toBeUndefined();

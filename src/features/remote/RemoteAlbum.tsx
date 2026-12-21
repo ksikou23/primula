@@ -147,7 +147,19 @@ export function RemoteAlbum({
   const stableRequest = useCallback<RemoteRequest>((path, body) => latestRequest.current(path, body), []);
 
   return (
-    <section className="remote-settings remote-album" hidden={!open} aria-labelledby="remote-album-title">
+    <section
+      className="remote-settings remote-album"
+      hidden={!open}
+      aria-labelledby="remote-album-title"
+      // The images shown are JPEG copies, so saving one through the browser's menu or by dragging it would not give the
+      // original; the download button does.
+      onContextMenu={(event) => {
+        if (event.target instanceof HTMLImageElement) event.preventDefault();
+      }}
+      onDragStart={(event) => {
+        if (event.target instanceof HTMLImageElement) event.preventDefault();
+      }}
+    >
       <div className="remote-settings-header">
         <button
           type="button"
