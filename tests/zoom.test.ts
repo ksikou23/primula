@@ -18,6 +18,12 @@ test("zooms in on the tapped point", () => {
   assert.deepEqual(zoomAt(view, { x: 600, y: 300 }, 1, size), UNZOOMED);
 });
 
+test("stays on the pointed point when zooming past the limit", () => {
+  const point = { x: 500, y: 300 };
+  const full = zoomAt(UNZOOMED, point, MAX_SCALE, size);
+  assert.deepEqual(zoomAt(full, point, MAX_SCALE * 1.2, size), full);
+});
+
 test("pinches around the fingers and follows them as they move", () => {
   const middle = { x: 500, y: 300 };
   const zoomed = pinch(UNZOOMED, middle, 100, middle, 200, size);

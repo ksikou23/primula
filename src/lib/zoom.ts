@@ -18,7 +18,9 @@ export function clampView(view: ZoomView, size: Size): ZoomView {
 }
 
 /** The view at `scale` that keeps what is under `point` there. */
-export function zoomAt(view: ZoomView, point: Point, scale: number, size: Size): ZoomView {
+export function zoomAt(view: ZoomView, point: Point, wanted: number, size: Size): ZoomView {
+  // Limited first, as a position worked out for a scale past the limit would move the image once the scale is cut.
+  const scale = Math.min(Math.max(wanted, 1), MAX_SCALE);
   const contentX = (point.x - view.x) / view.scale;
   const contentY = (point.y - view.y) / view.scale;
   return clampView({ scale, x: point.x - scale * contentX, y: point.y - scale * contentY }, size);
