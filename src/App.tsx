@@ -15,6 +15,7 @@ import { SandboxieNotifications } from "./features/games/SandboxieNotifications"
 import { ScreenshotNotifications } from "./features/screenshots/ScreenshotNotifications";
 import { BoxOperationNotice } from "./features/games/BoxOperationNotice";
 import { BoxSyncDialog } from "./features/games/BoxSyncDialog";
+import { ShortcutLaunches } from "./features/games/ShortcutLaunches";
 import { FirstVersionDialog } from "./features/games/FirstVersionDialog";
 import { GameDetailFeature, type InitialGameDetails } from "./features/games/GameDetailFeature";
 import { PeerGameDetailFeature } from "./features/games/PeerGameDetailFeature";
@@ -199,6 +200,7 @@ function App() {
             <ScreenshotNotifications />
             <BoxOperationNotice />
             <BoxSyncDialog />
+            <ShortcutLaunches />
             <FirstVersionDialog />
             {(Boolean(gameData.error) || gameData.notificationError) && (
               <div role="alert" className="flex items-center justify-between gap-4 pt-4 text-sm text-destructive">

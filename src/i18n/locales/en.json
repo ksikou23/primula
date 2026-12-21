@@ -1407,6 +1407,12 @@
         "dialog_error": "Could not open the file dialog.",
         "default": "Something went wrong. Try again."
       }
+    },
+    "shortcut": {
+      "create": "Create desktop shortcut",
+      "created": "Created “{{name}}” on the desktop. Opening it launches the game through Primula.",
+      "createError": "Couldn't create the shortcut.",
+      "launchFailed": "Couldn't launch “{{title}}” from its shortcut: {{error}}"
     }
   },
   "settings": {

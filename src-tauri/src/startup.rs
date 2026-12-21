@@ -15,14 +15,27 @@ pub(crate) struct WindowsStartupStatus {
 
 pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "windows")]
-    let start_in_tray = std::env::args().any(|argument| argument == "--autostart")
-        && match app.state::<SettingsState>().start_in_tray_on_startup() {
-            Ok(start_in_tray) => start_in_tray,
+    let args: Vec<String> = std::env::args().collect();
+    let start_in_tray = if crate::games::shortcut::requested_game(&args).is_some() {
+        // Started by a game's shortcut, Primula stays in the tray while the game starts, when
+        // there is a tray to reach it from.
+        match app.state::<SettingsState>().get() {
+            Ok(settings) => settings.tray_enabled,
             Err(error) => {
-                eprintln!("Failed to load Windows startup behavior: {error}");
+                eprintln!("Failed to load tray settings: {error}");
                 false
             }
-        };
+        }
+    } else {
+        args.iter().any(|argument| argument == "--autostart")
+            && match app.state::<SettingsState>().start_in_tray_on_startup() {
+                Ok(start_in_tray) => start_in_tray,
+                Err(error) => {
+                    eprintln!("Failed to load Windows startup behavior: {error}");
+                    false
+                }
+            }
+    };
     #[cfg(not(target_os = "windows"))]
     let start_in_tray = false;
 

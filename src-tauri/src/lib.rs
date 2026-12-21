@@ -215,8 +215,11 @@ pub fn run() {
     }
     let builder = tauri::Builder::default();
     #[cfg(target_os = "windows")]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        tray::show_window(app);
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        // A game's shortcut starts the game without bringing Primula forward.
+        if !games::shortcut::request(app, &args) {
+            tray::show_window(app);
+        }
     }));
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(
@@ -238,8 +241,12 @@ pub fn run() {
                 startup_started.elapsed().as_secs_f64() * 1000.0
             );
             startup_step!("settings", settings::setup(app))?;
+            #[cfg(target_os = "windows")]
+            app.manage(games::shortcut::ShortcutLaunches::default());
             startup_step!("show window", startup::setup(app))?;
             startup_step!("game database", games::setup_database(app));
+            #[cfg(target_os = "windows")]
+            games::shortcut::request(app.handle(), &std::env::args().collect::<Vec<_>>());
             #[cfg(target_os = "windows")]
             startup_step!("erogamescape", erogamescape::setup(app))?;
             #[cfg(target_os = "windows")]
@@ -458,6 +465,12 @@ pub fn run() {
             games::get_game_data_snapshot,
             games::get_game,
             games::launch_game,
+            #[cfg(target_os = "windows")]
+            games::shortcut::create_game_shortcut,
+            #[cfg(target_os = "windows")]
+            games::shortcut::take_shortcut_launches,
+            #[cfg(target_os = "windows")]
+            games::shortcut::show_main_window,
             games::is_sandboxie_reminder_open,
             games::show_running_game,
             games::get_game_total_playtime,

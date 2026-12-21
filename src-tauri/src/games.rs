@@ -45,6 +45,8 @@ mod running;
 pub(crate) mod sandboxie_monitor;
 #[cfg(target_os = "windows")]
 mod screenshot_storage;
+#[cfg(target_os = "windows")]
+pub(crate) mod shortcut;
 
 #[cfg(target_os = "windows")]
 type GameResult<T> = Result<T, Box<dyn std::error::Error>>;

@@ -66,12 +66,12 @@ impl GameFile {
 }
 
 /// Initializes COM as a single-threaded apartment for the current thread while it lives.
-struct ComApartment {
+pub(super) struct ComApartment {
     initialized: bool,
 }
 
 impl ComApartment {
-    fn new() -> Result<Self, String> {
+    pub(super) fn new() -> Result<Self, String> {
         let result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         // Already a multithreaded apartment, where shortcuts can still be read.
         if result == RPC_E_CHANGED_MODE {

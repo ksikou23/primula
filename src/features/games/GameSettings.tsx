@@ -51,6 +51,8 @@ export function GameSettings({
   const [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false);
   const [deleteError, setDeleteError] = useState<"notFound" | "failed" | null>(null);
+  /** The shortcut just created, or the message why it could not be. */
+  const [shortcut, setShortcut] = useState<{ created: string } | { errorKey: string } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -168,6 +170,16 @@ export function GameSettings({
     }
   }
 
+  async function createShortcut() {
+    try {
+      const path = await invoke<string>("create_game_shortcut", { gameId });
+      setShortcut({ created: path.slice(path.lastIndexOf("\\") + 1) });
+    } catch (error) {
+      console.error("Failed to create a game shortcut:", error);
+      setShortcut({ errorKey: error === "not_found" ? "games.launchNotFound" : "games.shortcut.createError" });
+    }
+  }
+
   async function closeSettings() {
     if (dialog === "mute" && muteSettings.current && !(await muteSettings.current.saveDelay())) return;
     setDialog(null);
@@ -213,6 +225,12 @@ export function GameSettings({
                 onClick={onBrandChange}
               >
                 {t("brands.changeBrand")}
+              </Menu.Item>
+              <Menu.Item
+                className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted"
+                onClick={() => void createShortcut()}
+              >
+                {t("games.shortcut.create")}
               </Menu.Item>
               <Menu.Separator className="my-1 h-px bg-border" />
               <Menu.Item
@@ -313,6 +331,32 @@ export function GameSettings({
           }}
         />
       )}
+      <AlertDialog.Root
+        open={shortcut !== null}
+        onOpenChange={(open) => {
+          if (!open) setShortcut(null);
+        }}
+      >
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
+          <AlertDialog.Popup className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
+            <AlertDialog.Title className="text-lg font-semibold">{t("games.shortcut.create")}</AlertDialog.Title>
+            <AlertDialog.Description
+              className={`break-words text-sm ${shortcut && "errorKey" in shortcut ? "text-destructive" : "text-muted-foreground"}`}
+            >
+              {shortcut &&
+                ("created" in shortcut
+                  ? t("games.shortcut.created", { name: shortcut.created })
+                  : t(shortcut.errorKey))}
+            </AlertDialog.Description>
+            <div className="flex justify-end">
+              <AlertDialog.Close render={<Button type="button" variant="outline" />}>
+                {t("common.close")}
+              </AlertDialog.Close>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
       <AlertDialog.Root
         open={confirm}
         onOpenChange={(open) => {
