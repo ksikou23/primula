@@ -2,10 +2,11 @@ use axum::http::{HeaderMap, header, uri::Authority};
 use std::{
     collections::HashMap,
     error::Error,
+    fmt,
     io::Read,
     net::IpAddr,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     sync::Mutex,
     thread,
     time::{Duration, Instant},
@@ -17,6 +18,46 @@ const CLI_VARIABLE: &str = "PRIMULA_TAILSCALE_CLI";
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// Lookups take about 0.1 seconds, so a node found for an address is reused for a while.
 const CACHE_DURATION: Duration = Duration::from_secs(60);
+
+/// Why the node that has an address is not known.
+#[derive(Debug)]
+pub(crate) enum LookupError {
+    /// Tailscale answered that no node in the tailnet has the address.
+    NotFound,
+    /// Tailscale could not be asked, or did not answer in time.
+    Failed(String),
+}
+
+impl fmt::Display for LookupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("Tailscale node not found"),
+            Self::Failed(error) => f.write_str(error),
+        }
+    }
+}
+
+/// What the Tailscale CLI exited with and wrote.
+struct CliOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+impl CliOutput {
+    /// The output of a command that succeeded.
+    fn stdout(self) -> Result<Vec<u8>, String> {
+        if self.status.success() {
+            Ok(self.stdout)
+        } else {
+            Err(format!(
+                "Tailscale CLI failed ({}): {}",
+                self.status,
+                String::from_utf8_lossy(&self.stderr).trim()
+            ))
+        }
+    }
+}
 
 /// Finds the Tailscale node that has an address, with `tailscale whois`.
 pub(crate) struct NodeLookup {
@@ -45,18 +86,15 @@ impl NodeLookup {
     }
 
     /// The stable ID of the node that has the address.
-    pub(crate) fn stable_id(&self, address: IpAddr) -> Result<String, String> {
-        if let Some((id, found)) = self
-            .cache
-            .lock()
-            .map_err(|_| "Node cache lock poisoned")?
-            .get(&address)
+    pub(crate) fn stable_id(&self, address: IpAddr) -> Result<String, LookupError> {
+        let poisoned = || LookupError::Failed("Node cache lock poisoned".to_owned());
+        if let Some((id, found)) = self.cache.lock().map_err(|_| poisoned())?.get(&address)
             && found.elapsed() < CACHE_DURATION
         {
             return Ok(id.clone());
         }
         let id = self.whois(address)?;
-        let mut cache = self.cache.lock().map_err(|_| "Node cache lock poisoned")?;
+        let mut cache = self.cache.lock().map_err(|_| poisoned())?;
         cache.retain(|_, (_, found)| found.elapsed() < CACHE_DURATION);
         cache.insert(address, (id.clone(), Instant::now()));
         Ok(id)
@@ -68,24 +106,32 @@ impl NodeLookup {
         if let Some(id) = own.as_ref() {
             return Ok(id.clone());
         }
-        let output = self.run(&["status", "--json", "--peers=false"])?;
+        let output = self.run(&["status", "--json", "--peers=false"])?.stdout()?;
         let id = own_stable_id(&output).ok_or("Own Tailscale node not found")?;
         *own = Some(id.clone());
         Ok(id)
     }
 
-    fn whois(&self, address: IpAddr) -> Result<String, String> {
-        let output = self.run(&["whois", "--json", &address.to_string()])?;
-        stable_id(&output).ok_or_else(|| "Tailscale node not found".to_owned())
+    fn whois(&self, address: IpAddr) -> Result<String, LookupError> {
+        let output = self
+            .run(&["whois", "--json", &address.to_string()])
+            .map_err(LookupError::Failed)?;
+        // The CLI writes only this when tailscaled answers that no node has the address.
+        if !output.status.success() && output.stderr.trim_ascii() == b"peer not found" {
+            return Err(LookupError::NotFound);
+        }
+        let output = output.stdout().map_err(LookupError::Failed)?;
+        stable_id(&output)
+            .ok_or_else(|| LookupError::Failed("Unexpected Tailscale CLI output".to_owned()))
     }
 
-    fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+    fn run(&self, args: &[&str]) -> Result<CliOutput, String> {
         let mut command = Command::new(&self.cli);
         command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -94,31 +140,39 @@ impl NodeLookup {
         let mut child = command
             .spawn()
             .map_err(|error| format!("Failed to run the Tailscale CLI: {error}"))?;
-        let stdout = child.stdout.take().ok_or("Missing Tailscale CLI output")?;
-        let reader = thread::spawn(move || {
-            let mut output = Vec::new();
-            stdout
-                .take(1 << 20)
-                .read_to_end(&mut output)
-                .map(|_| output)
-        });
+        fn read_all(
+            pipe: impl Read + Send + 'static,
+        ) -> thread::JoinHandle<std::io::Result<Vec<u8>>> {
+            thread::spawn(move || {
+                let mut output = Vec::new();
+                pipe.take(1 << 20).read_to_end(&mut output).map(|_| output)
+            })
+        }
+        fn joined(reader: thread::JoinHandle<std::io::Result<Vec<u8>>>) -> Result<Vec<u8>, String> {
+            reader
+                .join()
+                .map_err(|_| "Tailscale CLI output reader panicked")?
+                .map_err(|error| error.to_string())
+        }
+        let stdout = read_all(child.stdout.take().ok_or("Missing Tailscale CLI output")?);
+        let stderr = read_all(child.stderr.take().ok_or("Missing Tailscale CLI errors")?);
         let deadline = Instant::now() + LOOKUP_TIMEOUT;
-        while child
-            .try_wait()
-            .map_err(|error| error.to_string())?
-            .is_none()
-        {
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+                break status;
+            }
             if Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err("Tailscale CLI timed out".to_owned());
             }
             thread::sleep(Duration::from_millis(10));
-        }
-        reader
-            .join()
-            .map_err(|_| "Tailscale CLI output reader panicked")?
-            .map_err(|error| error.to_string())
+        };
+        Ok(CliOutput {
+            status,
+            stdout: joined(stdout)?,
+            stderr: joined(stderr)?,
+        })
     }
 }
 

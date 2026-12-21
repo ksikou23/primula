@@ -27,6 +27,7 @@ const kinds = new Set([
   "invalid_credential",
   "outside_tailnet",
   "node_mismatch",
+  "node_not_found",
   "node_lookup_failed",
   "unlock_changed",
   "background_lock_changed",

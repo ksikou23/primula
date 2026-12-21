@@ -5,7 +5,7 @@ use crate::pairing::{self, Device, DeviceKind, PIN_LIFETIME, Pairing, PairingRej
 use crate::peer_events;
 use crate::peers::{self, Peer, PeerClient, PeerError, Peers};
 use crate::signalling_proxy::{self, SessionInfo, StreamEndReason, Upstream, UpstreamRegistry};
-use crate::tailscale::{self, NodeLookup, TailscaleOrigin};
+use crate::tailscale::{self, LookupError, NodeLookup, TailscaleOrigin};
 use crate::unlock::{self, Passkeys, Purpose, UnlockMethod, Unlocks};
 use crate::webauthn::{self, RelyingParty};
 use crate::{PROTOCOL_HEADER, PROTOCOL_VERSION};
@@ -803,7 +803,8 @@ fn forwarded_source(headers: &HeaderMap) -> Option<String> {
 }
 
 /// The stable ID of the Tailscale node that sent a request through Tailscale Serve, or `None` for
-/// a request from this PC. A failed lookup is recorded and becomes the response.
+/// a request from this PC. A failed lookup is recorded and becomes the response: an address of no
+/// node apart from a lookup that could not be done, which is usually brief.
 async fn request_node(state: &AppState, headers: &HeaderMap) -> Result<Option<String>, Response> {
     let Some(address) = forwarded_address(headers) else {
         return Ok(None);
@@ -811,17 +812,14 @@ async fn request_node(state: &AppState, headers: &HeaderMap) -> Result<Option<St
     let nodes = Arc::clone(&state.nodes);
     let result = tokio::task::spawn_blocking(move || nodes.stable_id(address))
         .await
-        .unwrap_or_else(|error| Err(error.to_string()));
+        .unwrap_or_else(|error| Err(LookupError::Failed(error.to_string())));
     result.map(Some).map_err(|error| {
         eprintln!("Tailscale node lookup failed: {error}");
-        record_request(
-            state,
-            headers,
-            Severity::Warning,
-            "node_lookup_failed",
-            None,
-            None,
-        );
+        let kind = match error {
+            LookupError::NotFound => "node_not_found",
+            LookupError::Failed(_) => "node_lookup_failed",
+        };
+        record_request(state, headers, Severity::Warning, kind, None, None);
         (
             StatusCode::SERVICE_UNAVAILABLE,
             "Tailscale node lookup failed",

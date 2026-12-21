@@ -39,9 +39,12 @@ fn add_pwa_assets(assets: &Path) {
 
 /// The address of a node that Tailscale does not know.
 const UNKNOWN_NODE: &str = "100.64.0.99";
+/// An address whose node Tailscale fails to look up, as when tailscaled is not running.
+const FAILING_NODE: &str = "100.64.0.98";
 
 /// A stand-in for the Tailscale CLI's `whois`, where the phone's addresses, IPv4 and IPv6, share
-/// one node, every other address is a node of its own, and `UNKNOWN_NODE` is not found.
+/// one node, every other address is a node of its own, `UNKNOWN_NODE` is not found and looking up
+/// `FAILING_NODE` fails.
 fn fake_tailscale_cli() -> &'static Path {
     static CLI: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     CLI.get_or_init(|| {
@@ -51,7 +54,10 @@ fn fake_tailscale_cli() -> &'static Path {
         ));
         let script = [
             "@echo off",
-            &format!("if \"%3\"==\"{UNKNOWN_NODE}\" (echo peer not found& exit /b 0)"),
+            &format!("if \"%3\"==\"{UNKNOWN_NODE}\" (echo peer not found>&2& exit /b 1)"),
+            &format!(
+                "if \"%3\"==\"{FAILING_NODE}\" (echo failed to connect to local tailscaled>&2& exit /b 1)"
+            ),
             "if \"%3\"==\"100.64.0.5\" goto phone",
             "if \"%3\"==\"100.127.0.1\" goto phone",
             "if \"%3\"==\"fd7a:115c:a1e0::1\" goto phone",
@@ -420,6 +426,7 @@ fn credentials_only_work_from_the_node_they_are_bound_to() {
     }
     assert_eq!(from("100.64.0.6", Some(&cookie))(server.port), 401);
     assert_eq!(from(UNKNOWN_NODE, Some(&cookie))(server.port), 503);
+    assert_eq!(from(FAILING_NODE, Some(&cookie))(server.port), 503);
 
     // A device without a node, as one paired before binding, is bound to the next node it uses.
     let begin = server.parent(json!({ "action": "begin" }));
@@ -471,7 +478,8 @@ fn credentials_only_work_from_the_node_they_are_bound_to() {
     let mut query = db
         .prepare(
             "SELECT kind, device_id, source, count FROM device_events
-             WHERE kind IN ('node_mismatch', 'node_lookup_failed') ORDER BY id",
+             WHERE kind IN ('node_mismatch', 'node_not_found', 'node_lookup_failed')
+             ORDER BY id",
         )
         .unwrap();
     let events: Vec<(String, Option<String>, String, i64)> = query
@@ -489,12 +497,14 @@ fn credentials_only_work_from_the_node_they_are_bound_to() {
             count,
         )
     };
-    // Both failed lookups came from one address within a minute, so they share a row.
+    // Both lookups of the unknown node came from one address within a minute, so they share a
+    // row, and a lookup that could not be done is told apart from them.
     assert_eq!(
         events,
         [
             event("node_mismatch", Some(&phone), "100.64.0.6", 1),
-            event("node_lookup_failed", None, UNKNOWN_NODE, 2),
+            event("node_not_found", None, UNKNOWN_NODE, 2),
+            event("node_lookup_failed", None, FAILING_NODE, 1),
             event("node_mismatch", Some(&tablet), "100.64.0.8", 1),
         ]
     );
