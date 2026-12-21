@@ -352,3 +352,34 @@ it("waits after a finger's tap on a side so that a double tap there zooms instea
   await settle();
   expect(container.textContent).toContain("1 / 2");
 });
+
+it("reads the images on either side ahead and shows them at once", async () => {
+  const request = backend();
+  await act(async () =>
+    root.render(
+      <RemoteAlbum
+        open
+        games={[]}
+        target={{ gameId: "game-3", title: "Title" }}
+        request={request}
+        onClose={() => {}}
+      />,
+    ),
+  );
+  await settle();
+  await act(async () => (container.querySelector(".remote-album-thumbnail") as HTMLElement).click());
+  await settle();
+  const previewsOf = () =>
+    request.mock.calls
+      .filter(([path, body]) => path === "/api/games/screenshots/image" && body.preview)
+      .map(([, body]) => body.name);
+  expect(previewsOf()).toEqual([shots[0].name, shots[1].name]);
+
+  // The next one is there before any answer.
+  await act(async () => (container.querySelector(".remote-album-side-right") as HTMLElement).click());
+  expect(container.querySelector(".remote-album-zoom img")?.getAttribute("src")).toBe(preview);
+  await settle();
+  await act(async () => (container.querySelector(".remote-album-side-left") as HTMLElement).click());
+  await settle();
+  expect(previewsOf()).toEqual([shots[0].name, shots[1].name]);
+});

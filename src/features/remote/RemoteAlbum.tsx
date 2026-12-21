@@ -68,6 +68,40 @@ const thumbnails = new Map<string, string>();
 const loadingThumbnails = new Map<string, Promise<string>>();
 const thumbnailKey = (gameId: string, shot: Shot) => `${gameId}\n${shot.name}\n${shot.modifiedAt}`;
 
+/**
+ * The images for the viewer, the last few kept so that going back and forth shows them at once. `data` is set once
+ * the image has come.
+ */
+const previews = new Map<string, { loading: Promise<string>; data?: string }>();
+const PREVIEWS_KEPT = 12;
+
+function loadPreview(request: RemoteRequest, gameId: string, shot: Shot) {
+  const key = thumbnailKey(gameId, shot);
+  let entry = previews.get(key);
+  if (entry) {
+    // Used again, so kept the longest.
+    previews.delete(key);
+  } else {
+    const loading = request("/api/games/screenshots/image", { gameId, name: shot.name, preview: true }).then(jpegImage);
+    const added: { loading: Promise<string>; data?: string } = { loading };
+    loading.then(
+      (data) => {
+        added.data = data;
+      },
+      () => {
+        if (previews.get(key) === added) previews.delete(key);
+      },
+    );
+    entry = added;
+  }
+  previews.set(key, entry);
+  for (const old of previews.keys()) {
+    if (previews.size <= PREVIEWS_KEPT) break;
+    previews.delete(old);
+  }
+  return entry;
+}
+
 /** The PC answers the remote one request at a time, so thumbnails are asked for one after another. */
 let thumbnailQueue: Promise<unknown> = Promise.resolve();
 function queued<T>(task: () => Promise<T>): Promise<T> {
@@ -342,10 +376,16 @@ function AlbumViewer({
     setError(null);
     setSaving(null);
     setSaved(null);
-    request("/api/games/screenshots/image", { gameId, name: shot.name, preview: true })
-      .then(jpegImage)
-      .then((data) => {
-        if (!cancelled) setImage({ name: shot.name, data });
+    loadPreview(request, gameId, shot)
+      .loading.then(async (data) => {
+        if (cancelled) return;
+        setImage({ name: shot.name, data });
+        // The two images on either side, nearest first, are asked for next, one at a time, as the PC answers one
+        // request at a time and the next image to show must not wait behind them.
+        for (const near of [shots[index + 1], shots[index - 1], shots[index + 2], shots[index - 2]]) {
+          if (cancelled) return;
+          if (near) await loadPreview(request, gameId, near).loading.catch(() => undefined);
+        }
       })
       .catch((reason: unknown) => {
         if (!cancelled) setError(failure(reason, "remote.album.readError"));
@@ -353,7 +393,7 @@ function AlbumViewer({
     return () => {
       cancelled = true;
     };
-  }, [gameId, request, shot.name]);
+  }, [gameId, request, shot.name, shot.modifiedAt]);
 
   useEffect(() => {
     if (!saved) return;
@@ -405,7 +445,7 @@ function AlbumViewer({
     }
   }
 
-  const shown = image?.name === shot.name ? image.data : null;
+  const shown = image?.name === shot.name ? image.data : (previews.get(thumbnailKey(gameId, shot))?.data ?? null);
   const shareable = saved && canShare.current && navigator.canShare({ files: [saved.file] });
   return (
     <div
