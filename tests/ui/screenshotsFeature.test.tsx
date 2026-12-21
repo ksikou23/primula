@@ -14,6 +14,9 @@ vi.mock("react-i18next", () => ({
     i18n: { language: "en", resolvedLanguage: "en" },
   }),
 }));
+vi.mock("../../src/features/games/GameThumbnail", () => ({
+  GameThumbnail: ({ gameId }: { gameId: string }) => <span data-cover={gameId} />,
+}));
 vi.mock("@/gameData", () => ({
   useGameData: () => ({
     data: {
@@ -89,6 +92,10 @@ it("lists the games with screenshots, the most recently taken first", async () =
   expect(cards.map((card) => card.textContent?.split("screenshots.count")[0])).toEqual(["Title 2", "Title 1"]);
   expect(cards[0].textContent).toContain("screenshots.count:2");
   expect(cards[0].querySelector("img")).not.toBeNull();
+  expect(cards.map((card) => card.querySelector("[data-cover]")?.getAttribute("data-cover"))).toEqual([
+    "game-b",
+    "game-a",
+  ]);
   expect(mocks.invoke).toHaveBeenCalledWith("get_screenshot_thumbnail", {
     gameId: "game-b",
     path: games[0].latest.path,

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { useGameData } from "@/gameData";
 import { watchBackendChanges } from "@/lib/backendChanges";
 import type { InitialGameDetails } from "../games/GameDetailFeature";
+import { GameThumbnail } from "../games/GameThumbnail";
 import { ScreenshotGallery } from "./ScreenshotGallery";
 import { cachedThumbnail, loadThumbnail, type Screenshot } from "./screenshots";
 
@@ -104,7 +105,13 @@ export function ScreenshotsFeature({
                 onClick={() => onSelectScreenshotGame(game.gameId)}
                 className="group block w-full rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
               >
-                <LatestScreenshot gameId={game.gameId} screenshot={game.latest} />
+                <span className="relative block">
+                  <LatestScreenshot gameId={game.gameId} screenshot={game.latest} />
+                  {/* The game's own image over a corner, as a screenshot alone may not tell which game it is. */}
+                  <span className="absolute bottom-2 left-2 block w-[24%] min-w-12 overflow-hidden rounded-md shadow-md ring-2 ring-background">
+                    <GameThumbnail gameId={game.gameId} revision="0" deferUntilVisible />
+                  </span>
+                </span>
                 <span className="mt-2 block truncate font-medium group-hover:underline">{game.title}</span>
                 <span className="block text-xs text-muted-foreground tabular-nums">
                   {t("screenshots.count", { count: game.count })}
