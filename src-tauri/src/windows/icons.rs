@@ -91,12 +91,19 @@ fn choose_icon_entry(group: &[u8], target_size: u16) -> io::Result<&[u8]> {
 fn build_ico(entry: &[u8], icon: &[u8]) -> Vec<u8> {
     let mut directory_entry = [0; 8];
     directory_entry.copy_from_slice(&entry[..8]);
+    // Some executables have garbage in the group's planes and bit count, which decoders refuse.
+    // An icon has one plane, and its bitmap says the bit count; 0 leaves it unspecified.
+    directory_entry[4..6].copy_from_slice(&1_u16.to_le_bytes());
+    if u16::from_le_bytes([directory_entry[6], directory_entry[7]]) > 32 {
+        directory_entry[6..8].copy_from_slice(&0_u16.to_le_bytes());
+    }
 
     // DIB icon heights include both the color bitmap and the AND mask.
-    if let Some(header) = icon.get(..12) {
+    if let Some(header) = icon.get(..16) {
         let header_size = u32::from_le_bytes(header[..4].try_into().unwrap());
         let width = i32::from_le_bytes(header[4..8].try_into().unwrap());
         let height = i32::from_le_bytes(header[8..12].try_into().unwrap());
+        let bit_count = u16::from_le_bytes(header[14..16].try_into().unwrap());
         if header_size >= 40
             && header_size as usize <= icon.len()
             && (1..=256).contains(&width)
@@ -105,6 +112,9 @@ fn build_ico(entry: &[u8], icon: &[u8]) -> Vec<u8> {
         {
             directory_entry[0] = if width == 256 { 0 } else { width as u8 };
             directory_entry[1] = if height == 512 { 0 } else { (height / 2) as u8 };
+            if bit_count <= 32 {
+                directory_entry[6..8].copy_from_slice(&bit_count.to_le_bytes());
+            }
         }
     }
 
@@ -233,6 +243,24 @@ mod tests {
         assert_eq!(&ico[6..8], &[2, 2]);
         let image = image::load_from_memory_with_format(&ico, image::ImageFormat::Ico).unwrap();
         assert_eq!((image.width(), image.height()), (2, 2));
+    }
+
+    #[test]
+    fn replaces_invalid_planes_and_bit_count_in_icon_directory() {
+        let entry = [2, 2, 0, 0, 0x34, 0x12, 0x78, 0x56];
+        let mut bitmap = vec![0; 40 + 16 + 8];
+        bitmap[0..4].copy_from_slice(&40_u32.to_le_bytes());
+        bitmap[4..8].copy_from_slice(&2_i32.to_le_bytes());
+        bitmap[8..12].copy_from_slice(&4_i32.to_le_bytes());
+        bitmap[12..14].copy_from_slice(&1_u16.to_le_bytes());
+        bitmap[14..16].copy_from_slice(&32_u16.to_le_bytes());
+        let ico = build_ico(&entry, &bitmap);
+        assert_eq!(&ico[10..14], &[1, 0, 32, 0]);
+        image::load_from_memory_with_format(&ico, image::ImageFormat::Ico).unwrap();
+
+        let png_header = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13];
+        let ico = build_ico(&entry, &png_header);
+        assert_eq!(&ico[10..14], &[1, 0, 0, 0]);
     }
 
     #[test]
