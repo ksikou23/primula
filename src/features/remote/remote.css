@@ -63,6 +63,11 @@
   --shared-bg: #dcf0f7;
   --shared-border: #6aaac4;
 }
+/* The page keeps the scroll bar's room, so the header does not shift when a short panel such as the album replaces the
+   long library. */
+html {
+  scrollbar-gutter: stable;
+}
 body {
   margin: 0;
 }
