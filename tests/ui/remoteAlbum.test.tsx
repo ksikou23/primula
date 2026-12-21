@@ -212,8 +212,8 @@ it("does not offer a file that changed while it was received", async () => {
   expect(buttonNamed("remote.album.download")).toBeUndefined();
 });
 
-function pointer(target: Element, type: string, pointerId: number, x: number, timeStamp: number) {
-  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 100 });
+function pointer(target: Element, type: string, pointerId: number, x: number, timeStamp: number, y = 100) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
   Object.defineProperties(event, {
     pointerId: { value: pointerId },
     isPrimary: { value: pointerId === 1 },
@@ -288,11 +288,11 @@ it("swipes to the next image only while it is not zoomed", async () => {
   await act(async () => (container.querySelector(".remote-album-thumbnail") as HTMLElement).click());
   await settle();
   const image = () => container.querySelector(".remote-album-zoom img")!;
-  const swipe = async (from: number, to: number, timeStamp: number) => {
+  const swipe = async (from: number, to: number, timeStamp: number, down = 0) => {
     await act(async () => {
       pointer(image(), "pointerdown", 1, from, timeStamp);
-      pointer(image(), "pointermove", 1, to, timeStamp + 50);
-      pointer(image(), "pointerup", 1, to, timeStamp + 100);
+      pointer(image(), "pointermove", 1, to, timeStamp + 50, 100 + down);
+      pointer(image(), "pointerup", 1, to, timeStamp + 100, 100 + down);
     });
     await settle();
   };
@@ -303,6 +303,13 @@ it("swipes to the next image only while it is not zoomed", async () => {
   expect(container.textContent).toContain("1 / 2");
   // A short move is not a swipe.
   await swipe(300, 270, 3000);
+  expect(container.textContent).toContain("1 / 2");
+  // A thumb's slanted swipe counts, but a mostly vertical one does not.
+  await swipe(300, 200, 3500, 120);
+  expect(container.textContent).toContain("2 / 2");
+  await swipe(200, 300, 3700, 160);
+  expect(container.textContent).toContain("2 / 2");
+  await swipe(200, 300, 3900, -120);
   expect(container.textContent).toContain("1 / 2");
 
   // Zoomed, the drag moves the image instead.

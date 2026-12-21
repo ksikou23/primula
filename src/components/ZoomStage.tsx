@@ -6,6 +6,11 @@ const DOUBLE_TAP_MS = 300;
 const TAP_SLOP = 10;
 /** How far a finger must move sideways to show the next image while the image is not zoomed. */
 const SWIPE_DISTANCE = 50;
+/**
+ * How steep a swipe may be, as its vertical move over its sideways one. A thumb often swipes at a slant, and a vertical
+ * move means nothing here, so swipes up to about 56 degrees count.
+ */
+const SWIPE_SLOPE = 1.5;
 
 function middleOf(a: Point, b: Point): Point {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
@@ -130,7 +135,12 @@ export function ZoomStage({
     if (moved.current) {
       const dx = point.x - (from?.x ?? point.x);
       const dy = point.y - (from?.y ?? point.y);
-      if (from && current.current.scale === 1 && Math.abs(dx) >= SWIPE_DISTANCE && Math.abs(dx) > 1.5 * Math.abs(dy)) {
+      if (
+        from &&
+        current.current.scale === 1 &&
+        Math.abs(dx) >= SWIPE_DISTANCE &&
+        Math.abs(dy) < SWIPE_SLOPE * Math.abs(dx)
+      ) {
         onSwipe(dx < 0 ? 1 : -1);
       }
       return;
