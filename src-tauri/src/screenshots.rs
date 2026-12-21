@@ -614,6 +614,41 @@ pub(crate) async fn reveal_screenshot(
     .await
 }
 
+/// Makes the screenshot the desktop wallpaper on every monitor, keeping how Windows fits it.
+#[tauri::command]
+pub(crate) async fn set_screenshot_wallpaper(
+    app: tauri::AppHandle,
+    game_id: String,
+    path: String,
+) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW,
+    };
+
+    blocking(move || {
+        let path = screenshot_path(&app, &game_id, &path)?;
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let set = unsafe {
+            SystemParametersInfoW(
+                SPI_SETDESKWALLPAPER,
+                0,
+                wide.as_mut_ptr().cast(),
+                SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+            )
+        };
+        if set == 0 {
+            eprintln!(
+                "Failed to set the wallpaper: {}",
+                io::Error::last_os_error()
+            );
+            return Err("wallpaper_failed".to_owned());
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ScreenshotSettingsView {

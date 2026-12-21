@@ -160,3 +160,23 @@ it("zooms the open screenshot with the wheel and shows the next one unzoomed", a
   expect(document.body.textContent).toContain("2 / 10");
   expect(stage().hasAttribute("data-zoomed")).toBe(false);
 });
+
+it("sets the open screenshot as the wallpaper once asked", async () => {
+  mockBackend({ folder, screenshots: shots });
+  await act(async () => root.render(<ScreenshotGallery gameId="game" />));
+  await act(async () => container.querySelector<HTMLButtonElement>("li button")!.click());
+  const confirmButton = (text: string) =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')).find(
+      (button) => button.textContent === text,
+    );
+
+  await act(async () => buttonNamed("screenshots.wallpaper")!.click());
+  expect(document.body.textContent).toContain("screenshots.wallpaperConfirmTitle");
+  await act(async () => confirmButton("common.cancel")!.click());
+  expect(mocks.invoke).not.toHaveBeenCalledWith("set_screenshot_wallpaper", expect.anything());
+
+  await act(async () => buttonNamed("screenshots.wallpaper")!.click());
+  await act(async () => confirmButton("screenshots.wallpaper")!.click());
+  expect(mocks.invoke).toHaveBeenCalledWith("set_screenshot_wallpaper", { gameId: "game", path: shots[0].path });
+  expect(document.body.textContent).toContain("screenshots.wallpaperSet");
+});

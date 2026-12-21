@@ -319,6 +319,7 @@ pub fn run() {
             screenshots::open_screenshot_folder,
             #[cfg(target_os = "windows")]
             screenshots::reveal_screenshot,
+            screenshots::set_screenshot_wallpaper,
             #[cfg(target_os = "windows")]
             screenshots::get_screenshot_settings,
             #[cfg(target_os = "windows")]

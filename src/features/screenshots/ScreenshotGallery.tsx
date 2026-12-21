@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog } from "@base-ui/react/dialog";
-import { ChevronLeft, ChevronRight, ChevronUp, Copy, FolderOpen, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, ChevronUp, Copy, FolderOpen, Trash2, Wallpaper } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -250,7 +250,7 @@ function ScreenshotViewer({
   const [readError, setReadError] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [confirming, setConfirming] = useState<"delete" | "wallpaper" | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -294,8 +294,17 @@ function ScreenshotViewer({
     }
   }
 
+  function setWallpaper() {
+    setConfirming(null);
+    void act(
+      () => invoke("set_screenshot_wallpaper", { gameId, path: screenshot.path }),
+      "screenshots.wallpaperError",
+      "screenshots.wallpaperSet",
+    );
+  }
+
   function remove() {
-    setConfirmingDelete(false);
+    setConfirming(null);
     void act(async () => {
       await invoke("delete_screenshot", { gameId, path: screenshot.path });
       forgetThumbnail(screenshot);
@@ -362,8 +371,12 @@ function ScreenshotViewer({
                 variant="outline"
                 size="sm"
                 disabled={busy}
-                onClick={() => setConfirmingDelete(true)}
+                onClick={() => setConfirming("wallpaper")}
               >
+                <Wallpaper aria-hidden="true" />
+                {t("screenshots.wallpaper")}
+              </Button>
+              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setConfirming("delete")}>
                 <Trash2 aria-hidden="true" />
                 {t("screenshots.delete")}
               </Button>
@@ -441,25 +454,36 @@ function ScreenshotViewer({
         </Dialog.Popup>
       </Dialog.Portal>
       {/* Outside the viewer's popup, so that its arrow keys do not move to another image behind the question. */}
-      <AlertDialog.Root open={confirmingDelete} onOpenChange={setConfirmingDelete}>
+      <AlertDialog.Root open={confirming !== null} onOpenChange={(open) => !open && setConfirming(null)}>
         <AlertDialog.Portal>
           <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
           <AlertDialog.Popup className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
             <AlertDialog.Title className="text-lg font-semibold">
-              {t("screenshots.deleteConfirmTitle")}
+              {t(confirming === "wallpaper" ? "screenshots.wallpaperConfirmTitle" : "screenshots.deleteConfirmTitle")}
             </AlertDialog.Title>
             <AlertDialog.Description className="text-sm text-muted-foreground">
-              {t("screenshots.deleteConfirmDescription", {
-                date: formatTakenAt(screenshot, i18n.resolvedLanguage ?? i18n.language),
-              })}
+              {t(
+                confirming === "wallpaper"
+                  ? "screenshots.wallpaperConfirmDescription"
+                  : "screenshots.deleteConfirmDescription",
+                {
+                  date: formatTakenAt(screenshot, i18n.resolvedLanguage ?? i18n.language),
+                },
+              )}
             </AlertDialog.Description>
             <div className="flex justify-end gap-2">
               <AlertDialog.Close render={<Button type="button" variant="outline" />}>
                 {t("common.cancel")}
               </AlertDialog.Close>
-              <Button type="button" variant="destructive" onClick={remove}>
-                {t("screenshots.delete")}
-              </Button>
+              {confirming === "wallpaper" ? (
+                <Button type="button" onClick={setWallpaper}>
+                  {t("screenshots.wallpaper")}
+                </Button>
+              ) : (
+                <Button type="button" variant="destructive" onClick={remove}>
+                  {t("screenshots.delete")}
+                </Button>
+              )}
             </div>
           </AlertDialog.Popup>
         </AlertDialog.Portal>
