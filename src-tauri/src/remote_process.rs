@@ -252,6 +252,7 @@ enum ClientAction {
     SetGameIsolation {
         enabled: bool,
     },
+    TakeScreenshot {},
     SandboxieReminder {},
     ContinueSandboxieReminder {},
 }
@@ -1672,6 +1673,13 @@ fn run_client_action(
             None,
             Some(enabled),
         ),
+        ClientAction::TakeScreenshot {} => {
+            let Some((game_id, _)) = supervisor.client_stream_game(instance)? else {
+                return Err("not_viewing".to_owned());
+            };
+            crate::screenshots::take(app, &game_id)?;
+            Ok(serde_json::json!({}))
+        }
         ClientAction::SandboxieReminder {} => {
             let reminder = crate::sandboxie::reminder::find()?;
             // The text is shown instead when the dialog cannot be captured.

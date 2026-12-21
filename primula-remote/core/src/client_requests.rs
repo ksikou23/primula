@@ -101,6 +101,8 @@ pub(crate) enum ClientAction {
     SetGameIsolation {
         enabled: bool,
     },
+    /// Saves a screenshot of the streamed game's window on the PC.
+    TakeScreenshot {},
     SandboxieReminder {},
     ContinueSandboxieReminder {},
 }

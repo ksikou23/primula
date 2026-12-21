@@ -67,6 +67,8 @@
     "retryPlayback": "再生を再試行",
     "mute": "ミュート",
     "unmute": "ミュート解除",
+    "screenshotSaved": "保存しました",
+    "screenshotUnknown": "撮影できたか確認できませんでした。PC の保存先を確認してください。",
     "hostVolume": {
       "title": "PC側のゲーム音量",
       "short": "PC音量",

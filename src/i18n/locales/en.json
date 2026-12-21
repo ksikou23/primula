@@ -67,6 +67,8 @@
     "retryPlayback": "Retry playback",
     "mute": "Mute",
     "unmute": "Unmute",
+    "screenshotSaved": "Saved",
+    "screenshotUnknown": "Could not confirm whether the screenshot was taken. Check the folder on the PC.",
     "hostVolume": {
       "title": "Game volume on the PC",
       "short": "PC volume",

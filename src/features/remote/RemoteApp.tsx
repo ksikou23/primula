@@ -19,6 +19,7 @@ import {
   type VolumeNotice,
 } from "./HostVolumePanel";
 import { RemoteGames, type RemoteGamesHandle } from "./RemoteGames";
+import { ScreenshotButton } from "./ScreenshotButton";
 import { launchRequest, type LaunchRequest } from "./launchRequest";
 import { requestWindowClose, requestWindowFullscreen } from "./primulaWindow";
 import { LockScreen } from "./LockScreen";
@@ -1930,6 +1931,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
                       <SlidersHorizontal aria-hidden="true" />
                       <span>{t("remote.hostVolume.short")}</span>
                     </button>
+                    <ScreenshotButton request={remoteActionRequest} disabled={!connected} onError={setDisplayError} />
                     <button
                       onClick={() => setTextInputOpen((open) => !open)}
                       disabled={!inputReady}

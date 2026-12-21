@@ -993,6 +993,7 @@ fn audited(action: &ClientAction) -> bool {
         | ClientAction::Terminate { .. }
         | ClientAction::CloseGame { .. }
         | ClientAction::SetGameIsolation { .. }
+        | ClientAction::TakeScreenshot {}
         | ClientAction::ContinueSandboxieReminder {} => true,
         // Confirming a switch stops another device's stream.
         ClientAction::PrepareStream { confirmation, .. } => confirmation.is_some(),
@@ -1984,6 +1985,7 @@ async fn client_value(
             | ClientAction::SetGameVolume { .. }
             | ClientAction::ResetCaptureVolume {}
             | ClientAction::SetGameIsolation { .. }
+            | ClientAction::TakeScreenshot {}
     ) {
         match state.upstream.device_viewing(&device.id) {
             Ok(true) => {}
@@ -2995,6 +2997,10 @@ impl AuthServer {
                             enabled: request.enabled,
                         },
                     ),
+                )
+                .route(
+                    "/api/game/screenshot",
+                    client_route(|_: EmptyRequest| ClientAction::TakeScreenshot {}),
                 )
                 .route(
                     "/api/sandboxie/reminder",
