@@ -35,6 +35,8 @@ export async function readScreenshot(gameId: string, path: string): Promise<Blob
 
 /** Thumbnails already made, by path and time, which stay until Primula closes as they are small. */
 const thumbnails = new Map<string, string>();
+/** Thumbnails on their way, as the list and the viewer's strip ask for the same ones. */
+const pending = new Map<string, Promise<string>>();
 const queue: (() => void)[] = [];
 /** Thumbnails are made a few at a time, as each decodes a whole screenshot. */
 const maxLoading = 3;
@@ -51,16 +53,20 @@ export function cachedThumbnail(screenshot: Screenshot): string | undefined {
 export function loadThumbnail(gameId: string, screenshot: Screenshot): Promise<string> {
   const cached = cachedThumbnail(screenshot);
   if (cached) return Promise.resolve(cached);
-  return new Promise<string>((resolve, reject) => {
+  const key = thumbnailKey(screenshot);
+  const waiting = pending.get(key);
+  if (waiting) return waiting;
+  const next = new Promise<string>((resolve, reject) => {
     const run = () => {
       loading += 1;
       invoke<ArrayBuffer>("get_screenshot_thumbnail", { gameId, path: screenshot.path })
         .then((bytes) => {
           const url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
-          thumbnails.set(thumbnailKey(screenshot), url);
+          thumbnails.set(key, url);
           resolve(url);
         }, reject)
         .finally(() => {
+          pending.delete(key);
           loading -= 1;
           queue.shift()?.();
         });
@@ -68,6 +74,8 @@ export function loadThumbnail(gameId: string, screenshot: Screenshot): Promise<s
     if (loading < maxLoading) run();
     else queue.push(run);
   });
+  pending.set(key, next);
+  return next;
 }
 
 export function forgetThumbnail(screenshot: Screenshot) {

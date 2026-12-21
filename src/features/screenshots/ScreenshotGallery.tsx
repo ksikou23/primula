@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog } from "@base-ui/react/dialog";
-import { ChevronLeft, ChevronRight, Copy, FolderOpen, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, ChevronUp, Copy, FolderOpen, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { cn } from "cn";
 import { Button } from "@/components/ui/button";
+import { ZoomStage } from "@/components/ZoomStage";
 import { watchBackendChanges } from "@/lib/backendChanges";
 import {
   cachedThumbnail,
@@ -95,15 +98,25 @@ export function ScreenshotGallery({ gameId }: { gameId: string }) {
         </p>
       )}
       <ul className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {shown.map((screenshot) => (
-          <li key={screenshot.path}>
-            <ScreenshotThumbnail gameId={gameId} screenshot={screenshot} onOpen={() => setViewing(screenshot.path)} />
-          </li>
-        ))}
+        {shown.map((screenshot, position) => {
+          // The last one shown stands for the rest until they are shown too.
+          const more = !showAll && position === shown.length - 1 ? list.screenshots.length - position : 0;
+          return (
+            <li key={screenshot.path}>
+              <ScreenshotThumbnail
+                gameId={gameId}
+                screenshot={screenshot}
+                more={more > 1 ? more : undefined}
+                onOpen={() => (more > 1 ? setShowAll(true) : setViewing(screenshot.path))}
+              />
+            </li>
+          );
+        })}
       </ul>
-      {list.screenshots.length > initialCount && (
-        <Button type="button" variant="ghost" size="sm" onClick={() => setShowAll((value) => !value)}>
-          {showAll ? t("screenshots.showFewer") : t("screenshots.showAll", { count: list.screenshots.length })}
+      {showAll && list.screenshots.length > initialCount && (
+        <Button type="button" variant="outline" size="sm" onClick={() => setShowAll(false)}>
+          <ChevronUp aria-hidden="true" />
+          {t("screenshots.showFewer")}
         </Button>
       )}
       {viewingIndex >= 0 && (
@@ -129,16 +142,27 @@ function formatTakenAt(screenshot: Screenshot, language: string): string {
 function ScreenshotThumbnail({
   gameId,
   screenshot,
+  current,
+  more,
   onOpen,
 }: {
   gameId: string;
   screenshot: Screenshot;
+  /** Set in the viewer's strip: whether this is the image shown. */
+  current?: boolean;
+  /** Set on the last one of a shortened list: how many are not shown, counting this one, which then shows them. */
+  more?: number;
   onOpen: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const [url, setUrl] = useState(() => cachedThumbnail(screenshot));
   const [failed, setFailed] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
+
+  // The strip keeps the shown image in view as it changes.
+  useEffect(() => {
+    if (current) ref.current?.scrollIntoView?.({ block: "nearest", inline: "center" });
+  }, [current]);
 
   // Made only once it comes into view, as a long list would otherwise decode every screenshot at once.
   useEffect(() => {
@@ -174,14 +198,31 @@ function ScreenshotThumbnail({
       ref={ref}
       type="button"
       onClick={onOpen}
-      aria-label={t("screenshots.open", { date: takenAt })}
-      title={takenAt}
-      className="block aspect-video w-full overflow-hidden rounded-md border border-border bg-muted outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      aria-label={more ? t("screenshots.showMore", { count: more }) : t("screenshots.open", { date: takenAt })}
+      aria-current={current || undefined}
+      title={more ? undefined : takenAt}
+      className={cn(
+        "relative block aspect-video w-full overflow-hidden rounded-md border border-border bg-muted outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+        current && "border-primary ring-2 ring-primary",
+      )}
     >
       {url ? (
-        <img src={url} alt="" className="size-full object-cover" draggable={false} />
+        <img
+          src={url}
+          alt=""
+          className={cn("size-full object-cover", current === false && "opacity-60")}
+          draggable={false}
+        />
       ) : (
         failed && <span className="text-xs text-muted-foreground">{t("screenshots.thumbnailError")}</span>
+      )}
+      {more && (
+        <span
+          aria-hidden="true"
+          className="absolute inset-0 flex items-center justify-center bg-black/60 text-xl font-semibold text-white tabular-nums"
+        >
+          {t("screenshots.moreCount", { count: more })}
+        </span>
       )}
     </button>
   );
@@ -206,6 +247,7 @@ function ScreenshotViewer({
   const [readError, setReadError] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -250,6 +292,7 @@ function ScreenshotViewer({
   }
 
   function remove() {
+    setConfirmingDelete(false);
     void act(async () => {
       await invoke("delete_screenshot", { gameId, path: screenshot.path });
       forgetThumbnail(screenshot);
@@ -311,7 +354,13 @@ function ScreenshotViewer({
                 <FolderOpen aria-hidden="true" />
                 {t("screenshots.reveal")}
               </Button>
-              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={remove}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => setConfirmingDelete(true)}
+              >
                 <Trash2 aria-hidden="true" />
                 {t("screenshots.delete")}
               </Button>
@@ -326,23 +375,46 @@ function ScreenshotViewer({
               {t(notice.message)}
             </p>
           )}
-          <div className="relative flex min-h-0 flex-1 items-center justify-center">
-            {shown ? (
-              <img
-                src={shown.url}
-                alt={t("screenshots.imageAlt")}
-                className="max-h-full max-w-full object-contain"
-                draggable={false}
-              />
-            ) : readError ? (
-              <p role="alert" className="text-sm text-destructive">
-                {t("screenshots.readError")}
-              </p>
-            ) : null}
-            {/* Each side's quarter moves, as a small arrow alone is easy to miss. */}
+          <ul
+            aria-label={t("screenshots.strip")}
+            className="flex shrink-0 gap-2 overflow-x-auto p-1"
+            // A mouse wheel scrolls the row sideways.
+            onWheel={(event) => {
+              if (event.deltaY !== 0 && event.deltaX === 0) event.currentTarget.scrollLeft += event.deltaY;
+            }}
+          >
+            {screenshots.map((item, position) => (
+              <li key={item.path} className="w-28 shrink-0">
+                <ScreenshotThumbnail
+                  gameId={gameId}
+                  screenshot={item}
+                  current={position === index}
+                  onOpen={() => onIndexChange(position)}
+                />
+              </li>
+            ))}
+          </ul>
+          {/* Zoomed with the wheel, a double click or two fingers, and dragged while zoomed. */}
+          <ZoomStage
+            key={screenshot.path}
+            className="relative flex min-h-0 flex-1 touch-none items-center justify-center overflow-hidden select-none"
+            zoomClassName="absolute inset-0 flex origin-top-left items-center justify-center in-data-[zoomed]:cursor-grab in-data-[zoomed]:active:cursor-grabbing [&>img]:max-h-full [&>img]:max-w-full [&>img]:object-contain"
+            image={shown?.url ?? null}
+            alt={t("screenshots.imageAlt")}
+            placeholder={
+              readError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {t("screenshots.readError")}
+                </p>
+              )
+            }
+            onSwipe={move}
+          >
+            {/* Each side's quarter moves, as a small arrow alone is easy to miss. Zoomed, a drag moves the image
+                instead. */}
             <button
               type="button"
-              className="group absolute inset-y-0 left-0 flex w-1/4 cursor-pointer items-center justify-start outline-none disabled:pointer-events-none disabled:opacity-0"
+              className="group absolute inset-y-0 left-0 flex w-1/4 cursor-pointer items-center justify-start outline-none in-data-[zoomed]:pointer-events-none in-data-[zoomed]:invisible disabled:pointer-events-none disabled:opacity-0"
               disabled={index === 0}
               onClick={() => move(-1)}
               aria-label={t("screenshots.newer")}
@@ -353,7 +425,7 @@ function ScreenshotViewer({
             </button>
             <button
               type="button"
-              className="group absolute inset-y-0 right-0 flex w-1/4 cursor-pointer items-center justify-end outline-none disabled:pointer-events-none disabled:opacity-0"
+              className="group absolute inset-y-0 right-0 flex w-1/4 cursor-pointer items-center justify-end outline-none in-data-[zoomed]:pointer-events-none in-data-[zoomed]:invisible disabled:pointer-events-none disabled:opacity-0"
               disabled={index === screenshots.length - 1}
               onClick={() => move(1)}
               aria-label={t("screenshots.older")}
@@ -362,9 +434,33 @@ function ScreenshotViewer({
                 <ChevronRight aria-hidden="true" className="size-5" />
               </span>
             </button>
-          </div>
+          </ZoomStage>
         </Dialog.Popup>
       </Dialog.Portal>
+      {/* Outside the viewer's popup, so that its arrow keys do not move to another image behind the question. */}
+      <AlertDialog.Root open={confirmingDelete} onOpenChange={setConfirmingDelete}>
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
+          <AlertDialog.Popup className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
+            <AlertDialog.Title className="text-lg font-semibold">
+              {t("screenshots.deleteConfirmTitle")}
+            </AlertDialog.Title>
+            <AlertDialog.Description className="text-sm text-muted-foreground">
+              {t("screenshots.deleteConfirmDescription", {
+                date: formatTakenAt(screenshot, i18n.resolvedLanguage ?? i18n.language),
+              })}
+            </AlertDialog.Description>
+            <div className="flex justify-end gap-2">
+              <AlertDialog.Close render={<Button type="button" variant="outline" />}>
+                {t("common.cancel")}
+              </AlertDialog.Close>
+              <Button type="button" variant="destructive" onClick={remove}>
+                {t("screenshots.delete")}
+              </Button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
     </Dialog.Root>
   );
 }

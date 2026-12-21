@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MAX_SCALE, UNZOOMED, clampView, pan, pinch, zoomAt } from "../src/features/remote/albumZoom.ts";
+import { MAX_SCALE, UNZOOMED, clampView, pan, pinch, zoomAt } from "../src/lib/zoom.ts";
 
 const size = { width: 1000, height: 600 };
 

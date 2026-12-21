@@ -1396,7 +1396,7 @@ dialog::backdrop {
   gap: 0.5rem;
   min-height: 2.75rem;
 }
-.remote-album-zoomed .remote-album-side {
+.remote-album-stage[data-zoomed] .remote-album-side {
   visibility: hidden;
   pointer-events: none;
 }

@@ -214,7 +214,7 @@ it("zooms with a double tap, also after a pinch that began on the side buttons",
   await tap(image, 100, 1000);
   await tap(image, 100, 1200);
   expect(zoom()).toContain("scale(2.5)");
-  expect(stage.classList.contains("remote-album-zoomed")).toBe(true);
+  expect(stage.hasAttribute("data-zoomed")).toBe(true);
   await tap(image, 100, 2000);
   await tap(image, 100, 2200);
   expect(zoom()).toContain("scale(1)");
@@ -229,7 +229,7 @@ it("zooms with a double tap, also after a pinch that began on the side buttons",
     pointer(left, "pointerup", 1, 10, 3100);
     pointer(right, "pointerup", 2, 90, 3100);
   });
-  expect(stage.classList.contains("remote-album-zoomed")).toBe(true);
+  expect(stage.hasAttribute("data-zoomed")).toBe(true);
   await tap(image, 100, 4000);
   await tap(image, 100, 4200);
   expect(zoom()).toContain("scale(1)");
@@ -335,11 +335,11 @@ it("waits after a finger's tap on a side so that a double tap there zooms instea
   await touch(500, 1200);
   await wait();
   expect(container.textContent).toContain("1 / 2");
-  expect(container.querySelector(".remote-album-stage")!.classList.contains("remote-album-zoomed")).toBe(true);
+  expect(container.querySelector(".remote-album-stage")!.hasAttribute("data-zoomed")).toBe(true);
   await touch(500, 2000);
   await touch(500, 2200);
   await wait();
-  expect(container.querySelector(".remote-album-stage")!.classList.contains("remote-album-zoomed")).toBe(false);
+  expect(container.querySelector(".remote-album-stage")!.hasAttribute("data-zoomed")).toBe(false);
 
   await touch(500, 3000);
   expect(container.textContent).toContain("1 / 2");

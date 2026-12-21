@@ -1,5 +1,5 @@
 /**
- * Zooming into a screenshot in the remote's album. The image's layer is scaled from its top left corner and moved by
+ * Zooming into a screenshot. The image's layer is scaled from its top left corner and moved by
  * `x` and `y`, which keep it covering the stage it is shown on.
  */
 export type ZoomView = { scale: number; x: number; y: number };
