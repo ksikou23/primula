@@ -194,7 +194,7 @@ fn is_image(path: &Path) -> bool {
         })
 }
 
-#[derive(Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Screenshot {
     path: String,
@@ -436,6 +436,56 @@ pub(crate) async fn list_screenshots(
             folder: Some(folder),
             screenshots,
         })
+    })
+    .await
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScreenshotGame {
+    game_id: String,
+    count: u32,
+    /// The newest, which stands for the game in the list.
+    latest: Screenshot,
+}
+
+/// The games whose folders hold screenshots, the most recently taken first. A folder that cannot
+/// be read is left out.
+fn games_with_screenshots(
+    folders: std::collections::HashMap<String, String>,
+) -> Vec<ScreenshotGame> {
+    let mut games: Vec<ScreenshotGame> = folders
+        .into_iter()
+        .filter_map(|(game_id, folder)| {
+            let screenshots = list(Path::new(&folder))
+                .inspect_err(|error| eprintln!("Failed to list screenshots: {error}"))
+                .ok()?;
+            let count = screenshots.len() as u32;
+            Some(ScreenshotGame {
+                game_id,
+                count,
+                latest: screenshots.into_iter().next()?,
+            })
+        })
+        .collect();
+    games.sort_by(|left, right| {
+        right
+            .latest
+            .modified_at
+            .cmp(&left.latest.modified_at)
+            .then_with(|| left.game_id.cmp(&right.game_id))
+    });
+    games
+}
+
+#[tauri::command]
+pub(crate) async fn list_screenshot_games(
+    app: tauri::AppHandle,
+) -> Result<Vec<ScreenshotGame>, String> {
+    blocking(move || {
+        Ok(games_with_screenshots(crate::games::screenshot_folders(
+            &app,
+        )?))
     })
     .await
 }
@@ -714,5 +764,72 @@ mod tests {
             io::ErrorKind::InvalidInput
         );
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn lists_the_games_with_screenshots_most_recent_first() {
+        let root =
+            std::env::temp_dir().join(format!("primula-screenshots-{}", uuid::Uuid::new_v4()));
+        let older = root.join("Older");
+        let newer = root.join("Newer");
+        let empty = root.join("Empty");
+        for folder in [&older, &newer, &empty] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(older.join("20260101-120000.png"), b"png").unwrap();
+        std::fs::write(older.join("20260101-120100.png"), b"png").unwrap();
+        std::fs::write(older.join("notes.txt"), b"text").unwrap();
+        std::fs::write(newer.join("20260102-120000.png"), b"png").unwrap();
+        let at = |seconds: u64| UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        for (path, seconds) in [
+            (older.join("20260101-120000.png"), 1_000),
+            (older.join("20260101-120100.png"), 2_000),
+            (newer.join("20260102-120000.png"), 3_000),
+        ] {
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(at(seconds))
+                .unwrap();
+        }
+        let folders = [
+            ("older", &older),
+            ("newer", &newer),
+            ("empty", &empty),
+            ("missing", &root.join("Missing")),
+        ]
+        .into_iter()
+        .map(|(id, folder)| (id.to_owned(), folder.to_string_lossy().into_owned()))
+        .collect();
+
+        assert_eq!(
+            games_with_screenshots(folders),
+            [
+                ScreenshotGame {
+                    game_id: "newer".to_owned(),
+                    count: 1,
+                    latest: Screenshot {
+                        path: newer
+                            .join("20260102-120000.png")
+                            .to_string_lossy()
+                            .into_owned(),
+                        modified_at: 3_000_000,
+                    },
+                },
+                ScreenshotGame {
+                    game_id: "older".to_owned(),
+                    count: 2,
+                    latest: Screenshot {
+                        path: older
+                            .join("20260101-120100.png")
+                            .to_string_lossy()
+                            .into_owned(),
+                        modified_at: 2_000_000,
+                    },
+                },
+            ]
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

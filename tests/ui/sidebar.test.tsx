@@ -41,6 +41,7 @@ it("shows the remote, the Linux hub and the settings at the bottom of the menu",
       "navigation.games",
       "navigation.brands",
       "navigation.review",
+      "navigation.screenshots",
       "navigation.archive",
     ]);
     const bottom = items("sidebar-footer");

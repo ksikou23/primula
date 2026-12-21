@@ -1,4 +1,14 @@
-import { Archive, CalendarDays, Gamepad2, Home, MonitorSmartphone, Server, Settings2, Tags } from "lucide-react";
+import {
+  Archive,
+  CalendarDays,
+  Gamepad2,
+  Home,
+  Images,
+  MonitorSmartphone,
+  Server,
+  Settings2,
+  Tags,
+} from "lucide-react";
 import { HomeFeature } from "./home/HomeFeature";
 import { GamesFeature } from "./games/GamesFeature";
 import { SettingsFeature } from "./settings/SettingsFeature";
@@ -7,6 +17,7 @@ import { RemoteFeature } from "./settings/remote/RemoteFeature";
 import { DailyReviewFeature } from "./playtime/DailyReviewFeature";
 import { BrandsFeature } from "./brands/BrandsFeature";
 import { ArchiveFeature } from "./archive/ArchiveFeature";
+import { ScreenshotsFeature } from "./screenshots/ScreenshotsFeature";
 
 /** The screens of the side menu. `bottom` puts an item at the bottom of the menu, apart from the others. */
 export const featureRegistry = [
@@ -36,6 +47,13 @@ export const featureRegistry = [
     labelKey: "navigation.review",
     icon: CalendarDays,
     component: DailyReviewFeature,
+    bottom: false,
+  },
+  {
+    id: "screenshots",
+    labelKey: "navigation.screenshots",
+    icon: Images,
+    component: ScreenshotsFeature,
     bottom: false,
   },
   {

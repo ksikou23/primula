@@ -22,19 +22,22 @@ import {
 /** How many of the newest screenshots are shown until all are asked for. */
 const initialCount = 8;
 
-/** The game's screenshots, or nothing until one has been taken. */
-export function ScreenshotGallery({ gameId }: { gameId: string }) {
+/**
+ * The game's screenshots, or nothing until one has been taken. `showAllAtFirst` lists every one from the start, for a
+ * page of its own.
+ */
+export function ScreenshotGallery({ gameId, showAllAtFirst = false }: { gameId: string; showAllAtFirst?: boolean }) {
   const { t } = useTranslation();
   const [list, setList] = useState<ScreenshotList | null>(null);
   const [loadError, setLoadError] = useState(false);
-  const [showAll, setShowAll] = useState(false);
+  const [showAll, setShowAll] = useState(showAllAtFirst);
   const [viewing, setViewing] = useState<string | null>(null);
   const [folderError, setFolderError] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setList(null);
-    setShowAll(false);
+    setShowAll(showAllAtFirst);
     setViewing(null);
     async function load() {
       try {
@@ -55,7 +58,7 @@ export function ScreenshotGallery({ gameId }: { gameId: string }) {
       cancelled = true;
       stop();
     };
-  }, [gameId]);
+  }, [gameId, showAllAtFirst]);
 
   if (loadError && !list) {
     return (
@@ -113,7 +116,7 @@ export function ScreenshotGallery({ gameId }: { gameId: string }) {
           );
         })}
       </ul>
-      {showAll && list.screenshots.length > initialCount && (
+      {showAll && !showAllAtFirst && list.screenshots.length > initialCount && (
         <Button type="button" variant="outline" size="sm" onClick={() => setShowAll(false)}>
           <ChevronUp aria-hidden="true" />
           {t("screenshots.showFewer")}

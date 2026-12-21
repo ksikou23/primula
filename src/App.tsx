@@ -49,6 +49,8 @@ type Screen =
       feature: FeatureId;
       /** The game whose box versions the archive shows. */
       archiveGame?: string | null;
+      /** The game whose screenshots the screenshots page shows. */
+      screenshotGame?: string | null;
       /** The details the archive was opened from, which opening them there goes back to. */
       openedFrom?: GameDetailScreen;
       /** The tab the settings open with, rather than the first. */
@@ -85,6 +87,7 @@ function App() {
   const pendingScrollY = useRef<number | null>(null);
   const brandListScrollY = useRef<number | null>(null);
   const archiveListScrollY = useRef(0);
+  const screenshotListScrollY = useRef(0);
   const [refreshVersions, setRefreshVersions] = useState({ games: 0, review: 0 });
   const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
   const [archiveGroup, setArchiveGroup] = useState<ArchiveGroup | null>(null);
@@ -286,6 +289,12 @@ function App() {
                   if (gameId !== null) archiveListScrollY.current = window.scrollY;
                   pendingScrollY.current = gameId === null ? archiveListScrollY.current : 0;
                   setScreen({ ...screen, archiveGame: gameId });
+                },
+                screenshotGame: screen.screenshotGame ?? null,
+                onSelectScreenshotGame: (gameId: string | null) => {
+                  if (gameId !== null) screenshotListScrollY.current = window.scrollY;
+                  pendingScrollY.current = gameId === null ? screenshotListScrollY.current : 0;
+                  setScreen({ ...screen, screenshotGame: gameId });
                 },
                 onReviewPeriodChange: setReviewPeriod,
                 onSelectBrand: (key: string | null) => {

@@ -308,6 +308,7 @@ pub fn run() {
             screenshots::take_screenshot,
             #[cfg(target_os = "windows")]
             screenshots::list_screenshots,
+            screenshots::list_screenshot_games,
             #[cfg(target_os = "windows")]
             screenshots::get_screenshot_thumbnail,
             #[cfg(target_os = "windows")]
