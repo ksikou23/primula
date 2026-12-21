@@ -300,6 +300,7 @@ pub fn run() {
             log_startup_timings,
             settings::get_ui_settings,
             settings::open_settings_folder,
+            window_state::reset_window,
             settings::set_ui_setting,
             settings::get_background_mute_settings,
             settings::set_background_mute_settings,

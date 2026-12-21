@@ -102,6 +102,13 @@ pub(crate) struct UiSettings {
     /// Whether games found in front that are not registered are registered provisionally.
     #[serde(default = "default_detect_games")]
     detect_games: bool,
+    /// Whether the window opens where it was and as large as it was when last used.
+    #[serde(default = "default_remember_window")]
+    remember_window: bool,
+}
+
+fn default_remember_window() -> bool {
+    true
 }
 
 fn default_detect_games() -> bool {
@@ -197,6 +204,7 @@ impl Default for UiSettings {
             .map(str::to_owned)
             .collect(),
             detect_games: default_detect_games(),
+            remember_window: default_remember_window(),
         }
     }
 }
@@ -422,6 +430,7 @@ pub(crate) enum UiSetting {
     PrioritizeRunningGames(bool),
     HiddenExecutables(Vec<String>),
     DetectGames(bool),
+    RememberWindow(bool),
 }
 
 pub(crate) struct SettingsState {
@@ -568,6 +577,10 @@ impl SettingsState {
             .clone()
     }
 
+    pub(crate) fn remember_window(&self) -> Result<bool, String> {
+        Ok(self.get()?.ui.remember_window)
+    }
+
     pub(crate) fn start_in_tray_on_startup(&self) -> Result<bool, String> {
         let settings = self.get()?;
         Ok(settings.tray_enabled && settings.ui.startup_behavior == StartupBehavior::StartInTray)
@@ -668,6 +681,7 @@ pub(crate) fn set_ui_setting(
                 }
                 UiSetting::HiddenExecutables(value) => settings.ui.hidden_executables = value,
                 UiSetting::DetectGames(value) => settings.ui.detect_games = value,
+                UiSetting::RememberWindow(value) => settings.ui.remember_window = value,
             }
             Ok(())
         })
@@ -1154,6 +1168,7 @@ mod tests {
         assert_eq!(loaded.ui.accent_color, "#8563d6");
         assert!(loaded.ui.auto_refresh);
         assert!(loaded.ui.detect_games);
+        assert!(loaded.ui.remember_window);
         assert!(!loaded.ui.hidden_executables.is_empty());
         assert!(!loaded.background_mute.enabled);
         assert_eq!(loaded.background_mute.delay_seconds, 5);
@@ -1334,6 +1349,9 @@ mod tests {
         let setting: UiSetting =
             serde_json::from_str(r#"{"key":"detectGames","value":false}"#).unwrap();
         assert!(matches!(setting, UiSetting::DetectGames(false)));
+        let setting: UiSetting =
+            serde_json::from_str(r#"{"key":"rememberWindow","value":false}"#).unwrap();
+        assert!(matches!(setting, UiSetting::RememberWindow(false)));
         assert!(
             serde_json::from_str::<UiSetting>(r#"{"key":"language","value":"unsupported"}"#)
                 .is_err()

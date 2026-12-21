@@ -12,6 +12,7 @@ import {
   setWindowsStartupEnabled,
   useSettingsSnapshot,
 } from "@/settings";
+import { WindowSettings } from "./WindowSettings";
 
 export function TrayAndStartupSettings() {
   const { t } = useTranslation();
@@ -160,6 +161,7 @@ export function TrayAndStartupSettings() {
           </div>
         </>
       )}
+      <WindowSettings />
     </section>
   );
 }

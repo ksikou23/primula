@@ -26,10 +26,15 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     #[cfg(not(target_os = "windows"))]
     let start_in_tray = false;
 
+    let window = app
+        .get_webview_window("main")
+        .ok_or("Missing main window")?;
+    match app.state::<SettingsState>().remember_window() {
+        Ok(true) => crate::window_state::restore(&window),
+        Ok(false) => {}
+        Err(error) => eprintln!("Failed to load whether to remember the window: {error}"),
+    }
     if !start_in_tray {
-        let window = app
-            .get_webview_window("main")
-            .ok_or("Missing main window")?;
         window.show()?;
     }
     Ok(())

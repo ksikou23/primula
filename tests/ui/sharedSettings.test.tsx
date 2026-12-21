@@ -58,6 +58,7 @@ it("shows startup settings immediately and retains successful changes across rem
     expect(switches().map((button) => button.getAttribute("aria-checked"))).toEqual([
       "true",
       "false",
+      "false",
       "true",
       "false",
       "false",
@@ -68,18 +69,18 @@ it("shows startup settings immediately and retains successful changes across rem
     expect(container.querySelector<HTMLInputElement>('input[type="number"]')!.value).toBe("12");
     expect(mocks.invoke).toHaveBeenCalledTimes(6);
     await act(async () => {
-      switches()[2].click();
+      switches()[3].click();
     });
-    expect(switches()[2].getAttribute("aria-disabled")).toBe("true");
-    expect(switches()[2].getAttribute("aria-checked")).toBe("true");
+    expect(switches()[3].getAttribute("aria-disabled")).toBe("true");
+    expect(switches()[3].getAttribute("aria-checked")).toBe("true");
     await act(async () => release());
-    expect(switches()[2].getAttribute("aria-checked")).toBe("false");
+    expect(switches()[3].getAttribute("aria-checked")).toBe("false");
     await act(async () => {
       switches()[0].click();
-      switches()[5].click();
+      switches()[6].click();
     });
     await act(async () => {
-      switches()[6].click();
+      switches()[7].click();
     });
     expect(mocks.invoke).toHaveBeenCalledWith("set_tray_enabled", { enabled: false });
     expect(mocks.invoke).toHaveBeenCalledWith("set_playtime_settings", {
@@ -93,6 +94,7 @@ it("shows startup settings immediately and retains successful changes across rem
     });
     await act(async () => render("second"));
     expect(switches().map((button) => button.getAttribute("aria-checked"))).toEqual([
+      "false",
       "false",
       "false",
       "false",
@@ -188,10 +190,11 @@ it("keeps failed settings saves unchanged and reloads the actual tray state", as
     const switches = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="switch"]'));
     await act(async () => {
       switches[0].click();
-      switches[2].click();
-      switches[5].click();
+      switches[3].click();
+      switches[6].click();
     });
     expect(switches.map((button) => button.getAttribute("aria-checked"))).toEqual([
+      "false",
       "false",
       "false",
       "true",

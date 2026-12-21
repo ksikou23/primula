@@ -31,6 +31,8 @@ type UiSettings = {
   prioritizeRunningGames: boolean;
   hiddenExecutables: string[];
   detectGames: boolean;
+  /** Whether the window opens where it was and as large as it was when last used. */
+  rememberWindow: boolean;
 };
 
 export type BackgroundMuteSettings = {

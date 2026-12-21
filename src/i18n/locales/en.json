@@ -1427,6 +1427,12 @@
         "system": "System default",
         "english": "English",
         "japanese": "Japanese"
+      },
+      "window": {
+        "remember": "Remember window position and size",
+        "rememberDescription": "The window opens at its last position and size. When off, it always opens at its default position and size.",
+        "reset": "Reset position and size to default",
+        "resetError": "Could not reset the window."
       }
     },
     "launch": {
