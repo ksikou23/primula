@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, ChevronLeft, ChevronRight, Download, Monitor, Share } from "lucide-react";
 import type { AlbumGame } from "./RemoteGames";
@@ -239,13 +239,13 @@ function AlbumShots({ gameId, request }: { gameId: string; request: RemoteReques
   if (shots.length === 0) return <p>{t("remote.album.empty")}</p>;
   return (
     <>
-      <ul className="remote-album-grid">
+      <AlbumGrid>
         {shots.map((shot, index) => (
           <li key={shot.name}>
             <AlbumThumbnail gameId={gameId} shot={shot} request={request} onOpen={() => setViewing(index)} />
           </li>
         ))}
-      </ul>
+      </AlbumGrid>
       {viewing !== null && shots[viewing] && (
         <AlbumViewer
           gameId={gameId}
@@ -257,6 +257,183 @@ function AlbumShots({ gameId, request }: { gameId: string; request: RemoteReques
         />
       )}
     </>
+  );
+}
+
+const COLUMNS_STORAGE_KEY = "primula.remote.albumColumns";
+const MAX_COLUMNS = 8;
+/**
+ * The widest an image may be shown, in CSS pixels. The thumbnails are 320 pixels across, and grow coarse past this:
+ * about one to a row on a phone held upright, two held sideways and three on a tablet held sideways.
+ */
+const MAX_IMAGE_WIDTH = 400;
+/** The narrowest an image may be shown, in CSS pixels: about four to a row on a phone held upright. */
+const MIN_IMAGE_WIDTH = 80;
+/** The space between the images, as `.remote-album-grid` sets it. */
+const IMAGE_GAP = 8;
+
+/**
+ * The columns a list `width` across may have, keeping each image between `MIN_IMAGE_WIDTH` and `MAX_IMAGE_WIDTH`. A
+ * list not laid out yet has no width, and is not limited.
+ */
+function columnRange(width: number): { fewest: number; most: number } {
+  if (width <= 0) return { fewest: 1, most: MAX_COLUMNS };
+  const most = Math.min(Math.max(Math.floor((width + IMAGE_GAP) / (MIN_IMAGE_WIDTH + IMAGE_GAP)), 1), MAX_COLUMNS);
+  const fewest = Math.min(Math.ceil((width + IMAGE_GAP) / (MAX_IMAGE_WIDTH + IMAGE_GAP)), most);
+  return { fewest, most };
+}
+
+function limitColumns(columns: number, width: number): number {
+  const { fewest, most } = columnRange(width);
+  return Math.min(Math.max(columns, fewest), most);
+}
+/** How far two fingers must spread or close, as a ratio of their distance, to change the columns by one. */
+const PINCH_STEP = 1.25;
+/** How much Ctrl and the wheel, or a touchpad's pinch, must add up to change the columns by one. */
+const WHEEL_STEP = 50;
+
+function loadColumns(): number | null {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(COLUMNS_STORAGE_KEY) ?? "null");
+    if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_COLUMNS) return value;
+  } catch (reason) {
+    console.error("Failed to read the remote album's columns:", reason);
+  }
+  return null;
+}
+
+function saveColumns(columns: number) {
+  try {
+    localStorage.setItem(COLUMNS_STORAGE_KEY, JSON.stringify(columns));
+  } catch (reason) {
+    console.error("Failed to save the remote album's columns:", reason);
+  }
+}
+
+/**
+ * The list of screenshots, which two fingers, or Ctrl and the wheel, make larger and fewer to a row or smaller and
+ * more. Until then the screen's width decides how many fit. The image under the fingers stays where it was. It works
+ * anywhere on the page but the viewer, which zooms its image instead, as the page itself would otherwise zoom below a
+ * short list.
+ */
+function AlbumGrid({ children }: { children: ReactNode }) {
+  const [chosen, setChosen] = useState(loadColumns);
+  const [width, setWidth] = useState(0);
+  const grid = useRef<HTMLUListElement>(null);
+  // Turning the screen can make the chosen columns too few or too many for its new width.
+  const columns = chosen === null ? null : limitColumns(chosen, width);
+  const shownColumns = useRef(columns);
+  shownColumns.current = columns;
+
+  useEffect(() => {
+    const element = grid.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => setWidth(entries[0].contentRect.width));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const anchor = useRef<{ index: number; top: number } | null>(null);
+
+  useEffect(() => {
+    const inViewer = (event: Event) =>
+      event.target instanceof Element && event.target.closest(".remote-album-viewer") !== null;
+
+    function change(step: number, x: number, y: number) {
+      const list = grid.current;
+      if (!list) return;
+      // Until set, as many as the width fits, which the browser gives as one length each.
+      const from =
+        shownColumns.current ??
+        (getComputedStyle(list)
+          .gridTemplateColumns.split(" ")
+          .filter((part) => part.endsWith("px")).length ||
+          2);
+      const next = limitColumns(from + step, list.clientWidth);
+      if (next === from) return;
+      const item = document.elementFromPoint?.(x, y)?.closest("li");
+      anchor.current =
+        item && item.parentElement === list
+          ? { index: [...list.children].indexOf(item), top: item.getBoundingClientRect().top }
+          : null;
+      shownColumns.current = next;
+      setChosen(next);
+      saveColumns(next);
+    }
+
+    let pinchDistance: number | null = null;
+    const distance = (touches: TouchList) =>
+      Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+    function touchStart(event: TouchEvent) {
+      pinchDistance = event.touches.length === 2 && !inViewer(event) ? distance(event.touches) : null;
+    }
+    function touchMove(event: TouchEvent) {
+      if (event.touches.length !== 2 || pinchDistance === null) return;
+      if (event.cancelable) event.preventDefault();
+      const now = distance(event.touches);
+      const ratio = now / Math.max(pinchDistance, 1);
+      if (ratio < PINCH_STEP && ratio > 1 / PINCH_STEP) return;
+      pinchDistance = now;
+      const [a, b] = [event.touches[0], event.touches[1]];
+      change(ratio > 1 ? -1 : 1, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+    }
+    function touchEnd(event: TouchEvent) {
+      if (event.touches.length < 2) pinchDistance = null;
+    }
+
+    let wheelSum = 0;
+    function wheel(event: WheelEvent) {
+      // Without Ctrl the wheel scrolls. A touchpad's pinch comes as the wheel with Ctrl.
+      if (!event.ctrlKey || inViewer(event)) return;
+      event.preventDefault();
+      wheelSum += event.deltaY;
+      if (Math.abs(wheelSum) < WHEEL_STEP) return;
+      change(wheelSum > 0 ? 1 : -1, event.clientX, event.clientY);
+      wheelSum = 0;
+    }
+
+    // The browser would zoom the page as soon as a finger that began scrolling is joined by another, before the
+    // touches can be held back; touch-action on the root keeps it from zooming anywhere below.
+    const root = document.documentElement;
+    const touchAction = root.style.touchAction;
+    root.style.touchAction = "pan-x pan-y";
+    // Safari zooms the page with its own gesture events, which touch-action does not stop.
+    const keepPage = (event: Event) => event.preventDefault();
+    document.addEventListener("touchstart", touchStart, { passive: true });
+    document.addEventListener("touchmove", touchMove, { passive: false });
+    document.addEventListener("touchend", touchEnd);
+    document.addEventListener("touchcancel", touchEnd);
+    document.addEventListener("wheel", wheel, { passive: false });
+    document.addEventListener("gesturestart", keepPage);
+    document.addEventListener("gesturechange", keepPage);
+    return () => {
+      root.style.touchAction = touchAction;
+      document.removeEventListener("touchstart", touchStart);
+      document.removeEventListener("touchmove", touchMove);
+      document.removeEventListener("touchend", touchEnd);
+      document.removeEventListener("touchcancel", touchEnd);
+      document.removeEventListener("wheel", wheel);
+      document.removeEventListener("gesturestart", keepPage);
+      document.removeEventListener("gesturechange", keepPage);
+    };
+  }, []);
+
+  // The image that was under the fingers is put back at the same height.
+  useLayoutEffect(() => {
+    const kept = anchor.current;
+    anchor.current = null;
+    const item = kept && grid.current?.children[kept.index];
+    if (item) window.scrollBy(0, item.getBoundingClientRect().top - kept.top);
+  }, [columns]);
+
+  return (
+    <ul
+      ref={grid}
+      className="remote-album-grid"
+      data-columns={columns ?? undefined}
+      style={columns ? ({ "--album-columns": columns } as CSSProperties) : undefined}
+    >
+      {children}
+    </ul>
   );
 }
 

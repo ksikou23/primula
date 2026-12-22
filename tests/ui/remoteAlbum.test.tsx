@@ -427,3 +427,201 @@ it("reads the images on either side ahead and shows them at once", async () => {
   await settle();
   expect(previewsOf()).toEqual([shots[0].name, shots[1].name]);
 });
+
+it("changes the columns with two fingers or Ctrl and the wheel, and keeps them for the next time", async () => {
+  localStorage.removeItem("primula.remote.albumColumns");
+  const show = () =>
+    act(async () =>
+      root.render(
+        <RemoteAlbum
+          open
+          games={[]}
+          target={{ gameId: "game-1", title: "Title" }}
+          request={backend()}
+          onClose={() => {}}
+        />,
+      ),
+    );
+  await show();
+  await settle();
+  const grid = () => container.querySelector(".remote-album-grid") as HTMLElement;
+  // Until changed, the screen's width decides.
+  expect(grid().dataset.columns).toBeUndefined();
+
+  const touch = (type: string, points: [number, number][], target: Element = grid()) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "touches", { value: points.map(([x, y]) => ({ clientX: x, clientY: y })) });
+    target.dispatchEvent(event);
+    return event;
+  };
+  // The page itself does not zoom while the list is shown.
+  expect(document.documentElement.style.touchAction).toBe("pan-x pan-y");
+  // Spreading two fingers makes the images larger, fewer to a row; jsdom lays out nothing, so two are taken as shown.
+  await act(async () => {
+    touch("touchstart", [
+      [100, 100],
+      [200, 100],
+    ]);
+    const move = touch("touchmove", [
+      [80, 100],
+      [220, 100],
+    ]);
+    expect(move.defaultPrevented).toBe(true);
+    touch("touchend", []);
+  });
+  expect(grid().dataset.columns).toBe("1");
+
+  // Ctrl and the wheel make them smaller, more to a row; the wheel alone scrolls.
+  const wheel = (deltaY: number, ctrlKey: boolean) => {
+    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY, ctrlKey });
+    grid().dispatchEvent(event);
+    return event;
+  };
+  await act(async () => {
+    expect(wheel(100, false).defaultPrevented).toBe(false);
+  });
+  expect(grid().dataset.columns).toBe("1");
+  await act(async () => {
+    expect(wheel(100, true).defaultPrevented).toBe(true);
+    wheel(100, true);
+  });
+  expect(grid().dataset.columns).toBe("3");
+
+  // Below a short list, where there are no images, it works the same.
+  await act(async () => {
+    touch(
+      "touchstart",
+      [
+        [100, 100],
+        [200, 100],
+      ],
+      document.body,
+    );
+    touch(
+      "touchmove",
+      [
+        [80, 100],
+        [220, 100],
+      ],
+      document.body,
+    );
+    touch("touchend", [], document.body);
+  });
+  expect(grid().dataset.columns).toBe("2");
+
+  // On an opened image, two fingers zoom it instead.
+  await act(async () => (container.querySelector(".remote-album-thumbnail") as HTMLElement).click());
+  await settle();
+  const stage = container.querySelector(".remote-album-stage")!;
+  await act(async () => {
+    touch(
+      "touchstart",
+      [
+        [100, 100],
+        [200, 100],
+      ],
+      stage,
+    );
+    touch(
+      "touchmove",
+      [
+        [80, 100],
+        [220, 100],
+      ],
+      stage,
+    );
+    touch("touchend", [], stage);
+  });
+  expect(grid().dataset.columns).toBe("2");
+
+  await act(async () => root.unmount());
+  expect(document.documentElement.style.touchAction).toBe("");
+  root = createRoot(container);
+  await show();
+  await settle();
+  expect(grid().dataset.columns).toBe("2");
+  localStorage.removeItem("primula.remote.albumColumns");
+});
+
+it("does not show the images wider than their thumbnails allow, even when turned", async () => {
+  let resized: (width: number) => void = () => {};
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: (entries: { contentRect: { width: number } }[]) => void) {
+        resized = (width) => callback([{ contentRect: { width } }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  // Chosen on a phone held upright.
+  localStorage.setItem("primula.remote.albumColumns", "1");
+  await act(async () =>
+    root.render(
+      <RemoteAlbum
+        open
+        games={[]}
+        target={{ gameId: "game-1", title: "Title" }}
+        request={backend()}
+        onClose={() => {}}
+      />,
+    ),
+  );
+  await settle();
+  const grid = () => container.querySelector(".remote-album-grid") as HTMLElement;
+  await act(async () => resized(380));
+  expect(grid().dataset.columns).toBe("1");
+  // Held sideways, one image would be too wide.
+  await act(async () => resized(800));
+  expect(grid().dataset.columns).toBe("2");
+  // A tablet held sideways.
+  await act(async () => resized(1150));
+  expect(grid().dataset.columns).toBe("3");
+  await act(async () => resized(380));
+  expect(grid().dataset.columns).toBe("1");
+  localStorage.removeItem("primula.remote.albumColumns");
+});
+
+it("does not show the images narrower than a phone can make out, even when turned", async () => {
+  let resized: (width: number) => void = () => {};
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: (entries: { contentRect: { width: number } }[]) => void) {
+        resized = (width) => callback([{ contentRect: { width } }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  // Chosen on a tablet held sideways.
+  localStorage.setItem("primula.remote.albumColumns", "8");
+  await act(async () =>
+    root.render(
+      <RemoteAlbum
+        open
+        games={[]}
+        target={{ gameId: "game-1", title: "Title" }}
+        request={backend()}
+        onClose={() => {}}
+      />,
+    ),
+  );
+  await settle();
+  const grid = () => container.querySelector(".remote-album-grid") as HTMLElement;
+  await act(async () => resized(1150));
+  expect(grid().dataset.columns).toBe("8");
+  // A phone held upright shows four at most.
+  await act(async () => resized(360));
+  expect(grid().dataset.columns).toBe("4");
+
+  // Ctrl and the wheel go no further there.
+  Object.defineProperty(grid(), "clientWidth", { value: 360 });
+  await act(async () => {
+    grid().dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 100, ctrlKey: true }));
+  });
+  expect(grid().dataset.columns).toBe("4");
+  expect(localStorage.getItem("primula.remote.albumColumns")).toBe("8");
+  localStorage.removeItem("primula.remote.albumColumns");
+});
