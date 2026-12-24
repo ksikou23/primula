@@ -976,7 +976,7 @@
     "addFromWindowTitle": "Add a game from a window",
     "addFromWindowDescription": "Choose the window of a running game to register it.",
     "addFromWindow": "Add from window",
-    "recentGamesTitle": "Recently played",
+    "recentGamesTitle": "Recent games",
     "noGames": "No games are registered yet. Add one with the buttons above.",
     "loadWindows": "Refresh",
     "autoRefresh": "Automatic refresh (every 5 seconds)",

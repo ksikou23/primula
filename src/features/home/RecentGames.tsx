@@ -12,7 +12,7 @@ import { useRunningGamesSnapshot } from "../games/runningGames";
 // One row of RECENT_GAMES: narrower windows leave out the last ones.
 const rowClasses = ["", "", "", "hidden @xl:block", "hidden @3xl:block", "hidden @3xl:block"];
 
-/** The games played last on this PC and the other PCs, except the running ones of this PC, to play them again. */
+/** The games played last or registered last and not played yet on this PC, and those played last on the other PCs, except the running ones of this PC, to play them again. */
 export function RecentGames({
   thumbnailRevision,
   onOpenGame,

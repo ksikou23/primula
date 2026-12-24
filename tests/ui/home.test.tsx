@@ -21,7 +21,7 @@ vi.mock("../../src/features/games/PeerGameThumbnail", () => ({
   PeerGameBadges: () => null,
 }));
 
-const game = (gameId: string, lastPlayedAt: string | null) => ({
+const game = (gameId: string, lastPlayedAt: string | null, registeredAt = "2025-12-01T00:00:00Z") => ({
   gameId,
   title: `Title ${gameId}`,
   executablePath: "C:\\Games\\Title\\game.exe",
@@ -30,6 +30,7 @@ const game = (gameId: string, lastPlayedAt: string | null) => ({
   vndbAliases: [],
   releaseDate: null,
   lastPlayedAt,
+  registeredAt,
   totalPlaytimeSeconds: 60,
 });
 const played = [game("old", "2026-01-01T00:00:00Z"), game("new", "2026-01-03T00:00:00Z"), game("unplayed", null)];
@@ -99,7 +100,7 @@ const recentTitles = (container: HTMLElement) =>
 it("lists the played games from the latest, to launch or open them", async () => {
   await renderHome(played, [], async (container, openGame) => {
     expect(container.textContent).not.toContain("home.runningGamesTitle");
-    expect(recentTitles(container)).toEqual(["Title new", "Title old"]);
+    expect(recentTitles(container)).toEqual(["Title new", "Title old", "Title unplayed"]);
     const latest = container.querySelector("li")!;
     await act(async () => latest.querySelector<HTMLButtonElement>('[aria-label="games.launchOrShow"]')!.click());
     expect(mocks.invoke).toHaveBeenCalledWith("launch_game", { gameId: "new" });
@@ -109,12 +110,19 @@ it("lists the played games from the latest, to launch or open them", async () =>
   });
 });
 
+it("lists a game not played yet at the time it was registered", async () => {
+  const games = [...played, game("added", null, "2026-01-02T00:00:00Z")];
+  await renderHome(games, [], (container) => {
+    expect(recentTitles(container)).toEqual(["Title new", "Title added", "Title old", "Title unplayed"]);
+  });
+});
+
 it("lists other PCs' played games among this PC's, in the title for the language, to open them", async () => {
   await renderHome(
     played,
     [],
     async (container, openGame, openPeerGame) => {
-      expect(recentTitles(container)).toEqual(["PC BRomanized peer-new", "Title new", "Title old"]);
+      expect(recentTitles(container)).toEqual(["PC BRomanized peer-new", "Title new", "Title old", "Title unplayed"]);
       const latest = container.querySelector("li")!;
       await act(async () => latest.querySelector<HTMLButtonElement>('[aria-label="games.peer.openDetails"]')!.click());
       expect(openPeerGame).toHaveBeenCalledWith(

@@ -77,6 +77,7 @@ pub(crate) struct GameListItem {
     vndb_aliases: Vec<String>,
     release_date: Option<String>,
     last_played_at: Option<String>,
+    registered_at: String,
     total_playtime_seconds: u64,
     /// How long the game usually takes: the median on ErogameScape, or else the average on VNDB.
     typical_playtime_minutes: Option<u32>,
@@ -481,6 +482,7 @@ mod remote_tests {
             vndb_aliases: Vec::new(),
             release_date: Some("2024-01-02".to_owned()),
             last_played_at: None,
+            registered_at: String::new(),
             total_playtime_seconds: 42,
             typical_playtime_minutes: None,
             archived: false,
@@ -1495,6 +1497,7 @@ CREATE TABLE game_erogamescape_links (
                     vndb_aliases,
                     release_date,
                     last_played_at,
+                    registered_at: game.registered_at,
                     total_playtime_seconds,
                     typical_playtime_minutes,
                     archived,

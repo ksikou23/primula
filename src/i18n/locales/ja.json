@@ -980,7 +980,7 @@
     "addFromWindowTitle": "ウィンドウからゲームを追加",
     "addFromWindowDescription": "起動中のゲームのウィンドウを選んで登録します。",
     "addFromWindow": "ウィンドウから追加",
-    "recentGamesTitle": "最近遊んだゲーム",
+    "recentGamesTitle": "最近のゲーム",
     "noGames": "登録されたゲームはまだありません。上のボタンから追加できます。",
     "loadWindows": "更新",
     "autoRefresh": "自動更新（5秒ごと）",

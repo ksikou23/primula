@@ -26,6 +26,8 @@ export type Game = {
   vndbAliases: string[];
   releaseDate: string | null;
   lastPlayedAt: string | null;
+  /** When the game was registered, in the same UTC format as `lastPlayedAt`. */
+  registeredAt?: string;
   totalPlaytimeSeconds: number;
   /** How long the game usually takes, from ErogameScape or VNDB. */
   typicalPlaytimeMinutes?: number | null;
