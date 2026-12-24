@@ -170,12 +170,15 @@ fn start_sandboxie(
         let folder = Path::new(&settings.virtual_executable_path)
             .parent()
             .ok_or("sandboxie_launch_error")?;
+        // Explorer opens the folder it is given, so it runs from the Windows folder, which is
+        // short enough for Start.exe.
+        let windows = std::env::var_os("SystemRoot").ok_or("sandboxie_launch_error")?;
         sandboxie_command(
             &start,
             box_name,
             "explorer.exe",
             &[folder.as_os_str()],
-            directory,
+            Path::new(&windows),
         )?
     } else {
         sandboxie_command(
