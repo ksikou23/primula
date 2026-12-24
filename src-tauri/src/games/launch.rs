@@ -270,14 +270,15 @@ fn sandboxie_command(
         eprintln!("Failed to locate the Sandboxie helper: {error}");
         "sandboxie_launch_error".to_owned()
     })?;
-    let helper_folder = helper.parent().ok_or("sandboxie_launch_error")?;
+    // Start.exe runs from the Windows folder, which is short enough for it wherever Primula is.
+    let windows = std::env::var_os("SystemRoot").ok_or("sandboxie_launch_error")?;
     command
         .arg(&helper)
         .arg("--run-in")
         .arg(inside)
         .arg(program)
         .args(args)
-        .current_dir(helper_folder);
+        .current_dir(windows);
     Ok(command)
 }
 
