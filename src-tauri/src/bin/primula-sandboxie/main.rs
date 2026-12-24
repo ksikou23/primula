@@ -1,6 +1,12 @@
 //! Sandboxie helper. SbieDll.dll is loaded only in this short-lived process, so
 //! a fault in the DLL or a DLL replaced by a Sandboxie update cannot stop
 //! Primula. Primula starts this helper for each request.
+//!
+//! With `--run-in <folder> <program> [arguments]` it instead starts a program in a box from the
+//! given folder, for a folder too long for Start.exe to pass on.
+
+// No console opens when Start.exe runs the helper in a box.
+#![windows_subsystem = "windows"]
 
 #[cfg(windows)]
 mod native;
@@ -14,6 +20,18 @@ fn main() {
     use protocol::{Request, Response};
 
     const MAX_REQUEST: u64 = 1 << 20;
+
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "--run-in") {
+        let (Some(directory), Some(program)) = (args.next(), args.next()) else {
+            std::process::exit(2);
+        };
+        let started = std::process::Command::new(program)
+            .args(args)
+            .current_dir(directory)
+            .spawn();
+        std::process::exit(if started.is_ok() { 0 } else { 1 });
+    }
 
     let mut input = Vec::new();
     let response = match std::io::stdin()

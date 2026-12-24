@@ -1,4 +1,6 @@
 use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -164,18 +166,26 @@ fn start_sandboxie(
     let directory = Path::new(&game.executable_path)
         .parent()
         .ok_or("sandboxie_launch_error")?;
-    let mut command = std::process::Command::new(start);
-    command
-        .arg(format!("/box:{box_name}"))
-        .current_dir(directory);
-    if explorer {
+    let mut command = if explorer {
         let folder = Path::new(&settings.virtual_executable_path)
             .parent()
             .ok_or("sandboxie_launch_error")?;
-        command.arg("explorer.exe").arg(folder);
+        sandboxie_command(
+            &start,
+            box_name,
+            "explorer.exe",
+            &[folder.as_os_str()],
+            directory,
+        )?
     } else {
-        command.arg(&settings.virtual_executable_path);
-    }
+        sandboxie_command(
+            &start,
+            box_name,
+            &settings.virtual_executable_path,
+            &[],
+            directory,
+        )?
+    };
     // Explorer opening a folder is not waited for beyond Start.exe itself.
     let started = || {
         explorer
@@ -217,12 +227,8 @@ pub(super) fn start_file_in_box(
         eprintln!("Failed to locate Sandboxie Start.exe: {error}");
         "sandboxie_launch_error".to_owned()
     })?;
-    let mut command = std::process::Command::new(&start);
-    command
-        .arg(format!("/box:{box_name}"))
-        .arg(path)
-        .args(args)
-        .current_dir(directory);
+    let args = args.iter().map(OsStr::new).collect::<Vec<_>>();
+    let mut command = sandboxie_command(&start, box_name, path, &args, directory)?;
     let started = || {
         crate::box_snapshots::box_process_count(&start, box_name)
             .is_ok_and(|processes| processes > 0)
@@ -231,6 +237,45 @@ pub(super) fn start_file_in_box(
         SandboxieStart::Started => Ok(()),
         SandboxieStart::Reminder => reject_open_reminder(),
     }
+}
+
+/// The longest working folder Start.exe passes on to the box: it refuses an /env: value longer
+/// than 128 characters, which here includes the quotes around the folder.
+const START_EXE_MAX_DIRECTORY: usize = 126;
+
+/// The Start.exe command that runs `program` in a box from `directory`, the folder as seen from
+/// outside the box. For a folder too long for Start.exe, the helper runs in the box and starts
+/// the program from the program's folder as the box sees it.
+fn sandboxie_command(
+    start: &Path,
+    box_name: &str,
+    program: &str,
+    args: &[&OsStr],
+    directory: &Path,
+) -> Result<std::process::Command, String> {
+    let mut command = std::process::Command::new(start);
+    command.arg(format!("/box:{box_name}"));
+    if directory.as_os_str().encode_wide().count() <= START_EXE_MAX_DIRECTORY {
+        command.arg(program).args(args).current_dir(directory);
+        return Ok(command);
+    }
+    let inside = Path::new(program)
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .ok_or("sandboxie_launch_error")?;
+    let helper = crate::sandboxie::helper_path().map_err(|error| {
+        eprintln!("Failed to locate the Sandboxie helper: {error}");
+        "sandboxie_launch_error".to_owned()
+    })?;
+    let helper_folder = helper.parent().ok_or("sandboxie_launch_error")?;
+    command
+        .arg(&helper)
+        .arg("--run-in")
+        .arg(inside)
+        .arg(program)
+        .args(args)
+        .current_dir(helper_folder);
+    Ok(command)
 }
 
 /// Fails with `sandboxie_reminder` while the Sandboxie support reminder is

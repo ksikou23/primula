@@ -110,7 +110,7 @@ fn call(install_dir: Option<&str>, operation: Operation) -> Result<Response, Err
     }
 }
 
-fn helper_path() -> Result<PathBuf, Error> {
+pub(crate) fn helper_path() -> Result<PathBuf, Error> {
     let executable = std::env::current_exe()
         .map_err(|error| Error::Failed(format!("Failed to locate Primula: {error}")))?;
     let directory = executable
