@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
@@ -39,6 +40,8 @@ export function RunningGames({
   const [focusing, setFocusing] = useState<Set<string>>(() => new Set());
   const [focusErrors, setFocusErrors] = useState<Record<string, { title: string; message: string }>>({});
   const focusingRef = useRef(new Set<string>());
+  const [exitTarget, setExitTarget] = useState<{ game: RunningGame; title: string } | null>(null);
+  const [exiting, setExiting] = useState<Set<string>>(() => new Set());
   const showRunningError = useDelayedNotice(state.status === "error" && state.error !== "unsupported_platform");
   const showPlaytimeError = useDelayedNotice(playtimeError);
   const [audioReadings, setAudioReadings] = useState<Record<string, RunningGameAudioReading>>({});
@@ -184,6 +187,49 @@ export function RunningGames({
     }
   }
 
+  async function exitGame(game: RunningGame, title: string, force: boolean) {
+    setExitTarget(null);
+    setExiting((current) => new Set(current).add(game.gameId));
+    setFocusErrors((current) => {
+      const next = { ...current };
+      delete next[game.gameId];
+      return next;
+    });
+    try {
+      await invoke("exit_running_game", { gameId: game.gameId, force });
+    } catch (error) {
+      console.error("Failed to exit running game:", error);
+      // The game ended on its own in the meantime, which is what was asked.
+      if (error !== "game_not_running") {
+        setFocusErrors((current) => ({
+          ...current,
+          [game.gameId]: {
+            title,
+            message:
+              error === "not_found"
+                ? "games.launchNotFound"
+                : error === "launch_in_progress"
+                  ? "games.launchInProgress"
+                  : error === "game_terminate_denied"
+                    ? "home.exitGameDenied"
+                    : error === "game_terminate_timeout"
+                      ? "home.exitGameTimeout"
+                      : force
+                        ? "home.terminateGameError"
+                        : "home.closeGameError",
+          },
+        }));
+      }
+    } finally {
+      setExiting((current) => {
+        const next = new Set(current);
+        next.delete(game.gameId);
+        return next;
+      });
+      void refreshRunningGames();
+    }
+  }
+
   const nothingToShow =
     state.status === "loading" ||
     (state.status === "error" && state.error !== "unsupported_platform" && !showRunningError) ||
@@ -307,6 +353,16 @@ export function RunningGames({
                         >
                           {t("home.showGameLabel")}
                         </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={exiting.has(game.gameId)}
+                          onClick={() => setExitTarget({ game, title: title ?? t("games.unknownTitle") })}
+                          aria-label={t("home.exitGame", { title: title ?? t("games.unknownTitle") })}
+                        >
+                          {t("home.exitGameLabel")}
+                        </Button>
                       </div>
                       <RunningGameAudio
                         gameId={game.gameId}
@@ -323,6 +379,44 @@ export function RunningGames({
           )}
         </>
       )}
+      <AlertDialog.Root
+        open={exitTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setExitTarget(null);
+        }}
+      >
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/10 supports-backdrop-filter:backdrop-blur-xs" />
+          <AlertDialog.Popup className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-lg">
+            <AlertDialog.Title className="text-lg font-semibold">
+              {t("home.exitGameTitle", { title: exitTarget?.title ?? "" })}
+            </AlertDialog.Title>
+            <AlertDialog.Description render={<div />} className="space-y-2 text-sm text-muted-foreground">
+              <p>{t("home.closeGameHint")}</p>
+              <p>{t("home.terminateGameHint")}</p>
+            </AlertDialog.Description>
+            <div className="flex flex-wrap justify-end gap-2">
+              <AlertDialog.Close render={<Button type="button" variant="outline" />}>
+                {t("common.cancel")}
+              </AlertDialog.Close>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => exitTarget && void exitGame(exitTarget.game, exitTarget.title, false)}
+              >
+                {t("home.closeGame")}
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={() => exitTarget && void exitGame(exitTarget.game, exitTarget.title, true)}
+              >
+                {t("home.terminateGame")}
+              </Button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
     </section>
   );
 }

@@ -71,6 +71,7 @@ async function renderHome(
     if (command === "get_playtime_status") return { games: [], notices: [], shutdownFailed: false };
     if (command === "get_running_games_audio") return running.map(() => ({ error: "audio_unavailable" }));
     if (command === "launch_game") return;
+    if (command === "exit_running_game") return;
     throw new Error(`Unexpected command: ${command}`);
   });
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -139,6 +140,23 @@ it("shows a running game only as running", async () => {
     expect(container.textContent).toContain("home.runningGamesTitle");
     expect(container.textContent!.split("Title new")).toHaveLength(2);
     expect(container.textContent).toContain("Title old");
+  });
+});
+
+it("closes or force quits a running game after asking which", async () => {
+  await renderHome(played, ["new"], async () => {
+    const button = (text: string) =>
+      Array.from(document.body.querySelectorAll("button")).find((item) => item.textContent === text)!;
+    for (const [choice, force] of [
+      ["home.closeGame", false],
+      ["home.terminateGame", true],
+    ] as const) {
+      await act(async () => button("home.exitGameLabel").click());
+      expect(document.body.textContent).toContain("home.exitGameTitle");
+      await act(async () => button(choice).click());
+      expect(mocks.invoke).toHaveBeenCalledWith("exit_running_game", { gameId: "new", force });
+      mocks.invoke.mockClear();
+    }
   });
 });
 

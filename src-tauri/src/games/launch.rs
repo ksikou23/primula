@@ -13,9 +13,9 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOTOWNER, GW_HWNDNEXT, GW_OWNER, GWL_STYLE, GetAncestor, GetClassNameW,
     GetForegroundWindow, GetLastActivePopup, GetTopWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindowVisible, SW_RESTORE,
-    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
-    ShowWindowAsync, WS_CAPTION, WS_CHILD,
+    GetWindowRect, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindowVisible, PostMessageW,
+    SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+    SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_CAPTION, WS_CHILD,
 };
 use windows_sys::core::BOOL;
 
@@ -315,6 +315,23 @@ pub(super) fn show_running_game(app: &tauri::AppHandle, game_id: &str) -> Result
     let _guard = LaunchGuard::begin(game_id)?;
     let game = registered_game(app, game_id)?;
     focus_game(app, &game, "focus_error")
+}
+
+/// Asks the game's main window to close, as its close button would, so the game can save or ask first.
+pub(super) fn close_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {
+    let _guard = LaunchGuard::begin(game_id)?;
+    let game = registered_game(app, game_id)?;
+    let (window_id, _) = game_window(app, &game)
+        .map_err(|_| "game_close_error".to_owned())?
+        .ok_or("game_not_running")?;
+    if unsafe { PostMessageW(window_id as HWND, WM_CLOSE, 0, 0) } == 0 {
+        eprintln!(
+            "Failed to request game close: {}",
+            std::io::Error::last_os_error()
+        );
+        return Err("game_close_error".to_owned());
+    }
+    Ok(())
 }
 
 pub(super) fn terminate_game(app: &tauri::AppHandle, game_id: &str) -> Result<(), String> {

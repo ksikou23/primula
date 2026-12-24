@@ -477,6 +477,7 @@ pub fn run() {
             games::shortcut::show_main_window,
             games::is_sandboxie_reminder_open,
             games::show_running_game,
+            games::exit_running_game,
             games::get_game_total_playtime,
             games::list_playtime_games,
             games::list_game_background_mute_overrides,
