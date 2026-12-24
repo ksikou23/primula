@@ -377,7 +377,34 @@ fn run_file(app: &tauri::AppHandle, box_name: &str, path: &str) -> Result<(), St
     let folder = box_folder(app, box_name)?;
     let directory = Path::new(path).parent().ok_or("invalid_path")?;
     let inside = virtual_path(&folder, Path::new(path));
-    launch::start_file_in_box(app, box_name, inside.as_deref().unwrap_or(path), directory)
+    launch::start_file_in_box(
+        app,
+        box_name,
+        inside.as_deref().unwrap_or(path),
+        &[],
+        directory,
+    )
+}
+
+/// Opens Explorer in the box of an installation, to work on its files while installing, such as
+/// copying a patch into it. Its window counts as a program in the box until it is closed.
+#[tauri::command]
+pub(crate) async fn open_explorer_in_box(
+    app: tauri::AppHandle,
+    box_name: String,
+) -> Result<(), String> {
+    blocking(move || {
+        let windows = std::env::var_os("SystemRoot").ok_or("sandboxie_launch_error")?;
+        // Opened at This PC, as Sandboxie Plus opens Explorer in a box.
+        launch::start_file_in_box(
+            &app,
+            &box_name,
+            "explorer.exe",
+            &["/e,::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"],
+            Path::new(&windows),
+        )
+    })
+    .await
 }
 
 pub(super) fn box_folder(app: &tauri::AppHandle, box_name: &str) -> Result<PathBuf, String> {

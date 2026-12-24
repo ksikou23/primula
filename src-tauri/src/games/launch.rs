@@ -196,6 +196,7 @@ pub(super) fn start_file_in_box(
     app: &tauri::AppHandle,
     box_name: &str,
     path: &str,
+    args: &[&str],
     directory: &Path,
 ) -> Result<(), String> {
     let global = app
@@ -220,6 +221,7 @@ pub(super) fn start_file_in_box(
     command
         .arg(format!("/box:{box_name}"))
         .arg(path)
+        .args(args)
         .current_dir(directory);
     let started = || {
         crate::box_snapshots::box_process_count(&start, box_name)

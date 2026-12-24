@@ -159,6 +159,22 @@ export function BoxInstallDialog({
     }
   }
 
+  async function openExplorer() {
+    setError(null);
+    try {
+      await invoke("open_explorer_in_box", { boxName });
+    } catch (reason) {
+      console.error("Failed to open Explorer in a box:", reason);
+      setError(boxInstallErrorKey(reason));
+    }
+  }
+
+  const explorerButton = (
+    <Button type="button" variant="outline" disabled={busy} className="mr-auto" onClick={() => void openExplorer()}>
+      {t("games.boxInstall.explorer")}
+    </Button>
+  );
+
   function choose(executable: InstalledExecutable) {
     setChosen(executable.executablePath);
     if (!titleEdited) setTitle(executable.title);
@@ -229,8 +245,10 @@ export function BoxInstallDialog({
               {t(`games.boxInstall.${phase}`)}
             </p>
           )}
+          {!stopping && phase === "installing" && errorText}
           {!stopping && phase === "installing" && (
             <div className="flex flex-wrap justify-end gap-2">
+              {explorerButton}
               <Button type="button" variant="outline" onClick={() => setStopping(true)}>
                 {t("games.boxInstall.stop")}
               </Button>
@@ -289,6 +307,7 @@ export function BoxInstallDialog({
               )}
               {errorText}
               <div className="flex flex-wrap justify-end gap-2">
+                {explorerButton}
                 <Button type="button" variant="outline" disabled={busy} onClick={() => setStopping(true)}>
                   {t("games.boxInstall.stop")}
                 </Button>

@@ -57,6 +57,7 @@ beforeEach(async () => {
     create_box_snapshot: () => null,
     stop_box_install: () => null,
     try_installed_executable: () => null,
+    open_explorer_in_box: () => null,
     plan_first_version: () => null,
     notify_box_operation: () => null,
   };
@@ -184,6 +185,25 @@ it("closes once copying is cancelled, and tells when it fails", async () => {
   expect(document.body.textContent).toContain("games.boxInstall.errors.disk_full");
   await click("common.close");
   expect(document.body.textContent).not.toContain("games.boxInstall");
+});
+
+it("opens Explorer in the box while installing and before registering", async () => {
+  await startInstall();
+  await click("games.boxInstall.explorer");
+  expect(mocks.invoke).toHaveBeenCalledWith("open_explorer_in_box", { boxName: "Primula_20260102_1" });
+  await click("games.boxInstall.finished");
+  await click("games.boxInstall.explorer");
+  expect(called("open_explorer_in_box")).toHaveLength(2);
+  expect(called("register_installed_game")).toHaveLength(0);
+});
+
+it("tells why Explorer did not open", async () => {
+  handlers.open_explorer_in_box = () => {
+    throw "sandboxie_launch_error";
+  };
+  await startInstall();
+  await click("games.boxInstall.explorer");
+  expect(document.body.querySelector('[role="alert"]')).not.toBeNull();
 });
 
 it("tries out the chosen executable before registering", async () => {

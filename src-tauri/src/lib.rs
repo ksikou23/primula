@@ -398,6 +398,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             games::box_install::try_installed_executable,
             #[cfg(target_os = "windows")]
+            games::box_install::open_explorer_in_box,
+            #[cfg(target_os = "windows")]
             games::box_install::list_game_executables,
             #[cfg(target_os = "windows")]
             games::box_install::change_game_executable,
