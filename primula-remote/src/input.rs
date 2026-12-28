@@ -34,13 +34,15 @@ use windows_sys::Win32::{
             GetClipCursor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
             GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOP, IsWindowVisible,
             SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-            SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW,
-            SetForegroundWindow, SetWindowPos, WM_IME_CONTROL, WS_EX_TOPMOST, WindowFromPoint,
+            SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, WM_IME_CONTROL, WS_EX_TOPMOST,
+            WindowFromPoint,
         },
     },
 };
 
 pub(crate) const MAX_COMMAND_BYTES: u64 = 65_536;
+const RAISE_TIMEOUT: Duration = Duration::from_millis(100);
 const CLICK_HOLD_DURATION: Duration = Duration::from_millis(50);
 const MAX_TEXT_CHARS: usize = 200;
 
@@ -244,41 +246,54 @@ fn send_mouse(flags: u32, dx: i32, dy: i32, data: u32) -> Result<(), Box<dyn Err
     Ok(())
 }
 
-/// A window can be the foreground window while another process's window stays above it, such as
-/// when a game started in the background activates itself, so it is raised without activation.
-fn raise_foreground_window(hwnd: HWND, pid: u32) -> Result<(), Box<dyn Error>> {
+/// Whether a visible window of another process is above a window that is not topmost.
+fn covered_by_other_process(hwnd: HWND, pid: u32) -> bool {
     let mut above = unsafe { GetWindow(hwnd, GW_HWNDPREV) };
     while !above.is_null() {
         // Topmost windows come first in the z-order, so none above this one can be covering.
         if unsafe { GetWindowLongPtrW(above, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0 {
-            return Ok(());
+            return false;
         }
         let mut above_pid = 0;
         if unsafe { IsWindowVisible(above) } != 0
             && unsafe { GetWindowThreadProcessId(above, &mut above_pid) } != 0
             && above_pid != pid
         {
-            if unsafe {
-                SetWindowPos(
-                    hwnd,
-                    HWND_TOP,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                )
-            } == 0
-            {
-                eprintln!(
-                    "Failed to raise the foreground game window: {}",
-                    io::Error::last_os_error()
-                );
-                return Err("foreground_request_denied".into());
-            }
-            return Ok(());
+            return true;
         }
         above = unsafe { GetWindow(above, GW_HWNDPREV) };
+    }
+    false
+}
+
+/// A window can be the foreground window while another process's window stays above it, such as
+/// when a game started in the background activates itself, so it is raised without activation.
+/// The wait is short, as a game that is not responding would otherwise hold up the remote.
+fn raise_foreground_window(hwnd: HWND, pid: u32) -> Result<(), Box<dyn Error>> {
+    if !covered_by_other_process(hwnd, pid) {
+        return Ok(());
+    }
+    if unsafe {
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        )
+    } == 0
+    {
+        eprintln!(
+            "Failed to raise the foreground game window: {}",
+            io::Error::last_os_error()
+        );
+        return Err("foreground_request_denied".into());
+    }
+    let deadline = Instant::now() + RAISE_TIMEOUT;
+    while covered_by_other_process(hwnd, pid) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
     }
     Ok(())
 }

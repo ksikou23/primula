@@ -16,8 +16,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOTOWNER, GW_HWNDNEXT, GW_OWNER, GWL_STYLE, GetAncestor, GetClassNameW,
     GetForegroundWindow, GetLastActivePopup, GetTopWindow, GetWindow, GetWindowLongPtrW,
     GetWindowRect, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindowVisible, PostMessageW,
-    SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
-    SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_CAPTION, WS_CHILD,
+    SW_RESTORE, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_CAPTION, WS_CHILD,
 };
 use windows_sys::core::BOOL;
 
@@ -637,7 +637,8 @@ fn focus_window(hwnd: HWND) -> Result<(), String> {
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                // Does not wait for a game that is not responding, such as while it loads.
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
             )
         } == 0
         {
@@ -1346,8 +1347,8 @@ fn main() {
         assert_eq!(
             run_sandboxie_start(
                 &mut start,
-                || false,
                 SANDBOXIE_START_TIMEOUT,
+                || false,
                 || {
                     checks += 1;
                     checks > 3
@@ -1357,7 +1358,6 @@ fn main() {
         );
     }
 
-    #[test]
     #[test]
     fn sandboxie_start_ends_a_start_exe_that_does_not_exit() {
         let system = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
@@ -1373,6 +1373,7 @@ fn main() {
         assert!(started.elapsed() < Duration::from_secs(30));
     }
 
+    #[test]
     fn only_a_null_box_inherits_the_current_default() {
         assert_eq!(
             resolve_box_name(Some("GameBox"), "First").unwrap(),
