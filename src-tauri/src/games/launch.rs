@@ -197,7 +197,12 @@ fn start_sandboxie(
                     .is_ok_and(|running| !running.games.is_empty())
             })
     };
-    match run_sandboxie_start(&mut command, started, crate::sandboxie::reminder::is_open)? {
+    match run_sandboxie_start(
+        &mut command,
+        SANDBOXIE_START_TIMEOUT,
+        started,
+        crate::sandboxie::reminder::is_open,
+    )? {
         SandboxieStart::Started => Ok(()),
         SandboxieStart::Reminder => reject_open_reminder(),
     }
@@ -236,7 +241,12 @@ pub(super) fn start_file_in_box(
         crate::box_snapshots::box_process_count(&start, box_name)
             .is_ok_and(|processes| processes > 0)
     };
-    match run_sandboxie_start(&mut command, started, crate::sandboxie::reminder::is_open)? {
+    match run_sandboxie_start(
+        &mut command,
+        SANDBOXIE_START_TIMEOUT,
+        started,
+        crate::sandboxie::reminder::is_open,
+    )? {
         SandboxieStart::Started => Ok(()),
         SandboxieStart::Reminder => reject_open_reminder(),
     }
@@ -319,12 +329,17 @@ enum SandboxieStart {
 /// How long after Start.exe has exited the support reminder may still open
 /// for the program it started.
 const SANDBOXIE_SETTLE_TIME: Duration = Duration::from_secs(5);
+/// How long Start.exe may take, including a prompt that it shows on the PC. Without a limit, a
+/// Start.exe that never exits would keep the remote from handling any other request.
+const SANDBOXIE_START_TIMEOUT: Duration = Duration::from_secs(60);
 const SANDBOXIE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Runs Start.exe and watches until the program has started, the support
-/// reminder has opened, or the settle time after Start.exe has passed.
+/// reminder has opened, or the settle time after Start.exe has passed. A Start.exe that does not
+/// exit within `timeout` is ended, so that the program does not start later unexpectedly.
 fn run_sandboxie_start(
     command: &mut std::process::Command,
+    timeout: Duration,
     mut started: impl FnMut() -> bool,
     mut reminder_open: impl FnMut() -> bool,
 ) -> Result<SandboxieStart, String> {
@@ -332,6 +347,7 @@ fn run_sandboxie_start(
         eprintln!("Failed to start Sandboxie: {error}");
         "sandboxie_launch_error".to_owned()
     })?;
+    let deadline = Instant::now() + timeout;
     let mut exited_at = None;
     loop {
         if exited_at.is_none() {
@@ -355,6 +371,13 @@ fn run_sandboxie_start(
             && (started() || exited_at.elapsed() >= SANDBOXIE_SETTLE_TIME)
         {
             return Ok(SandboxieStart::Started);
+        }
+        if exited_at.is_none() && Instant::now() >= deadline {
+            eprintln!("Sandboxie Start.exe did not exit in time");
+            if let Err(error) = child.kill() {
+                eprintln!("Failed to end Sandboxie Start.exe: {error}");
+            }
+            return Err("sandboxie_launch_error".to_owned());
         }
         std::thread::sleep(SANDBOXIE_POLL_INTERVAL);
     }
@@ -1303,13 +1326,13 @@ fn main() {
         let mut success = std::process::Command::new(&command);
         success.args(["/c", "exit", "0"]);
         assert_eq!(
-            run_sandboxie_start(&mut success, || true, || false),
+            run_sandboxie_start(&mut success, SANDBOXIE_START_TIMEOUT, || true, || false),
             Ok(SandboxieStart::Started)
         );
         let mut failure = std::process::Command::new(command);
         failure.args(["/c", "exit", "7"]);
         assert_eq!(
-            run_sandboxie_start(&mut failure, || true, || false),
+            run_sandboxie_start(&mut failure, SANDBOXIE_START_TIMEOUT, || true, || false),
             Err("sandboxie_launch_error".to_owned())
         );
     }
@@ -1324,6 +1347,7 @@ fn main() {
             run_sandboxie_start(
                 &mut start,
                 || false,
+                SANDBOXIE_START_TIMEOUT,
                 || {
                     checks += 1;
                     checks > 3
@@ -1334,6 +1358,21 @@ fn main() {
     }
 
     #[test]
+    #[test]
+    fn sandboxie_start_ends_a_start_exe_that_does_not_exit() {
+        let system = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let mut stuck = std::process::Command::new(system.join("PING.EXE"));
+        stuck
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null());
+        let started = Instant::now();
+        assert_eq!(
+            run_sandboxie_start(&mut stuck, Duration::from_millis(100), || false, || false),
+            Err("sandboxie_launch_error".to_owned())
+        );
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
     fn only_a_null_box_inherits_the_current_default() {
         assert_eq!(
             resolve_box_name(Some("GameBox"), "First").unwrap(),
