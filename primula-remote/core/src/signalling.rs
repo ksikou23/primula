@@ -17,6 +17,9 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener as AsyncListener, runtime::Runtime, sync::Semaphore};
 
+/// Failures in a row after which a listener is given up, and the wait after each.
+const MAX_ACCEPT_FAILURES: u32 = 10;
+const ACCEPT_RETRY_INTERVAL: Duration = Duration::from_millis(200);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Signalling {
@@ -45,6 +48,24 @@ fn authorize(
         let mut error = ErrorResponse::new(None);
         *error.status_mut() = StatusCode::FORBIDDEN;
         Err(error)
+    }
+}
+
+/// Accepts a connection. A single one can fail, such as when the client leaves before it is
+/// accepted, which must not end the server.
+pub(crate) async fn accept<T, F: Future<Output = std::io::Result<T>>>(
+    mut next: impl FnMut() -> F,
+) -> std::io::Result<T> {
+    let mut failures = 0;
+    loop {
+        match next().await {
+            Err(error) if failures + 1 < MAX_ACCEPT_FAILURES => {
+                failures += 1;
+                eprintln!("Failed to accept a connection: {error}");
+                tokio::time::sleep(ACCEPT_RETRY_INTERVAL).await;
+            }
+            result => return result,
+        }
     }
 }
 
@@ -77,8 +98,8 @@ impl Signalling {
             runtime.spawn(async move {
                 let pending = Arc::new(Semaphore::new(16));
                 loop {
-                    let (stream, _) = match listener.accept().await {
-                        Ok(connection) => connection,
+                    let stream = match accept(|| listener.accept()).await {
+                        Ok((stream, _)) => stream,
                         Err(error) => {
                             let _ = error_tx.send(format!("Signalling listener failed: {error}"));
                             break;
@@ -153,6 +174,27 @@ mod tests {
             http::{HeaderValue, header::AUTHORIZATION},
         },
     };
+
+    #[test]
+    fn accepting_survives_single_failures_but_not_a_broken_listener() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let accept_after = |failures: u32| {
+            let mut calls = 0;
+            runtime.block_on(accept(|| {
+                calls += 1;
+                std::future::ready(if calls > failures {
+                    Ok(calls)
+                } else {
+                    Err(std::io::ErrorKind::ConnectionReset.into())
+                })
+            }))
+        };
+        assert_eq!(accept_after(2).unwrap(), 3);
+        assert!(accept_after(MAX_ACCEPT_FAILURES).is_err());
+    }
 
     #[test]
     fn signalling_requires_the_random_secret() {

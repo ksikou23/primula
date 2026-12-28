@@ -3115,8 +3115,8 @@ impl AuthServer {
             runtime.spawn(async move {
                 let permits = Arc::new(Semaphore::new(32));
                 loop {
-                    let (stream, _) = match listener.accept().await {
-                        Ok(connection) => connection,
+                    let stream = match crate::signalling::accept(|| listener.accept()).await {
+                        Ok((stream, _)) => stream,
                         Err(error) => {
                             let _ = server_events
                                 .send(Err(format!("Authentication listener failed: {error}")));
