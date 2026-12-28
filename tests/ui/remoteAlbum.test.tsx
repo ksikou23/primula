@@ -35,6 +35,8 @@ beforeEach(() => {
       disconnect() {}
     },
   );
+  // A touch device unless a test says otherwise; jsdom itself reports a mouse.
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
   URL.createObjectURL = vi.fn(() => "blob:original");
   URL.revokeObjectURL = vi.fn();
   container = document.createElement("div");
