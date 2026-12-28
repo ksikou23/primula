@@ -519,10 +519,11 @@ fn stream_description(
     let framerate = quality.framerate();
     let (video, audio) = capture::sources(source, framerate, download);
     let start_bitrate = quality.start_bitrate();
+    let min_bitrate = quality.min_bitrate();
     let max_bitrate = quality.max_bitrate();
     format!(
         "webrtcsink name=s stun-server=\"\" video-caps=\"video/x-h264\" do-fec=false \
-         start-bitrate={start_bitrate} max-bitrate={max_bitrate} \
+         start-bitrate={start_bitrate} min-bitrate={min_bitrate} max-bitrate={max_bitrate} \
          {video} ! imagefreeze is-live=true allow-replace=true ! video/x-raw(ANY),framerate={framerate}/1 \
          ! queue ! videoconvert ! s. \
          {audio} ! queue ! audioconvert ! volume name=stream_volume ! audioconvert ! audioresample ! s."
@@ -1270,9 +1271,14 @@ mod tests {
     #[test]
     fn stream_quality_sets_the_sink_bitrates() {
         gst::init().unwrap();
-        for (quality, start_bitrate, max_bitrate) in [
-            (StreamQuality::Standard, 8_000_000_u32, 40_000_000_u32),
-            (StreamQuality::Saver, 2_048_000, 3_000_000),
+        for (quality, start_bitrate, min_bitrate, max_bitrate) in [
+            (
+                StreamQuality::Standard,
+                8_000_000_u32,
+                4_000_000_u32,
+                40_000_000_u32,
+            ),
+            (StreamQuality::Saver, 2_048_000, 1_000, 3_000_000),
         ] {
             let pipeline = gst::parse::launch(&stream_description(
                 capture::CaptureSource::Synthetic,
@@ -1284,6 +1290,7 @@ mod tests {
             .unwrap();
             let sink = pipeline.by_name("s").unwrap();
             assert_eq!(sink.property::<u32>("start-bitrate"), start_bitrate);
+            assert_eq!(sink.property::<u32>("min-bitrate"), min_bitrate);
             assert_eq!(sink.property::<u32>("max-bitrate"), max_bitrate);
             assert!(!sink.property::<bool>("do-fec"));
             let volume = pipeline.by_name("stream_volume").unwrap();

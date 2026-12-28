@@ -40,6 +40,17 @@ impl StreamQuality {
         }
     }
 
+    /// The bitrate congestion control does not go below. It cuts its estimate to 85% of what was
+    /// received over the last second, which is little when a still image starts to move, so the video
+    /// could drop to 360p on a fast connection. Slow connections are left to the data saver, which
+    /// keeps the default of `webrtcsink`.
+    pub fn min_bitrate(self) -> u32 {
+        match self {
+            Self::Standard => 4_000_000,
+            Self::Saver => 1_000,
+        }
+    }
+
     pub fn framerate(self) -> u32 {
         match self {
             Self::Standard => 60,
