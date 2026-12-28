@@ -29,8 +29,8 @@ use windows_sys::Win32::{
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long after the remote exits by itself it is started again. The wait doubles each time, up
-/// to the limit, until the remote has stayed up for `STABLE_UPTIME`.
+/// How long after the remote exits by itself, or fails to start with Primula, it is started again.
+/// The wait doubles each time, up to the limit, until the remote has stayed up for `STABLE_UPTIME`.
 const RESTART_DELAY: Duration = Duration::from_secs(5);
 const MAX_RESTART_DELAY: Duration = Duration::from_secs(300);
 const STABLE_UPTIME: Duration = Duration::from_secs(600);
@@ -887,6 +887,7 @@ pub struct RemoteSupervisor {
 #[derive(Default)]
 struct RestartState {
     /// The remote that should be running: the one last started, unless it was stopped on purpose.
+    /// After a failed start with Primula, an ID that no remote has stands in for it.
     wanted: Option<uuid::Uuid>,
     /// Restarts since the remote was last stable.
     attempts: u32,
@@ -2041,10 +2042,21 @@ pub(crate) fn start_on_launch(app: tauri::AppHandle) {
                     Err(error) => eprintln!("Failed to update remote startup status: {error}"),
                 };
             };
-            match supervisor.lifecycle.lock() {
-                Ok(_guard) => finish(run()),
-                Err(error) => finish(Err(error.to_string())),
+            let retry = match supervisor.lifecycle.lock() {
+                Ok(_guard) => {
+                    let result = run();
+                    let retry = result.is_err().then(|| supervisor.want_start()).flatten();
+                    finish(result);
+                    retry
+                }
+                Err(error) => {
+                    finish(Err(error.to_string()));
+                    None
+                }
             };
+            if let Some(instance) = retry {
+                supervisor.start_until_running(instance, thread::sleep, run);
+            }
         })
     {
         let error = format!("Failed to start remote startup task: {error}");
@@ -2315,14 +2327,13 @@ impl RemoteSupervisor {
         self.stop_inner()
     }
 
-    /// Calls `start` until it succeeds, waiting longer each time. Returns false once `instance` is
-    /// no longer the wanted one, since the remote was stopped or started by someone else.
+    /// See `start_until_running`.
     fn restart_after_exit(
         &self,
         instance: uuid::Uuid,
         uptime: Duration,
-        mut wait: impl FnMut(Duration),
-        mut start: impl FnMut() -> Result<(), String>,
+        wait: impl FnMut(Duration),
+        start: impl FnMut() -> Result<(), String>,
     ) -> bool {
         self.discard(instance);
         if uptime >= STABLE_UPTIME
@@ -2330,6 +2341,28 @@ impl RemoteSupervisor {
         {
             restart.attempts = 0;
         }
+        self.start_until_running(instance, wait, start)
+    }
+
+    /// Asks for a remote that failed to start, unless one was started in the meantime. Returns the
+    /// ID that stands in for it.
+    fn want_start(&self) -> Option<uuid::Uuid> {
+        let mut restart = self.restart.lock().ok()?;
+        if restart.wanted.is_some() {
+            return None;
+        }
+        restart.wanted = Some(uuid::Uuid::new_v4());
+        restart.wanted
+    }
+
+    /// Calls `start` until it succeeds, waiting longer each time. Returns false once `instance` is
+    /// no longer the wanted one, since the remote was stopped or started by someone else.
+    fn start_until_running(
+        &self,
+        instance: uuid::Uuid,
+        mut wait: impl FnMut(Duration),
+        mut start: impl FnMut() -> Result<(), String>,
+    ) -> bool {
         while let Some(delay) = self.next_restart_delay(instance) {
             wait(delay);
             let Ok(_guard) = self.lifecycle.lock() else {
@@ -2340,7 +2373,7 @@ impl RemoteSupervisor {
             }
             let result = start();
             if let Err(error) = &result {
-                eprintln!("Failed to restart the remote service: {error}");
+                eprintln!("Failed to start the remote service again: {error}");
             }
             let restarted = result.is_ok();
             if let Ok(mut status) = self.startup.lock() {
@@ -3012,6 +3045,35 @@ while ($null -ne ($line = [Console]::ReadLine())) {
             },
         ));
         assert_eq!((waits, starts), (2, 1));
+    }
+
+    #[test]
+    fn a_failed_first_start_is_retried_until_the_remote_is_started_otherwise() {
+        let timeout = Duration::from_secs(5);
+        let supervisor = RemoteSupervisor::default();
+        let instance = supervisor.want_start().unwrap();
+        let mut delays = Vec::new();
+        let mut starts = 0;
+        assert!(!supervisor.start_until_running(
+            instance,
+            |delay| {
+                delays.push(delay.as_secs());
+                if delays.len() == 3 {
+                    supervisor
+                        .start_command(responsive_child(), timeout, timeout)
+                        .unwrap();
+                }
+            },
+            || {
+                starts += 1;
+                Err("Tailscale is not running".to_owned())
+            },
+        ));
+        assert_eq!((delays, starts), (vec![5, 10, 20], 2));
+        // The running remote is not replaced by a request for one that failed to start.
+        assert_eq!(supervisor.want_start(), None);
+        assert!(supervisor.process.lock().unwrap().is_some());
+        supervisor.stop().unwrap();
     }
 
     #[test]
