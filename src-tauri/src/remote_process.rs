@@ -503,7 +503,10 @@ impl RemoteProcess {
         let mut stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let (sender, output) = mpsc::sync_channel(1);
-        let (client_sender, client_requests) = mpsc::sync_channel(8);
+        // Not bounded, since requests that expired while an earlier one took long still arrive
+        // here. They are skipped when claimed, and the remote limits those that have not expired.
+        let (client_sender, client_requests) = mpsc::channel();
+        let started = Instant::now();
         if let Err(error) = thread::Builder::new()
             .name("remote-process-output".to_owned())
             .spawn(move || {
@@ -569,7 +572,7 @@ impl RemoteProcess {
                             if event.event != "client_request" {
                                 return Err("Invalid client request event".to_owned());
                             }
-                            client_sender.try_send(event).map_err(|error| {
+                            client_sender.send(event).map_err(|error| {
                                 format!("Failed to queue client request: {error}")
                             })?;
                             Ok(None)
@@ -587,6 +590,12 @@ impl RemoteProcess {
                     }
                 }
                 streaming.end_process(instance);
+                // Closed before waiting to restart, so that nothing waits for this remote.
+                drop((reader, sender, client_sender));
+                // Not left to the thread that handles the requests, which may be stuck in one.
+                if let Some(app) = app {
+                    restart_service(&app, instance, started.elapsed());
+                }
             })
         {
             drop(stdin);
@@ -1518,7 +1527,6 @@ impl RemoteSupervisor {
             .ok_or("Client handler already started")?;
         let instance = child.instance;
         let app = app.clone();
-        let started = Instant::now();
         thread::Builder::new().name("remote-client-requests".to_owned())
             .spawn(move || {
                 for event in requests {
@@ -1558,8 +1566,6 @@ impl RemoteSupervisor {
                         eprintln!("Failed to complete remote client request: {error}");
                     }
                 }
-                // The requests end when the remote exits or its output can no longer be read.
-                restart_service(&app, instance, started.elapsed());
             }).map_err(|error| format!("Failed to start client request handler: {error}"))?;
         Ok(())
     }
@@ -1972,7 +1978,8 @@ fn start_service(
     }
 }
 
-/// Starts the remote again after `instance` exited, unless it was stopped on purpose.
+/// Starts the remote again after `instance` exited or its output could no longer be read, unless it
+/// was stopped on purpose or never finished starting.
 fn restart_service(app: &tauri::AppHandle, instance: uuid::Uuid, uptime: Duration) {
     let restarted =
         app.state::<RemoteSupervisor>()
@@ -3100,6 +3107,39 @@ while ($null -ne ($line = [Console]::ReadLine())) {
             .unwrap();
         assert!(!restart(first));
         assert!(supervisor.process.lock().unwrap().is_some());
+        supervisor.stop().unwrap();
+    }
+
+    #[test]
+    fn requests_that_pile_up_do_not_end_the_remote() {
+        let command = powershell(
+            r#"
+            [Console]::WriteLine('{"event":"ready","port":1234}')
+            foreach ($id in 1..50) {
+                [Console]::WriteLine('{"event":"client_request","id":' + $id + ',"request":{"action":"games","offset":0}}')
+            }
+            while ($null -ne ($line = [Console]::ReadLine())) {
+                [Console]::WriteLine('{"ok":true,"data":{"pin":"123456","expires_in_seconds":300}}')
+            }
+        "#,
+        );
+        let supervisor = RemoteSupervisor::default();
+        let timeout = Duration::from_secs(5);
+        supervisor.start_command(command, timeout, timeout).unwrap();
+        // No request is handled in the meantime, as when an earlier one takes long.
+        Remote::Local(&supervisor)
+            .begin_pairing(DeviceKind::Device)
+            .unwrap();
+        let requests = supervisor
+            .process
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .client_requests
+            .take()
+            .unwrap();
+        assert_eq!(requests.try_iter().count(), 50);
         supervisor.stop().unwrap();
     }
 
