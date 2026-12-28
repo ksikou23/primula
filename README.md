@@ -103,7 +103,9 @@ You need Node.js, pnpm, Rust and the GStreamer MSVC x86_64 development files, wi
 pnpm install
 pnpm dev:remote   # Run Primula with the remote service
 pnpm tauri dev    # Run Primula without building the remote service
-pnpm test         # Run the tests
+pnpm test         # Run the TypeScript, UI and Rust tests, except those of primula-remote
+pnpm test:ui      # Type-check and run only the TypeScript and UI tests
+pnpm lint         # Check the TypeScript and JavaScript code with ESLint
 pnpm build        # Build the installer into src-tauri\target\release\bundle
 ```
 

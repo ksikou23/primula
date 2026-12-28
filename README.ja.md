@@ -103,7 +103,9 @@ Node.js、pnpm、Rust と、GStreamer（MSVC x86_64）の開発ファイルが�
 pnpm install
 pnpm dev:remote   # リモートサービスと一緒に Primula を起動する
 pnpm tauri dev    # リモートサービスをビルドせずに Primula を起動する
-pnpm test         # テストを実行する
+pnpm test         # TypeScript、UI、Rust のテストを実行する（primula-remote は含まない）
+pnpm test:ui      # TypeScript と UI のテストだけを、型チェックと合わせて実行する
+pnpm lint         # TypeScript と JavaScript のコードを ESLint で検査する
 pnpm build        # インストーラーを src-tauri\target\release\bundle に作る
 ```
 
