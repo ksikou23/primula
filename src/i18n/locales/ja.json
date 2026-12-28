@@ -540,6 +540,7 @@
         "unlock_failed": "パスキーでの確認に失敗",
         "stream_connected": "配信に接続",
         "stream_ended": "配信が終了",
+        "service_restarted": "リモートが停止したため自動で再起動",
         "operation": "操作",
         "peer_added": "PCを登録",
         "peer_removed": "PCの登録を解除",

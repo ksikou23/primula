@@ -39,6 +39,7 @@ const kinds = new Set([
   "unlock_failed",
   "stream_connected",
   "stream_ended",
+  "service_restarted",
   "operation",
   "peer_added",
   "peer_removed",

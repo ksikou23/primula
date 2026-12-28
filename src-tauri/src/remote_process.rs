@@ -29,6 +29,11 @@ use windows_sys::Win32::{
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long after the remote exits by itself it is started again. The wait doubles each time, up
+/// to the limit, until the remote has stayed up for `STABLE_UPTIME`.
+const RESTART_DELAY: Duration = Duration::from_secs(5);
+const MAX_RESTART_DELAY: Duration = Duration::from_secs(300);
+const STABLE_UPTIME: Duration = Duration::from_secs(600);
 
 fn gstreamer_search_path(root: &Path, current: Option<&OsStr>) -> Result<OsString, String> {
     let bin = root.join("bin");
@@ -876,6 +881,15 @@ pub struct RemoteSupervisor {
     streaming: Arc<StreamingGame>,
     lifecycle: Mutex<()>,
     startup: Mutex<StartupStatus>,
+    restart: Mutex<RestartState>,
+}
+
+#[derive(Default)]
+struct RestartState {
+    /// The remote that should be running: the one last started, unless it was stopped on purpose.
+    wanted: Option<uuid::Uuid>,
+    /// Restarts since the remote was last stable.
+    attempts: u32,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -1100,6 +1114,10 @@ impl RemoteSupervisor {
                 ends_before,
             );
         }
+        self.restart
+            .lock()
+            .map_err(|error| error.to_string())?
+            .wanted = Some(child.instance);
         *process = Some(child);
         Ok(port)
     }
@@ -1499,6 +1517,7 @@ impl RemoteSupervisor {
             .ok_or("Client handler already started")?;
         let instance = child.instance;
         let app = app.clone();
+        let started = Instant::now();
         thread::Builder::new().name("remote-client-requests".to_owned())
             .spawn(move || {
                 for event in requests {
@@ -1538,6 +1557,8 @@ impl RemoteSupervisor {
                         eprintln!("Failed to complete remote client request: {error}");
                     }
                 }
+                // The requests end when the remote exits or its output can no longer be read.
+                restart_service(&app, instance, started.elapsed());
             }).map_err(|error| format!("Failed to start client request handler: {error}"))?;
         Ok(())
     }
@@ -1950,6 +1971,22 @@ fn start_service(
     }
 }
 
+/// Starts the remote again after `instance` exited, unless it was stopped on purpose.
+fn restart_service(app: &tauri::AppHandle, instance: uuid::Uuid, uptime: Duration) {
+    let restarted =
+        app.state::<RemoteSupervisor>()
+            .restart_after_exit(instance, uptime, thread::sleep, || {
+                let settings = app.state::<crate::settings::SettingsState>().get()?;
+                start_service(app, None, &settings.remote.origin).map(|_| ())
+            });
+    if restarted {
+        eprintln!("Restarted the remote service after it exited");
+        if let Err(error) = crate::remote_audit::record_restart(app) {
+            eprintln!("Failed to record the restart of the remote service: {error}");
+        }
+    }
+}
+
 fn start_if_enabled(
     settings: &crate::settings::RemoteSettings,
     start: impl FnOnce(&str) -> Result<(), String>,
@@ -2278,8 +2315,78 @@ impl RemoteSupervisor {
         self.stop_inner()
     }
 
+    /// Calls `start` until it succeeds, waiting longer each time. Returns false once `instance` is
+    /// no longer the wanted one, since the remote was stopped or started by someone else.
+    fn restart_after_exit(
+        &self,
+        instance: uuid::Uuid,
+        uptime: Duration,
+        mut wait: impl FnMut(Duration),
+        mut start: impl FnMut() -> Result<(), String>,
+    ) -> bool {
+        self.discard(instance);
+        if uptime >= STABLE_UPTIME
+            && let Ok(mut restart) = self.restart.lock()
+        {
+            restart.attempts = 0;
+        }
+        while let Some(delay) = self.next_restart_delay(instance) {
+            wait(delay);
+            let Ok(_guard) = self.lifecycle.lock() else {
+                return false;
+            };
+            if !self.wants(instance) {
+                return false;
+            }
+            let result = start();
+            if let Err(error) = &result {
+                eprintln!("Failed to restart the remote service: {error}");
+            }
+            let restarted = result.is_ok();
+            if let Ok(mut status) = self.startup.lock() {
+                status.error = result.err();
+            }
+            if restarted {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Ends what is left of `instance`, which may still run when only its output failed.
+    fn discard(&self, instance: uuid::Uuid) {
+        let Ok(mut process) = self.process.lock() else {
+            return;
+        };
+        if let Some(mut child) = process.take_if(|child| child.instance == instance)
+            && let Err(error) = child.stop()
+        {
+            eprintln!("Remote service ended unexpectedly: {error}");
+        }
+    }
+
+    fn wants(&self, instance: uuid::Uuid) -> bool {
+        self.restart
+            .lock()
+            .is_ok_and(|restart| restart.wanted == Some(instance))
+    }
+
+    fn next_restart_delay(&self, instance: uuid::Uuid) -> Option<Duration> {
+        let mut restart = self.restart.lock().ok()?;
+        if restart.wanted != Some(instance) {
+            return None;
+        }
+        let delay = RESTART_DELAY
+            .saturating_mul(2_u32.saturating_pow(restart.attempts))
+            .min(MAX_RESTART_DELAY);
+        restart.attempts = restart.attempts.saturating_add(1);
+        Some(delay)
+    }
+
     fn stop_inner(&self) -> Result<(), String> {
         let mut process = self.process.lock().map_err(|error| error.to_string())?;
+        // Cleared before the process ends, so that its exit is not taken for a failure.
+        *self.restart.lock().map_err(|error| error.to_string())? = RestartState::default();
         match process.take() {
             Some(mut child) => child.stop(),
             None => Ok(()),
@@ -2843,6 +2950,94 @@ while ($null -ne ($line = [Console]::ReadLine())) {
                 .unwrap(),
             1234
         );
+        supervisor.stop().unwrap();
+    }
+
+    #[test]
+    fn restarts_an_exited_remote_with_growing_delays_until_it_starts() {
+        let supervisor = RemoteSupervisor::default();
+        let instance = uuid::Uuid::new_v4();
+        supervisor.restart.lock().unwrap().wanted = Some(instance);
+        let mut delays = Vec::new();
+        let mut failures = 8;
+        assert!(supervisor.restart_after_exit(
+            instance,
+            Duration::ZERO,
+            |delay| delays.push(delay.as_secs()),
+            || {
+                if failures == 0 {
+                    return Ok(());
+                }
+                failures -= 1;
+                Err("port in use".to_owned())
+            },
+        ));
+        assert_eq!(delays, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
+        assert_eq!(supervisor.startup.lock().unwrap().error, None);
+
+        // A remote that exits soon after a restart keeps the long wait, and a stable one does not.
+        for (uptime, expected) in [(Duration::from_secs(3), 300), (STABLE_UPTIME, 5)] {
+            let mut delays = Vec::new();
+            assert!(supervisor.restart_after_exit(
+                instance,
+                uptime,
+                |delay| delays.push(delay.as_secs()),
+                || Ok(()),
+            ));
+            assert_eq!(delays, [expected]);
+        }
+    }
+
+    #[test]
+    fn a_failed_restart_is_reported_until_the_remote_is_stopped() {
+        let supervisor = RemoteSupervisor::default();
+        let instance = uuid::Uuid::new_v4();
+        supervisor.restart.lock().unwrap().wanted = Some(instance);
+        let mut waits = 0;
+        let mut starts = 0;
+        assert!(!supervisor.restart_after_exit(
+            instance,
+            Duration::ZERO,
+            |_| {
+                waits += 1;
+                if waits == 2 {
+                    let status = supervisor.startup.lock().unwrap().clone();
+                    assert_eq!(status.error.as_deref(), Some("port in use"));
+                    supervisor.stop().unwrap();
+                }
+            },
+            || {
+                starts += 1;
+                Err("port in use".to_owned())
+            },
+        ));
+        assert_eq!((waits, starts), (2, 1));
+    }
+
+    #[test]
+    fn a_remote_stopped_or_replaced_on_purpose_is_not_restarted() {
+        let timeout = Duration::from_secs(5);
+        let supervisor = RemoteSupervisor::default();
+        let restart = |instance| {
+            supervisor.restart_after_exit(
+                instance,
+                Duration::ZERO,
+                |_| panic!("waited to restart"),
+                || panic!("restarted"),
+            )
+        };
+        supervisor
+            .start_command(responsive_child(), timeout, timeout)
+            .unwrap();
+        let first = supervisor.restart.lock().unwrap().wanted.unwrap();
+        supervisor.stop().unwrap();
+        assert!(!restart(first));
+
+        supervisor
+            .start_command(responsive_child(), timeout, timeout)
+            .unwrap();
+        assert!(!restart(first));
+        assert!(supervisor.process.lock().unwrap().is_some());
         supervisor.stop().unwrap();
     }
 

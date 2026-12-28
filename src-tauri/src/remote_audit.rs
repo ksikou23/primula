@@ -7,7 +7,7 @@ use tauri::Manager;
 
 const PAGE_SIZE: usize = 200;
 
-/// An event in the remote audit log, which the remote process writes.
+/// An event in the remote audit log, which the remote process writes, except for its own restarts.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteEvent {
@@ -104,6 +104,24 @@ fn list_events(
     let more = events.len() > PAGE_SIZE;
     events.truncate(PAGE_SIZE);
     Ok(RemoteEventPage { events, more })
+}
+
+fn insert_restart(path: &Path) -> Result<(), String> {
+    let Some(db) = open(path)? else {
+        return Ok(());
+    };
+    db.execute(
+        "INSERT INTO device_events (occurred_at, severity, kind, source)
+         VALUES (CAST(strftime('%s', 'now') AS INTEGER), 'warning', 'service_restarted', 'pc')",
+        [],
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+/// Records that Primula started the remote again after it exited by itself.
+pub(crate) fn record_restart(app: &tauri::AppHandle) -> Result<(), String> {
+    insert_restart(&database_path(app)?)
 }
 
 fn last_connected(path: &Path) -> Result<HashMap<String, i64>, String> {
@@ -253,6 +271,17 @@ mod tests {
         let warnings = list_events(&path, true, None).unwrap().events;
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].count, 3);
+    }
+
+    #[test]
+    fn restarts_are_recorded_as_warnings_of_the_pc() {
+        let (_directory, path) = database();
+        insert_restart(&path).unwrap();
+        let events = list_events(&path, true, None).unwrap().events;
+        assert_eq!(events[0].kind, "service_restarted");
+        assert_eq!(events[0].source, "pc");
+        assert!(events[0].occurred_at > 50);
+        assert_eq!(events[0].count, 1);
     }
 
     #[test]

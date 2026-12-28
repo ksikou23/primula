@@ -45,6 +45,8 @@ export function RemoteSettings() {
   const operating = useRef(false);
   const unsupported = useRef(false);
   const mounted = useRef(false);
+  /** The shown error is about the status, and no longer applies once the remote runs again. */
+  const statusFailed = useRef(false);
 
   async function loadPort() {
     try {
@@ -80,11 +82,16 @@ export function RemoteSettings() {
         if (!mounted.current) return;
         setSession(current);
         setLoaded(true);
+        if (current && statusFailed.current) {
+          statusFailed.current = false;
+          setError("");
+        }
       } catch (reason) {
         console.error("Failed to refresh remote status:", reason);
         if (mounted.current) {
           unsupported.current = reason === "unsupported_platform";
           setLoaded(false);
+          statusFailed.current = true;
           setError(reason === "unsupported_platform" ? t("remoteAdmin.unsupported") : String(reason));
         }
       }
@@ -121,6 +128,7 @@ export function RemoteSettings() {
       await refresh();
     } catch (reason) {
       console.error("Remote operation failed:", reason);
+      statusFailed.current = false;
       setError(String(reason));
     } finally {
       operating.current = false;

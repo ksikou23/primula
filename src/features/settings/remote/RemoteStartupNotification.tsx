@@ -6,6 +6,9 @@ import { remoteErrorKey } from "./remoteError";
 
 type StartupStatus = { starting: boolean; error: string | null };
 
+/** The remote may also fail later, when it is restarted after it stopped. */
+const IDLE_CHECK_MS = 10_000;
+
 export function RemoteStartupNotification() {
   const { t } = useTranslation();
   const [error, setError] = useState("");
@@ -19,7 +22,8 @@ export function RemoteStartupNotification() {
         const status = await invoke<StartupStatus>("get_remote_startup_status");
         if (!active) return;
         setError(status.error ?? "");
-        if (status.starting || status.error) timer = window.setTimeout(() => void check(), 2000);
+        if (!status.error) setDismissed(false);
+        timer = window.setTimeout(() => void check(), status.starting || status.error ? 2000 : IDLE_CHECK_MS);
       } catch (reason) {
         console.error("Failed to load remote startup status:", reason);
         if (active) {

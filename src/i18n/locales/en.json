@@ -541,6 +541,7 @@
         "unlock_failed": "Passkey check failed",
         "stream_connected": "Connected to the stream",
         "stream_ended": "Stream ended",
+        "service_restarted": "Remote restarted automatically after it stopped",
         "operation": "Action",
         "peer_added": "Registered a PC",
         "peer_removed": "Removed a PC",
