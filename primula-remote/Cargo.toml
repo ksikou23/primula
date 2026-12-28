@@ -23,7 +23,7 @@ ciborium = "0.2"
 futures-util = "0.3"
 gst-plugin-webrtc-signalling = { version = "0.15.4", default-features = false, features = ["rustls-ring"] }
 ring = "0.17"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 tempfile = "3"
 tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
 

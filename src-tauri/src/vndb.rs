@@ -1411,7 +1411,7 @@ mod tests {
         assert_eq!(
             connection
                 .query_row("SELECT COUNT(*) FROM vndb_vn", [], |row| row
-                    .get::<_, usize>(0))
+                    .get::<_, i64>(0))
                 .unwrap(),
             100
         );
