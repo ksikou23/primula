@@ -112,10 +112,9 @@ impl MonitorWorker {
                 .lock()
                 .map_err(|error| error.to_string())?
                 .take()
+                && let Err(error) = thread.join()
             {
-                if let Err(error) = thread.join() {
-                    eprintln!("Running games monitor panicked: {error:?}");
-                }
+                eprintln!("Running games monitor panicked: {error:?}");
             }
             return Ok(());
         }

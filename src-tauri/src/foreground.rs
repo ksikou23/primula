@@ -93,14 +93,14 @@ fn send_foreground(window: HWND) {
         return;
     }
     CALLBACK.with(|callback| {
-        if let Some(context) = callback.borrow().as_ref() {
-            if let Err(error) = context.sender.send(Activation {
+        if let Some(context) = callback.borrow().as_ref()
+            && let Err(error) = context.sender.send(Activation {
                 window: window as usize,
                 process,
-            }) {
-                context.failed.store(true, Ordering::Release);
-                eprintln!("Failed to record foreground activation: {error}");
-            }
+            })
+        {
+            context.failed.store(true, Ordering::Release);
+            eprintln!("Failed to record foreground activation: {error}");
         }
     });
 }

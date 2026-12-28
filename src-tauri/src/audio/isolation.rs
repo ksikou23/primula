@@ -805,7 +805,7 @@ mod tests {
         let now = Instant::now();
 
         isolation.update(Some(target()), now, &mut |_| true, &mut errors);
-        assert_eq!(isolation.backend.muted["display"], true);
+        assert!(isolation.backend.muted["display"]);
         assert_eq!(output(&mut isolation, GAME).as_deref(), Some("display"));
         assert_eq!(output(&mut isolation, MOVIE).as_deref(), Some("display"));
         assert_eq!(output(&mut isolation, r"C:\Other.exe"), None);
@@ -814,7 +814,7 @@ mod tests {
         assert_eq!(isolation.journal.routes.len(), 2);
 
         isolation.update(None, now + SCAN_INTERVAL, &mut |_| true, &mut errors);
-        assert_eq!(isolation.backend.muted["display"], false);
+        assert!(!isolation.backend.muted["display"]);
         assert_eq!(output(&mut isolation, GAME), None);
         assert_eq!(output(&mut isolation, MOVIE).as_deref(), Some("headphones"));
         assert_eq!(isolation.journal, Journal::default());
@@ -933,22 +933,22 @@ mod tests {
         // A session unmuted during the step unmutes its output.
         isolation.backend.muted.insert("display".into(), false);
         isolation.keep_device_muted(watch, &mut errors);
-        assert_eq!(isolation.backend.muted["display"], true);
+        assert!(isolation.backend.muted["display"]);
 
         // The user unmuted it before the step.
         isolation.backend.muted.insert("display".into(), false);
         let watch = isolation.watch_device(&mut errors);
         assert!(watch.is_none());
         isolation.keep_device_muted(watch, &mut errors);
-        assert_eq!(isolation.backend.muted["display"], false);
+        assert!(!isolation.backend.muted["display"]);
 
         // The stream ended during the step, restoring the output.
         isolation.backend.muted.insert("display".into(), true);
         let watch = isolation.watch_device(&mut errors);
         isolation.update(None, Instant::now(), &mut |_| true, &mut errors);
-        assert_eq!(isolation.backend.muted["display"], false);
+        assert!(!isolation.backend.muted["display"]);
         isolation.keep_device_muted(watch, &mut errors);
-        assert_eq!(isolation.backend.muted["display"], false);
+        assert!(!isolation.backend.muted["display"]);
     }
 
     #[test]
@@ -964,7 +964,7 @@ mod tests {
             .insert(GAME.to_lowercase(), Some("headphones".into()));
 
         isolation.update(None, now, &mut |_| true, &mut errors);
-        assert_eq!(isolation.backend.muted["display"], false);
+        assert!(!isolation.backend.muted["display"]);
         assert_eq!(output(&mut isolation, GAME).as_deref(), Some("headphones"));
         assert_eq!(isolation.journal, Journal::default());
     }
@@ -978,7 +978,7 @@ mod tests {
         let now = Instant::now();
         isolation.update(Some(target()), now, &mut |_| true, &mut errors);
         isolation.update(None, now, &mut |_| true, &mut errors);
-        assert_eq!(isolation.backend.muted["display"], true);
+        assert!(isolation.backend.muted["display"]);
 
         let default = Target {
             process_id: 10,
@@ -1004,7 +1004,7 @@ mod tests {
         isolation.update(None, now + SCAN_INTERVAL, &mut |_| true, &mut errors);
         assert_eq!(isolation.journal.routes.len(), 1);
         assert_eq!(output(&mut isolation, GAME).as_deref(), Some("display"));
-        assert_eq!(isolation.backend.muted["display"], false);
+        assert!(!isolation.backend.muted["display"]);
 
         isolation.backend.processes.push((30, 1, game.2));
         isolation.sessions_created();
@@ -1025,7 +1025,7 @@ mod tests {
         assert!(path.is_file());
 
         let mut recovered = OutputIsolation::load(crashed, Some(path.clone()), &mut errors);
-        assert_eq!(recovered.backend.muted["display"], false);
+        assert!(!recovered.backend.muted["display"]);
         assert_eq!(recovered.journal.device, None);
         assert_eq!(recovered.journal.routes.len(), 2);
 
@@ -1081,7 +1081,7 @@ mod tests {
         let now = Instant::now();
 
         isolation.update(Some(target()), now, &mut |_| true, &mut errors);
-        assert_eq!(isolation.backend.muted["display"], true);
+        assert!(isolation.backend.muted["display"]);
         assert_eq!(isolation.status(10), IsolationStatus::Active);
         assert!(isolation.active.as_ref().unwrap().routed.is_empty());
         assert_eq!(output(&mut isolation, GAME), None);

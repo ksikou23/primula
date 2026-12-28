@@ -1618,15 +1618,15 @@ impl PendingReview {
             None
         };
         if self.reported {
-            if let Some(title) = title {
-                if let Err(error) = notices.update_manual_review_title(
+            if let Some(title) = title
+                && let Err(error) = notices.update_manual_review_title(
                     &self.record.executable_path,
                     &self.record.session_identifier,
                     &title,
-                ) {
-                    errors.log("update-audio-review-title", error);
-                    self.next_title_retry = Some(now + CLEANUP_RETRY_INTERVAL);
-                }
+                )
+            {
+                errors.log("update-audio-review-title", error);
+                self.next_title_retry = Some(now + CLEANUP_RETRY_INTERVAL);
             }
         } else {
             match notices.report_manual_review(

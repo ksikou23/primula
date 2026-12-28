@@ -56,9 +56,8 @@ pub(super) fn find_running_games(
     let uncertain_game_ids = games
         .iter()
         .zip(uncertain.iter().zip(&running))
-        .filter_map(|(game, (unknown, running))| {
-            (*unknown && !running).then(|| game.game_id.clone())
-        })
+        .filter(|(_, (unknown, running))| **unknown && !**running)
+        .map(|(game, _)| game.game_id.clone())
         .collect::<Vec<_>>();
     let incomplete = uncertain
         .iter()
@@ -134,10 +133,10 @@ pub(super) fn find_launched_processes(
 
 pub(super) fn list_running(app: &tauri::AppHandle) -> GameResult<RunningGames> {
     let result = list_running_at(&database_path(app)?)?;
-    if result.titles_changed {
-        if let Err(error) = app.emit("game-titles-changed", ()) {
-            eprintln!("Failed to notify game title changes: {error}");
-        }
+    if result.titles_changed
+        && let Err(error) = app.emit("game-titles-changed", ())
+    {
+        eprintln!("Failed to notify game title changes: {error}");
     }
     Ok(result)
 }

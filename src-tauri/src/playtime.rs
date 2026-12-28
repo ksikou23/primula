@@ -1400,8 +1400,10 @@ mod tests {
     fn failed_save_keeps_data_and_success_keeps_fractional_seconds() {
         let mut tracker = Tracker::new();
         let key = ("game".to_owned(), "2026-01-01".to_owned());
-        let mut pending = PendingPlaytime::default();
-        pending.duration = Duration::from_millis(2500);
+        let mut pending = PendingPlaytime {
+            duration: Duration::from_millis(2500),
+            ..Default::default()
+        };
         pending.activity_minutes[0] = 1;
         tracker.pending.insert(key.clone(), pending);
         tracker
@@ -1437,8 +1439,10 @@ mod tests {
     fn saves_activity_even_when_less_than_a_second_is_pending() {
         let mut tracker = Tracker::new();
         let key = ("game".to_owned(), "2026-01-01".to_owned());
-        let mut pending = PendingPlaytime::default();
-        pending.duration = Duration::from_millis(500);
+        let mut pending = PendingPlaytime {
+            duration: Duration::from_millis(500),
+            ..Default::default()
+        };
         pending.activity_minutes[0] = 1;
         tracker.pending.insert(key.clone(), pending);
 
@@ -1615,16 +1619,14 @@ impl Tracker {
                     session.countable = None;
                 }
                 self.note_detection(app, true);
-                if allow_save {
-                    if let Ok(now) = clock() {
-                        let due = self
-                            .last_save
-                            .is_none_or(|last| now.awake.saturating_sub(last) >= SAVE_INTERVAL);
-                        if due {
-                            self.last_save = Some(now.awake);
-                            if let Err(error) = self.save(app) {
-                                eprintln!("Failed to save playtime: {error}");
-                            }
+                if allow_save && let Ok(now) = clock() {
+                    let due = self
+                        .last_save
+                        .is_none_or(|last| now.awake.saturating_sub(last) >= SAVE_INTERVAL);
+                    if due {
+                        self.last_save = Some(now.awake);
+                        if let Err(error) = self.save(app) {
+                            eprintln!("Failed to save playtime: {error}");
                         }
                     }
                 }

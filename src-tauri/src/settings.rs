@@ -656,10 +656,11 @@ fn save_json(path: &Path, settings: &impl Serialize) -> io::Result<()> {
         drop(file);
         std::fs::rename(&temporary, path)
     })();
-    if result.is_err() && temporary.exists() {
-        if let Err(error) = std::fs::remove_file(temporary) {
-            eprintln!("Failed to remove temporary settings: {error}");
-        }
+    if result.is_err()
+        && temporary.exists()
+        && let Err(error) = std::fs::remove_file(temporary)
+    {
+        eprintln!("Failed to remove temporary settings: {error}");
     }
     result
 }
@@ -989,8 +990,10 @@ mod tests {
         assert!(partial.enabled);
         assert_eq!(partial.default_box, "DefaultBox");
         assert!(partial.validate().is_ok());
-        let mut settings = SandboxieSettings::default();
-        settings.default_box = "  ".to_owned();
+        let mut settings = SandboxieSettings {
+            default_box: "  ".to_owned(),
+            ..Default::default()
+        };
         assert_eq!(settings.validate(), Err("invalid_default_box".to_owned()));
         settings.default_box = "DefaultBox".to_owned();
         settings.install_dir = Some("relative".to_owned());

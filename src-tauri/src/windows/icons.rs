@@ -74,7 +74,9 @@ fn choose_icon_entry(group: &[u8], target_size: u16) -> io::Result<&[u8]> {
         .get(6..6 + count * 14)
         .ok_or_else(|| io::Error::other("Truncated icon group"))?;
     entries
-        .chunks_exact(14)
+        .as_chunks::<14>()
+        .0
+        .iter()
         .min_by_key(|entry| {
             let width = if entry[0] == 0 { 256 } else { entry[0] as u16 };
             let height = if entry[1] == 0 { 256 } else { entry[1] as u16 };
@@ -85,6 +87,7 @@ fn choose_icon_entry(group: &[u8], target_size: u16) -> io::Result<&[u8]> {
                 std::cmp::Reverse(depth),
             )
         })
+        .map(|entry| entry.as_slice())
         .ok_or_else(|| io::Error::other("Icon group is empty"))
 }
 

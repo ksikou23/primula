@@ -57,14 +57,14 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 pub(crate) fn get_windows_startup_status(app: AppHandle) -> Result<WindowsStartupStatus, String> {
     #[cfg(target_os = "windows")]
     {
-        return Ok(WindowsStartupStatus {
+        Ok(WindowsStartupStatus {
             available: true,
             enabled: Some(
                 app.autolaunch()
                     .is_enabled()
                     .map_err(|error| error.to_string())?,
             ),
-        });
+        })
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -81,12 +81,12 @@ pub(crate) fn set_windows_startup_enabled(app: AppHandle, enabled: bool) -> Resu
     #[cfg(target_os = "windows")]
     {
         let manager = app.autolaunch();
-        return if enabled {
+        if enabled {
             manager.enable()
         } else {
             manager.disable()
         }
-        .map_err(|error| error.to_string());
+        .map_err(|error| error.to_string())
     }
     #[cfg(not(target_os = "windows"))]
     {

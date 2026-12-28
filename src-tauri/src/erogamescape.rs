@@ -759,10 +759,10 @@ pub(crate) fn expire_thumbnails(
 }
 
 fn notify_thumbnail_invalidated(app: &tauri::AppHandle, game_ids: &[String]) {
-    if !game_ids.is_empty() {
-        if let Err(error) = app.emit("thumbnail-invalidated", game_ids) {
-            eprintln!("Failed to notify thumbnail invalidation: {error}");
-        }
+    if !game_ids.is_empty()
+        && let Err(error) = app.emit("thumbnail-invalidated", game_ids)
+    {
+        eprintln!("Failed to notify thumbnail invalidation: {error}");
     }
 }
 
@@ -1120,10 +1120,10 @@ pub(crate) async fn update_erogamescape(
         struct Completion<'a>(&'a crate::bulk_update::Coordinator, bool);
         impl Drop for Completion<'_> {
             fn drop(&mut self) {
-                if self.1 {
-                    if let Err(error) = self.0.finish_update(false) {
-                        eprintln!("Failed to record update failure: {error}");
-                    }
+                if self.1
+                    && let Err(error) = self.0.finish_update(false)
+                {
+                    eprintln!("Failed to record update failure: {error}");
                 }
             }
         }

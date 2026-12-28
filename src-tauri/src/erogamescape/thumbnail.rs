@@ -671,7 +671,7 @@ fn read_cache(path: &std::path::Path) -> Result<Option<Cache>, String> {
             Ok(Some(cache))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => return Err(error.to_string()),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -748,12 +748,13 @@ fn write_cache(path: &std::path::Path, cache: &Cache) -> Result<(), String> {
     let result = (|| {
         let data = serde_json::to_vec(&cache).map_err(|error| error.to_string())?;
         std::fs::write(&temporary, data).map_err(|error| error.to_string())?;
-        std::fs::rename(&temporary, &path).map_err(|error| error.to_string())
+        std::fs::rename(&temporary, path).map_err(|error| error.to_string())
     })();
-    if result.is_err() && temporary.exists() {
-        if let Err(error) = std::fs::remove_file(&temporary) {
-            eprintln!("Failed to remove temporary thumbnail cache: {error}");
-        }
+    if result.is_err()
+        && temporary.exists()
+        && let Err(error) = std::fs::remove_file(&temporary)
+    {
+        eprintln!("Failed to remove temporary thumbnail cache: {error}");
     }
     result
 }
@@ -975,10 +976,10 @@ where
                 .map_err(|error| error.to_string())?;
             let old = read_cache(path)?;
             let now = now_seconds()?;
-            if let Some(cache) = &old {
-                if cache.is_current(now) {
-                    return Ok(result_from_cache(cache, now));
-                }
+            if let Some(cache) = &old
+                && cache.is_current(now)
+            {
+                return Ok(result_from_cache(cache, now));
             }
             (old, revision.for_game(game_id))
         };

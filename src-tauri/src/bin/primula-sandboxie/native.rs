@@ -488,9 +488,9 @@ fn normalize_path(path: &str) -> Result<String, String> {
         return Err("invalid Windows path".into());
     }
     let mut p = path.to_owned();
-    if p.get(..8).is_some_and(|x| eq(x, "\\\\?\\UNC\\")) {
-        p = format!("\\\\{}", &p[8..]);
-    } else if p.get(..8).is_some_and(|x| eq(x, "\\??\\UNC\\")) {
+    if p.get(..8)
+        .is_some_and(|x| eq(x, "\\\\?\\UNC\\") || eq(x, "\\??\\UNC\\"))
+    {
         p = format!("\\\\{}", &p[8..]);
     } else if p.starts_with("\\\\?\\") || p.starts_with("\\??\\") {
         p = p[4..].to_owned();
@@ -513,12 +513,11 @@ fn normalize_path(path: &str) -> Result<String, String> {
                 continue;
             }
             let device = from_wide(&buf)?;
-            if let Some(rest) = suffix(&p, &device) {
-                if rest.is_empty() || rest.starts_with('\\') {
-                    if best.as_ref().is_none_or(|(len, _)| device.len() > *len) {
-                        best = Some((device.len(), format!("{drive}{rest}")));
-                    }
-                }
+            if let Some(rest) = suffix(&p, &device)
+                && (rest.is_empty() || rest.starts_with('\\'))
+                && best.as_ref().is_none_or(|(len, _)| device.len() > *len)
+            {
+                best = Some((device.len(), format!("{drive}{rest}")));
             }
         }
         p = best
@@ -784,6 +783,12 @@ mod tests {
             normalize_path("\\??\\C:\\Box\\a.exe").unwrap(),
             "C:\\Box\\a.exe"
         );
+        for path in [
+            "\\\\?\\UNC\\server\\share\\a.exe",
+            "\\??\\UNC\\server\\share\\a.exe",
+        ] {
+            assert_eq!(normalize_path(path).unwrap(), "\\\\server\\share\\a.exe");
+        }
         assert_eq!(
             normalize_path("\\Device\\Mup\\server\\share\\a.exe").unwrap(),
             "\\\\server\\share\\a.exe"

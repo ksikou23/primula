@@ -222,17 +222,17 @@ fn make_observation(
 
 pub(crate) fn refresh(app: &tauri::AppHandle, games: &[Game]) {
     let notices = app.state::<SandboxieNotices>();
-    if let Ok(settings) = app.state::<crate::settings::SettingsState>().get() {
-        if !settings.sandboxie.enabled {
-            notices.generation.fetch_add(1, Ordering::AcqRel);
-            notices.update(|state| {
-                state.observations.clear();
-                state.dismissed.clear();
-                state.failed = false;
-                state.unavailable = false;
-            });
-            return;
-        }
+    if let Ok(settings) = app.state::<crate::settings::SettingsState>().get()
+        && !settings.sandboxie.enabled
+    {
+        notices.generation.fetch_add(1, Ordering::AcqRel);
+        notices.update(|state| {
+            state.observations.clear();
+            state.dismissed.clear();
+            state.failed = false;
+            state.unavailable = false;
+        });
+        return;
     }
     if notices
         .scanning
