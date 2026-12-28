@@ -373,7 +373,8 @@ mod tests {
             let path =
                 std::env::temp_dir().join(format!("primula-game-file-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&path).unwrap();
-            Self(path)
+            // The temporary folder may be given by its short name, such as RUNNER~1.
+            Self(without_links(path.to_str().unwrap().to_owned()).into())
         }
 
         fn file(&self, name: &str) -> String {

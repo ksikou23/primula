@@ -2652,7 +2652,7 @@ mod tests {
         "#,
         );
         let supervisor = RemoteSupervisor::default();
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         supervisor
             .start_command_with_session(
                 command,
@@ -2722,8 +2722,8 @@ mod tests {
             supervisor
                 .start_command_with_session(
                     responsive_child(),
-                    Duration::from_secs(5),
-                    Duration::from_secs(5),
+                    CHILD_TIMEOUT,
+                    CHILD_TIMEOUT,
                     Some((None, origin)),
                 )
                 .map(|_| ())
@@ -2782,6 +2782,9 @@ mod tests {
         );
     }
 
+    /// PowerShell can take well over 5 seconds to start the first time, as on a CI runner.
+    const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
+
     fn powershell(script: &str) -> Command {
         let system_root = std::env::var_os("SystemRoot").expect("SystemRoot");
         let mut command = Command::new(
@@ -2793,7 +2796,7 @@ mod tests {
 
     #[test]
     fn identifies_missing_dll_on_startup_without_misclassifying_other_exits() {
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         for (code, expected) in [
             ("-1073741515", "remote_dependency_missing"),
             ("7", "Remote process closed its output"),
@@ -2873,7 +2876,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
             .arg("--probe")
             .env("PATH", search_path)
             .env_remove("GSTREAMER_1_0_ROOT_MSVC_X86_64");
-        match RemoteProcess::start(command, Duration::from_secs(5), Duration::from_secs(5)) {
+        match RemoteProcess::start(command, CHILD_TIMEOUT, CHILD_TIMEOUT) {
             Err(error) => assert_eq!(error, "remote_dependency_missing"),
             Ok(_) => panic!("Expected startup to fail without runtime DLLs"),
         }
@@ -2908,7 +2911,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     #[test]
     fn pairs_lists_and_removes_other_pcs() {
         let supervisor = RemoteSupervisor::default();
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         supervisor
             .start_command(responsive_child(), timeout, timeout)
             .unwrap();
@@ -2940,7 +2943,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     #[test]
     fn manages_one_child_and_serializes_pairing_commands() {
         let supervisor = RemoteSupervisor::default();
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         assert_eq!(
             supervisor
                 .start_command(responsive_child(), timeout, timeout)
@@ -3056,7 +3059,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
 
     #[test]
     fn a_failed_first_start_is_retried_until_the_remote_is_started_otherwise() {
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         let supervisor = RemoteSupervisor::default();
         let instance = supervisor.want_start().unwrap();
         let mut delays = Vec::new();
@@ -3085,7 +3088,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
 
     #[test]
     fn a_remote_stopped_or_replaced_on_purpose_is_not_restarted() {
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         let supervisor = RemoteSupervisor::default();
         let restart = |instance| {
             supervisor.restart_after_exit(
@@ -3124,7 +3127,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         "#,
         );
         let supervisor = RemoteSupervisor::default();
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         supervisor.start_command(command, timeout, timeout).unwrap();
         // No request is handled in the meantime, as when an earlier one takes long.
         Remote::Local(&supervisor)
@@ -3155,7 +3158,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         "#,
         );
         let supervisor = RemoteSupervisor::default();
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         supervisor.start_command(command, timeout, timeout).unwrap();
         assert_eq!(
             Remote::Local(&supervisor)
@@ -3200,7 +3203,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         "#,
         );
         let supervisor = RemoteSupervisor::default();
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         supervisor
             .start_command_with_session(
                 command,
@@ -3303,7 +3306,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         "#,
         );
         let supervisor = RemoteSupervisor::default();
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         supervisor
             .start_command_with_session(
                 command,
@@ -3442,7 +3445,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         "#,
         );
         let supervisor = RemoteSupervisor::default();
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         supervisor
             .start_command_with_session(
                 command,
@@ -3601,7 +3604,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         "#,
         );
         let supervisor = RemoteSupervisor::default();
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         supervisor
             .start_command_with_session(
                 command,
@@ -3646,7 +3649,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         "#,
         );
         let supervisor = RemoteSupervisor::default();
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         supervisor
             .start_command_with_stream(
                 command,
@@ -3698,7 +3701,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         "#,
         );
         let supervisor = RemoteSupervisor::default();
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         supervisor
             .start_command_with_session(
                 command,
@@ -3739,7 +3742,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         "#,
         );
         let supervisor = RemoteSupervisor::default();
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         supervisor
             .start_command_with_session(
                 command,
@@ -3758,7 +3761,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     #[test]
     fn reports_running_session_and_unexpected_exit() {
         let supervisor = RemoteSupervisor::default();
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         supervisor
             .start_command_with_session(
                 responsive_child(),
@@ -3802,7 +3805,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         "#,
         );
         supervisor
-            .start_command(command, Duration::from_secs(3), Duration::from_millis(100))
+            .start_command(command, CHILD_TIMEOUT, Duration::from_millis(100))
             .unwrap();
         {
             let mut process = supervisor.process.lock().unwrap();
@@ -3823,8 +3826,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         "#,
         );
         let (mut child, _) =
-            RemoteProcess::start(command, Duration::from_secs(5), Duration::from_millis(100))
-                .unwrap();
+            RemoteProcess::start(command, CHILD_TIMEOUT, Duration::from_millis(100)).unwrap();
         child.timeout = Duration::from_millis(100);
         let started = Instant::now();
         let oversized: Result<Empty, RequestError> =
@@ -3843,7 +3845,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
 
     #[test]
     fn rejects_oversized_and_malformed_responses() {
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         for script in [
             r#"[Console]::WriteLine(('x' * 1048577)); $null = [Console]::ReadLine()"#,
             r#"[Console]::WriteLine('{"event":"ready","port":0}'); $null = [Console]::ReadLine()"#,
@@ -3864,7 +3866,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
             $null = [Console]::ReadLine()
         "#,
         );
-        let timeout = Duration::from_secs(5);
+        let timeout = CHILD_TIMEOUT;
         supervisor.start_command(command, timeout, timeout).unwrap();
         assert!(
             matches!(Remote::Local(&supervisor).begin_pairing(DeviceKind::Device), Err(error) if error.contains("Invalid remote response data"))

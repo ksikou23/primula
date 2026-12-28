@@ -887,6 +887,8 @@ mod tests {
             .output()
             .unwrap();
         assert!(created.status.success(), "{created:?}");
+        // The temporary folder may be given by its short name, such as RUNNER~1.
+        let target = std::fs::canonicalize(target).unwrap();
 
         let mut connection = database();
         let result = restore(
