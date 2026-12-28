@@ -8,8 +8,12 @@ use std::{
     path::Path,
     sync::{Arc, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// Shorter than the time a device waits for a stream to start, and than the time Primula waits
+/// before it stops this program.
+const GSTREAMER_WAIT: Duration = Duration::from_secs(5);
 
 /// `idle` tells that no device had used the stream, so that Primula keeps the game quiet on the PC.
 fn emit_stream_ended(idle: bool) -> io::Result<()> {
@@ -20,6 +24,31 @@ fn emit_stream_ended(idle: bool) -> io::Result<()> {
     )?;
     output.write_all(b"\n")?;
     output.flush()
+}
+
+/// Initializes GStreamer before a stream needs it. Without its plugin cache, it examines every
+/// plugin, which can take longer than Primula waits for a stream to start.
+fn prepare_gstreamer() -> io::Result<thread::JoinHandle<()>> {
+    thread::Builder::new()
+        .name("gstreamer-init".to_owned())
+        .spawn(|| {
+            // Starting a stream initializes it again and reports the error.
+            if let Err(error) = gstreamer::init() {
+                eprintln!("Failed to initialize GStreamer: {error}");
+            }
+        })
+}
+
+/// Returns whether the thread finished within the timeout.
+fn wait_until_finished(task: &thread::JoinHandle<()>, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while !task.is_finished() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    true
 }
 
 pub fn run(origin: &str, path: &Path, port: u16) -> Result<(), Box<dyn Error>> {
@@ -76,6 +105,7 @@ fn serve_inner(
         lifetime,
         Some(commands_tx),
     )?;
+    let gstreamer = prepare_gstreamer()?;
     let mut streams = crate::webrtc::StreamManager::new(
         Arc::clone(&server.upstream),
         Some(Arc::clone(&server.audit)),
@@ -84,6 +114,13 @@ fn serve_inner(
         while let Ok(request) = commands_rx.try_recv() {
             let was_active = streams.active();
             let result = match request.command {
+                // Devices try again after this error.
+                ParentCommand::StartStream { .. }
+                    if !wait_until_finished(&gstreamer, GSTREAMER_WAIT) =>
+                {
+                    eprintln!("GStreamer is still being initialized");
+                    Err("stream_start_failed".to_owned())
+                }
                 ParentCommand::StartStream {
                     hwnd,
                     pid,
@@ -151,4 +188,20 @@ fn serve_inner(
         thread::sleep(Duration::from_millis(20));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_for_a_thread_no_longer_than_the_timeout() {
+        let (finish, finished) = mpsc::channel::<()>();
+        let task = thread::spawn(move || {
+            let _ = finished.recv();
+        });
+        assert!(!wait_until_finished(&task, Duration::from_millis(50)));
+        drop(finish);
+        assert!(wait_until_finished(&task, Duration::from_secs(5)));
+    }
 }

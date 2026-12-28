@@ -1111,6 +1111,12 @@ impl RemoteSupervisor {
             let search_path = gstreamer_search_path(Path::new(&root), current.as_deref())?;
             command.env("PATH", search_path);
         }
+        // The default location of GStreamer's plugin cache is among the temporary internet files,
+        // which Windows may delete. Examining every plugin again takes several seconds.
+        command.env(
+            "GST_REGISTRY",
+            config.database.with_file_name("gstreamer-registry.bin"),
+        );
         Ok(command)
     }
 
@@ -2607,6 +2613,26 @@ mod tests {
         std::fs::remove_file(dll).unwrap();
         std::fs::remove_dir(bin).unwrap();
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn gstreamer_plugin_cache_is_kept_beside_the_device_database() {
+        let command = RemoteSupervisor::remote_command(&RemoteConfig {
+            executable: Path::new("primula-remote.exe"),
+            origin: "https://primula.example.ts.net",
+            database: Path::new(r"C:\Data\remote-devices.sqlite3"),
+            assets: Path::new("assets"),
+            port: 0,
+        })
+        .unwrap();
+        let registry = command
+            .get_envs()
+            .find(|(name, _)| *name == "GST_REGISTRY")
+            .and_then(|(_, value)| value);
+        assert_eq!(
+            registry,
+            Some(OsStr::new(r"C:\Data\gstreamer-registry.bin"))
+        );
     }
 
     fn powershell(script: &str) -> Command {
