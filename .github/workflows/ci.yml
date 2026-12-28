@@ -51,6 +51,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # Without this, a failing test makes the next run build every dependency again.
+          cache-on-failure: true
       # Tauri embeds the built pages when it compiles, and only needs the folder to exist here.
       - run: New-Item -ItemType Directory dist
       - run: cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
