@@ -1,4 +1,4 @@
-# Builds the Windows installer of Primula, including the remote sidecars, and keeps it as an
+# Checks Primula, builds its Windows installer, including the remote sidecars, and keeps it as an
 # artifact. It does not publish a release.
 name: App
 
@@ -16,11 +16,22 @@ env:
   GSTREAMER_SHA256: ce4008705e8c6fe92803535b82fb3d6551e183f438e6ef26682ac4d0aca61076
 
 jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
   windows:
+    needs: check
     runs-on: windows-2025
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "The tag $env:GITHUB_REF_NAME does not match the version $version"
+          }
       - uses: pnpm/action-setup@v6
         with:
           version: 11
