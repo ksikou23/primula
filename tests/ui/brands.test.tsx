@@ -506,7 +506,7 @@ it("allows a game without a work link to use a cached ErogameScape brand", async
     const unusedBrandChoice = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
       (button) => button.textContent?.includes("Unused Brand"),
     )!;
-    const link = unusedBrandChoice.parentElement?.querySelector<HTMLButtonElement>(
+    const link = unusedBrandChoice.parentElement!.querySelector<HTMLButtonElement>(
       '[aria-label="brands.openBrandPage"]',
     )!;
     mocks.openUrl.mockResolvedValue(undefined);

@@ -21,7 +21,7 @@ export function watchBackendChanges(
   let stopped = false;
   let loading = false;
   let pending = false;
-  let unlisten: UnlistenFn[] = [];
+  const unlisten: UnlistenFn[] = [];
   let retry: number | undefined;
   let polling: number | undefined;
   const refresh =
@@ -41,7 +41,7 @@ export function watchBackendChanges(
     pending = false;
     window.clearTimeout(retry);
     retry = undefined;
-    let succeeded = false;
+    let succeeded: boolean;
     try {
       succeeded = await load();
     } finally {

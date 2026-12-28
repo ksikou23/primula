@@ -75,6 +75,7 @@ export function GameSandboxieSettings({ gameId, onClose }: { gameId: string; onC
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the shared settings are only fetched on opening
   }, [gameId]);
 
   async function loadBoxes() {

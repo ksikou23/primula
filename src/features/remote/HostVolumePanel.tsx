@@ -324,6 +324,7 @@ export function HostVolumePanel({
           .catch((reason: unknown) => console.error("Failed to control the PC volume:", reason));
       }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only on mount
   }, []);
 
   const available = volume !== undefined && volume !== null;

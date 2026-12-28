@@ -124,6 +124,7 @@ export function GameDetailFeature({
 
   useEffect(() => {
     void loadOwnBox();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `loadOwnBox` uses only the game
   }, [gameId]);
 
   useEffect(() => {

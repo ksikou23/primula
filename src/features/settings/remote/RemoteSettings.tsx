@@ -115,6 +115,7 @@ export function RemoteSettings() {
       mounted.current = false;
       window.clearInterval(timer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only on mount
   }, []);
 
   async function run(action: () => Promise<void>) {

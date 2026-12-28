@@ -193,6 +193,7 @@ function ScreenshotThumbnail({
       cancelled = true;
       observer.disconnect();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the path and time identify the screenshot
   }, [gameId, screenshot.path, screenshot.modifiedAt]);
 
   const takenAt = formatTakenAt(screenshot, i18n.resolvedLanguage ?? i18n.language);

@@ -179,6 +179,7 @@ export function RemoteAuditLog({ relay }: { relay: boolean }) {
 
   useEffect(() => {
     void load(warningsOnly);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `relay` is fixed for each place that shows the log
   }, [warningsOnly]);
 
   function title(event: RemoteEvent): string {

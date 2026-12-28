@@ -262,6 +262,7 @@ export function GameLinkDialog({
       active = false;
       window.clearTimeout(timer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `site` follows `siteKind`; `search` is started once per game
   }, [gameId, siteKind, infoRetry, titleChanges.initialized, titleChanges.revision, unlinking]);
 
   async function choose(id: SearchResult["id"]) {

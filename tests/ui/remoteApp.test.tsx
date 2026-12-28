@@ -895,6 +895,7 @@ it.each([
     let fullscreen: Element | null = null;
     const requestFullscreen = vi.fn(async function (this: Element) {
       if (rejected) throw new Error("not allowed");
+      // eslint-disable-next-line @typescript-eslint/no-this-alias -- the element asked to fill the screen
       fullscreen = this;
     });
     if (supported) {

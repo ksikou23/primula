@@ -98,6 +98,7 @@ export function BoxInstallDialog({
     if (copyFrom === null || copyStarted.current) return;
     copyStarted.current = true;
     void copyFiles(copyFrom);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the copy starts once
   }, [copyFrom]);
 
   useEffect(() => {
@@ -127,6 +128,7 @@ export function BoxInstallDialog({
       active = false;
       clearTimeout(timer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the title cannot be edited while this waits, so `search` is current
   }, [boxName, phase, stopping]);
 
   async function register() {

@@ -90,12 +90,14 @@ export function BoxVersions({
       window.removeEventListener("focus", refresh);
       void unlisten.then((stop) => stop());
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `load` uses only these
   }, [boxName, boxId]);
 
   // Also when it ends after this page was left and opened again.
   const ended = ownOperation !== null && ownOperation.status !== "running";
   useEffect(() => {
     if (ended) void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loads once when an operation ends
   }, [ended, ownOperation?.id]);
 
   function run(action: BoxAction, task: () => Promise<string>) {

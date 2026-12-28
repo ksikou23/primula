@@ -585,6 +585,7 @@ function AlbumViewer({
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the name and time identify the shot; a reloaded list keeps it
   }, [gameId, request, shot.name, shot.modifiedAt]);
 
   useEffect(() => {

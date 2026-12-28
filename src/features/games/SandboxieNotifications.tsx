@@ -32,6 +32,7 @@ export function SandboxieNotifications() {
 
   useEffect(() => {
     if (!sandboxie) void refreshSandboxieSettings().then((ok) => setSettingsFailed(!ok));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only on mount
   }, []);
   useEffect(() => {
     if (!sandboxie?.enabled) return;

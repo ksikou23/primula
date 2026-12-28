@@ -37,6 +37,7 @@ export function HiddenExecutablesDialog({
       setNewExecutableError("empty");
       return;
     }
+    // eslint-disable-next-line no-control-regex -- Windows file names cannot contain them
     if (/[\\/:*?"<>|\x00-\x1f]/.test(exeName)) {
       setNewExecutableError("invalid");
       return;

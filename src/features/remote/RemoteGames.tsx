@@ -428,6 +428,7 @@ export function RemoteGames({
       imageObserver.current?.disconnect();
       imageObserver.current = null;
       imageQueue.current = [];
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- not a node; the set is never replaced
       imageRequests.current.clear();
       imageLoading.current = false;
       window.removeEventListener("pagehide", cancel);

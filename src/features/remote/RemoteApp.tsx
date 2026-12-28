@@ -569,6 +569,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- asked once per connection
   }, [connected]);
 
   useEffect(() => {
@@ -595,6 +596,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- asked once per connection
   }, [connected]);
 
   useEffect(() => {
@@ -804,6 +806,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
     void checkSession(controller.signal, false, true);
     return () => {
       controller.abort();
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- a counter, not a node; the latest value is meant
       generation.current++;
       connection.current?.close();
       connection.current = null;

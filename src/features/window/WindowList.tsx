@@ -61,6 +61,7 @@ export function WindowList({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     if (!autoRefresh) void loadWindows();
     // Only when the list opens, not when the refresh setting changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
   }, []);
   const showRegistrationError = useDelayedNotice(automaticRegistrationError);
   const [showHiddenExecutables, setShowHiddenExecutables] = useState(false);

@@ -118,6 +118,7 @@ export function LockScreen({ autoUnlock, registrationOpen, onUnlocked, onUnautho
       if (!document.hidden) unlockNow(true);
     }, wait);
     // Only fresh options start a request; unlockNow changes with every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
   }, [unlock]);
 
   const noPasskeys = unlock?.credentialIds.length === 0;

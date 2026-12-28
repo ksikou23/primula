@@ -90,6 +90,7 @@ export function PlaytimeHistory({
     if (seeded && initialHistory?.date === selectedDateRef.current && initialSettings) {
       setState({ status: "loaded", history: initialHistory, settings: initialSettings });
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only for new initial data
   }, [initialHistory]);
 
   useEffect(() => {
@@ -171,6 +172,7 @@ export function PlaytimeHistory({
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the initial values are fixed when the view opens
   }, [gameId, request, saved.initialized, titleChanges.initialized, titleChanges.revision]);
 
   useEffect(() => {

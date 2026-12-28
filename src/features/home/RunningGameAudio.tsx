@@ -121,6 +121,7 @@ export function RunningGameAudio({
       fail(reading.result.error);
     }
     // Runs only for a new reading, so a reading is applied once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
   }, [reading]);
 
   useEffect(() => {

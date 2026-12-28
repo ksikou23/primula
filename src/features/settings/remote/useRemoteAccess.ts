@@ -142,6 +142,7 @@ export function useRemoteAccess(relay: boolean) {
       mounted.current = false;
       window.clearInterval(timer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `relay` is fixed for each caller
   }, []);
 
   /** Runs one operation at a time, and tells whether it succeeded. */

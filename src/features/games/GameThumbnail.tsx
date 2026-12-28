@@ -79,6 +79,7 @@ export function GameThumbnail({
 
   useEffect(() => {
     setImage(peekThumbnail(gameId, priority));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a changed priority does not change the image
   }, [gameId]);
 
   useEffect(() => {

@@ -147,6 +147,7 @@ function LatestScreenshot({ gameId, screenshot }: { gameId: string; screenshot: 
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the path and time identify the screenshot
   }, [gameId, screenshot.path, screenshot.modifiedAt]);
 
   return (

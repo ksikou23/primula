@@ -133,7 +133,7 @@ it("reads the audio again when background muting starts or finishes", async () =
       return {
         status: "loaded",
         result: {
-          games: [{ gameId: "game-1", title: "Game", executablePath: "C:\game.exe", linkedId: null }],
+          games: [{ gameId: "game-1", title: "Game", executablePath: "C:\\game.exe", linkedId: null }],
           incomplete: false,
           uncertainGameIds: [],
         },
@@ -182,7 +182,7 @@ it("reads the playtime when it is saved or the window regains focus instead of e
       return {
         status: "loaded",
         result: {
-          games: [{ gameId: "game-1", title: "Game", executablePath: "C:\game.exe", linkedId: null }],
+          games: [{ gameId: "game-1", title: "Game", executablePath: "C:\\game.exe", linkedId: null }],
           incomplete: false,
           uncertainGameIds: [],
         },
