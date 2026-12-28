@@ -2063,6 +2063,8 @@ mod tests {
             ThumbnailSource::Steam,
         ] {
             let url = source_url(&game, source).unwrap().unwrap();
+            // Fetching takes this lock too, so it must be released first.
+            let revision = state.cache_revision.lock().unwrap().for_game("game");
             assert!(
                 fetch_image(
                     &state,
@@ -2070,7 +2072,7 @@ mod tests {
                     &url,
                     Arc::new(AtomicU8::new(0)),
                     "game",
-                    state.cache_revision.lock().unwrap().for_game("game")
+                    revision
                 )
                 .await
                 .unwrap()
