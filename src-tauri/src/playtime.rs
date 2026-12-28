@@ -615,6 +615,607 @@ impl Tracker {
     }
 }
 
+impl Tracker {
+    fn add_interval(
+        &mut self,
+        game_id: &str,
+        start: DateTime<Utc>,
+        duration: Duration,
+        timezone: &impl TimeZone,
+    ) {
+        let mut offset = Duration::ZERO;
+        while offset < duration {
+            let current =
+                start + chrono::Duration::from_std(offset).expect("interval is representable");
+            let next_second = Utc
+                .timestamp_opt(current.timestamp() + 1, 0)
+                .single()
+                .expect("valid timestamp");
+            let to_boundary = (next_second - current).to_std().expect("future timestamp");
+            let part = (duration - offset).min(to_boundary);
+            let local = current.with_timezone(timezone);
+            let date = local.date_naive().format("%Y-%m-%d").to_string();
+            let minute = (local.hour() * 60 + local.minute()) as usize;
+            let pending = self.pending.entry((game_id.to_owned(), date)).or_default();
+            pending.duration += part;
+            pending.activity_minutes[minute / 8] |= 1 << (minute % 8);
+            offset += part;
+        }
+    }
+
+    fn note_detection(&mut self, app: &tauri::AppHandle, failed: bool) {
+        let shared = app.state::<PlaytimeShared>();
+        let added = match shared.0.lock() {
+            Ok(mut state) => {
+                if failed {
+                    self.detection_failures
+                        .failed(&mut state, "detection_failed")
+                } else {
+                    self.detection_failures
+                        .succeeded(&mut state, "detection_recovered")
+                }
+            }
+            Err(error) => {
+                eprintln!("Failed to update playtime detection status: {error}");
+                false
+            }
+        };
+        if added {
+            notify_notices_changed(app);
+        }
+    }
+
+    pub(crate) fn refresh(
+        &mut self,
+        app: &tauri::AppHandle,
+        running: &Result<RunningGames, String>,
+        allow_save: bool,
+    ) {
+        let sample = (|| -> Result<_, String> {
+            let now = clock()?;
+            let settings = app.state::<SettingsState>().get()?.playtime;
+            let games = games::playtime_games(app)?;
+            if (!self.sessions.is_empty()
+                || !self.pending.is_empty()
+                || !self.last_played.is_empty())
+                && !games::game_database_exists(app)?
+            {
+                return Err("The game database is unavailable".to_owned());
+            }
+            let running = running.as_ref().map_err(Clone::clone)?;
+            let watch_input = IdleConfig::from_settings(&settings).filter(|_| {
+                !running.games.is_empty()
+                    || !running.provisional.is_empty()
+                    || !self.tentative.is_empty()
+                    || self.idle_periods.iter().any(|period| !period.closed)
+            });
+            let activity = input_activity(app, watch_input);
+            let active_needed = games.iter().any(|game| {
+                let active = active_only(&settings, game.mode);
+                active
+                    && running
+                        .games
+                        .iter()
+                        .chain(&running.provisional)
+                        .any(|running| running.game_id == game.game_id)
+            });
+            let foreground = if active_needed {
+                foreground_process()
+            } else {
+                Ok(None)
+            };
+            Ok((now, settings, games, running, foreground, activity))
+        })();
+        let (now, settings, games, running, foreground, activity) = match sample {
+            Ok(sample) => sample,
+            Err(error) => {
+                eprintln!("Failed to sample playtime: {error}");
+                self.last_clock = None;
+                for session in self.sessions.values_mut() {
+                    session.countable = None;
+                }
+                self.note_detection(app, true);
+                if allow_save && let Ok(now) = clock() {
+                    let due = self
+                        .last_save
+                        .is_none_or(|last| now.awake.saturating_sub(last) >= SAVE_INTERVAL);
+                    if due {
+                        self.last_save = Some(now.awake);
+                        if let Err(error) = self.save(app) {
+                            eprintln!("Failed to save playtime: {error}");
+                        }
+                    }
+                }
+                return;
+            }
+        };
+
+        let running_ids: HashSet<_> = running
+            .games
+            .iter()
+            .chain(&running.provisional)
+            .map(|game| game.game_id.as_str())
+            .collect();
+        let uncertain: HashSet<_> = running
+            .uncertain_game_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let mut incomplete = !uncertain.is_empty();
+        let mut observations = Vec::new();
+        for game in &games {
+            let is_running = running_ids.contains(game.game_id.as_str());
+            let countable = if uncertain.contains(game.game_id.as_str()) {
+                None
+            } else if !is_running {
+                Some(false)
+            } else {
+                if active_only(&settings, game.mode) {
+                    match &foreground {
+                        Ok(Some(foreground)) => match foreground_belongs_to(
+                            foreground,
+                            &game.game_id,
+                            &game.executable_path,
+                            &running.launched_processes,
+                        ) {
+                            Ok(active) => Some(active),
+                            Err(error) => {
+                                eprintln!("Failed to compare foreground executable: {error}");
+                                None
+                            }
+                        },
+                        Ok(None) => Some(false),
+                        Err(error) => {
+                            eprintln!("Failed to determine foreground executable: {error}");
+                            None
+                        }
+                    }
+                } else {
+                    Some(true)
+                }
+            };
+            if countable.is_none() {
+                incomplete = true;
+            }
+            observations.push(Observation {
+                game_id: game.game_id.clone(),
+                total_seconds: game.total_seconds,
+                running: is_running,
+                running_known: !uncertain.contains(game.game_id.as_str()),
+                countable,
+            });
+        }
+        self.provisional = games
+            .iter()
+            .filter(|game| game.provisional)
+            .map(|game| game.game_id.clone())
+            .collect();
+        let (game_times, save_now) = self.advance(now, &observations, activity);
+        self.note_detection(app, incomplete);
+        let shared = app.state::<PlaytimeShared>();
+        let idle = self.idle;
+        let idle_changed = match shared.0.lock() {
+            Ok(mut state) => {
+                state.status.games = game_times;
+                state.status.idle_since = idle.map(|idle| idle.last_input.to_rfc3339());
+                state.status.idle_handling = idle.map(|idle| idle.policy.handling);
+                std::mem::replace(&mut state.status.input_idle, idle.is_some()) != idle.is_some()
+            }
+            Err(error) => {
+                eprintln!("Failed to update playtime display: {error}");
+                false
+            }
+        };
+        let due = self
+            .last_save
+            .is_none_or(|last| now.awake.saturating_sub(last) >= SAVE_INTERVAL);
+        let saving = allow_save && (save_now || due);
+        if saving {
+            self.last_save = Some(now.awake);
+            if let Err(error) = self.save(app) {
+                eprintln!("Failed to save playtime: {error}");
+            }
+        }
+        let waiting = !self.tentative.is_empty() || idle.is_some();
+        if (idle_changed || (saving && waiting))
+            && let Err(error) = app.emit(PLAYTIME_IDLE_CHANGED_EVENT, ())
+        {
+            eprintln!("Failed to notify playtime idle changes: {error}");
+        }
+    }
+
+    fn advance(
+        &mut self,
+        now: Clock,
+        observations: &[Observation],
+        activity: Option<Activity>,
+    ) -> (Vec<GameTime>, bool) {
+        let elapsed = self.last_clock.and_then(|previous| {
+            let awake = now.awake.checked_sub(previous.awake)?;
+            let wall = (now.wall - previous.wall).to_std().ok()?;
+            (wall.abs_diff(awake) <= Duration::from_secs(1)).then_some((previous.wall, awake))
+        });
+        // An interval in which the user acted is counted whole, along with the tentative time
+        // before it. Watching input starts as though the user acted then.
+        let last_input = activity.map(|activity| activity.last_input);
+        let confirmed = match (last_input, self.last_input_seen) {
+            (Some(last_input), Some(seen)) => last_input > seen,
+            _ => true,
+        };
+        self.last_input_seen = last_input;
+        let idle = activity.filter(|activity| activity.idle(now));
+        let mut save_now = false;
+        if confirmed || (idle.is_none() && self.idle.is_some()) {
+            save_now |= self.close_idle_periods(None);
+            self.idle = None;
+        }
+        if confirmed {
+            self.confirm_tentative();
+        }
+        if let Some(activity) = idle
+            && self.idle.is_none()
+        {
+            let state = IdleState {
+                last_input: activity.last_input_wall(now),
+                policy: activity.config.policy,
+            };
+            self.idle = Some(state);
+            // The time waiting for input becomes the start of the period without input.
+            for interval in std::mem::take(&mut self.tentative) {
+                self.record_idle(&interval.game_id, state, interval.start, interval.duration);
+            }
+            save_now = true;
+        }
+        let mut game_times = Vec::new();
+        let mut present = HashSet::new();
+        for game in observations {
+            present.insert(game.game_id.clone());
+            let session = self.sessions.entry(game.game_id.clone()).or_default();
+            let previous_running = session.running;
+            let previous_countable = session.countable;
+            let previous_last_running = session.last_running;
+            if game.running_known {
+                if game.running && !session.last_confirmed_running {
+                    self.last_played.insert(game.game_id.clone(), now.wall);
+                    save_now = true;
+                }
+                session.last_confirmed_running = game.running;
+            }
+            let mut stopped = false;
+            if game.countable.is_some() {
+                if game.running && !previous_running {
+                    session.elapsed = Duration::ZERO;
+                    for interval in &mut self.tentative {
+                        if interval.game_id == game.game_id {
+                            interval.current_session = false;
+                        }
+                    }
+                    save_now = true;
+                } else if !game.running && previous_running {
+                    stopped = true;
+                    save_now = true;
+                }
+                session.running = game.running;
+                if game.running {
+                    session.last_running = Some(now.wall);
+                }
+            }
+            if let (Some((start, duration)), Some(true), Some(_)) =
+                (elapsed, previous_countable, game.countable)
+            {
+                let last = if game.running && game.countable == Some(true) {
+                    Some(now.wall)
+                } else {
+                    previous_last_running
+                };
+                if confirmed {
+                    session.elapsed += duration;
+                    if let Some(last) = last {
+                        self.last_played.insert(game.game_id.clone(), last);
+                    }
+                    self.add_interval(&game.game_id, start, duration, &Local);
+                } else if let Some(idle) = self.idle {
+                    self.record_idle(&game.game_id, idle, start, duration);
+                } else {
+                    self.tentative.push(TentativeInterval {
+                        game_id: game.game_id.clone(),
+                        start,
+                        duration,
+                        last_running: last,
+                        current_session: true,
+                    });
+                }
+            }
+            if stopped {
+                save_now |= self.close_idle_periods(Some(&game.game_id));
+            }
+            let session = self
+                .sessions
+                .get_mut(&game.game_id)
+                .expect("session exists");
+            session.countable = game.countable;
+            let pending = self
+                .pending
+                .iter()
+                .filter(|((id, _), _)| id == &game.game_id)
+                .fold(Duration::ZERO, |sum, (_, pending)| sum + pending.duration);
+            let unconfirmed: Duration = self
+                .tentative
+                .iter()
+                .filter(|interval| interval.game_id == game.game_id)
+                .map(|interval| interval.duration)
+                .sum();
+            // The kept part of a period counts as playtime once stored, and before.
+            let (idle_time, kept_idle_time, open_kept) = self
+                .idle_periods
+                .iter()
+                .filter(|period| period.game_id == game.game_id)
+                .fold(
+                    (Duration::ZERO, Duration::ZERO, Duration::ZERO),
+                    |(idle, kept, open_kept), period| {
+                        let period_kept = period.kept();
+                        if period.closed {
+                            return (idle, kept + period_kept, open_kept);
+                        }
+                        let shown = match period.policy.handling {
+                            IdleHandling::Exclude => period.total() - period_kept,
+                            IdleHandling::Include => period.total(),
+                        };
+                        (idle + shown, kept + period_kept, open_kept + period_kept)
+                    },
+                );
+            if game.running {
+                let session = &self.sessions[&game.game_id];
+                game_times.push(GameTime {
+                    game_id: game.game_id.clone(),
+                    total_seconds: game.total_seconds + (pending + kept_idle_time).as_secs(),
+                    session_seconds: (session.elapsed + open_kept).as_secs(),
+                    unconfirmed_seconds: unconfirmed.as_secs(),
+                    idle_seconds: idle_time.as_secs(),
+                });
+            }
+        }
+        self.sessions.retain(|id, _| present.contains(id));
+        self.pending.retain(|(id, _), _| present.contains(id));
+        self.tentative
+            .retain(|interval| present.contains(&interval.game_id));
+        self.idle_periods
+            .retain(|period| present.contains(&period.game_id));
+        self.last_played.retain(|id, _| present.contains(id));
+        self.last_clock = Some(now);
+        (game_times, save_now)
+    }
+
+    /// Counts a tentative interval as playtime.
+    fn confirm_interval(&mut self, interval: TentativeInterval) {
+        if interval.current_session
+            && let Some(session) = self.sessions.get_mut(&interval.game_id)
+        {
+            session.elapsed += interval.duration;
+        }
+        if let Some(last) = interval.last_running {
+            let latest = self
+                .last_played
+                .entry(interval.game_id.clone())
+                .or_insert(last);
+            *latest = (*latest).max(last);
+        }
+        self.add_interval(&interval.game_id, interval.start, interval.duration, &Local);
+    }
+
+    fn confirm_tentative(&mut self) {
+        for interval in std::mem::take(&mut self.tentative) {
+            self.confirm_interval(interval);
+        }
+    }
+
+    fn record_idle(
+        &mut self,
+        game_id: &str,
+        idle: IdleState,
+        start: DateTime<Utc>,
+        duration: Duration,
+    ) {
+        // Periods are reviewed in a game's history, which a provisional game does not have, so its
+        // time is counted or left out for good.
+        if self.provisional.contains(game_id) {
+            if idle.policy.handling == IdleHandling::Include {
+                self.add_interval(game_id, start, duration, &Local);
+            }
+            return;
+        }
+        let index = match self
+            .idle_periods
+            .iter()
+            .position(|period| !period.closed && period.game_id == game_id)
+        {
+            Some(index) => index,
+            None => {
+                self.idle_periods
+                    .push(IdlePeriodRecord::new(game_id, idle, start));
+                self.idle_periods.len() - 1
+            }
+        };
+        self.idle_periods[index].record(start, duration);
+    }
+
+    /// Ends the open periods without input, of one game or of all. Returns whether any ended.
+    fn close_idle_periods(&mut self, game_id: Option<&str>) -> bool {
+        let mut closed = false;
+        for period in &mut self.idle_periods {
+            if period.closed || game_id.is_some_and(|id| id != period.game_id) {
+                continue;
+            }
+            period.closed = true;
+            period.dirty = true;
+            closed = true;
+            // Time kept until reviewed joins the session it was counted in.
+            if let Some(session) = self.sessions.get_mut(&period.game_id) {
+                session.elapsed += period.kept();
+            }
+        }
+        self.idle_periods.retain(|period| {
+            !(period.closed && period.period_id.is_none() && period.total().is_zero())
+        });
+        closed
+    }
+
+    /// Ends periods without input and counts the time waiting for input, before the app exits.
+    pub(crate) fn finish(&mut self) {
+        self.close_idle_periods(None);
+        self.idle = None;
+        self.confirm_tentative();
+    }
+
+    pub(crate) fn save(&mut self, app: &tauri::AppHandle) -> Result<(), String> {
+        let playtime =
+            self.flush(|updates, last_played| games::save_playtime(app, updates, last_played));
+        let periods = self.flush_idle_periods(|periods, close_orphans| {
+            games::save_idle_periods(app, periods, close_orphans)
+        });
+        if matches!(playtime, Ok(None)) && matches!(periods, Ok(None)) {
+            return Ok(());
+        }
+        let result = match (&playtime, &periods) {
+            (Err(error), _) | (_, Err(error)) => Err(error.clone()),
+            _ => Ok(()),
+        };
+        let shared = app.state::<PlaytimeShared>();
+        let added = match shared.0.lock() {
+            Ok(mut state) => {
+                if result.is_ok() {
+                    self.save_failures.succeeded(&mut state, "save_recovered")
+                } else {
+                    self.save_failures.failed(&mut state, "save_failed")
+                }
+            }
+            Err(error) => {
+                eprintln!("Failed to update playtime save status: {error}");
+                false
+            }
+        };
+        if added {
+            notify_notices_changed(app);
+        }
+        let mut dates = match &playtime {
+            Ok(Some(dates)) => Some(dates.clone()),
+            _ => None,
+        };
+        if let Ok(Some(flushed)) = &periods {
+            if flushed.periods_changed {
+                notify_idle_periods_changed(app);
+            }
+            if !flushed.dates.is_empty() {
+                let all = dates.get_or_insert_with(Vec::new);
+                all.extend(flushed.dates.iter().cloned());
+                all.sort_unstable();
+                all.dedup();
+            }
+        }
+        if let Some(dates) = dates
+            && let Err(error) = app.emit("playtime-saved", dates)
+        {
+            eprintln!("Failed to notify playtime save: {error}");
+        }
+        result
+    }
+
+    fn flush_idle_periods(
+        &mut self,
+        save: impl FnOnce(
+            &[games::IdlePeriodWrite],
+            bool,
+        ) -> Result<games::IdlePeriodWriteResult, String>,
+    ) -> Result<Option<IdlePeriodFlush>, String> {
+        let indices: Vec<usize> = (0..self.idle_periods.len())
+            .filter(|index| self.idle_periods[*index].dirty)
+            .collect();
+        if indices.is_empty() && self.orphans_closed {
+            return Ok(None);
+        }
+        let writes: Vec<_> = indices
+            .iter()
+            .map(|index| self.idle_periods[*index].write())
+            .collect();
+        let close_orphans = !self.orphans_closed;
+        let result = save(&writes, close_orphans)?;
+        self.orphans_closed = true;
+        let mut periods_changed = close_orphans && !result.dates.is_empty();
+        let mut missing = Vec::new();
+        for (index, period_id) in indices.into_iter().zip(result.period_ids) {
+            let period = &mut self.idle_periods[index];
+            period.dirty = false;
+            if period.period_id.is_none() || period.closed {
+                periods_changed = true;
+            }
+            match period_id {
+                Some(period_id) => period.period_id = Some(period_id),
+                None => missing.push(index),
+            }
+        }
+        let mut index = 0;
+        self.idle_periods.retain(|period| {
+            let keep = !missing.contains(&index) && !(period.closed && !period.dirty);
+            index += 1;
+            keep
+        });
+        Ok(Some(IdlePeriodFlush {
+            dates: result.dates,
+            periods_changed,
+        }))
+    }
+
+    fn flush(
+        &mut self,
+        save: impl FnOnce(&[PlaytimeUpdate], &[LastPlayedUpdate]) -> Result<(), String>,
+    ) -> Result<Option<Vec<String>>, String> {
+        let updates: Vec<_> = self
+            .pending
+            .iter()
+            .filter_map(|((game_id, local_date), pending)| {
+                let seconds = pending.duration.as_secs();
+                (seconds > 0 || pending.activity_minutes.iter().any(|byte| *byte != 0)).then(|| {
+                    PlaytimeUpdate {
+                        game_id: game_id.clone(),
+                        local_date: local_date.clone(),
+                        seconds: i64::try_from(seconds).expect("playtime fits in SQLite integer"),
+                        activity_minutes: pending.activity_minutes,
+                    }
+                })
+            })
+            .collect();
+        let last_played: Vec<_> = self
+            .last_played
+            .iter()
+            .map(|(game_id, timestamp)| LastPlayedUpdate {
+                game_id: game_id.clone(),
+                timestamp: timestamp.format("%Y-%m-%d %H:%M:%S").to_string(),
+            })
+            .collect();
+        if updates.is_empty() && last_played.is_empty() {
+            return Ok(None);
+        }
+        save(&updates, &last_played)?;
+        let mut dates: Vec<_> = updates
+            .iter()
+            .map(|update| update.local_date.clone())
+            .collect();
+        dates.sort_unstable();
+        dates.dedup();
+        for update in updates {
+            let key = (update.game_id, update.local_date);
+            if let Some(pending) = self.pending.get_mut(&key) {
+                pending.duration -= Duration::from_secs(update.seconds as u64);
+                pending.activity_minutes = [0; ACTIVITY_BITMAP_BYTES];
+            }
+        }
+        self.pending
+            .retain(|_, pending| !pending.duration.is_zero());
+        self.last_played.clear();
+        Ok(Some(dates))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1516,606 +2117,5 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["failed", "recovered"]
         );
-    }
-}
-
-impl Tracker {
-    fn add_interval(
-        &mut self,
-        game_id: &str,
-        start: DateTime<Utc>,
-        duration: Duration,
-        timezone: &impl TimeZone,
-    ) {
-        let mut offset = Duration::ZERO;
-        while offset < duration {
-            let current =
-                start + chrono::Duration::from_std(offset).expect("interval is representable");
-            let next_second = Utc
-                .timestamp_opt(current.timestamp() + 1, 0)
-                .single()
-                .expect("valid timestamp");
-            let to_boundary = (next_second - current).to_std().expect("future timestamp");
-            let part = (duration - offset).min(to_boundary);
-            let local = current.with_timezone(timezone);
-            let date = local.date_naive().format("%Y-%m-%d").to_string();
-            let minute = (local.hour() * 60 + local.minute()) as usize;
-            let pending = self.pending.entry((game_id.to_owned(), date)).or_default();
-            pending.duration += part;
-            pending.activity_minutes[minute / 8] |= 1 << (minute % 8);
-            offset += part;
-        }
-    }
-
-    fn note_detection(&mut self, app: &tauri::AppHandle, failed: bool) {
-        let shared = app.state::<PlaytimeShared>();
-        let added = match shared.0.lock() {
-            Ok(mut state) => {
-                if failed {
-                    self.detection_failures
-                        .failed(&mut state, "detection_failed")
-                } else {
-                    self.detection_failures
-                        .succeeded(&mut state, "detection_recovered")
-                }
-            }
-            Err(error) => {
-                eprintln!("Failed to update playtime detection status: {error}");
-                false
-            }
-        };
-        if added {
-            notify_notices_changed(app);
-        }
-    }
-
-    pub(crate) fn refresh(
-        &mut self,
-        app: &tauri::AppHandle,
-        running: &Result<RunningGames, String>,
-        allow_save: bool,
-    ) {
-        let sample = (|| -> Result<_, String> {
-            let now = clock()?;
-            let settings = app.state::<SettingsState>().get()?.playtime;
-            let games = games::playtime_games(app)?;
-            if (!self.sessions.is_empty()
-                || !self.pending.is_empty()
-                || !self.last_played.is_empty())
-                && !games::game_database_exists(app)?
-            {
-                return Err("The game database is unavailable".to_owned());
-            }
-            let running = running.as_ref().map_err(Clone::clone)?;
-            let watch_input = IdleConfig::from_settings(&settings).filter(|_| {
-                !running.games.is_empty()
-                    || !running.provisional.is_empty()
-                    || !self.tentative.is_empty()
-                    || self.idle_periods.iter().any(|period| !period.closed)
-            });
-            let activity = input_activity(app, watch_input);
-            let active_needed = games.iter().any(|game| {
-                let active = active_only(&settings, game.mode);
-                active
-                    && running
-                        .games
-                        .iter()
-                        .chain(&running.provisional)
-                        .any(|running| running.game_id == game.game_id)
-            });
-            let foreground = if active_needed {
-                foreground_process()
-            } else {
-                Ok(None)
-            };
-            Ok((now, settings, games, running, foreground, activity))
-        })();
-        let (now, settings, games, running, foreground, activity) = match sample {
-            Ok(sample) => sample,
-            Err(error) => {
-                eprintln!("Failed to sample playtime: {error}");
-                self.last_clock = None;
-                for session in self.sessions.values_mut() {
-                    session.countable = None;
-                }
-                self.note_detection(app, true);
-                if allow_save && let Ok(now) = clock() {
-                    let due = self
-                        .last_save
-                        .is_none_or(|last| now.awake.saturating_sub(last) >= SAVE_INTERVAL);
-                    if due {
-                        self.last_save = Some(now.awake);
-                        if let Err(error) = self.save(app) {
-                            eprintln!("Failed to save playtime: {error}");
-                        }
-                    }
-                }
-                return;
-            }
-        };
-
-        let running_ids: HashSet<_> = running
-            .games
-            .iter()
-            .chain(&running.provisional)
-            .map(|game| game.game_id.as_str())
-            .collect();
-        let uncertain: HashSet<_> = running
-            .uncertain_game_ids
-            .iter()
-            .map(String::as_str)
-            .collect();
-        let mut incomplete = !uncertain.is_empty();
-        let mut observations = Vec::new();
-        for game in &games {
-            let is_running = running_ids.contains(game.game_id.as_str());
-            let countable = if uncertain.contains(game.game_id.as_str()) {
-                None
-            } else if !is_running {
-                Some(false)
-            } else {
-                if active_only(&settings, game.mode) {
-                    match &foreground {
-                        Ok(Some(foreground)) => match foreground_belongs_to(
-                            foreground,
-                            &game.game_id,
-                            &game.executable_path,
-                            &running.launched_processes,
-                        ) {
-                            Ok(active) => Some(active),
-                            Err(error) => {
-                                eprintln!("Failed to compare foreground executable: {error}");
-                                None
-                            }
-                        },
-                        Ok(None) => Some(false),
-                        Err(error) => {
-                            eprintln!("Failed to determine foreground executable: {error}");
-                            None
-                        }
-                    }
-                } else {
-                    Some(true)
-                }
-            };
-            if countable.is_none() {
-                incomplete = true;
-            }
-            observations.push(Observation {
-                game_id: game.game_id.clone(),
-                total_seconds: game.total_seconds,
-                running: is_running,
-                running_known: !uncertain.contains(game.game_id.as_str()),
-                countable,
-            });
-        }
-        self.provisional = games
-            .iter()
-            .filter(|game| game.provisional)
-            .map(|game| game.game_id.clone())
-            .collect();
-        let (game_times, save_now) = self.advance(now, &observations, activity);
-        self.note_detection(app, incomplete);
-        let shared = app.state::<PlaytimeShared>();
-        let idle = self.idle;
-        let idle_changed = match shared.0.lock() {
-            Ok(mut state) => {
-                state.status.games = game_times;
-                state.status.idle_since = idle.map(|idle| idle.last_input.to_rfc3339());
-                state.status.idle_handling = idle.map(|idle| idle.policy.handling);
-                std::mem::replace(&mut state.status.input_idle, idle.is_some()) != idle.is_some()
-            }
-            Err(error) => {
-                eprintln!("Failed to update playtime display: {error}");
-                false
-            }
-        };
-        let due = self
-            .last_save
-            .is_none_or(|last| now.awake.saturating_sub(last) >= SAVE_INTERVAL);
-        let saving = allow_save && (save_now || due);
-        if saving {
-            self.last_save = Some(now.awake);
-            if let Err(error) = self.save(app) {
-                eprintln!("Failed to save playtime: {error}");
-            }
-        }
-        let waiting = !self.tentative.is_empty() || idle.is_some();
-        if (idle_changed || (saving && waiting))
-            && let Err(error) = app.emit(PLAYTIME_IDLE_CHANGED_EVENT, ())
-        {
-            eprintln!("Failed to notify playtime idle changes: {error}");
-        }
-    }
-
-    fn advance(
-        &mut self,
-        now: Clock,
-        observations: &[Observation],
-        activity: Option<Activity>,
-    ) -> (Vec<GameTime>, bool) {
-        let elapsed = self.last_clock.and_then(|previous| {
-            let awake = now.awake.checked_sub(previous.awake)?;
-            let wall = (now.wall - previous.wall).to_std().ok()?;
-            (wall.abs_diff(awake) <= Duration::from_secs(1)).then_some((previous.wall, awake))
-        });
-        // An interval in which the user acted is counted whole, along with the tentative time
-        // before it. Watching input starts as though the user acted then.
-        let last_input = activity.map(|activity| activity.last_input);
-        let confirmed = match (last_input, self.last_input_seen) {
-            (Some(last_input), Some(seen)) => last_input > seen,
-            _ => true,
-        };
-        self.last_input_seen = last_input;
-        let idle = activity.filter(|activity| activity.idle(now));
-        let mut save_now = false;
-        if confirmed || (idle.is_none() && self.idle.is_some()) {
-            save_now |= self.close_idle_periods(None);
-            self.idle = None;
-        }
-        if confirmed {
-            self.confirm_tentative();
-        }
-        if let Some(activity) = idle
-            && self.idle.is_none()
-        {
-            let state = IdleState {
-                last_input: activity.last_input_wall(now),
-                policy: activity.config.policy,
-            };
-            self.idle = Some(state);
-            // The time waiting for input becomes the start of the period without input.
-            for interval in std::mem::take(&mut self.tentative) {
-                self.record_idle(&interval.game_id, state, interval.start, interval.duration);
-            }
-            save_now = true;
-        }
-        let mut game_times = Vec::new();
-        let mut present = HashSet::new();
-        for game in observations {
-            present.insert(game.game_id.clone());
-            let session = self.sessions.entry(game.game_id.clone()).or_default();
-            let previous_running = session.running;
-            let previous_countable = session.countable;
-            let previous_last_running = session.last_running;
-            if game.running_known {
-                if game.running && !session.last_confirmed_running {
-                    self.last_played.insert(game.game_id.clone(), now.wall);
-                    save_now = true;
-                }
-                session.last_confirmed_running = game.running;
-            }
-            let mut stopped = false;
-            if game.countable.is_some() {
-                if game.running && !previous_running {
-                    session.elapsed = Duration::ZERO;
-                    for interval in &mut self.tentative {
-                        if interval.game_id == game.game_id {
-                            interval.current_session = false;
-                        }
-                    }
-                    save_now = true;
-                } else if !game.running && previous_running {
-                    stopped = true;
-                    save_now = true;
-                }
-                session.running = game.running;
-                if game.running {
-                    session.last_running = Some(now.wall);
-                }
-            }
-            if let (Some((start, duration)), Some(true), Some(_)) =
-                (elapsed, previous_countable, game.countable)
-            {
-                let last = if game.running && game.countable == Some(true) {
-                    Some(now.wall)
-                } else {
-                    previous_last_running
-                };
-                if confirmed {
-                    session.elapsed += duration;
-                    if let Some(last) = last {
-                        self.last_played.insert(game.game_id.clone(), last);
-                    }
-                    self.add_interval(&game.game_id, start, duration, &Local);
-                } else if let Some(idle) = self.idle {
-                    self.record_idle(&game.game_id, idle, start, duration);
-                } else {
-                    self.tentative.push(TentativeInterval {
-                        game_id: game.game_id.clone(),
-                        start,
-                        duration,
-                        last_running: last,
-                        current_session: true,
-                    });
-                }
-            }
-            if stopped {
-                save_now |= self.close_idle_periods(Some(&game.game_id));
-            }
-            let session = self
-                .sessions
-                .get_mut(&game.game_id)
-                .expect("session exists");
-            session.countable = game.countable;
-            let pending = self
-                .pending
-                .iter()
-                .filter(|((id, _), _)| id == &game.game_id)
-                .fold(Duration::ZERO, |sum, (_, pending)| sum + pending.duration);
-            let unconfirmed: Duration = self
-                .tentative
-                .iter()
-                .filter(|interval| interval.game_id == game.game_id)
-                .map(|interval| interval.duration)
-                .sum();
-            // The kept part of a period counts as playtime once stored, and before.
-            let (idle_time, kept_idle_time, open_kept) = self
-                .idle_periods
-                .iter()
-                .filter(|period| period.game_id == game.game_id)
-                .fold(
-                    (Duration::ZERO, Duration::ZERO, Duration::ZERO),
-                    |(idle, kept, open_kept), period| {
-                        let period_kept = period.kept();
-                        if period.closed {
-                            return (idle, kept + period_kept, open_kept);
-                        }
-                        let shown = match period.policy.handling {
-                            IdleHandling::Exclude => period.total() - period_kept,
-                            IdleHandling::Include => period.total(),
-                        };
-                        (idle + shown, kept + period_kept, open_kept + period_kept)
-                    },
-                );
-            if game.running {
-                let session = &self.sessions[&game.game_id];
-                game_times.push(GameTime {
-                    game_id: game.game_id.clone(),
-                    total_seconds: game.total_seconds + (pending + kept_idle_time).as_secs(),
-                    session_seconds: (session.elapsed + open_kept).as_secs(),
-                    unconfirmed_seconds: unconfirmed.as_secs(),
-                    idle_seconds: idle_time.as_secs(),
-                });
-            }
-        }
-        self.sessions.retain(|id, _| present.contains(id));
-        self.pending.retain(|(id, _), _| present.contains(id));
-        self.tentative
-            .retain(|interval| present.contains(&interval.game_id));
-        self.idle_periods
-            .retain(|period| present.contains(&period.game_id));
-        self.last_played.retain(|id, _| present.contains(id));
-        self.last_clock = Some(now);
-        (game_times, save_now)
-    }
-
-    /// Counts a tentative interval as playtime.
-    fn confirm_interval(&mut self, interval: TentativeInterval) {
-        if interval.current_session
-            && let Some(session) = self.sessions.get_mut(&interval.game_id)
-        {
-            session.elapsed += interval.duration;
-        }
-        if let Some(last) = interval.last_running {
-            let latest = self
-                .last_played
-                .entry(interval.game_id.clone())
-                .or_insert(last);
-            *latest = (*latest).max(last);
-        }
-        self.add_interval(&interval.game_id, interval.start, interval.duration, &Local);
-    }
-
-    fn confirm_tentative(&mut self) {
-        for interval in std::mem::take(&mut self.tentative) {
-            self.confirm_interval(interval);
-        }
-    }
-
-    fn record_idle(
-        &mut self,
-        game_id: &str,
-        idle: IdleState,
-        start: DateTime<Utc>,
-        duration: Duration,
-    ) {
-        // Periods are reviewed in a game's history, which a provisional game does not have, so its
-        // time is counted or left out for good.
-        if self.provisional.contains(game_id) {
-            if idle.policy.handling == IdleHandling::Include {
-                self.add_interval(game_id, start, duration, &Local);
-            }
-            return;
-        }
-        let index = match self
-            .idle_periods
-            .iter()
-            .position(|period| !period.closed && period.game_id == game_id)
-        {
-            Some(index) => index,
-            None => {
-                self.idle_periods
-                    .push(IdlePeriodRecord::new(game_id, idle, start));
-                self.idle_periods.len() - 1
-            }
-        };
-        self.idle_periods[index].record(start, duration);
-    }
-
-    /// Ends the open periods without input, of one game or of all. Returns whether any ended.
-    fn close_idle_periods(&mut self, game_id: Option<&str>) -> bool {
-        let mut closed = false;
-        for period in &mut self.idle_periods {
-            if period.closed || game_id.is_some_and(|id| id != period.game_id) {
-                continue;
-            }
-            period.closed = true;
-            period.dirty = true;
-            closed = true;
-            // Time kept until reviewed joins the session it was counted in.
-            if let Some(session) = self.sessions.get_mut(&period.game_id) {
-                session.elapsed += period.kept();
-            }
-        }
-        self.idle_periods.retain(|period| {
-            !(period.closed && period.period_id.is_none() && period.total().is_zero())
-        });
-        closed
-    }
-
-    /// Ends periods without input and counts the time waiting for input, before the app exits.
-    pub(crate) fn finish(&mut self) {
-        self.close_idle_periods(None);
-        self.idle = None;
-        self.confirm_tentative();
-    }
-
-    pub(crate) fn save(&mut self, app: &tauri::AppHandle) -> Result<(), String> {
-        let playtime =
-            self.flush(|updates, last_played| games::save_playtime(app, updates, last_played));
-        let periods = self.flush_idle_periods(|periods, close_orphans| {
-            games::save_idle_periods(app, periods, close_orphans)
-        });
-        if matches!(playtime, Ok(None)) && matches!(periods, Ok(None)) {
-            return Ok(());
-        }
-        let result = match (&playtime, &periods) {
-            (Err(error), _) | (_, Err(error)) => Err(error.clone()),
-            _ => Ok(()),
-        };
-        let shared = app.state::<PlaytimeShared>();
-        let added = match shared.0.lock() {
-            Ok(mut state) => {
-                if result.is_ok() {
-                    self.save_failures.succeeded(&mut state, "save_recovered")
-                } else {
-                    self.save_failures.failed(&mut state, "save_failed")
-                }
-            }
-            Err(error) => {
-                eprintln!("Failed to update playtime save status: {error}");
-                false
-            }
-        };
-        if added {
-            notify_notices_changed(app);
-        }
-        let mut dates = match &playtime {
-            Ok(Some(dates)) => Some(dates.clone()),
-            _ => None,
-        };
-        if let Ok(Some(flushed)) = &periods {
-            if flushed.periods_changed {
-                notify_idle_periods_changed(app);
-            }
-            if !flushed.dates.is_empty() {
-                let all = dates.get_or_insert_with(Vec::new);
-                all.extend(flushed.dates.iter().cloned());
-                all.sort_unstable();
-                all.dedup();
-            }
-        }
-        if let Some(dates) = dates
-            && let Err(error) = app.emit("playtime-saved", dates)
-        {
-            eprintln!("Failed to notify playtime save: {error}");
-        }
-        result
-    }
-
-    fn flush_idle_periods(
-        &mut self,
-        save: impl FnOnce(
-            &[games::IdlePeriodWrite],
-            bool,
-        ) -> Result<games::IdlePeriodWriteResult, String>,
-    ) -> Result<Option<IdlePeriodFlush>, String> {
-        let indices: Vec<usize> = (0..self.idle_periods.len())
-            .filter(|index| self.idle_periods[*index].dirty)
-            .collect();
-        if indices.is_empty() && self.orphans_closed {
-            return Ok(None);
-        }
-        let writes: Vec<_> = indices
-            .iter()
-            .map(|index| self.idle_periods[*index].write())
-            .collect();
-        let close_orphans = !self.orphans_closed;
-        let result = save(&writes, close_orphans)?;
-        self.orphans_closed = true;
-        let mut periods_changed = close_orphans && !result.dates.is_empty();
-        let mut missing = Vec::new();
-        for (index, period_id) in indices.into_iter().zip(result.period_ids) {
-            let period = &mut self.idle_periods[index];
-            period.dirty = false;
-            if period.period_id.is_none() || period.closed {
-                periods_changed = true;
-            }
-            match period_id {
-                Some(period_id) => period.period_id = Some(period_id),
-                None => missing.push(index),
-            }
-        }
-        let mut index = 0;
-        self.idle_periods.retain(|period| {
-            let keep = !missing.contains(&index) && !(period.closed && !period.dirty);
-            index += 1;
-            keep
-        });
-        Ok(Some(IdlePeriodFlush {
-            dates: result.dates,
-            periods_changed,
-        }))
-    }
-
-    fn flush(
-        &mut self,
-        save: impl FnOnce(&[PlaytimeUpdate], &[LastPlayedUpdate]) -> Result<(), String>,
-    ) -> Result<Option<Vec<String>>, String> {
-        let updates: Vec<_> = self
-            .pending
-            .iter()
-            .filter_map(|((game_id, local_date), pending)| {
-                let seconds = pending.duration.as_secs();
-                (seconds > 0 || pending.activity_minutes.iter().any(|byte| *byte != 0)).then(|| {
-                    PlaytimeUpdate {
-                        game_id: game_id.clone(),
-                        local_date: local_date.clone(),
-                        seconds: i64::try_from(seconds).expect("playtime fits in SQLite integer"),
-                        activity_minutes: pending.activity_minutes,
-                    }
-                })
-            })
-            .collect();
-        let last_played: Vec<_> = self
-            .last_played
-            .iter()
-            .map(|(game_id, timestamp)| LastPlayedUpdate {
-                game_id: game_id.clone(),
-                timestamp: timestamp.format("%Y-%m-%d %H:%M:%S").to_string(),
-            })
-            .collect();
-        if updates.is_empty() && last_played.is_empty() {
-            return Ok(None);
-        }
-        save(&updates, &last_played)?;
-        let mut dates: Vec<_> = updates
-            .iter()
-            .map(|update| update.local_date.clone())
-            .collect();
-        dates.sort_unstable();
-        dates.dedup();
-        for update in updates {
-            let key = (update.game_id, update.local_date);
-            if let Some(pending) = self.pending.get_mut(&key) {
-                pending.duration -= Duration::from_secs(update.seconds as u64);
-                pending.activity_minutes = [0; ACTIVITY_BITMAP_BYTES];
-            }
-        }
-        self.pending
-            .retain(|_, pending| !pending.duration.is_zero());
-        self.last_played.clear();
-        Ok(Some(dates))
     }
 }
