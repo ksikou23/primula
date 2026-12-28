@@ -12,6 +12,8 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
+type RequestBody = { name?: string; preview?: boolean; offset?: number };
+
 const preview = "data:image/jpeg;base64,cHJldmlldw==";
 const thumbnail = "data:image/jpeg;base64,dGh1bWI=";
 const shots = [
@@ -52,7 +54,7 @@ afterEach(async () => {
 });
 
 function backend(fileParts: string[] = ["AQI=", "Aw=="]) {
-  return vi.fn(async (path: string, body: Record<string, unknown>) => {
+  return vi.fn(async (path: string, body: RequestBody) => {
     if (path === "/api/games/screenshots") return { screenshots: shots };
     if (path === "/api/games/screenshots/image") return { image: body.preview ? preview : thumbnail };
     if (path === "/api/games/screenshots/file") {
@@ -189,7 +191,7 @@ it("downloads the original with one click when used with a mouse", async () => {
 it("does not offer a file that changed while it was received", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const request = backend();
-  request.mockImplementation(async (path: string, body: Record<string, unknown>) => {
+  request.mockImplementation(async (path: string, body: RequestBody) => {
     if (path === "/api/games/screenshots") return { screenshots: shots };
     if (path === "/api/games/screenshots/image") return { image: preview };
     return { data: "AQI=", size: body.offset === 0 ? 3 : 4 };

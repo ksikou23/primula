@@ -48,7 +48,7 @@ it("immediately displays the shared day, loads only date candidates, and preserv
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const settings = { displayDays: false, displayFormat: "colon" as const };
+  const settings = { displayDays: false, displayFormat: "colon" as const, activeOnly: false };
   const saved = { initialized: true, error: false, revision: 0, dateRevisions: {}, resyncRevision: 0 };
   const history = {
     date: "2026-01-31",
@@ -161,7 +161,7 @@ it.each([true, false])(
                   ]
                 : [],
             }}
-            initialSettings={{ displayDays: false, displayFormat: "colon" }}
+            initialSettings={{ displayDays: false, displayFormat: "colon", activeOnly: false }}
           />,
         ),
       );
@@ -193,7 +193,8 @@ it("delays the loading notice on date changes and resets it for each request", a
   mocks.invoke.mockImplementation((command: string, args?: { date: string | null }) => {
     if (command === "get_playtime_days")
       return Promise.resolve([day("2026-01-29"), day("2026-01-30"), day("2026-01-31")]);
-    if (command === "get_playtime_settings") return Promise.resolve({ displayDays: false, displayFormat: "colon" });
+    if (command === "get_playtime_settings")
+      return Promise.resolve({ displayDays: false, displayFormat: "colon", activeOnly: false });
     if (command === "get_playtime_history")
       return new Promise((resolve, reject) => {
         pending.set(args?.date ?? "initial", { resolve, reject });
@@ -292,7 +293,8 @@ it("delays the loading notice on date changes in game details", async () => {
   vi.setSystemTime(new Date(2026, 1, 1, 12));
   mocks.invoke.mockImplementation((command: string, args?: { date: string | null }) => {
     if (command === "get_playtime_days") return Promise.resolve([day("2026-01-31")]);
-    if (command === "get_playtime_settings") return Promise.resolve({ displayDays: false, displayFormat: "colon" });
+    if (command === "get_playtime_settings")
+      return Promise.resolve({ displayDays: false, displayFormat: "colon", activeOnly: false });
     if (command === "get_playtime_history")
       return args?.date ? new Promise(() => {}) : Promise.resolve({ date: "2026-02-01", activities: [] });
     throw new Error(`Unexpected command: ${command}`);

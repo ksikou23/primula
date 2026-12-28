@@ -185,6 +185,7 @@ it("shows the details of another PC's game and the day chosen, and says when tha
     title: "B",
     romanizedTitle: null,
     furigana: null,
+    searchTerms: null,
     releaseDate: null,
     lastPlayedAt: null,
     totalPlaytimeSeconds: 3600,

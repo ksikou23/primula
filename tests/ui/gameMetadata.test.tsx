@@ -87,6 +87,7 @@ it("shows the brand, then the game and brand links", async () => {
         backLabel="Back"
         onBack={() => {}}
         onOpenBrand={openBrand}
+        onOpenSnapshots={() => {}}
       />,
     );
   try {
@@ -170,6 +171,7 @@ it("keeps the loaded brand and game link when a refresh fails", async () => {
           backLabel="Back"
           onBack={() => {}}
           onOpenBrand={() => {}}
+          onOpenSnapshots={() => {}}
         />,
       ),
     );
@@ -208,6 +210,7 @@ it("links to VNDB alone when the game has no ErogameScape link", async () => {
           backLabel="Back"
           onBack={() => {}}
           onOpenBrand={() => {}}
+          onOpenSnapshots={() => {}}
         />,
       ),
     );
@@ -253,6 +256,7 @@ it("changes the brand through the game settings menu", async () => {
           backLabel="Back"
           onBack={() => {}}
           onOpenBrand={() => {}}
+          onOpenSnapshots={() => {}}
         />,
       ),
     );
@@ -316,6 +320,7 @@ it("compares the total playtime with how long the game usually takes", async () 
           backLabel="Back"
           onBack={() => {}}
           onOpenBrand={() => {}}
+          onOpenSnapshots={() => {}}
         />,
       ),
     );

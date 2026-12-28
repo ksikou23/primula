@@ -121,6 +121,7 @@ it("shows a labeled launch button outside the detail thumbnail and reports failu
           backLabel="Back"
           onBack={() => {}}
           onOpenBrand={() => {}}
+          onOpenSnapshots={() => {}}
         />,
       ),
     );
@@ -157,6 +158,7 @@ it("updates the detail thumbnail badge only for the confirmed running game", asy
           backLabel="Back"
           onBack={() => {}}
           onOpenBrand={() => {}}
+          onOpenSnapshots={() => {}}
         />,
       ),
     );
@@ -195,6 +197,7 @@ it.each([true, false])("uses shared running state instead of a stale initial sta
           backLabel="Back"
           onBack={() => {}}
           onOpenBrand={() => {}}
+          onOpenSnapshots={() => {}}
         />,
       ),
     );
@@ -240,6 +243,7 @@ it("shows the full title on hover or keyboard focus only when truncated", async 
             backLabel="Back"
             onBack={() => {}}
             onOpenBrand={() => {}}
+            onOpenSnapshots={() => {}}
           />
         </TooltipProvider>,
       ),

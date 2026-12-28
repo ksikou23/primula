@@ -12,7 +12,7 @@
     "build:frontend": "node scripts/copy-kuromoji-dict.mjs && node scripts/generate-third-party-notices.mjs && tsc && vite build",
     "build:remote": "vite build --config vite.remote.config.ts",
     "clean:build": "node scripts/clean-build.mjs",
-    "test": "node --test tests/*.test.ts && vitest run tests/ui && cargo test --manifest-path src-tauri/Cargo.toml",
+    "test": "tsc -p tsconfig.tests.json && node --test tests/*.test.ts && vitest run tests/ui && cargo test --manifest-path src-tauri/Cargo.toml",
     "lint": "eslint --max-warnings 0 --report-unused-disable-directives .",
     "format": "prettier --write \"**/*.{ts,tsx,js,mjs,css,json}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,mjs,css,json}\"",

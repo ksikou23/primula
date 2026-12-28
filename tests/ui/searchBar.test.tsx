@@ -6,7 +6,10 @@ import { SearchBar } from "../../src/features/search/SearchBar";
 import type { Game } from "../../src/gameData";
 import { gameDataFixture } from "./gameDataFixture";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(async (_command: string): Promise<unknown> => {}), build: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(async (_command: string): Promise<unknown> => undefined),
+  build: vi.fn(),
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("react-i18next", () => ({

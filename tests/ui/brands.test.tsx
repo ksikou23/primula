@@ -346,7 +346,7 @@ it("prefetches the visible and next brand rows as the list scrolls", async () =>
     configurable: true,
     value: () => {},
   });
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function () {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     if (this.tagName === "UL") return new DOMRect(0, 0, 1200, 1800);
     if (this.tagName === "LI") {
       const index = Array.from(this.parentElement?.children ?? []).indexOf(this);
