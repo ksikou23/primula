@@ -9,6 +9,10 @@ export type BlackBarTarget = "center" | "nearest";
 export type BlackBarPoint = Position & { title: string | null };
 // The limits of a stream this browser starts; the saver keeps data use down on metered connections.
 export type StreamQuality = "standard" | "saver";
+// The clock while the stream is expanded or fullscreen: only where a black bar has room, or over the game when none does.
+export type StreamClockMode = "none" | "overlay" | "blackBar";
+// The clock while the stream is part of the page: above the video, or on it as with the overlay above.
+export type NormalClockMode = "none" | "outside" | "overlay";
 export type ThemePreference = "system" | "light" | "dark";
 export type RemoteSettings = {
   blackBarClick: boolean;
@@ -29,6 +33,10 @@ export type RemoteSettings = {
   autoDisplay: AutoDisplay;
   threeFingerDisplay: AutoDisplay;
   middleHoldDisplay: AutoDisplay;
+  streamClock: StreamClockMode;
+  normalClock: NormalClockMode;
+  /** The size of the text of a clock on the video, as a percentage of its normal size. */
+  streamClockSize: number;
   streamQuality: StreamQuality;
   language: LanguagePreference;
   theme: ThemePreference;
@@ -38,10 +46,14 @@ export type DisplaySettingKey = "autoDisplay" | "threeFingerDisplay" | "middleHo
 const SETTINGS_STORAGE_KEY = "primula.remote.settings";
 export const AUTO_DISPLAYS: readonly AutoDisplay[] = ["none", "expanded", "fullscreen"];
 export const BLACK_BAR_TARGETS: readonly BlackBarTarget[] = ["center", "nearest"];
+export const STREAM_CLOCK_MODES: readonly StreamClockMode[] = ["none", "overlay", "blackBar"];
+export const NORMAL_CLOCK_MODES: readonly NormalClockMode[] = ["none", "outside", "overlay"];
 export const STREAM_QUALITIES: readonly StreamQuality[] = ["standard", "saver"];
 export const LANGUAGES: readonly LanguagePreference[] = ["system", "en", "ja"];
 export const THEMES: readonly ThemePreference[] = ["system", "light", "dark"];
 export const MAX_STREAM_VOLUME = 300;
+export const MIN_STREAM_CLOCK_SIZE = 50;
+export const MAX_STREAM_CLOCK_SIZE = 300;
 export const DEFAULT_SETTINGS: RemoteSettings = {
   blackBarClick: true,
   blackBarTarget: "center",
@@ -57,6 +69,9 @@ export const DEFAULT_SETTINGS: RemoteSettings = {
   autoDisplay: "none",
   threeFingerDisplay: "none",
   middleHoldDisplay: "none",
+  streamClock: "none",
+  normalClock: "none",
+  streamClockSize: 100,
   streamQuality: "standard",
   language: "system",
   theme: "system",
@@ -98,6 +113,9 @@ export function loadSettings(): RemoteSettings {
           | "blackBarTarget"
           | "blackBarPoints"
           | "streamVolume"
+          | "streamClock"
+          | "normalClock"
+          | "streamClockSize"
           | "streamQuality"
           | "language"
           | "theme"
@@ -127,6 +145,18 @@ export function loadSettings(): RemoteSettings {
         autoDisplay: display("autoDisplay"),
         threeFingerDisplay: display("threeFingerDisplay"),
         middleHoldDisplay: display("middleHoldDisplay"),
+        streamClock: STREAM_CLOCK_MODES.includes(stored.streamClock as StreamClockMode)
+          ? (stored.streamClock as StreamClockMode)
+          : DEFAULT_SETTINGS.streamClock,
+        normalClock: NORMAL_CLOCK_MODES.includes(stored.normalClock as NormalClockMode)
+          ? (stored.normalClock as NormalClockMode)
+          : DEFAULT_SETTINGS.normalClock,
+        streamClockSize:
+          Number.isInteger(stored.streamClockSize) &&
+          (stored.streamClockSize as number) >= MIN_STREAM_CLOCK_SIZE &&
+          (stored.streamClockSize as number) <= MAX_STREAM_CLOCK_SIZE
+            ? (stored.streamClockSize as number)
+            : DEFAULT_SETTINGS.streamClockSize,
         streamQuality: STREAM_QUALITIES.includes(stored.streamQuality as StreamQuality)
           ? (stored.streamQuality as StreamQuality)
           : DEFAULT_SETTINGS.streamQuality,

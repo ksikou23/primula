@@ -25,6 +25,7 @@ import { launchRequest, type LaunchRequest } from "./launchRequest";
 import { requestWindowClose, requestWindowFullscreen } from "./primulaWindow";
 import { LockScreen } from "./LockScreen";
 import { RegisterPasskey } from "./RegisterPasskey";
+import { OutsideClock, StreamClock } from "./StreamClock";
 import { StreamStats } from "./StreamStats";
 import { useDeviceSettings, type AutoDisplay, type StreamQuality } from "./deviceSettings";
 import { RemoteSettingsPanel } from "./RemoteSettingsPanel";
@@ -234,6 +235,10 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
   const [wheelNoticeClosed, setWheelNoticeClosed] = useState(false);
   const [textInput, setTextInput] = useState("");
   const keyboardFrame = useKeyboardFrame(textInputOpen);
+  // The clock on the video. Typing shows only the video and the text panel, like the expanded view.
+  const inPage = displayMode === "normal" && !keyboardFrame;
+  const normalVideoClock = settings.normalClock === "overlay" ? "overlay" : "none";
+  const videoClock = inPage ? normalVideoClock : settings.streamClock;
   useKeepTopOnRotate();
   const [stopBusy, setStopBusy] = useState(false);
   const [dialog, setDialog] = useState<RemoteDialog | null>(null);
@@ -2135,6 +2140,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
               : undefined
           }
         >
+          {inPage && settings.normalClock === "outside" && <OutsideClock />}
           {/* The toolbar is out of view while expanded or fullscreen, so repeat the notice over the video. */}
           {(displayMode !== "normal" || keyboardFrame) && (captureNotice || wheelNoticeView) && (
             <div className="remote-display-error remote-capture-overlay">
@@ -2181,6 +2187,10 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
                 if (inputReady) event.preventDefault();
               }}
             />
+            {/* Before the dialog, which covers the clock along with the game. */}
+            {connected && videoClock !== "none" && (
+              <StreamClock video={video} overGame={videoClock === "overlay"} size={settings.streamClockSize} />
+            )}
             {dialog && dialog.status !== "game" && (
               <div className="remote-dialog-overlay">
                 {dialog.status === "minimized" ? (

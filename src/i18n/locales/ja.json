@@ -48,6 +48,21 @@
     },
     "themeHint": "配信中の映像の周りは、どの配色でも黒のままです。",
     "languageHint": "表示する言語が変わると、ページが自動で再読み込みされて表示が切り替わります。切り替わるまで少し時間がかかることがあります。配信を見ている場合は、ゲーム一覧に戻ります。",
+    "streamClock": "拡大・全画面のときの時計",
+    "streamClockModes": {
+      "none": "なし",
+      "overlay": "あり（黒帯に空きがなければゲームに重ねる）",
+      "blackBar": "あり（黒帯に空きがある場合のみ）"
+    },
+    "normalClock": "通常表示のときの時計",
+    "normalClockModes": {
+      "none": "なし",
+      "outside": "映像の枠外",
+      "overlay": "ゲームの上（黒帯に空きがあれば黒帯）"
+    },
+    "streamClockHint": "この端末の時刻を、プレイ画面の左上に表示します。文字入力でキーボードを開いている間は、拡大・全画面のときの設定を使います。",
+    "streamClockSize": "時計の大きさ",
+    "streamClockSizeHint": "大きくすると、黒帯に収まらなくなることがあります。映像の枠外の時計の大きさは変わりません。",
     "streamQuality": "配信の画質",
     "streamQualities": {
       "standard": "標準画質",

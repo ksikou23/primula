@@ -8,12 +8,17 @@ import {
   DISPLAY_SETTINGS,
   isDefaultSettings,
   LANGUAGES,
+  MAX_STREAM_CLOCK_SIZE,
+  MIN_STREAM_CLOCK_SIZE,
+  NORMAL_CLOCK_MODES,
+  STREAM_CLOCK_MODES,
   STREAM_QUALITIES,
   THEMES,
   type RemoteSettings,
   type SettingsChange,
 } from "./deviceSettings";
 import type { StreamGame } from "./sessionApi";
+import { clockFontSize } from "./StreamClock";
 import { useModalDialog } from "./useModalDialog";
 
 const LANGUAGE_LABELS = {
@@ -282,6 +287,68 @@ export function RemoteSettingsPanel({
         ))}
       </div>
       {!canFullscreen && <p className="remote-settings-note">{t("remote.fullscreenNotSupported")}</p>}
+      <hr className="remote-settings-divider" />
+      <div className="remote-display-settings">
+        <div>
+          <h3 id="remote-stream-clock-title">{t("remote.streamClock")}</h3>
+          <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-stream-clock-title">
+            {STREAM_CLOCK_MODES.map((mode) => (
+              <label key={mode} className="remote-choice">
+                <input
+                  type="radio"
+                  name="remote-stream-clock"
+                  value={mode}
+                  checked={settings.streamClock === mode}
+                  onChange={() => onChange({ streamClock: mode })}
+                />
+                <span>{t(`remote.streamClockModes.${mode}`)}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+        <div>
+          <h3 id="remote-normal-clock-title">{t("remote.normalClock")}</h3>
+          <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-normal-clock-title">
+            {NORMAL_CLOCK_MODES.map((mode) => (
+              <label key={mode} className="remote-choice">
+                <input
+                  type="radio"
+                  name="remote-normal-clock"
+                  value={mode}
+                  checked={settings.normalClock === mode}
+                  onChange={() => onChange({ normalClock: mode })}
+                />
+                <span>{t(`remote.normalClockModes.${mode}`)}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      </div>
+      <p className="remote-settings-note">{t("remote.streamClockHint")}</p>
+      {(settings.streamClock !== "none" || settings.normalClock === "overlay") && (
+        <div className="remote-clock-size">
+          <h4>{t("remote.streamClockSize")}</h4>
+          <div className="remote-volume-row">
+            <input
+              type="range"
+              min={MIN_STREAM_CLOCK_SIZE}
+              max={MAX_STREAM_CLOCK_SIZE}
+              step={10}
+              value={settings.streamClockSize}
+              aria-label={t("remote.streamClockSize")}
+              onChange={(event) => onChange({ streamClockSize: Number(event.currentTarget.value) })}
+            />
+            <output className="remote-volume-value">{`${settings.streamClockSize}%`}</output>
+          </div>
+          {/* The stream is out of view while the settings are open. */}
+          <div className="remote-clock-sample" aria-hidden="true">
+            <span className="remote-clock" style={{ fontSize: clockFontSize(settings.streamClockSize) }}>
+              12:34
+            </span>
+          </div>
+          <p className="remote-settings-note">{t("remote.streamClockSizeHint")}</p>
+        </div>
+      )}
       <hr className="remote-settings-divider" />
       <label className="remote-switch" aria-disabled={!canAutoEnableAudio || undefined}>
         <input

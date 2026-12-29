@@ -623,6 +623,9 @@ it("opens remote settings over the stream and keeps input settings on this devic
       autoDisplay: "none",
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
+      streamClock: "none",
+      normalClock: "none",
+      streamClockSize: 100,
       streamQuality: "standard",
       language: "system",
       theme: "system",
@@ -737,6 +740,9 @@ it("resets every remote setting to its default after confirmation", async () => 
     autoDisplay: "expanded",
     threeFingerDisplay: "expanded",
     middleHoldDisplay: "expanded",
+    streamClock: "overlay",
+    normalClock: "outside",
+    streamClockSize: 150,
     streamQuality: "saver",
     // The language this browser already has, so that resetting does not reload the page.
     language: "en",
@@ -780,6 +786,9 @@ it("resets every remote setting to its default after confirmation", async () => 
       autoDisplay: "none",
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
+      streamClock: "none",
+      normalClock: "none",
+      streamClockSize: 100,
       streamQuality: "standard",
       language: "system",
       theme: "system",
@@ -3547,6 +3556,80 @@ it("shows stream statistics and measured presentation fps", async () => {
     const calls = request.mock.calls.length;
     frameCallback(performance.now(), { presentedFrames: 200 } as VideoFrameCallbackMetadata);
     expect(request).toHaveBeenCalledTimes(calls);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("shows the clock on the stream as chosen in the settings", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(successResponse()));
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  let callbacks!: RemoteConnectionEvents;
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const clock = () => container.querySelector<HTMLElement>(".remote-clock-layer .remote-clock");
+  const outsideClock = () => container.querySelector<HTMLElement>(".remote-clock-outside");
+  const choose = (setting: "stream" | "normal", mode: string) =>
+    act(async () =>
+      container.querySelector<HTMLInputElement>(`input[name="remote-${setting}-clock"][value="${mode}"]`)!.click(),
+    );
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    await act(async () => callbacks.onConnectionState("connected"));
+    const video = container.querySelector("video")!;
+    Object.defineProperties(video, {
+      videoWidth: { configurable: true, value: 1600 },
+      videoHeight: { configurable: true, value: 900 },
+    });
+    // The game fills the video, leaving no black bar.
+    vi.spyOn(video, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 450));
+    expect(clock()).toBeNull();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 0, 1, 9, 5, 59));
+    await act(async () => button(container, "remote.settings").click());
+    await choose("normal", "overlay");
+    expect(loadSettings().normalClock).toBe("overlay");
+    expect(clock()?.textContent).toBe("09:05");
+    expect(clock()?.style.visibility).toBe("");
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(clock()?.textContent).toBe("09:06");
+    expect(clock()?.style.fontSize).toBe("0.9rem");
+    const size = container.querySelector<HTMLInputElement>('input[aria-label="remote.streamClockSize"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(size, "200");
+      size.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(loadSettings().streamClockSize).toBe(200);
+    expect(clock()?.style.fontSize).toBe("1.8rem");
+    await choose("normal", "outside");
+    expect(clock()).toBeNull();
+    expect(outsideClock()?.textContent).toBe("09:06");
+    await act(async () => button(container, "remote.closeSettings").click());
+    // The expanded view has its own setting.
+    await act(async () => button(container, "remote.expand").click());
+    expect(outsideClock()).toBeNull();
+    expect(clock()).toBeNull();
+    await choose("stream", "overlay");
+    expect(clock()?.style.visibility).toBe("");
+    await choose("stream", "blackBar");
+    expect(clock()?.style.visibility).toBe("hidden");
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(clock()).toBeNull();
+    expect(outsideClock()?.textContent).toBe("09:06");
+    await choose("normal", "none");
+    expect(outsideClock()).toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();
