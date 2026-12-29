@@ -136,6 +136,17 @@ pub(crate) fn notify_idle_periods_changed(app: &tauri::AppHandle) {
 }
 
 impl PlaytimeShared {
+    /// The playtime of a running game in this session and in total, in seconds.
+    pub(crate) fn game_seconds(&self, game_id: &str) -> Result<Option<(u64, u64)>, String> {
+        let state = self.0.lock().map_err(|error| error.to_string())?;
+        Ok(state
+            .status
+            .games
+            .iter()
+            .find(|game| game.game_id == game_id)
+            .map(|game| (game.session_seconds, game.total_seconds)))
+    }
+
     fn notice(state: &mut SharedState, kind: &'static str) {
         state.next_notice_id += 1;
         state.status.notices.push(Notice {

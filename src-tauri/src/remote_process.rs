@@ -1692,6 +1692,10 @@ fn run_client_action(
                 Err(error) if error == "not_found" => Default::default(),
                 Err(error) => return Err(error),
             };
+            let (session_seconds, total_seconds) = app
+                .state::<crate::playtime::PlaytimeShared>()
+                .game_seconds(&game_id)?
+                .unzip();
             // Games may ignore the injected wheel input when no mouse with a wheel is connected.
             let mouse_wheel = unsafe { GetSystemMetrics(SM_MOUSEWHEELPRESENT) } != 0;
             Ok(serde_json::json!({
@@ -1700,6 +1704,8 @@ fn run_client_action(
                 "romanizedTitle": title.romanized_title,
                 "quality": quality,
                 "mouseWheel": mouse_wheel,
+                "sessionPlaytimeSeconds": session_seconds,
+                "totalPlaytimeSeconds": total_seconds,
             }))
         }
         ClientAction::PrepareTerminate {} => {

@@ -4,21 +4,22 @@ import { ArrowLeft, Crosshair, Trash2 } from "lucide-react";
 import {
   AUTO_DISPLAYS,
   BLACK_BAR_TARGETS,
+  INFO_PLAYTIMES,
   DEFAULT_SETTINGS,
   DISPLAY_SETTINGS,
   isDefaultSettings,
   LANGUAGES,
-  MAX_STREAM_CLOCK_SIZE,
-  MIN_STREAM_CLOCK_SIZE,
-  NORMAL_CLOCK_MODES,
-  STREAM_CLOCK_MODES,
+  MAX_INFO_SIZE,
+  MIN_INFO_SIZE,
+  NORMAL_INFO_MODES,
+  EXPANDED_INFO_MODES,
   STREAM_QUALITIES,
   THEMES,
   type RemoteSettings,
   type SettingsChange,
 } from "./deviceSettings";
 import type { StreamGame } from "./sessionApi";
-import { clockFontSize } from "./StreamClock";
+import { infoFontSize, formatInfoPlaytime, InfoText } from "./StreamInfo";
 import { useModalDialog } from "./useModalDialog";
 
 const LANGUAGE_LABELS = {
@@ -76,6 +77,8 @@ export function RemoteSettingsPanel({
     fixedWheelScroll,
     hideUnavailableButtons,
   } = settings;
+  // Without anything to show, where and how large does not matter.
+  const hasInfo = settings.showClock || settings.infoPlaytime !== "none";
   const savedGamePoint = streamGame ? blackBarPoints[streamGame.gameId] : undefined;
   const savedBlackBarPoints = Object.entries(blackBarPoints).sort(([, a], [, b]) =>
     (a.title ?? "").localeCompare(b.title ?? ""),
@@ -288,67 +291,115 @@ export function RemoteSettingsPanel({
       </div>
       {!canFullscreen && <p className="remote-settings-note">{t("remote.fullscreenNotSupported")}</p>}
       <hr className="remote-settings-divider" />
-      <div className="remote-display-settings">
-        <div>
-          <h3 id="remote-stream-clock-title">{t("remote.streamClock")}</h3>
-          <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-stream-clock-title">
-            {STREAM_CLOCK_MODES.map((mode) => (
-              <label key={mode} className="remote-choice">
-                <input
-                  type="radio"
-                  name="remote-stream-clock"
-                  value={mode}
-                  checked={settings.streamClock === mode}
-                  onChange={() => onChange({ streamClock: mode })}
-                />
-                <span>{t(`remote.streamClockModes.${mode}`)}</span>
-              </label>
-            ))}
+      <div className="remote-info-settings">
+        <h3>{t("remote.streamInfo")}</h3>
+        <div className="remote-display-settings">
+          <div>
+            <h4 id="remote-show-clock-title">{t("remote.showClock")}</h4>
+            <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-show-clock-title">
+              {[false, true].map((shown) => (
+                <label key={String(shown)} className="remote-choice">
+                  <input
+                    type="radio"
+                    name="remote-show-clock"
+                    value={shown ? "on" : "off"}
+                    checked={settings.showClock === shown}
+                    onChange={() => onChange({ showClock: shown })}
+                  />
+                  <span>{t(`remote.showClockModes.${shown ? "on" : "off"}`)}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+          <div>
+            <h4 id="remote-info-playtime-title">{t("remote.infoPlaytime")}</h4>
+            <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-info-playtime-title">
+              {INFO_PLAYTIMES.map((mode) => (
+                <label key={mode} className="remote-choice">
+                  <input
+                    type="radio"
+                    name="remote-info-playtime"
+                    value={mode}
+                    checked={settings.infoPlaytime === mode}
+                    onChange={() => onChange({ infoPlaytime: mode })}
+                  />
+                  <span>{t(`remote.infoPlaytimeModes.${mode}`)}</span>
+                </label>
+              ))}
+            </div>
           </div>
         </div>
-        <div>
-          <h3 id="remote-normal-clock-title">{t("remote.normalClock")}</h3>
-          <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-normal-clock-title">
-            {NORMAL_CLOCK_MODES.map((mode) => (
-              <label key={mode} className="remote-choice">
-                <input
-                  type="radio"
-                  name="remote-normal-clock"
-                  value={mode}
-                  checked={settings.normalClock === mode}
-                  onChange={() => onChange({ normalClock: mode })}
-                />
-                <span>{t(`remote.normalClockModes.${mode}`)}</span>
-              </label>
-            ))}
+        <p className="remote-settings-note">{t("remote.infoPlaytimeHint")}</p>
+        <div className="remote-display-settings">
+          <div>
+            <h4 id="remote-expanded-info-title">{t("remote.expandedInfo")}</h4>
+            <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-expanded-info-title">
+              {EXPANDED_INFO_MODES.map((mode) => (
+                <label key={mode} className="remote-choice" aria-disabled={!hasInfo || undefined}>
+                  <input
+                    type="radio"
+                    name="remote-expanded-info"
+                    value={mode}
+                    disabled={!hasInfo}
+                    checked={settings.expandedInfo === mode}
+                    onChange={() => onChange({ expandedInfo: mode })}
+                  />
+                  <span>{t(`remote.expandedInfoModes.${mode}`)}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+          <div>
+            <h4 id="remote-normal-info-title">{t("remote.normalInfo")}</h4>
+            <div className="remote-choice-group" role="radiogroup" aria-labelledby="remote-normal-info-title">
+              {NORMAL_INFO_MODES.map((mode) => (
+                <label key={mode} className="remote-choice" aria-disabled={!hasInfo || undefined}>
+                  <input
+                    type="radio"
+                    name="remote-normal-info"
+                    value={mode}
+                    disabled={!hasInfo}
+                    checked={settings.normalInfo === mode}
+                    onChange={() => onChange({ normalInfo: mode })}
+                  />
+                  <span>{t(`remote.normalInfoModes.${mode}`)}</span>
+                </label>
+              ))}
+            </div>
           </div>
         </div>
-      </div>
-      <p className="remote-settings-note">{t("remote.streamClockHint")}</p>
-      {(settings.streamClock !== "none" || settings.normalClock === "overlay") && (
-        <div className="remote-clock-size">
-          <h4>{t("remote.streamClockSize")}</h4>
+        <p className="remote-settings-note">{t("remote.infoHint")}</p>
+        <div className="remote-info-size">
+          <h4>{t("remote.infoSize")}</h4>
           <div className="remote-volume-row">
             <input
               type="range"
-              min={MIN_STREAM_CLOCK_SIZE}
-              max={MAX_STREAM_CLOCK_SIZE}
+              min={MIN_INFO_SIZE}
+              max={MAX_INFO_SIZE}
               step={10}
-              value={settings.streamClockSize}
-              aria-label={t("remote.streamClockSize")}
-              onChange={(event) => onChange({ streamClockSize: Number(event.currentTarget.value) })}
+              value={settings.infoSize}
+              disabled={!hasInfo}
+              aria-label={t("remote.infoSize")}
+              onChange={(event) => onChange({ infoSize: Number(event.currentTarget.value) })}
             />
-            <output className="remote-volume-value">{`${settings.streamClockSize}%`}</output>
+            <output className="remote-volume-value">{`${settings.infoSize}%`}</output>
           </div>
           {/* The stream is out of view while the settings are open. */}
-          <div className="remote-clock-sample" aria-hidden="true">
-            <span className="remote-clock" style={{ fontSize: clockFontSize(settings.streamClockSize) }}>
-              12:34
-            </span>
+          <div className="remote-info-sample" aria-hidden="true">
+            <div className="remote-info" style={{ fontSize: infoFontSize(settings.infoSize) }}>
+              <InfoText
+                time={settings.showClock ? "12:34" : null}
+                playtime={
+                  settings.infoPlaytime === "none"
+                    ? null
+                    : formatInfoPlaytime(settings.infoPlaytime === "total" ? 45_240 : 4_980)
+                }
+              />
+            </div>
           </div>
-          <p className="remote-settings-note">{t("remote.streamClockSizeHint")}</p>
+          <p className="remote-settings-note">{t("remote.infoSizeHint")}</p>
         </div>
-      )}
+      </div>
       <hr className="remote-settings-divider" />
       <label className="remote-switch" aria-disabled={!canAutoEnableAudio || undefined}>
         <input

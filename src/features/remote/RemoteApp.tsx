@@ -25,7 +25,7 @@ import { launchRequest, type LaunchRequest } from "./launchRequest";
 import { requestWindowClose, requestWindowFullscreen } from "./primulaWindow";
 import { LockScreen } from "./LockScreen";
 import { RegisterPasskey } from "./RegisterPasskey";
-import { OutsideClock, StreamClock } from "./StreamClock";
+import { formatInfoPlaytime, OutsideInfo, StreamInfo } from "./StreamInfo";
 import { StreamStats } from "./StreamStats";
 import { useDeviceSettings, type AutoDisplay, type StreamQuality } from "./deviceSettings";
 import { RemoteSettingsPanel } from "./RemoteSettingsPanel";
@@ -45,6 +45,7 @@ import { clearStoredThumbnails } from "./thumbnailStore";
 import { useKeyboardFrame } from "./useKeyboardFrame";
 import { useKeepTopOnRotate } from "./useKeepTopOnRotate";
 import { GameExitDialog, useGameExit } from "./GameExit";
+import { useStreamPlaytime } from "./useStreamPlaytime";
 import { useWakeLock } from "./useWakeLock";
 import { endNoticeKey, parseStreamGame, post, sessionStatus, streamAvailable, type StreamGame } from "./sessionApi";
 import {
@@ -235,10 +236,18 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
   const [wheelNoticeClosed, setWheelNoticeClosed] = useState(false);
   const [textInput, setTextInput] = useState("");
   const keyboardFrame = useKeyboardFrame(textInputOpen);
-  // The clock on the video. Typing shows only the video and the text panel, like the expanded view.
+  // Where the clock and playtime go on the video. Typing shows only the video and the text panel, like the expanded view.
   const inPage = displayMode === "normal" && !keyboardFrame;
-  const normalVideoClock = settings.normalClock === "overlay" ? "overlay" : "none";
-  const videoClock = inPage ? normalVideoClock : settings.streamClock;
+  const normalVideoInfo = settings.normalInfo === "overlay" ? "overlay" : "none";
+  const videoInfo = inPage ? normalVideoInfo : settings.expandedInfo;
+  const outsideInfo = inPage && settings.normalInfo === "outside";
+  const streamPlaytime = useStreamPlaytime(
+    connected && settings.infoPlaytime !== "none" && (outsideInfo || videoInfo !== "none"),
+  );
+  const playtimeText =
+    streamPlaytime &&
+    formatInfoPlaytime(settings.infoPlaytime === "total" ? streamPlaytime.totalSeconds : streamPlaytime.sessionSeconds);
+  const hasInfo = settings.showClock || playtimeText !== null;
   useKeepTopOnRotate();
   const [stopBusy, setStopBusy] = useState(false);
   const [dialog, setDialog] = useState<RemoteDialog | null>(null);
@@ -2140,7 +2149,7 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
               : undefined
           }
         >
-          {inPage && settings.normalClock === "outside" && <OutsideClock />}
+          {outsideInfo && hasInfo && <OutsideInfo showClock={settings.showClock} playtime={playtimeText} />}
           {/* The toolbar is out of view while expanded or fullscreen, so repeat the notice over the video. */}
           {(displayMode !== "normal" || keyboardFrame) && (captureNotice || wheelNoticeView) && (
             <div className="remote-display-error remote-capture-overlay">
@@ -2187,9 +2196,15 @@ export function RemoteApp({ launch = null }: { launch?: LaunchRequest | null }) 
                 if (inputReady) event.preventDefault();
               }}
             />
-            {/* Before the dialog, which covers the clock along with the game. */}
-            {connected && videoClock !== "none" && (
-              <StreamClock video={video} overGame={videoClock === "overlay"} size={settings.streamClockSize} />
+            {/* Before the dialog, which covers the clock and playtime along with the game. */}
+            {connected && videoInfo !== "none" && hasInfo && (
+              <StreamInfo
+                video={video}
+                overGame={videoInfo === "overlay"}
+                size={settings.infoSize}
+                showClock={settings.showClock}
+                playtime={playtimeText}
+              />
             )}
             {dialog && dialog.status !== "game" && (
               <div className="remote-dialog-overlay">

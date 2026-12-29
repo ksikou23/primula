@@ -836,37 +836,38 @@ button svg {
 .remote-video-container {
   position: relative;
 }
-.remote-clock-layer {
+.remote-info-layer {
   position: absolute;
   inset: 0;
   pointer-events: none;
 }
-/* StreamClock reads the safe area from this padding. It matters only where the video reaches the screen's edges. */
-.remote-display.expanded .remote-clock-layer,
-.remote-display:fullscreen .remote-clock-layer {
+/* StreamInfo reads the safe area from this padding. It matters only where the video reaches the screen's edges. */
+.remote-display.expanded .remote-info-layer,
+.remote-display:fullscreen .remote-info-layer {
   padding-top: env(safe-area-inset-top);
   padding-left: env(safe-area-inset-left);
 }
-.remote-clock-layer .remote-clock {
+.remote-info-layer .remote-info {
   position: absolute;
 }
 /* Mostly within the margin above the video, so the video hardly moves down. */
-.remote-clock-outside {
-  display: block;
+.remote-info-outside {
+  display: flex;
+  gap: 0.6em;
   margin: -0.5rem 0 0.25rem;
   color: var(--muted);
   font-size: 0.9rem;
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
 }
-.remote-clock-size {
+.remote-info-size {
   max-width: 35rem;
 }
-.remote-clock-size h4 {
+.remote-info-settings h4 {
   margin: 1rem 0 0.25rem;
 }
-/* As tall as the largest clock, so the page does not move while the size changes. */
-.remote-clock-sample {
+/* As tall as the largest text, so the page does not move while the size changes. */
+.remote-info-sample {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -875,7 +876,9 @@ button svg {
   border-radius: 0.6rem;
   background: #000;
 }
-.remote-clock {
+.remote-info {
+  display: flex;
+  gap: 0 0.6em;
   padding: 0.1em 0.4em;
   border-radius: 0.3em;
   background: #0009;
@@ -883,6 +886,13 @@ button svg {
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
   white-space: nowrap;
+}
+.remote-info-stacked {
+  flex-direction: column;
+  align-items: center;
+}
+time + .remote-info-playtime {
+  opacity: 0.75;
 }
 .remote-dialog-overlay {
   position: absolute;

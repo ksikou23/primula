@@ -53,15 +53,18 @@ export function blackBarPosition(
   return { x: Math.min(Math.max(point.x, 0), 1), y: Math.min(Math.max(point.y, 0), 1) };
 }
 
-const CLOCK_GAP = 4;
+const INFO_GAP = 4;
+
+type Size = { width: number; height: number };
+export type InfoPlacement = Position & { stacked: boolean };
 
 /**
- * Where the clock's top left corner goes within the video element: the left or top black bar when it has room, or else
- * the top left of the game when overGame is set. Null hides the clock.
+ * Where the top left corner of information of the given size goes within the video element: the left or top black bar
+ * when it has room, or else the top left of the game when overGame is set. Null hides it.
  */
-export function clockPosition(
+function infoPosition(
   video: HTMLVideoElement,
-  clock: { width: number; height: number },
+  size: Size,
   safeArea: { top: number; left: number },
   overGame: boolean,
 ): Position | null {
@@ -70,15 +73,34 @@ export function clockPosition(
   const scale = Math.min(box.width / video.videoWidth, box.height / video.videoHeight);
   const barWidth = (box.width - video.videoWidth * scale) / 2;
   const barHeight = (box.height - video.videoHeight * scale) / 2;
-  if (barWidth >= clock.width + CLOCK_GAP * 2) {
+  if (barWidth >= size.width + INFO_GAP * 2) {
     // A landscape phone's camera cutout is halfway down the bar, so the bar is usable above it. Its left inset is about
-    // the size of the screen's rounded corner, which the clock stays below.
-    return { x: (barWidth - clock.width) / 2, y: Math.max(safeArea.top, safeArea.left) + CLOCK_GAP };
+    // the size of the screen's rounded corner, which they stay below.
+    return { x: (barWidth - size.width) / 2, y: Math.max(safeArea.top, safeArea.left) + INFO_GAP };
   }
-  if (barHeight - safeArea.top >= clock.height + CLOCK_GAP * 2) {
+  if (barHeight - safeArea.top >= size.height + INFO_GAP * 2) {
     // Next to the game, away from the status bar and the camera cutout.
-    return { x: safeArea.left + CLOCK_GAP, y: barHeight - clock.height - CLOCK_GAP };
+    return { x: safeArea.left + INFO_GAP, y: barHeight - size.height - INFO_GAP };
   }
   if (!overGame) return null;
-  return { x: Math.max(barWidth, safeArea.left) + CLOCK_GAP, y: Math.max(barHeight, safeArea.top) + CLOCK_GAP };
+  return { x: Math.max(barWidth, safeArea.left) + INFO_GAP, y: Math.max(barHeight, safeArea.top) + INFO_GAP };
+}
+
+/**
+ * Where the clock and playtime go and whether they are stacked, which is done only to fit in a black bar with no room for
+ * them side by side. Null hides them.
+ */
+export function infoPlacement(
+  video: HTMLVideoElement,
+  row: Size,
+  stack: Size,
+  safeArea: { top: number; left: number },
+  overGame: boolean,
+): InfoPlacement | null {
+  const inRow = infoPosition(video, row, safeArea, false);
+  if (inRow) return { ...inRow, stacked: false };
+  const inStack = infoPosition(video, stack, safeArea, false);
+  if (inStack) return { ...inStack, stacked: true };
+  const overlaid = overGame ? infoPosition(video, row, safeArea, true) : null;
+  return overlaid && { ...overlaid, stacked: false };
 }

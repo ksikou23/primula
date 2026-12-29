@@ -31,6 +31,17 @@ export function parseStreamGame(value: unknown): StreamGame | null {
   return { gameId, title: remoteTitle({ ...value, title }), quality: quality as StreamQuality | null, wheelMissing };
 }
 
+/** How long the streamed game was played, as counted by Primula on its PC. */
+export type StreamPlaytime = { sessionSeconds: number; totalSeconds: number };
+
+/** The playtime in a current game response, or null when the PC does not know it or is too old to send it. */
+export function parseStreamPlaytime(value: unknown): StreamPlaytime | null {
+  if (!value || typeof value !== "object") throw new Error("Invalid current game response");
+  const { sessionPlaytimeSeconds: session, totalPlaytimeSeconds: total } = value as Record<string, unknown>;
+  const valid = (seconds: unknown): seconds is number => Number.isFinite(seconds) && (seconds as number) >= 0;
+  return valid(session) && valid(total) ? { sessionSeconds: session, totalSeconds: total } : null;
+}
+
 export async function post(path: string, body: object, signal?: AbortSignal): Promise<Response> {
   return fetch(path, {
     method: "POST",

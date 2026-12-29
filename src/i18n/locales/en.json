@@ -48,21 +48,34 @@
     },
     "themeHint": "The area around the stream stays black in either color.",
     "languageHint": "When the displayed language changes, the page reloads automatically to show it, which may take a moment. If you are watching a stream, you return to the game list.",
-    "streamClock": "Clock when expanded or fullscreen",
-    "streamClockModes": {
-      "none": "Off",
-      "overlay": "On (over the game when the black bars have no room)",
-      "blackBar": "On (only when a black bar has room)"
+    "streamInfo": "Information on the stream",
+    "showClock": "Clock",
+    "showClockModes": {
+      "off": "Off",
+      "on": "On"
     },
-    "normalClock": "Clock in the normal view",
-    "normalClockModes": {
+    "infoPlaytime": "Playtime",
+    "infoPlaytimeModes": {
+      "none": "Off",
+      "session": "This session",
+      "total": "Total"
+    },
+    "infoPlaytimeHint": "Shows the streamed game's playtime, such as 1h23m, updated about every minute. It is not shown if Primula on the game's PC is too old.",
+    "expandedInfo": "When expanded or fullscreen",
+    "expandedInfoModes": {
+      "none": "Off",
+      "overlay": "In a black bar, or over the game when none has room",
+      "blackBar": "Only when a black bar has room"
+    },
+    "normalInfo": "In the normal view",
+    "normalInfoModes": {
       "none": "Off",
       "outside": "Outside the video",
       "overlay": "Over the game (in a black bar when one has room)"
     },
-    "streamClockHint": "Shows this device's time at the top left of the stream. While the keyboard is open for text input, the setting for the expanded view is used.",
-    "streamClockSize": "Clock size",
-    "streamClockSizeHint": "A larger clock may no longer fit in the black bars. The clock outside the video keeps its size.",
+    "infoHint": "Shows the clock and playtime at the top left of the stream. The clock is this device's time. While the keyboard is open for text input, the setting for the expanded view is used.",
+    "infoSize": "Size",
+    "infoSizeHint": "Larger text may no longer fit in the black bars. Its size outside the video does not change.",
     "streamQuality": "Stream quality",
     "streamQualities": {
       "standard": "Standard quality",

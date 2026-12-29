@@ -623,9 +623,11 @@ it("opens remote settings over the stream and keeps input settings on this devic
       autoDisplay: "none",
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
-      streamClock: "none",
-      normalClock: "none",
-      streamClockSize: 100,
+      showClock: true,
+      expandedInfo: "none",
+      normalInfo: "none",
+      infoPlaytime: "none",
+      infoSize: 100,
       streamQuality: "standard",
       language: "system",
       theme: "system",
@@ -740,9 +742,11 @@ it("resets every remote setting to its default after confirmation", async () => 
     autoDisplay: "expanded",
     threeFingerDisplay: "expanded",
     middleHoldDisplay: "expanded",
-    streamClock: "overlay",
-    normalClock: "outside",
-    streamClockSize: 150,
+    showClock: false,
+    expandedInfo: "overlay",
+    normalInfo: "outside",
+    infoPlaytime: "total",
+    infoSize: 150,
     streamQuality: "saver",
     // The language this browser already has, so that resetting does not reload the page.
     language: "en",
@@ -786,9 +790,11 @@ it("resets every remote setting to its default after confirmation", async () => 
       autoDisplay: "none",
       threeFingerDisplay: "none",
       middleHoldDisplay: "none",
-      streamClock: "none",
-      normalClock: "none",
-      streamClockSize: 100,
+      showClock: true,
+      expandedInfo: "none",
+      normalInfo: "none",
+      infoPlaytime: "none",
+      infoSize: 100,
       streamQuality: "standard",
       language: "system",
       theme: "system",
@@ -3574,11 +3580,11 @@ it("shows the clock on the stream as chosen in the settings", async () => {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const clock = () => container.querySelector<HTMLElement>(".remote-clock-layer .remote-clock");
-  const outsideClock = () => container.querySelector<HTMLElement>(".remote-clock-outside");
-  const choose = (setting: "stream" | "normal", mode: string) =>
+  const clock = () => container.querySelector<HTMLElement>(".remote-info-layer .remote-info");
+  const outsideInfo = () => container.querySelector<HTMLElement>(".remote-info-outside");
+  const choose = (setting: "expanded" | "normal", mode: string) =>
     act(async () =>
-      container.querySelector<HTMLInputElement>(`input[name="remote-${setting}-clock"][value="${mode}"]`)!.click(),
+      container.querySelector<HTMLInputElement>(`input[name="remote-${setting}-info"][value="${mode}"]`)!.click(),
     );
   try {
     await act(async () => root.render(<RemoteApp />));
@@ -3596,7 +3602,7 @@ it("shows the clock on the stream as chosen in the settings", async () => {
     vi.setSystemTime(new Date(2026, 0, 1, 9, 5, 59));
     await act(async () => button(container, "remote.settings").click());
     await choose("normal", "overlay");
-    expect(loadSettings().normalClock).toBe("overlay");
+    expect(loadSettings().normalInfo).toBe("overlay");
     expect(clock()?.textContent).toBe("09:05");
     expect(clock()?.style.visibility).toBe("");
     await act(async () => {
@@ -3604,32 +3610,97 @@ it("shows the clock on the stream as chosen in the settings", async () => {
     });
     expect(clock()?.textContent).toBe("09:06");
     expect(clock()?.style.fontSize).toBe("0.9rem");
-    const size = container.querySelector<HTMLInputElement>('input[aria-label="remote.streamClockSize"]')!;
+    const size = container.querySelector<HTMLInputElement>('input[aria-label="remote.infoSize"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(size, "200");
       size.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(loadSettings().streamClockSize).toBe(200);
+    expect(loadSettings().infoSize).toBe(200);
     expect(clock()?.style.fontSize).toBe("1.8rem");
     await choose("normal", "outside");
     expect(clock()).toBeNull();
-    expect(outsideClock()?.textContent).toBe("09:06");
+    expect(outsideInfo()?.textContent).toBe("09:06");
     await act(async () => button(container, "remote.closeSettings").click());
     // The expanded view has its own setting.
     await act(async () => button(container, "remote.expand").click());
-    expect(outsideClock()).toBeNull();
+    expect(outsideInfo()).toBeNull();
     expect(clock()).toBeNull();
-    await choose("stream", "overlay");
+    await choose("expanded", "overlay");
     expect(clock()?.style.visibility).toBe("");
-    await choose("stream", "blackBar");
+    await choose("expanded", "blackBar");
     expect(clock()?.style.visibility).toBe("hidden");
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     });
     expect(clock()).toBeNull();
-    expect(outsideClock()?.textContent).toBe("09:06");
+    expect(outsideInfo()?.textContent).toBe("09:06");
     await choose("normal", "none");
-    expect(outsideClock()).toBeNull();
+    expect(outsideInfo()).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("shows the streamed game's playtime with the clock and keeps the game when reading it fails", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  let current: object = { ok: true, status: 200, json: async () => ({ gameId: "game-1", title: "Game" }) };
+  const answer = (sessionPlaytimeSeconds: number, totalPlaytimeSeconds: number) => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ gameId: "game-1", title: "Game", sessionPlaytimeSeconds, totalPlaytimeSeconds }),
+  });
+  const fetchMock = vi.fn(async (path: string) => (path === "/api/game/current" ? current : successResponse()));
+  const reads = () => fetchMock.mock.calls.filter(([path]) => path === "/api/game/current").length;
+  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("MediaStream", FakeMediaStream);
+  localStorage.setItem("primula.remote.settings", JSON.stringify({ normalInfo: "outside" }));
+  let callbacks!: RemoteConnectionEvents;
+  mocks.connect.mockImplementation((events: RemoteConnectionEvents) => {
+    callbacks = events;
+    return { sendInput: vi.fn(), close: vi.fn() };
+  });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const playtime = () => container.querySelector(".remote-info-outside .remote-info-playtime")?.textContent;
+  const choose = (mode: string) =>
+    act(async () =>
+      container.querySelector<HTMLInputElement>(`input[name="remote-info-playtime"][value="${mode}"]`)!.click(),
+    );
+  const minute = () => act(async () => vi.advanceTimersByTimeAsync(60_000));
+  try {
+    await act(async () => root.render(<RemoteApp />));
+    await act(async () => button(container, "remote.openStream").click());
+    await act(async () => callbacks.onConnectionState("connected"));
+    const initial = reads();
+    await minute();
+    expect(reads()).toBe(initial);
+    // An older PC sends no playtime.
+    await choose("session");
+    expect(reads()).toBe(initial + 1);
+    expect(playtime()).toBeUndefined();
+    current = answer(4_980, 45_240);
+    await minute();
+    expect(playtime()).toBe("1h23m");
+    await choose("total");
+    expect(playtime()).toBe("12h34m");
+    current = { ok: false, status: 423, json: async () => ({ error: "locked" }) };
+    await minute();
+    expect(playtime()).toBe("12h34m");
+    expect(container.querySelector("video")).not.toBeNull();
+    // The playtime can be shown without the clock, but where to show nothing cannot be chosen.
+    const place = container.querySelector<HTMLInputElement>('input[name="remote-normal-info"]')!;
+    await act(async () =>
+      container.querySelector<HTMLInputElement>('input[name="remote-show-clock"][value="off"]')!.click(),
+    );
+    expect(container.querySelector(".remote-info-outside")?.textContent).toBe("12h34m");
+    expect(place.disabled).toBe(false);
+    await choose("none");
+    expect(container.querySelector(".remote-info-outside")).toBeNull();
+    expect(place.disabled).toBe(true);
   } finally {
     await act(async () => root.unmount());
     container.remove();
